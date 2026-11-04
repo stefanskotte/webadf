@@ -1,0 +1,13 @@
+# Kickstart and other ROM images stay local: large, and many are commercial.
+/roms/
+
+.DS_Store
+__pycache__/
+
+# KiCad local and generated state
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.dsn
+*.ses
+*.rpt
