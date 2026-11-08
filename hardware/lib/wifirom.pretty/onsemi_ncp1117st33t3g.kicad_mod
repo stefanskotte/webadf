@@ -1,4 +1,4 @@
-(footprint "onsemi_ncp1117st33t3g"
+(footprint "onsemi_ncp1117st33t3g" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "U2"
 			(at 4 0.05 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Integrated_Circuits\\Power\\LDO\\ONSEMI_NCP1117ST33T3G\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "LDO, Vin=4.75-20V, Vout=3.3V, 1A min, SOT-223"
+		(property "Description" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")

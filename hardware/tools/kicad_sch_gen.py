@@ -120,7 +120,7 @@ class Schematic:
         self.notes = []
         self.parts = {}
 
-    def add(self, lib_id, ref, value, at, footprint='', nets=None, nc=(), fields=None, dnp=False):
+    def add(self, lib_id, ref, value, at, footprint='', nets=None, nc=(), fields=None, dnp=False, in_bom=True):
         """Place a symbol. nets maps pin number -> net name; nc lists no-connect pins.
         Every pin must be accounted for, so a forgotten pin fails loudly."""
         flat, pins = load_symbol(lib_id)
@@ -131,7 +131,7 @@ class Schematic:
         props = [('Reference', ref), ('Value', value), ('Footprint', footprint), ('Datasheet', '~')]
         props += sorted((fields or {}).items())
         out = [f'(symbol (lib_id "{lib_id}") (at {x} {y} 0) (unit 1)',
-               f'(in_bom yes) (on_board yes) (dnp {"yes" if dnp else "no"})', f'(uuid "{sid}")']
+               f'(in_bom {"yes" if in_bom else "no"}) (on_board yes) (dnp {"yes" if dnp else "no"})', f'(uuid "{sid}")']
         for i, (k, v) in enumerate(props):
             hide = ' hide' if k not in ('Reference', 'Value') else ''
             out.append(f'(property "{k}" "{v}" (at {x} {y - 3 - 1.5 * i} 0) (effects (font (size 1 1)){hide}))')
@@ -159,7 +159,7 @@ class Schematic:
         extra = set(nets) - used
         if missing or extra:
             raise ValueError(f'{ref}: unassigned pins {missing}, unknown pins {sorted(extra)}')
-        self.parts[ref] = dict(sid=sid, value=value, footprint=footprint, nets=nets, fields=fields or {}, dnp=dnp)
+        self.parts[ref] = dict(sid=sid, value=value, footprint=footprint, nets=nets, fields=fields or {}, dnp=dnp, in_bom=in_bom)
 
     def _label(self, net, x, y, pin_angle, key):
         # A pin's angle points into the symbol body, so the label runs the other way.

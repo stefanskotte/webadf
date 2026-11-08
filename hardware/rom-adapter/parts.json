@@ -49,6 +49,7 @@
    "54": "LINK_MISO",
    "55": "LINK_READY",
    "56": "LED_DRV",
+   "58": "PSRAM_nCS",
    "5": "+3V3",
    "15": "+3V3",
    "24": "+3V3",
@@ -73,8 +74,6 @@
    "61": "VREG_AVDD",
    "62": "GND",
    "63": "VREG_LX",
-   "66": "USB_DM",
-   "67": "USB_DP",
    "70": "QSPI_SD3",
    "71": "QSPI_SCLK",
    "72": "QSPI_SD0",
@@ -88,6 +87,7 @@
    "MPN": "RP2350B"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "ec959dfe-20cc-5652-adda-7b2e45818c62"
  },
  "J1": {
@@ -142,6 +142,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "92b712a6-7274-5c16-b471-766e09304dea"
  },
  "J2": {
@@ -169,6 +170,7 @@
    "MPN": "AFC01-S14FCA-00"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "c9d6497f-32d8-5d88-94cd-6027defd95d5"
  },
  "U2": {
@@ -185,10 +187,11 @@
    "MPN": "AP2112K-3.3TRG1"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "c1cbdb5c-3c04-5187-a7b4-0a26f925c0fd"
  },
  "U3": {
-  "value": "W25Q128JVSIQ",
+  "value": "GD25Q128ESIGR",
   "footprint": "wifirom:generic_soic127p790x195-8",
   "nets": {
    "1": "QSPI_SS",
@@ -201,11 +204,33 @@
    "8": "+3V3"
   },
   "fields": {
-   "LCSC": "C97521",
-   "MPN": "W25Q128JVSIQ"
+   "LCSC": "C2928891",
+   "MPN": "GD25Q128ESIGR"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "85b70071-5577-5b5d-9034-79ee9c471e4f"
+ },
+ "U4": {
+  "value": "APS6404L-3SQR-SN",
+  "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+  "nets": {
+   "1": "PSRAM_nCS",
+   "2": "QSPI_SD1",
+   "3": "QSPI_SD2",
+   "4": "GND",
+   "5": "QSPI_SD0",
+   "6": "QSPI_SCLK",
+   "7": "QSPI_SD3",
+   "8": "+3V3"
+  },
+  "fields": {
+   "LCSC": "C5333729",
+   "MPN": "APS6404L-3SQR-SN"
+  },
+  "dnp": false,
+  "in_bom": true,
+  "sid": "67e5cce3-0a3f-5ad6-8886-32097338b5ee"
  },
  "Y1": {
   "value": "12MHz",
@@ -221,6 +246,7 @@
    "MPN": "ABM8-272-T3"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "53293d5e-4fe1-5351-8d79-98593b627650"
  },
  "L1": {
@@ -235,6 +261,7 @@
    "MPN": "AOTA-B201610S3R3-101-T"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "5ad3c5cd-3ed3-54e3-a947-642ce9ddb384"
  },
  "D1": {
@@ -249,6 +276,7 @@
    "MPN": "KT-0603R"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "7056c5fa-635f-59a9-a8a5-ca3912356767"
  },
  "C6": {
@@ -263,6 +291,7 @@
    "MPN": "CL05A475KP5NRNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "45ade277-47b4-5eae-a1f3-99575bda8d58"
  },
  "C7": {
@@ -277,6 +306,7 @@
    "MPN": "CL05A475KP5NRNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "a4f5d4dd-6a92-51a4-bbdc-355f77b55bef"
  },
  "C9": {
@@ -291,6 +321,7 @@
    "MPN": "CL05A475KP5NRNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "6e10ee69-e694-562d-b486-c24ecc43cf55"
  },
  "R3": {
@@ -305,6 +336,7 @@
    "MPN": "0402WGF330JTCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "1e3f44ef-e029-557c-b4f7-bf8236dfa699"
  },
  "C8": {
@@ -319,6 +351,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "316212c4-5216-5c0f-b8b4-920153d70658"
  },
  "C10": {
@@ -333,6 +366,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "7131d9ff-b431-59fc-8608-8999be73c39a"
  },
  "C11": {
@@ -347,6 +381,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "01bb7ad4-8f15-51cc-943d-3e5dfd2cad29"
  },
  "C12": {
@@ -361,6 +396,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "e0594746-a996-5976-9c33-df933fdee6f7"
  },
  "C13": {
@@ -375,6 +411,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "ccfc49f8-2fe0-5912-98de-5527174dfc9e"
  },
  "C14": {
@@ -389,6 +426,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "9c6241e1-326b-55c8-941c-2a7b07ff5f35"
  },
  "C15": {
@@ -403,6 +441,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "e1445f93-e841-5335-b6a6-27221ad338c0"
  },
  "C16": {
@@ -417,6 +456,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "e30df693-8c6a-58e4-b305-619713c4ef44"
  },
  "C17": {
@@ -431,6 +471,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "5cf5e63d-19f3-58a5-89e5-8c93882ea046"
  },
  "C18": {
@@ -445,6 +486,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "832fed78-e740-520b-900f-6be6b9cb7304"
  },
  "C19": {
@@ -459,6 +501,7 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "a29e40ff-b7c5-5eda-8031-561a9b23d062"
  },
  "C20": {
@@ -473,7 +516,23 @@
    "MPN": "CL05B104KO5NNNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "8b7895f7-0273-5fbe-a859-1a383b7a0139"
+ },
+ "C21": {
+  "value": "100nF",
+  "footprint": "wifirom:generic_capc1005x50",
+  "nets": {
+   "1": "+3V3",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C1525",
+   "MPN": "CL05B104KO5NNNC"
+  },
+  "dnp": false,
+  "in_bom": true,
+  "sid": "ae14c638-54b2-57ad-83e4-74d5ecce0873"
  },
  "C1": {
   "value": "10uF",
@@ -487,6 +546,7 @@
    "MPN": "CL05A106MQ5NUNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "7e7ac8a6-70cb-518e-acf7-d902a4a55e4d"
  },
  "C2": {
@@ -501,6 +561,7 @@
    "MPN": "CL05A105KA5NQNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "307c584c-cd12-56eb-b70d-cb378f2f6a80"
  },
  "C5": {
@@ -515,6 +576,7 @@
    "MPN": "CL05A106MQ5NUNC"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "ed45d040-d883-5e22-8aa8-5dda4c9e5cc8"
  },
  "C3": {
@@ -529,6 +591,7 @@
    "MPN": "0402CG150J500NT"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "6e413044-13b1-50e6-ac8c-9ee4ac4b3a95"
  },
  "C4": {
@@ -543,6 +606,7 @@
    "MPN": "0402CG150J500NT"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "f182b07d-7b14-5134-a610-7aa254e3d3de"
  },
  "R2": {
@@ -557,6 +621,7 @@
    "MPN": "0402WGF1001TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "db9c08d4-28cd-5e64-900b-8ea0d397fba2"
  },
  "R1": {
@@ -570,7 +635,8 @@
    "LCSC": "C25744",
    "MPN": "0402WGF1002TCE"
   },
-  "dnp": true,
+  "dnp": false,
+  "in_bom": true,
   "sid": "f1abc288-09b6-5c7e-adc2-7fcb62abffad"
  },
  "R4": {
@@ -585,6 +651,7 @@
    "MPN": "0402WGF1001TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "120f33bd-37d8-5309-9c29-f6c9bf1293b2"
  },
  "R5": {
@@ -599,6 +666,7 @@
    "MPN": "0402WGF4701TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "6dc06770-9851-5382-8015-4970b7999830"
  },
  "R6": {
@@ -613,6 +681,7 @@
    "MPN": "0402WGF4701TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "cfea8fc3-6cbb-5f54-bd6d-1dd5f48aab82"
  },
  "R7": {
@@ -627,6 +696,7 @@
    "MPN": "0402WGF4701TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "c0022baf-a5db-56ae-a47e-e693287c536b"
  },
  "R8": {
@@ -641,6 +711,7 @@
    "MPN": "0402WGF1001TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "42f73a3f-6787-523b-a293-d439c871a915"
  },
  "R9": {
@@ -655,7 +726,23 @@
    "MPN": "0402WGF0000TCE"
   },
   "dnp": false,
+  "in_bom": true,
   "sid": "bdb6dfe4-dd81-53af-8e93-d3c10663eaea"
+ },
+ "R10": {
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "+3V3",
+   "2": "PSRAM_nCS"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true,
+  "sid": "72683367-f2b9-5034-a27e-b89872fa70c1"
  },
  "TP1": {
   "value": "+3V3",
@@ -667,6 +754,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "64324624-cbf2-503c-ba17-64e78174a34e"
  },
  "TP2": {
@@ -679,6 +767,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "2da922de-4c64-5232-a4a5-0b0c601bc737"
  },
  "TP3": {
@@ -691,31 +780,8 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "a4555c74-693e-5aea-92e1-04521d5a8778"
- },
- "TP4": {
-  "value": "USB_DP",
-  "footprint": "TestPoint:TestPoint_Pad_D1.0mm",
-  "nets": {
-   "1": "USB_DP"
-  },
-  "fields": {
-   "LCSC": "not assembled"
-  },
-  "dnp": false,
-  "sid": "2d905705-a615-5a0b-8608-86f7a3576fad"
- },
- "TP5": {
-  "value": "USB_DM",
-  "footprint": "TestPoint:TestPoint_Pad_D1.0mm",
-  "nets": {
-   "1": "USB_DM"
-  },
-  "fields": {
-   "LCSC": "not assembled"
-  },
-  "dnp": false,
-  "sid": "c64c6768-3627-53fe-a1e1-37bb615aae85"
  },
  "TP6": {
   "value": "SPARE_GP39",
@@ -727,6 +793,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "593e547d-122f-5ca1-b9f7-4632d52be655"
  },
  "TP7": {
@@ -739,6 +806,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "6d1065d2-785f-57e8-ada6-65c4444bcbe1"
  },
  "TP8": {
@@ -751,6 +819,7 @@
    "LCSC": "not assembled"
   },
   "dnp": false,
+  "in_bom": false,
   "sid": "e05839b7-e5d2-589b-a256-f86f1c555803"
  }
 }

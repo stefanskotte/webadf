@@ -37,9 +37,12 @@ def add_zone(b, net, layer, inset=0.25, priority=0):
 def main():
     stage, path = sys.argv[1], sys.argv[2]
     b = pcbnew.LoadBoard(path)
+    two = b.GetCopperLayerCount() == 2
     if stage == 'dsn':
-        b.SetLayerType(pcbnew.In1_Cu, pcbnew.LT_POWER)
-        if not any(z.GetLayer() == pcbnew.In1_Cu for z in b.Zones()):
+        # Two-layer boards have no plane: ground is routed as ordinary tracks and poured afterwards.
+        if not two:
+            b.SetLayerType(pcbnew.In1_Cu, pcbnew.LT_POWER)
+        if not two and not any(z.GetLayer() == pcbnew.In1_Cu for z in b.Zones()):
             add_zone(b, 'GND', pcbnew.In1_Cu)
         if len(sys.argv) > 3 and not any(z.GetIsRuleArea() for z in b.Zones()):
             # Temporary top-side keepout so the router stays off the regulator copper.
@@ -66,7 +69,13 @@ def main():
             if z.GetIsRuleArea():
                 b.Remove(z)
         add_zone(b, 'GND', pcbnew.B_Cu)
-        add_zone(b, '+3V3', pcbnew.In2_Cu)
+        if two:
+            add_zone(b, 'GND', pcbnew.F_Cu)
+            # Two-layer boards use coarser rules (0.15 mm minimum connection), so the pours must not neck below it.
+            for z in b.Zones():
+                z.SetMinThickness(MM(0.2))
+        else:
+            add_zone(b, '+3V3', pcbnew.In2_Cu)
         filler = pcbnew.ZONE_FILLER(b)
         filler.Fill(b.Zones())
     else:

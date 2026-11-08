@@ -1,4 +1,4 @@
-(footprint "amphenol_10103594-0001lf"
+(footprint "amphenol_10103594-0001lf" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "J1"
 			(at -4.6 -0.1 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Connectors\\USB\\AMPHENOL_10103594-0001LF\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "Micro-USB B, Socket, RA, PTH/SMT"
+		(property "Description" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")

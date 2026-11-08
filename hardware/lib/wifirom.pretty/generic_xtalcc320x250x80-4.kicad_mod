@@ -1,4 +1,4 @@
-(footprint "generic_xtalcc320x250x80-4"
+(footprint "generic_xtalcc320x250x80-4" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "X1"
 			(at 0 2.2 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Frequency_Timing\\Crystals\\ABRACON_ABM8-272-T3\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "XTAL, SMT, 12 MHz, Fundamental, Ftol=30ppm, Fstab=30ppm, 10pF, 3.2x2.5mm"
+		(property "Description" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")

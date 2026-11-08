@@ -1,4 +1,4 @@
-(footprint "generic_capc1005x50"
+(footprint "generic_capc1005x50" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "C17"
 			(at 2.1 0 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Capacitors\\MLCC\\M1005\\MURATA_GRM155R71E104KE14D\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "Capacitor, MLCC, 100nF, 10%, M1005, 25V, X7R"
+		(property "Description" ""
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")

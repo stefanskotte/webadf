@@ -66,7 +66,8 @@
    "LCSC": "C42415655",
    "MPN": "RP2350B"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "U4": {
   "sid": "320bd595-eb03-5549-88d1-bbccd09922fb",
@@ -96,7 +97,8 @@
    "MPN": "Ezurio 453-00084R",
    "LCSC": "Mouser 239-453-00084R"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "J1": {
   "sid": "ed19382c-14e9-59c2-a7d7-86069b2f1456",
@@ -123,7 +125,8 @@
    "LCSC": "C262663",
    "MPN": "AFC01-S14FCA-00"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "J2": {
   "sid": "d9e21a06-2acd-5616-837d-4d0da5794c61",
@@ -150,7 +153,8 @@
    "LCSC": "C262663",
    "MPN": "AFC01-S14FCA-00"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "J3": {
   "sid": "c1b1e3f4-ee89-5101-8fd4-30502cc2cfff",
@@ -177,7 +181,8 @@
    "LCSC": "C165948",
    "MPN": "TYPE-C-31-M-12"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "J4": {
   "sid": "f6a8496e-97c0-5199-8512-422519a9937d",
@@ -191,7 +196,8 @@
    "LCSC": "C131337",
    "MPN": "B2B-PH-K-S"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "J5": {
   "sid": "4597127e-f382-5789-b5b4-c8519c6de167",
@@ -205,7 +211,8 @@
    "LCSC": "C131337",
    "MPN": "B2B-PH-K-S"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "U2": {
   "sid": "4f673cd0-2668-596f-ae13-6e569da2a184",
@@ -220,7 +227,8 @@
    "LCSC": "C6186",
    "MPN": "AMS1117-3.3"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "U3": {
   "sid": "53db2252-2a0c-5b85-a8fe-fc5aed11068b",
@@ -240,7 +248,8 @@
    "LCSC": "C97521",
    "MPN": "W25Q128JVSIQ"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "U5": {
   "sid": "58ecdf46-0cb1-5de4-a738-ef71e8c890dc",
@@ -260,7 +269,8 @@
    "MPN": "APS6404L-3SQR-SN",
    "LCSC": "check at order"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "Y1": {
   "sid": "98502843-fbfc-55a4-90f5-b4454ab84a09",
@@ -276,7 +286,8 @@
    "LCSC": "C20625731",
    "MPN": "ABM8-272-T3"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "L1": {
   "sid": "2a8a130d-1934-5781-b99a-30adb25f5a8e",
@@ -290,7 +301,8 @@
    "LCSC": "C42411119",
    "MPN": "AOTA-B201610S3R3-101-T"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "D1": {
   "sid": "e3b099a2-bd2e-5062-ad58-5592b344aa2d",
@@ -304,7 +316,8 @@
    "LCSC": "C2480",
    "MPN": "SS14"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "D2": {
   "sid": "833efee6-3921-56dc-95f6-8a2cc5c3d082",
@@ -318,7 +331,8 @@
    "LCSC": "C2480",
    "MPN": "SS14"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "D3": {
   "sid": "be70874c-21b3-50bd-9ede-ebbee0a5fb52",
@@ -332,7 +346,8 @@
    "LCSC": "C2286",
    "MPN": "KT-0603R"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "Q1": {
   "sid": "250a28ba-0671-5ce9-8005-0f9b007e13af",
@@ -347,7 +362,8 @@
    "LCSC": "C78284",
    "MPN": "BSS138"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "SW1": {
   "sid": "5b972148-7f55-583f-b2c4-3af969890588",
@@ -361,7 +377,8 @@
    "LCSC": "C318884",
    "MPN": "TS-1187A-B-A-B"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "SW2": {
   "sid": "d52db81e-ab78-5323-b172-811de49bed39",
@@ -375,7 +392,8 @@
    "LCSC": "C318884",
    "MPN": "TS-1187A-B-A-B"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "SW3": {
   "sid": "fa3f5d80-16bc-5e64-81b5-463aa9fed645",
@@ -389,7 +407,8 @@
    "LCSC": "C318884",
    "MPN": "TS-1187A-B-A-B"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C6": {
   "sid": "e6c5a480-0ab8-5db7-bbee-98b445967320",
@@ -403,7 +422,8 @@
    "LCSC": "C368809",
    "MPN": "CL05A475KP5NRNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C7": {
   "sid": "d78afb3d-c1d4-59c3-b4f2-d6a46a7b5d1a",
@@ -417,7 +437,8 @@
    "LCSC": "C368809",
    "MPN": "CL05A475KP5NRNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C9": {
   "sid": "a296789e-7080-5ba7-a79c-3c28b48dc9e6",
@@ -431,7 +452,8 @@
    "LCSC": "C368809",
    "MPN": "CL05A475KP5NRNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R3": {
   "sid": "a136f054-8f20-5b9f-835a-4159140dccb3",
@@ -445,7 +467,8 @@
    "LCSC": "C25105",
    "MPN": "0402WGF330JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C8": {
   "sid": "235a4a87-6d47-5312-ad78-68c7be4f4a14",
@@ -459,7 +482,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C10": {
   "sid": "c0ac097e-ebd3-562a-bb40-a62693485d15",
@@ -473,7 +497,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C11": {
   "sid": "46d5f4f2-9cd3-54e2-b4a0-c704f150cbe4",
@@ -487,7 +512,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C12": {
   "sid": "5b0157a7-98ed-52bd-9764-8bd2d7bea0d6",
@@ -501,7 +527,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C13": {
   "sid": "2ccaeea1-271f-56da-87b6-7af96eb8e9f4",
@@ -515,7 +542,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C14": {
   "sid": "a530bd58-2841-5df1-be5d-e463292e6e14",
@@ -529,7 +557,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C15": {
   "sid": "efff57c9-a94d-5b8f-9df2-448847fe1542",
@@ -543,7 +572,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C16": {
   "sid": "7be7273c-533a-503d-9b08-31e220f906bf",
@@ -557,7 +587,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C17": {
   "sid": "9f953112-42d3-56fa-aa91-b52116c15982",
@@ -571,7 +602,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C18": {
   "sid": "a0b1cb01-01bc-5e1d-b3ab-279b572b0efe",
@@ -585,7 +617,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C19": {
   "sid": "5e59968f-79de-5873-8b4f-8f37ecadb289",
@@ -599,7 +632,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C20": {
   "sid": "fab142c9-d337-5692-b9d1-4e7558e0a8a6",
@@ -613,7 +647,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C21": {
   "sid": "b41c016d-dddb-509a-b7d6-2fa158c63b77",
@@ -627,7 +662,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C22": {
   "sid": "a183793d-c49e-5cf5-b000-b9ff7e74ce56",
@@ -641,7 +677,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C23": {
   "sid": "d1eab835-8029-5a18-8a4d-f68b062781ab",
@@ -655,7 +692,8 @@
    "LCSC": "C1525",
    "MPN": "CL05B104KO5NNNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C1": {
   "sid": "ac14d8eb-54e7-5109-8f7e-d7b3cce46330",
@@ -669,7 +707,8 @@
    "LCSC": "C15525",
    "MPN": "CL05A106MQ5NUNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C2": {
   "sid": "5b08c1cf-9fbb-5237-a926-af1be2f34f4b",
@@ -683,7 +722,8 @@
    "LCSC": "C15525",
    "MPN": "CL05A106MQ5NUNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C5": {
   "sid": "46f279cf-cfd1-54fb-be31-1f38e8832092",
@@ -697,7 +737,8 @@
    "LCSC": "C15525",
    "MPN": "CL05A106MQ5NUNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C24": {
   "sid": "f38c42b7-18da-5ca2-b0a6-6301f80ee249",
@@ -711,7 +752,8 @@
    "LCSC": "C15525",
    "MPN": "CL05A106MQ5NUNC"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C3": {
   "sid": "67c11ee6-3a2a-570e-be75-534be428ed55",
@@ -725,7 +767,8 @@
    "LCSC": "C1548",
    "MPN": "0402CG150J500NT"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "C4": {
   "sid": "0bc0ef14-bb49-5926-adaa-98904fc0291a",
@@ -739,7 +782,8 @@
    "LCSC": "C1548",
    "MPN": "0402CG150J500NT"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R2": {
   "sid": "ec1a52fc-82bd-5493-8dd2-1dc7fdabbad5",
@@ -753,7 +797,8 @@
    "LCSC": "C11702",
    "MPN": "0402WGF1001TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R4": {
   "sid": "f887037e-f9dd-59e5-b5b5-05afab2eea6d",
@@ -767,7 +812,8 @@
    "LCSC": "C11702",
    "MPN": "0402WGF1001TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R5": {
   "sid": "0a3f6165-346b-547d-a8c2-4404251f6b61",
@@ -781,7 +827,8 @@
    "LCSC": "C25804",
    "MPN": "0603WAF1002T5E"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R6": {
   "sid": "024a0cf6-7b7c-5f4d-afa6-6bb44cbe2103",
@@ -795,7 +842,8 @@
    "LCSC": "C25100",
    "MPN": "0402WGF270JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R7": {
   "sid": "8d9ba4fd-cf11-5a9a-b7f2-6f1119577953",
@@ -809,7 +857,8 @@
    "LCSC": "C25100",
    "MPN": "0402WGF270JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R8": {
   "sid": "dc198a19-6c72-5c16-a397-829d06ae2b31",
@@ -823,7 +872,8 @@
    "LCSC": "C25905",
    "MPN": "0402WGF5101TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R9": {
   "sid": "98efbdef-0df1-5f4b-9b82-635576a9eef3",
@@ -837,7 +887,8 @@
    "LCSC": "C25905",
    "MPN": "0402WGF5101TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R10": {
   "sid": "6a03ce16-406f-5172-ba60-ef45b3001c28",
@@ -851,7 +902,8 @@
    "LCSC": "C11702",
    "MPN": "0402WGF1001TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R11": {
   "sid": "0ac4aeeb-82ea-5e0b-bc03-3498f6e890ce",
@@ -865,7 +917,8 @@
    "LCSC": "C25804",
    "MPN": "0603WAF1002T5E"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R12": {
   "sid": "92d8c2ad-7b82-5b52-8a80-26e1fd5c605f",
@@ -879,7 +932,8 @@
    "LCSC": "C11702",
    "MPN": "0402WGF1001TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R13": {
   "sid": "348783da-05a5-5c77-a52a-abebe4ae8b3c",
@@ -893,7 +947,8 @@
    "LCSC": "C25804",
    "MPN": "0603WAF1002T5E"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R14": {
   "sid": "84c48f03-2952-5cd3-910f-a2f41d020bf0",
@@ -907,7 +962,8 @@
    "LCSC": "C25804",
    "MPN": "0603WAF1002T5E"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R15": {
   "sid": "cb8af873-3f6a-577f-91fd-69b6f3514057",
@@ -921,7 +977,8 @@
    "LCSC": "C25105",
    "MPN": "0402WGF330JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R16": {
   "sid": "5988e693-f701-598f-aba8-8c9d5430d817",
@@ -935,7 +992,8 @@
    "LCSC": "C25105",
    "MPN": "0402WGF330JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R17": {
   "sid": "9199b46e-7b42-596b-855e-2bd6e752be98",
@@ -949,7 +1007,8 @@
    "LCSC": "C25105",
    "MPN": "0402WGF330JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R18": {
   "sid": "b160e01e-f85e-519a-bba2-d5c0f7b11dcd",
@@ -963,7 +1022,8 @@
    "LCSC": "C25105",
    "MPN": "0402WGF330JTCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R19": {
   "sid": "b5085113-a7c2-5a6f-ae1d-bf43c75d8ccd",
@@ -977,7 +1037,8 @@
    "LCSC": "C25117",
    "MPN": "0402WGF4700TCE"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R20": {
   "sid": "5bdc3ed1-81c5-5ce7-b73e-868606bd33d9",
@@ -991,7 +1052,8 @@
    "LCSC": "C25804",
    "MPN": "0603WAF1002T5E"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": true
  },
  "R21": {
   "sid": "a7514de5-4a7b-5ddc-947c-0f8d9df29ac6",
@@ -1005,7 +1067,8 @@
    "LCSC": "C17168",
    "MPN": "0402WGF0000TCE"
   },
-  "dnp": true
+  "dnp": true,
+  "in_bom": true
  },
  "TP1": {
   "sid": "90fdec99-26f9-598f-8838-8b2715b8c210",
@@ -1017,7 +1080,8 @@
   "fields": {
    "LCSC": "not assembled"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": false
  },
  "TP2": {
   "sid": "cb7cfd97-b837-5b2a-a1fc-b23302c06a6e",
@@ -1029,7 +1093,8 @@
   "fields": {
    "LCSC": "not assembled"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": false
  },
  "TP3": {
   "sid": "3af07f8c-faf2-5a6e-b610-c18a77f6cf96",
@@ -1041,7 +1106,8 @@
   "fields": {
    "LCSC": "not assembled"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": false
  },
  "TP4": {
   "sid": "9d05dc48-556e-5c1b-b0d3-5dda7858bbd8",
@@ -1053,6 +1119,7 @@
   "fields": {
    "LCSC": "not assembled"
   },
-  "dnp": false
+  "dnp": false,
+  "in_bom": false
  }
 }

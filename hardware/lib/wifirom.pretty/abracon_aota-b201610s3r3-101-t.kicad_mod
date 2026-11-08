@@ -1,4 +1,4 @@
-(footprint "abracon_aota-b201610s3r3-101-t"
+(footprint "abracon_aota-b201610s3r3-101-t" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "L1"
 			(at 0 -1.55 0)
@@ -25,7 +25,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Inductors\\Fixed\\M2016\\ABRACON_AOTA-B201610S3R3-101-T\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -38,7 +38,7 @@
 				)
 			)
 		)
-		(property "Description" "Inductor, SMT, 3.3uH, 20%, Irms=2.1A, Isat=2.4A, DCR=115mR typ 140mR max, Polarity Marked, M2016"
+		(property "Description" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")

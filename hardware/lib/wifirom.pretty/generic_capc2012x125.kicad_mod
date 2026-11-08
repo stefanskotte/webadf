@@ -1,4 +1,4 @@
-(footprint "generic_capc2012x125"
+(footprint "generic_capc2012x125" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "C5"
 			(at 0 -1.35 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Capacitors\\MLCC\\M2012\\MURATA_GRM21BR61C106KE15L\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "Capacitor, MLCC, 10uF, 10%, M2012, 16V, X5R"
+		(property "Description" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")

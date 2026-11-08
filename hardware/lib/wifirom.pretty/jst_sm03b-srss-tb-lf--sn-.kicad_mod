@@ -1,4 +1,4 @@
-(footprint "jst_sm03b-srss-tb-lf--sn-"
+(footprint "jst_sm03b-srss-tb-lf--sn-" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "J4"
 			(at -1.65 -5.05 0)
@@ -26,7 +26,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Connectors\\Rectangular\\JST_SM03B-SRSS-TB-LF--SN-\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0.7 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -39,7 +39,7 @@
 				)
 			)
 		)
-		(property "Description" "Header, JST-SH, 01x03W, Pitch=1mm, SMD, Right Angle"
+		(property "Description" ""
 			(at 0 0.7 0)
 			(unlocked yes)
 			(layer "F.Fab")

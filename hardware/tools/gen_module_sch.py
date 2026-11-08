@@ -163,10 +163,10 @@ def build():
     passive('R', 'R20', '10k', 'Resistor_SMD:R_0603_1608Metric', 'WL_D', 'WL_D1', R10K)
     passive('R', 'R21', '0R', RES, 'WL_32K_OUT', 'WL_32K', R0, dnp=True)  # only if the chip needs a sleep clock
 
-    s.add('Connector:TestPoint', 'TP1', 'SWCLK', (380, 40), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'SWCLK'}, fields=dict(LCSC='not assembled'))
-    s.add('Connector:TestPoint', 'TP2', 'SWDIO', (380, 55), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'SWDIO'}, fields=dict(LCSC='not assembled'))
-    s.add('Connector:TestPoint', 'TP3', 'GND', (380, 70), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'GND'}, fields=dict(LCSC='not assembled'))
-    s.add('Connector:TestPoint', 'TP4', 'WL_HOST_WAKE', (380, 85), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'WL_HOST_WAKE'}, fields=dict(LCSC='not assembled'))
+    s.add('Connector:TestPoint', 'TP1', 'SWCLK', (380, 40), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'SWCLK'}, fields=dict(LCSC='not assembled'), in_bom=False)
+    s.add('Connector:TestPoint', 'TP2', 'SWDIO', (380, 55), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'SWDIO'}, fields=dict(LCSC='not assembled'), in_bom=False)
+    s.add('Connector:TestPoint', 'TP3', 'GND', (380, 70), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'GND'}, fields=dict(LCSC='not assembled'), in_bom=False)
+    s.add('Connector:TestPoint', 'TP4', 'WL_HOST_WAKE', (380, 85), 'TestPoint:TestPoint_Pad_D1.0mm', {'1': 'WL_HOST_WAKE'}, fields=dict(LCSC='not assembled'), in_bom=False)
 
     s.flag('+5V_BUS', (330, 230))
     s.flag('GND', (345, 230))

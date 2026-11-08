@@ -1,0 +1,35 @@
+Gerbers: 12 files, 2 copper layers -> main-board-gerbers.zip
+BOM: 29 parts on 8 lines
+Not placed by JLC: A1 (Raspberry Pi Pico 2 W): buy separately, solder by castellations
+CPL: 29 placements
+
+Rotation fit against the EasyEDA footprint of each LCSC part:
+C1   C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C2   C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C3   C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
+D1   C8598      SOD-123_L2.7-W1.6-LS3.7-RD-1                 pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
+D2   C8598      SOD-123_L2.7-W1.6-LS3.7-RD-1                 pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
+J1   C262663    FPC-SMD_AFC01-S14FCA-00                      pads  14 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by pad number)
+J2   C262663    FPC-SMD_AFC01-S14FCA-00                      pads  14 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by pad number)
+J3   C131337    CONN-TH_B2B-PH-K-S                           pads   2 angle error  0.0 deg  residual 0.00 mm  correction 180  centre shift 1.00 mm  (by pad number)
+Q1   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+R1   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R2   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R3   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R4   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R5   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R6   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R7   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R8   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R9   C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R10  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R11  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R12  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R13  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R14  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R15  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R16  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R17  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R18  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R19  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R20  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)

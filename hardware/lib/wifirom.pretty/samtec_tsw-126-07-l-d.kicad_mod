@@ -1,4 +1,4 @@
-(footprint "samtec_tsw-126-07-l-d"
+(footprint "samtec_tsw-126-07-l-d" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "J2"
 			(at -33.75 -1.76 0)
@@ -28,7 +28,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Connectors\\Pin_Headers\\SAMTEC_TSW-126-07-L-D\\datasheets"
+		(property "Datasheet" ""
 			(at -7.62 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -41,7 +41,7 @@
 				)
 			)
 		)
-		(property "Description" "Pin Header, 02x26W, 2.54mm, PTH, Male"
+		(property "Description" ""
 			(at -7.62 0 270)
 			(unlocked yes)
 			(layer "F.Fab")

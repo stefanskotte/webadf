@@ -1,4 +1,4 @@
-(footprint "none_mh_npth_fd2p75mm_sm3p15mm_ko6mm"
+(footprint "none_mh_npth_fd2p75mm_sm3p15mm_ko6mm" (version 20241229) (generator "pcbnew")
 		(layer "F.Cu")
 		(property "Reference" "MH2"
 			(at 0 -3.7 0)
@@ -27,7 +27,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "file:///C:\\rpi-pdb\\parts\\Mechanical\\Mounting_Holes\\NONE_MH_NPTH_FD2P75MM_SM3P15MM_KO6MM\\datasheets"
+		(property "Datasheet" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -40,7 +40,7 @@
 				)
 			)
 		)
-		(property "Description" "Mounting Hole, NPTH, Finished Dia=2.75mm, Soldermask Dia=3.15mm, Keep Out Dia=6mm"
+		(property "Description" ""
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")

@@ -22,10 +22,15 @@ for m in re.finditer(r'\(footprint\s+"([^"]+)"',t):
     if nm in seen: continue
     if not re.search(r'\(layer "F\.Cu"\)',b[:400]): continue
     seen[nm]=1
-    b=b.replace(m.group(0),'(footprint "%s"'%nm,1)
+    # Footprints copied out of a board have no version header; without one KiCad 10 falls back
+    # to the legacy parser, which rejects 3-point (mid ...) arcs and fails the whole library.
+    b=b.replace(m.group(0),'(footprint "%s" (version 20241229) (generator "pcbnew")'%nm,1)
     b=re.sub(r'\(net "[^"]*"\)','',b); b=re.sub(r'\(net \d+ "[^"]*"\)','',b)
     b=re.sub(r'\(pinfunction "[^"]*"\)|\(pintype "[^"]*"\)','',b)
     b=re.sub(r'\(path "[^"]*"\)|\(sheetname "[^"]*"\)|\(sheetfile "[^"]*"\)','',b)
     b=re.sub(r'\(layer "F\.Cu"\)\s*\(uuid "[^"]*"\)\s*\(at [-\d. ]+\)','(layer "F.Cu")',b,1)
+    b=re.sub(r'\(attr ([^)]*?) ?dnp\)',r'(attr \1)',b)  # DNP belongs to the source board's instance, not the footprint
+    b=re.sub(r'\(property "Datasheet" "file:[^"]*"',r'(property "Datasheet" ""',b)  # local paths on RPi's machine
+    b=re.sub(r'\(property "Description" "[^"]*"',r'(property "Description" ""',b)  # describes RPi's part, not ours
     b=re.sub(r'\(tstamp "[^"]*"\)|\(uuid "[^"]*"\)','',b)
     open(os.path.join(dst,nm+'.kicad_mod'),'w',encoding='utf-8').write(b+'\n'); print(nm)
