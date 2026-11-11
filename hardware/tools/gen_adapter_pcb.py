@@ -51,7 +51,9 @@ PLACE = {
     # Everything else is ours.
     'J1': (100.0, 125.4, 0), 'J2': (100.0, 149.3, 0),
     # C12 and C14 sit just clear of the QSPI fan-out and of D0's escape (pin 77).
-    'C12': (99.25, 122.2, 270), 'C14': (102.15, 122.2, 270), 'C15': (105.3, 122.2, 0), 'C11': (105.3, 123.2, 0),
+    'C12': (99.25, 122.2, 270), 'C14': (102.15, 122.2, 270), 'C15': (105.3, 122.2, 0),
+    # C11 sits above U1's right side, on the via that feeds DVDD pin 10, so pin 10 has a cap within 9 mm of copper.
+    'C11': (104.86, 107.925, 90),
     'C16': (105.6, 110.2, 90), 'C17': (103.2, 107.7, 90), 'C18': (94.5, 110.2, 90), 'C19': (94.3, 120.9, 0),
     'C8': (94.5, 107.7, 90),
     # Flash and PSRAM are turned 90 degrees so their pins line up under U1's QSPI pins (see QSPI below).
@@ -74,10 +76,12 @@ PREFAN = [
     ('A15', 95.1, 112.6, 93.95, 112.6), ('nBYTE', 95.1, 113.8, 95.95, 113.8),
     # A11 (pin 37) otherwise runs across under U1 on F.Cu and cuts DVDD pin 32 off from the rest of +1V1.
     ('A11', 97.4, 111.1, 97.4, 112.05),
-    # Ground pads the router kept walling in: C18 next to the socket row, and C11/C15, which share one via
-    # in the gap before the socket's right-hand pins.
+    # Ground pads the router kept walling in: C18 next to the socket row, and C15, in the gap before the
+    # socket's right-hand pins.
     ('GND', 94.5, 109.725, 93.75, 109.725),
-    ('GND', 105.775, 122.2, 106.35, 122.7), ('GND', 105.775, 123.2, 106.35, 122.7),
+    ('GND', 105.775, 122.2, 106.35, 122.7),
+    # C11's pads: +1V1 onto the via DVDD pin 10 escapes to, GND to its own plane via.
+    ('+1V1', 104.86, 108.4, 104.86, 109.07), ('GND', 104.86, 107.45, 104.75, 106.85),
     # Flash and PSRAM supply: each chip's ground pin and its decoupling cap get their own plane vias.
     ('GND', 102.34, 132.6, 102.34, 133.85), ('GND', 101.705, 140.925, 101.705, 139.6),
     ('GND', 96.825, 126.0, 96.825, 126.8), ('+3V3', 97.775, 126.0, 97.775, 126.8),

@@ -36,24 +36,28 @@ Before the adapter can be ordered:
   (L1, C6, C7, C9, R3 and their copper), the crystal (Y1, C3, C4, R2, their tracks and ground vias), the C10/C13
   supply stubs, and the DVDD pin 65 via run. Raspberry Pi join the DVDD pins with a 1.1 V pour under the chip;
   this board has no room for it, so one locked track under the chip (`POWER_TRACKS` in `gen_adapter_pcb.py`)
-  ties DVDD pin 32 to the rest.
+  ties DVDD pin 32 to the rest. C11 sits above U1's right side, on the via that DVDD pin 10 escapes to, so pin 10
+  has a 100 nF within 9 mm of copper; it used to be 24 mm away, on the far side of pins 65 and 32.
 - **QSPI routed by hand** (`QSPI_TRACKS` in `gen_adapter_pcb.py`). The flash (U3) and PSRAM (U4) are turned
   90 degrees so their pins line up under U1's QSPI pins. SD3, SCLK and SD0 run straight down on F.Cu to the flash
   and on through its pin gaps to the PSRAM: 15-16 mm, no vias. SD2, SD1 and SS cannot cross them, so each drops
   through one small via under U1, loops round the flash on B.Cu and comes up once under it: 30-33 mm including the
-  PSRAM run. For comparison, Raspberry Pi's own board has 15-25 mm with one via. The skew is about 60 ps,
-  negligible at QSPI clock rates. If the PSRAM is unreliable at full speed, raise its QMI clock divider in firmware
-  before suspecting the layout.
+  PSRAM run. For comparison, Raspberry Pi's own board has 15-25 mm with one via. The skew is 18 mm, about
+  110-120 ps, negligible at QSPI clock rates. If the PSRAM is unreliable at full speed, raise its QMI clock divider
+  in firmware before suspecting the layout.
 - **One width per class:** 0.12 mm for every signal, 0.3 mm for power. Raspberry Pi use 0.15 mm on their roomier
   board; this one does not route at 0.15. The copied Raspberry Pi copper keeps their widths. `tools/tidy_tracks.py`
   runs after routing: it deletes duplicate and in-pad pieces, removes jogs, merges split segments and lifts
-  neck-downs to the class width wherever DRC allows. Eight short B.Cu segments on five nets (LINK_MOSI, SWCLK,
-  LED_DRV, A4, D15) stay at 0.09 mm, where they squeeze past the socket's through-hole pins. That is within
-  JLCPCB's 4-layer minimum.
+  neck-downs to the class width wherever DRC allows. It left eight pieces at 0.09 mm (five on B.Cu, three on In2,
+  24 mm in all, one of them 11.7 mm of LINK_MOSI), not because of the socket pins but because the router had laid
+  them 0.105 mm from a neighbour. Those runs were nudged by hand and widened, so every unlocked signal track is now
+  0.12 mm.
 - **USB_DP/USB_DM are left unconnected.** The adapter is programmed over SWD from the main board, the datasheet
   gives both pins internal pulls, and their test-pad traces used to cut through the regulator area.
 - In1 is a solid ground plane. In2 is a 3.3 V pour that also carries the data lines crossing from the right side of
-  U1 to the socket's left row, so it is broken into a few islands; every IOVDD pin has its own decoupling cap.
+  U1 to the socket's left row, so it is broken into a few islands. Every IOVDD pin has a 100 nF placed beside it,
+  but by copper pins 15 and 24 reach theirs (C13, through the In2 pour) over 7-9 mm: the address fan-out on In2
+  and F.Cu leaves no room for a direct link from C16/C17, so that would take a re-route with those links pre-placed.
 - The test pads (TP1-3, TP6-8) are on the bottom, in a row along the bottom edge. They are bare pads, not assembled
   parts, so the board is still assembled on one side.
 
@@ -95,6 +99,8 @@ FFC ports A and B are on the left, the Amiga reset connector and power on the ri
 - Firmware must keep a port Hi-Z until its VSENSE reads about 2.5 V. That way a port is never driven into an
   absent or unpowered adapter, including when the Pico is on USB with the Amiga off.
 - D1/D2 also stop the Pico's USB port back-feeding the Amiga's 5 V.
+- 17 ground stitching vias tie the two ground pours together (there were five, plus the reset connector): a row
+  along the FFC side and either side of the +5V_A/+5V_B runs that slot the bottom pour.
 - Spare Pico pins: GP16-19, GP22, GP28.
 - Firmware: the Pico 2 W's CYW43439 is supported by pico-sdk's cyw43 driver. The floppy's LWB+ (rev C) network
   code will need porting to it.
@@ -182,9 +188,9 @@ These were not specified, so check they suit you:
 
 Part numbers were looked up on LCSC on 2026-11-04.
 
-- **L1, AOTA-B201610S3R3-101-T:** LCSC shows 0 in stock. Raspberry Pi says not to substitute it, so buy from another
-  distributor and consign it. On 2026-11-11 JLC's own assembly stock had 672 (C42411119), while LCSC still showed 0, so
-  JLC may be able to fit it after all.
+- **L1, AOTA-B201610S3R3-101-T (C42411119):** JLC fits it from its own assembly stock (672 on 2026-11-11), and it is
+  in the BOM and CPL like any other part. LCSC's shop showed 0, but that is a separate warehouse. Raspberry Pi say not
+  to substitute it, so if JLC runs out, consign the same part rather than using an alternative.
 - **Raspberry Pi Pico 2 W (main board):** buy separately and solder it by hand, or consign it for assembly.
 - **FFC cables:** 14-way, 0.5 mm pitch, 0.3 mm thick, contacts on the **same side** at both ends (the connector,
   AFC01-S14FCA-00, contacts the cable from below). Using SHOU HAN FFC-0.5-14P-150mm (C6936336) and
@@ -199,7 +205,7 @@ Part numbers were looked up on LCSC on 2026-11-04.
 - **RP2350B:** 3,954 in stock on 2026-11-04, so check it close to ordering.
 - **APS6404L-3SQR-SN (U4), C5333729:** 2,932 in stock on 2026-11-06. It is an extended part at JLCPCB.
 
-Rough part cost per adapter is about $6 at LCSC single-unit prices, excluding PCB, assembly, headers and L1's postage.
+Rough part cost per adapter is about $6 at LCSC single-unit prices, excluding PCB, assembly and headers.
 
 ## Ordering from JLCPCB
 
@@ -231,8 +237,8 @@ choose it, so solder doesn't wick down them.
 
 Stock on 2026-11-08:
 
-- **L1, AOTA-B201610S3R3-101-T (C42411119):** Raspberry Pi say not to substitute it, so source it elsewhere and
-  consign it, or use JLC's global sourcing.
+- **L1, AOTA-B201610S3R3-101-T (C42411119):** fitted by JLC from its assembly stock (672 on 2026-11-11). Check
+  the stock when ordering; if it has run out, consign the same part.
 
 ## Regenerating
 
