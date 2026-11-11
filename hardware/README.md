@@ -57,7 +57,7 @@ Before the adapter can be ordered:
 - The test pads (TP1-3, TP6-8) are on the bottom, in a row along the bottom edge. They are bare pads, not assembled
   parts, so the board is still assembled on one side.
 
-Before the main board can be ordered, have a person review it, mainly the antenna end: the Pico 2 W's antenna
+The main board is ready to order. Its antenna end was reviewed and approved on 2026-11-11: the Pico 2 W's antenna
 sits over a 12 x 8.5 mm notch in the bottom edge, with ground poured up to both sides of it, as Raspberry Pi
 recommends.
 
