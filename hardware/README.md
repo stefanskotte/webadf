@@ -22,13 +22,11 @@ replaces it. It is kept for reference only.
 | Schematic | Done, ERC 0 errors | Done, ERC 0 errors |
 | BOM | `rom-adapter/BOM.csv` | `main-board/BOM.csv` (Pico 2 W bought separately) |
 | Layout | Reworked to RP2350 guidance (see below), DRC 0 violations, 0 unconnected, schematic parity 0 | Routed, 2 layers, 48 x 51 mm, DRC 0 violations, 0 unconnected, schematic parity 0 |
-| JLCPCB files | `rom-adapter/jlc/`, do not order before the review below | `main-board/jlc/` |
+| JLCPCB files | `rom-adapter/jlc/` | `main-board/jlc/` |
 
-Before the adapter can be ordered:
-
-1. Have a person review the regulator, crystal and QSPI areas. They pass DRC and `tools/check_rp2350.py`
-   (nothing crosses the crystal or regulator areas), but nobody has looked at them by eye.
-2. Re-run DRC with schematic parity after any change (`tools/sync_adapter.py` brings the board in line first).
+Both boards were reviewed for routing on 2026-11-11 (track widths, return paths, QSPI lengths and skew, decoupling
+copper paths, regulator and crystal areas) and ordered from JLCPCB. After any change, re-run DRC with schematic
+parity (`tools/sync_adapter.py` brings the board in line first) and regenerate the JLC files.
 
 ### How the adapter follows Raspberry Pi's RP2350 guidance
 
