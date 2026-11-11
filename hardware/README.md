@@ -57,12 +57,9 @@ Before the adapter can be ordered:
 - The test pads (TP1-3, TP6-8) are on the bottom, in a row along the bottom edge. They are bare pads, not assembled
   parts, so the board is still assembled on one side.
 
-Before the main board can be ordered:
-
-1. Have a person review it, mainly the antenna end: the Pico 2 W's antenna sits over a 12 x 8.5 mm notch in the
-   bottom edge, with ground poured up to both sides of it, as Raspberry Pi recommends.
-2. Confirm the adapter's RUN pin has a pull-up. The main board drives RUN open-drain and relies on the RP2350B's
-   internal pull-up.
+Before the main board can be ordered, have a person review it, mainly the antenna end: the Pico 2 W's antenna
+sits over a 12 x 8.5 mm notch in the bottom edge, with ground poured up to both sides of it, as Raspberry Pi
+recommends.
 
 ## Main board
 
@@ -72,7 +69,7 @@ FFC ports A and B are on the left, the Amiga reset connector and power on the ri
 
 | Pico | Port A | Pico | Port B | Use |
 |---|---|---|---|---|
-| GP0 | RUN_A | GP8 | RUN_B | Adapter reset, driven open-drain, no series resistor |
+| GP0 | RUN_A | GP8 | RUN_B | Adapter reset, driven open-drain, no series resistor, 10k pull-up to the Pico's 3V3 (R21/R22) |
 | GP1 | SWDIO_A | GP9 | SWDIO_B | SWD to the adapter, for reflashing |
 | GP2 | SWCLK_A | GP10 | SWCLK_B | |
 | GP3 | READY_A | GP11 | READY_B | Adapter ready for a transfer |
@@ -91,6 +88,10 @@ FFC ports A and B are on the left, the Amiga reset connector and power on the ri
 - The two ports share nothing but ground and VSYS. Each has its own SPI block and pins, so one adapter
   cannot hold the bus for the other, and each can be reflashed alone.
 - Every link line except RUN has a 33R series resistor next to the Pico.
+- RUN_A/B are pulled up to the Pico's 3V3 pin (pin 36, its only other use) by R21/R22. Every RP2350 GPIO resets with
+  its pull-down on, so without them a blank, crashed or BOOTSEL Pico could hold an adapter, and with it the Amiga,
+  in reset. With the Pico on USB and the Amiga off, each pull-up feeds about 0.3 mA into the unpowered adapter's
+  RUN pin; that is harmless, but don't leave it that way for long.
 - Firmware must keep a port Hi-Z until its VSENSE reads about 2.5 V. That way a port is never driven into an
   absent or unpowered adapter, including when the Pico is on USB with the Amiga off.
 - D1/D2 also stop the Pico's USB port back-feeding the Amiga's 5 V.

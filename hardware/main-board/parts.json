@@ -31,7 +31,8 @@
    "23": "GND",
    "28": "GND",
    "38": "GND",
-   "39": "VSYS"
+   "39": "VSYS",
+   "36": "+3V3"
   },
   "fields": {
    "MPN": "Raspberry Pi Pico 2 W",
@@ -494,6 +495,36 @@
   "nets": {
    "1": "AMIGA_nRST",
    "2": "RST_SENSE"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R21": {
+  "sid": "f1e17809-1f0b-573c-8280-d8b8e513ebbc",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "RUN_A",
+   "2": "+3V3"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R22": {
+  "sid": "87eb022e-1606-5541-b649-cb7b258448be",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "RUN_B",
+   "2": "+3V3"
   },
   "fields": {
    "LCSC": "C25744",

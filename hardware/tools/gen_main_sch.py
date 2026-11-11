@@ -36,7 +36,8 @@ PORT_BASE = {'A': 0, 'B': 8}
 GPIO = {20: 'RST_DRV', 21: 'RST_SENSE', 26: 'VSENSE_A', 27: 'VSENSE_B'}
 for port, base in PORT_BASE.items():
     for i, sig in enumerate(PORT_SIGNALS):
-        # RUN is driven open-drain straight onto the cable; everything else goes through a 33R series resistor.
+        # RUN is driven open-drain straight onto the cable, with a 10k pull-up to the Pico's 3V3 (R21/R22);
+        # everything else goes through a 33R series resistor.
         GPIO[base + i] = f'RUN_{port}' if sig == 'RUN' else f'{sig}_{port}_P'
 
 
@@ -54,6 +55,7 @@ def build():
     s.note('FFC: main-board pin n = adapter pin 15-n on a same-side cable. GND and +5V are palindromic, so a flipped cable cannot short 5 V.', (20, 15))
     s.note('Each adapter powers the Pico from its ROM socket through D1/D2. The diodes also stop the Pico USB port back-feeding the Amiga.', (20, 20))
     s.note('VSENSE_A/B read each port\'s 5 V (halved). Firmware keeps a port Hi-Z until its adapter is powered, so an absent or off adapter is never driven.', (20, 25))
+    s.note('R21/R22 pull RUN_A/B up to the Pico 3V3: Pico GPIOs reset with pull-downs on, which would otherwise hold an adapter in reset.', (20, 35))
     s.note('Port A = GP0-7 on SPI0, port B = GP8-15 on SPI1. Order per port: RUN, SWDIO, SWCLK, READY, MISO, nCS, SCK, MOSI.', (20, 30))
 
     nets = {str(PICO_PIN[g]): n for g, n in GPIO.items()}
@@ -62,9 +64,10 @@ def build():
     for p in (3, 8, 13, 18, 23, 28, 38):
         nets[str(p)] = 'GND'
     nets['39'] = 'VSYS'
+    nets['36'] = '+3V3'      # Pico's 3V3 output, only feeds the RUN pull-ups
     unused = [str(PICO_PIN[g]) for g in PICO_PIN if g not in GPIO]
     s.add('MCU_Module:RaspberryPi_Pico_W', 'A1', 'Raspberry Pi Pico 2 W', (120, 110), 'Module:RaspberryPi_Pico_W_SMD',
-          nets, nc=tuple(unused) + ('30', '33', '35', '36', '37', '40'),
+          nets, nc=tuple(unused) + ('30', '33', '35', '37', '40'),
           fields=dict(MPN='Raspberry Pi Pico 2 W', LCSC='buy separately, solder by castellations'))
 
     s.add('Connector_Generic_MountingPin:Conn_01x14_MountingPin', 'J1', 'ADAPTER_A', (40, 70), FP + 'AFC01-S14FCA-00',
@@ -107,6 +110,10 @@ def build():
     passive('R', f'R{n + 3}', '10k', 'VSENSE_B', 'GND', R10K)
     passive('R', f'R{n + 4}', '10k', 'RST_DRV', 'GND', R10K)          # keeps Q1 off while the Pico boots
     passive('R', f'R{n + 5}', '10k', 'AMIGA_nRST', 'RST_SENSE', R10K)  # /RESET is 5 V; limits the clamp current
+    # RUN pull-ups. At reset every Pico GPIO has its pull-down on, which would fight the adapter's weak internal
+    # RUN pull-up and could hold the adapter in reset whenever the Pico is blank, in BOOTSEL or crashed.
+    passive('R', f'R{n + 6}', '10k', 'RUN_A', '+3V3', R10K)
+    passive('R', f'R{n + 7}', '10k', 'RUN_B', '+3V3', R10K)
 
     s.flag('+5V_A', (330, 200))
     s.flag('+5V_B', (345, 200))

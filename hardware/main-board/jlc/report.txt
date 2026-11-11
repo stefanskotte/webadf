@@ -1,7 +1,7 @@
 Gerbers: 12 files, 2 copper layers -> main-board-gerbers.zip
-BOM: 29 parts on 8 lines
+BOM: 31 parts on 8 lines
 Not placed by JLC: A1 (Raspberry Pi Pico 2 W): buy separately, solder by castellations
-CPL: 29 placements
+CPL: 31 placements
 
 Rotation fit against the EasyEDA footprint of each LCSC part:
 C1   C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
@@ -33,3 +33,5 @@ R17  C25744     R0402                                        pads   2 angle erro
 R18  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R19  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R20  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R21  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R22  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)

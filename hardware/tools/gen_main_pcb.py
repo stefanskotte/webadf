@@ -48,6 +48,9 @@ PLACE = {
 }
 for i, pin in enumerate(SERIES_PIN):
     PLACE[f'R{i + 1}'] = (R_COL, min(pico_pin_y(pin), Y1 - 1.9), 180)
+# RUN pull-ups take the two free rows of that column, level with GP0 (pin 1) and GP8 (pin 11). Pad 1 (RUN) faces right.
+PLACE['R21'] = (R_COL, pico_pin_y(1), 180)
+PLACE['R22'] = (R_COL, pico_pin_y(11), 180)
 HOLES = [(148.5, 87.5), (148.0, 121.5), (107.0, 99.7)]   # M2.5, board-only
 
 def hide_fields(fp):
