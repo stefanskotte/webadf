@@ -183,8 +183,14 @@ These were not specified, so check they suit you:
 Part numbers were looked up on LCSC on 2026-11-04.
 
 - **L1, AOTA-B201610S3R3-101-T:** LCSC shows 0 in stock. Raspberry Pi says not to substitute it, so buy from another
-  distributor and consign it.
+  distributor and consign it. On 2026-11-11 JLC's own assembly stock had 672 (C42411119), while LCSC still showed 0, so
+  JLC may be able to fit it after all.
 - **Raspberry Pi Pico 2 W (main board):** buy separately and solder it by hand, or consign it for assembly.
+- **FFC cables:** 14-way, 0.5 mm pitch, 0.3 mm thick, contacts on the **same side** at both ends (the connector,
+  AFC01-S14FCA-00, contacts the cable from below). Using SHOU HAN FFC-0.5-14P-150mm (C6936336) and
+  FFC-0.5-14P-200mm (C6936355), both with stiffened ends; LX C11109 is another 200 mm option. Sellers label
+  same-side cables "A" or "B" inconsistently, so go by "Same Side", never "Reverse". JLC does not fit cables, so
+  order them as loose parts. One per adapter.
 - **U3, GD25Q128ESIGR (C2928891):** 16,708 in stock at LCSC on 2026-11-08. It replaced the W25Q128JVSIQ (C97521),
   which had run out. It has the same pinout and SOIC-8 208 mil package, and Winbond's status-register layout: QE is
   bit S9, written with 31h, and it does EBh quad reads. It ships with QE off, and the Pico SDK's boot stage 2 sets it.
