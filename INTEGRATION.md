@@ -10,20 +10,23 @@ bring-up. Nothing in webadf changes until this brief is agreed.
 * `hardware/`: two boards, both ordered from JLCPCB (see `hardware/README.md`).
   * **ROM adapter.** One per ROM socket: one on a 16-bit Amiga, two on a 32-bit one. Each is an RP2350B
     that serves the ROM bus from its 520 KB SRAM. It also has a 16 MB flash and an 8 MB PSRAM.
-  * **Main board.** A carrier for a Raspberry Pi Pico 2 W, connected to each adapter by its own 14-way FFC.
+  * **Main board.** A carrier for a Pimoroni Pico Plus 2 W (PIM726: RP2350B, 16 MB flash, 8 MB PSRAM), the
+    same module as the wifi-floppy. A Raspberry Pi Pico 2 W also fits the footprint. It is connected to each adapter by its own 14-way FFC.
     The FFC carries 5 V, a slow SPI link, SWD and RUN. The main board can also hold and sense the
     Amiga's `/RESET`.
 * No firmware yet, on either board.
 
 ## Who talks to whom
 
-    webadf  <-- HTTPS -->  Pico 2 W (main board)  <-- SPI link + SWD -->  adapter A [, adapter B]  <-->  ROM socket
+    webadf  <-- HTTPS -->  PIM726 (main board)  <-- SPI link + SWD -->  adapter A [, adapter B]  <-->  ROM socket
 
 * **Only the Pico is a webadf client.** It handles pairing, polling, status and fetching. The adapters are
   never on the network, and webadf never addresses an adapter directly.
-* **The Pico cannot hold a ROM image itself.** It has 520 KB of SRAM and no PSRAM, and the Wi-Fi and TLS
-  stack needs most of that. A 512 KB Kickstart has to be streamed through the Pico into the adapters'
-  PSRAM. So the floppy's "inactive slot" is on the adapter here, not on the board that does the fetching.
+* **The main board holds the whole image before touching an adapter.** The PIM726's 8 MB PSRAM takes the
+  complete download, which is checked against the SHA-256 it was asked for. Only then is it sent to the
+  adapters. This is the floppy's "fetch into the inactive slot, then swap" unchanged, and it is why the
+  PIM726 is the module to use. (A Pico 2 W has no PSRAM, and its 520 KB of SRAM is mostly taken by the
+  Wi-Fi and TLS stack, so it would have to stream the image straight through to the adapters.)
 
 ## The property this design must not break
 
@@ -98,7 +101,7 @@ MFM. Same status codes and handling as the image row of the floppy table.
     u32  magic       0x4D4F5257  ('WROM', little-endian, matching the floppy's 'WFMF')
     u32  version     1
     u32  size        262144 or 524288
-    u32  crc32       of the payload (the device has no fast SHA-256 path into the adapter)
+    u32  crc32       of the payload, as a cheap check before the SHA-256
     u8[] payload     the image as the 68k CPU sees it: big-endian, not byte-swapped, not split
                      into high/low halves, not encrypted
 
@@ -111,28 +114,31 @@ MFM. Same status codes and handling as the image row of the floppy table.
   (D15-D0) to the other, 256 KB each. **OPEN:** which port is high. The proposal is port A = high,
   printed on the main board's silkscreen, with a setting in webadf to swap them for anyone who has the
   cables crossed.
-* The Pico checks the CRC32 as the stream passes through, and each adapter checks a CRC of its own half in
-  PSRAM. Each check has to pass before anything is swapped.
+* The main board checks the header's CRC32 and the SHA-256 of the whole image in its PSRAM before it
+  splits anything. Each adapter then checks a CRC of its own half after the transfer over the link. Each
+  check has to pass before anything is swapped.
 
 ## 4. The switch, step by step
 
 1. Poll returns a new `desired`.
-2. The Pico streams the image from `/api/device/rom/<sha256>` into the adapters' PSRAM over the SPI link.
-   The adapters keep serving the current ROM from SRAM throughout.
-3. Each adapter checks its half, then signals READY.
-4. The Pico pulls the Amiga's `/RESET` low (GP20).
-5. Each adapter copies PSRAM into SRAM and signals READY again.
-6. The Pico releases `/RESET`. The Amiga cold-boots into the new ROM.
-7. `since` becomes `version`, and the device sends a status report.
-8. In the background, each adapter writes the new image to its flash as the power-on default (rule 3).
+2. The main board fetches `/api/device/rom/<sha256>` into its own PSRAM and checks the SHA-256. A failed
+   or short download goes no further; the adapters never see it.
+3. The main board sends each adapter its half over the SPI link, into the adapter's PSRAM. The adapters
+   keep serving the current ROM from SRAM throughout.
+4. Each adapter checks its half, then signals READY.
+5. The Pico pulls the Amiga's `/RESET` low (GP20).
+6. Each adapter copies PSRAM into SRAM and signals READY again.
+7. The Pico releases `/RESET`. The Amiga cold-boots into the new ROM.
+8. `since` becomes `version`, and the device sends a status report.
+9. In the background, each adapter writes the new image to its flash as the power-on default (rule 3).
    This must not disturb the bus. The serving code runs from SRAM, so a flash erase on the shared QSPI
    lines is safe. **Verify that during bring-up.**
 
-If any step up to 5 fails, the Pico releases `/RESET` with the **old** image still active (the copy into
-SRAM only starts once the new image has been verified in step 3), keeps `since` at its old value, and
+If any step up to 6 fails, the Pico releases `/RESET` with the **old** image still active (the copy into
+SRAM only starts once the new image has been verified in step 4), keeps `since` at its old value, and
 reports the error. The next poll delivers the same instruction again.
 
-**OPEN, measured during bring-up:** how long steps 4-6 take. That decides whether the reset hold is short
+**OPEN, measured during bring-up:** how long steps 5-7 take. That decides whether the reset hold is short
 enough not to be noticed.
 
 ## 5. Status for a `rom` device
@@ -144,7 +150,7 @@ The standard fields, with these meanings:
 | `mountedSha256` | SHA-256 of the normalised image the adapters are serving (as webadf sent it) |
 | `mountedDiskId` | Not used. Use `romId` instead |
 | `version`, `error`, `rssi` | As for the floppy |
-| `psramFree` | Not used (the Pico has no PSRAM) |
+| `psramFree` | The main board's free PSRAM, as for the floppy |
 
 Plus one new object:
 
@@ -202,7 +208,7 @@ simpler, and one version number then covers both boards. Each adapter's version 
     webadf/
       wifi-floppy/        (as today)
       wifi-rom/
-        firmware/pico/      Pico 2 W main-board firmware, sharing the floppy's network code
+        firmware/pico/      PIM726 main-board firmware, sharing the floppy's board config and network code
         firmware/adapter/   RP2350B ROM-bus firmware (could stay in wifirom; see below)
         hardware/           KiCad, or a pointer to the wifirom repo
 

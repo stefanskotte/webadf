@@ -67,6 +67,19 @@ recommends.
 
 The Pico 2 W is soldered flat by its castellations (KiCad's `RaspberryPi_Pico_W_SMD` footprint; Pico 2 W has the
 same layout as Pico W). Its USB end is flush with the top edge, so it can still be plugged in for development.
+
+**Module choice: Pimoroni Pico Plus 2 W (PIM726)**, chosen 2026-11-22 instead of the Pico 2 W. It has the same
+40-pin layout and the same CYW43 pins (GP23/24/25/29), but an RP2350B, 16 MB flash and **8 MB PSRAM**. The
+PSRAM lets the main board hold a whole ROM image before sending it to an adapter (see `INTEGRATION.md`), and
+the floppy uses the same module. The RP2350B's extra GPIOs are on two inner rows of pads, unused here.
+
+**Mounted on headers, not flat.** The footprint (`RaspberryPi_Pico_W_SMD`) has no holes: each of the 40 pins is
+a 3.2 mm surface pad running outward from the pin line. So header strips go through the PIM726's own holes, and
+on the main board each pin is soldered onto the top of its pad. Either cut the pins to about 1 mm and solder
+them butt-on, or bend each tail outward to lie along its pad, which makes a stronger joint. Use female strips
+on the main board if the module should be removable. Raised like this, nothing on the module's underside can
+touch the main board's copper, and its antenna sits well clear of the ground pour. It does add the header
+height to the main board.
 FFC ports A and B are on the left, the Amiga reset connector and power on the right. There are three M2.5 holes.
 
 | Pico | Port A | Pico | Port B | Use |
@@ -189,7 +202,8 @@ Part numbers were looked up on LCSC on 2026-11-04.
 - **L1, AOTA-B201610S3R3-101-T (C42411119):** JLC fits it from its own assembly stock (672 on 2026-11-11), and it is
   in the BOM and CPL like any other part. LCSC's shop showed 0, but that is a separate warehouse. Raspberry Pi say not
   to substitute it, so if JLC runs out, consign the same part rather than using an alternative.
-- **Raspberry Pi Pico 2 W (main board):** buy separately and solder it by hand, or consign it for assembly.
+- **Pimoroni Pico Plus 2 W, PIM726 (main board):** buy separately and solder it by hand. A Raspberry Pi Pico 2 W
+  also fits, but has no PSRAM (see "Module choice" above).
 - **FFC cables:** 14-way, 0.5 mm pitch, 0.3 mm thick, contacts on the **same side** at both ends (the connector,
   AFC01-S14FCA-00, contacts the cable from below). Using SHOU HAN FFC-0.5-14P-150mm (C6936336) and
   FFC-0.5-14P-200mm (C6936355), both with stiffened ends; LX C11109 is another 200 mm option. Sellers label

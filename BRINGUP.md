@@ -1,0 +1,90 @@
+# Bring-up
+
+Work through the steps in order, and stop at the first one that doesn't match. Each step only adds one
+new thing. Test-pad names are from the adapter's netlist:
+
+| Pad | Net |
+|---|---|
+| TP1 | +3V3 |
+| TP2 | GND |
+| TP3 | BOOTSEL (QSPI_SS through R4) |
+| TP6 | GP39, spare |
+| TP7 | +1V1 (DVDD, from the RP2350's own regulator through L1) |
+| TP8 | /OE, after R9 |
+
+**Where the adapter's power comes from.** The adapter's only 5 V input is ROM socket pin 22, which is
+also the FFC's 5 V. The main board's Pico does **not** power it from USB: D1/D2 only let 5 V flow from the
+ports to the Pico. On the bench, the adapter needs its own 5 V into socket pins 22 (+) and 12 or 31 (GND),
+through the header pins or clip leads.
+
+## 1. Before power
+
+- Look over each adapter under magnification: U1's pin-1 mark, L1's dot, D1's polarity, and no bridges on
+  U1's QFN pins or U3/U4.
+- Measure resistance to GND (pin 12) from pin 22, TP1 and TP7. Under about 10 Ω is a short: **stop**.
+  The capacitors charging under the meter will make the readings creep up, which is normal.
+
+## 2. Adapter alone, current-limited
+
+- Bench supply at 5.0 V with a **100 mA** limit, into pins 22 and 12. No FFC.
+- With blank flash the RP2350 sits in its boot ROM, so the current should be tens of mA. **Stop** if it
+  hits the limit or anything gets warm.
+- TP1 should read 3.30 V ±0.1. TP7 should read about 1.1 V. If TP7 is 0 V or 3.3 V, the RP2350's own
+  regulator isn't running; check L1 and C10/C11.
+
+## 3. Main board's Pico as the programmer
+
+- Hold BOOT on the PIM726 (or BOOTSEL on a Pico 2 W), plug it into USB and copy
+  `firmware/debugprobe/out/debugprobe_wifirom_porta.uf2` onto the drive that appears.
+- It should reappear as a CMSIS-DAP device named "wifirom main board, port A". On macOS, check with
+  `system_profiler SPUSBDataType | grep -A3 wifirom`.
+
+## 4. SWD to one adapter
+
+- Power off. Connect the adapter to **port A** with the FFC. The contacts face down: the connector touches
+  the cable from below. Close both latches.
+- Bench supply back on, still at 100 mA. It now also feeds the Pico through D1, so the current goes up by
+  about what the Pico draws. Keep the Pico's USB plugged in as well; the diodes keep the two sources apart.
+- `firmware/tools/swd.sh check` should print `CHIP_ID = 0x?0004927`, where `?` is the silicon revision.
+  If it can't connect, check the cable's orientation, then retry with `SPEED=100`.
+
+## 5. Bring-up firmware
+
+- Build it (once): `cd firmware/adapter && cmake -S . -B build -G Ninja && ninja -C build`. This needs
+  `PICO_SDK_PATH` set to pico-sdk 2.3.0 or later.
+- Load it: `firmware/tools/swd.sh flash firmware/adapter/build/bringup.elf`.
+- Read it: `firmware/tools/swd.sh rtt firmware/adapter/build/bringup.elf`. A report appears every ~5 s:
+
+      chip      RP2350 rev A2 (or A3, A4), unique id ...
+      clocks    xosc 12000 kHz (ok), clk_sys 150000 kHz
+      flash     JEDEC c8 40 18 (GD25Q128 ok), SR1 .., SR2 02, QE 1
+      psram     ok (tested once at boot)
+      socket    ...
+      result    ALL OK
+
+- The LED should blink at 1 Hz. 8 Hz means a check failed; the report says which.
+- The socket section will look random on the bench, because the inputs are floating. That's expected.
+- Power-cycle the adapter: it should come back up from its own flash, with the LED blinking, and no SWD
+  needed.
+
+Repeat steps 2, 4 and 5 for the second adapter. Using port A for each one is simplest. The port B image is
+for when both adapters are connected at once.
+
+## 6. In an Amiga, still driving nothing
+
+The bring-up firmware leaves every socket pin as an input with no pulls, so it can't contend with anything.
+The Amiga **will not boot** like this, because nothing answers its ROM reads. The point is to see the bus.
+
+- Amiga off. Take out the original Kickstart ROM and fit the adapter in its socket, checking which end is pin 1 (see the README's adapter
+  pinout). Connect the FFC to the main board, with the Pico on USB for SWD. Remove the bench supply: the
+  Amiga now powers the adapter through pin 22.
+- Power on, then run `swd.sh rtt`. In the socket section:
+  - `/OE` and the low address lines A0-A17 should be toggling: the CPU is trying to read the ROM.
+  - On an A500, A18/A19 shouldn't move, and `/CE` should sit low if the board ties it to ground.
+  - D0-D15 float. Their values mean nothing until the adapter drives them.
+- This checks the address and control wiring on a real machine before anything is driven.
+
+## 7. Next
+
+Serving a ROM from SRAM (the ROM-bus firmware), on the A500 first and then on the A1200 with two adapters.
+Then the standalone test, issue #1.
