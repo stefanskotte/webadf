@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Builds a render-only KiCad scene: the main board with two ROM adapters cabled to it.
-Run with KiCad's Python: render_assembly.py <hardware dir> <scratch dir>, then render scene.kicad_pcb, e.g.
-    kicad-cli pcb render scene.kicad_pcb -o assembly-iso.png -w 2400 -h 1500 --quality high \
-        --background opaque --floor --perspective --rotate '-55,0,-25' --zoom 1.4
+Run with KiCad's Python: render_assembly.py <hardware dir> <scratch dir>, then render scene.kicad_pcb
+(C='--quality high --background opaque'):
+    kicad-cli pcb render scene.kicad_pcb -o assembly-iso.png -w 2400 -h 1500 $C --floor --perspective \
+        --rotate '-55,0,-25' --zoom 1.4
+    kicad-cli pcb render scene.kicad_pcb -o assembly-rear.png -w 2400 -h 1500 $C --floor --perspective \
+        --rotate '-55,0,155' --zoom 1.4
+    kicad-cli pcb render scene.kicad_pcb -o assembly-top.png -w 2400 -h 1300 $C --side top --zoom 1.5
+    kicad-cli pcb render scene.kicad_pcb -o assembly-bottom.png -w 2400 -h 1300 $C --side bottom --zoom 1.5
 The real boards are only read. The cables, the FFC connectors, the ROM pins and the RP2350B body are
 simple generated VRML models; the passives, crystal and flash use KiCad's stock models.
 """
