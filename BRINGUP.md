@@ -84,7 +84,42 @@ The Amiga **will not boot** like this, because nothing answers its ROM reads. Th
   - D0-D15 float. Their values mean nothing until the adapter drives them.
 - This checks the address and control wiring on a real machine before anything is driven.
 
-## 7. Next
+## 7. Serving a ROM (`romserve`)
 
-Serving a ROM from SRAM (the ROM-bus firmware), on the A500 first and then on the A1200 with two adapters.
-Then the standalone test, issue #1.
+The real firmware. At power-on it copies the image from the flash slot into SRAM (about 5 ms for 512 KB,
+CRC-checked), then PIO + DMA answer every ROM read without the CPU: /OE low to valid data takes 150 ns at
+200 MHz. With no valid image it drives nothing, and the LED blinks fast.
+
+- Build: `ninja -C firmware/adapter/build` (targets `romserve`, `benchtest`, `bringup`).
+- Write an image to the slot: `firmware/tools/swd.sh rom <rom> [<rom2>]`. Any dump works and you never have
+  to say which kind: plain emulator images, byte-swapped or word-swapped burner dumps, split hi/lo or
+  even/odd pairs (in either order), zip downloads, and Amiga Forever encrypted ROMs (with `rom.key` next to
+  them). `tools/romslot.py` finds the layout from the Kickstart checksum and writes the one canonical `WROM`
+  container, the same format webadf will send. `tools/test_romslot.py <your.rom>` checks every layout.
+- Load the firmware: `firmware/tools/swd.sh flash firmware/adapter/build/romserve.elf`.
+- `swd.sh rtt firmware/adapter/build/romserve.elf` shows the image, how many reads the bus has seen, and any
+  "late" words (data that arrived after /OE had gone high: should stay 0).
+- LED: 1 Hz = serving, 8 Hz = no valid image (not driving).
+- For an A500, use a 16-bit image (Kickstart 1.3, 2.04, 3.1 for A500/A600/A2000). A1200/A4000 images need
+  two adapters, which `romserve` doesn't split yet.
+
+### Bench loopback (`benchtest`): bench only
+
+`benchtest` checks the whole serving path with the socket **empty**: the RP2350 drives its own /OE and
+A0-A17, reads D0-D15 back, and checks every one of the 262,144 words and its latency. It **drives the
+socket's address pins, so it must never be on an adapter that goes into an Amiga.** Flash `romserve`
+again straight after.
+
+Measured on adapter #1 (Kickstart 2.04 image): no errors, bus released after every read, latency min = avg =
+max:
+
+| clk_sys | Input synchronisers | /OE low to data valid |
+|---|---|---|
+| 200 MHz | on | 190 ns |
+| 200 MHz | bypassed (default) | 150 ns |
+| 250 MHz | either | 152 ns |
+
+## 8. Next
+
+The first real boot: `romserve` with a 16-bit Kickstart on the A500 (after step 6). Then splitting a 32-bit
+image across two adapters for the A1200, the link to the main board, and the standalone test (issue #1).

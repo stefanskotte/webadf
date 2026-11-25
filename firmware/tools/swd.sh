@@ -4,6 +4,8 @@
 #   swd.sh check          connect and read CHIP_ID (should end in 0004927)
 #   swd.sh flash <elf>    program, verify and reset
 #   swd.sh rtt [elf]      stream the adapter's RTT output (Ctrl-C to stop)
+#   swd.sh rom <rom> [<rom2>]  write any Kickstart dump (plain, swapped, split pair, zip, Amiga Forever)
+#                         to the adapter's flash slot at 1 MB, then reset it
 #
 # SPEED (kHz, default 1000) sets the SWD clock. Start slow; raise it once the link is proven.
 set -euo pipefail
@@ -18,6 +20,18 @@ check)
 flash)
     elf="${2:?usage: swd.sh flash <elf>}"
     "${OCD[@]}" -c "program $elf verify reset exit"
+    ;;
+rom)
+    # Any Kickstart dump: plain, byte/word-swapped, split hi/lo or even/odd pair, zip, Amiga Forever.
+    [ -n "${2:-}" ] || { echo "usage: swd.sh rom <rom> [<rom2>]  (or a WROM .bin from romslot.py)"; exit 1; }
+    shift
+    if [ $# -eq 1 ] && [ "$(head -c 4 "$1")" = "WROM" ]; then
+        slot="$1"
+    else
+        slot="$(mktemp -t wifirom-slot).bin"
+        python3 "$(dirname "$0")/romslot.py" -o "$slot" "$@"
+    fi
+    "${OCD[@]}" -c "program $slot 0x10100000 verify reset exit"
     ;;
 rtt)
     # Find the RTT control block from the ELF if given; otherwise search all of SRAM.
@@ -34,6 +48,6 @@ rtt)
     nc localhost 9090
     ;;
 *)
-    sed -n '2,9p' "$0"; exit 1
+    sed -n '2,11p' "$0"; exit 1
     ;;
 esac

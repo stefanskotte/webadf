@@ -14,10 +14,40 @@ set(CMAKE_C_STANDARD 11)
 pico_sdk_init()
 
 # --- bringup: board checks over RTT. Drives nothing on the ROM socket. ---
-add_executable(bringup src/bringup.c)
+add_executable(bringup src/bringup.c src/flash_qe.c)
 target_compile_options(bringup PRIVATE -Wall -Wextra)
-target_link_libraries(bringup pico_stdlib pico_unique_id hardware_flash hardware_psram hardware_clocks)
+target_link_libraries(bringup pico_stdlib pico_unique_id hardware_flash hardware_psram hardware_clocks hardware_timer hardware_xip_cache)
 pico_enable_stdio_rtt(bringup 1)
 pico_enable_stdio_uart(bringup 0)
 pico_enable_stdio_usb(bringup 0)
 pico_add_extra_outputs(bringup)
+
+# --- ROM serving: shared by romserve (the real firmware) and benchtest (bench loopback) ---
+# The 512 KB image table fills main SRAM (0x20000000-0x2007ffff), so the program's RAM moves into
+# the two 4 KB scratch banks above it: 5 KB for data/bss/heap, then the core 0 stack.
+set(ROMSERVE_SYS_KHZ 200000 CACHE STRING "clk_sys for romserve/benchtest, kHz")
+set(ROM_BUS_SYNC_BYPASS 1 CACHE STRING "1 = bypass PIO input synchronisers on /OE and A0-A17 (150 ns vs 190 ns at 200 MHz)")
+function(wifirom_rom_target name main_src)
+    add_executable(${name} ${main_src} src/rom_bus.c src/crc32.c src/flash_qe.c)
+    pico_generate_pio_header(${name} ${CMAKE_CURRENT_LIST_DIR}/src/rom_bus.pio)
+    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    target_link_libraries(${name} pico_stdlib hardware_pio hardware_dma hardware_flash hardware_clocks hardware_vreg)
+    pico_set_linker_script_var(${name} RAM_ORIGIN 0x20080000)
+    pico_set_linker_script_var(${name} RAM_LENGTH 0x1400)
+    pico_set_linker_script_var(${name} SCRATCH_X_ORIGIN 0x20081400)
+    pico_set_linker_script_var(${name} SCRATCH_X_LENGTH 0x200)
+    pico_set_linker_script_var(${name} SCRATCH_Y_ORIGIN 0x20081600)
+    pico_set_linker_script_var(${name} SCRATCH_Y_LENGTH 0xa00)
+    target_compile_definitions(${name} PRIVATE PICO_CORE1_STACK_SIZE=0x100 PICO_HEAP_SIZE=0x100
+        ROMSERVE_SYS_KHZ=${ROMSERVE_SYS_KHZ} ROM_BUS_SYNC_BYPASS=${ROM_BUS_SYNC_BYPASS})
+    pico_enable_stdio_rtt(${name} 1)
+    pico_enable_stdio_uart(${name} 0)
+    pico_enable_stdio_usb(${name} 0)
+    pico_add_extra_outputs(${name})
+endfunction()
+
+wifirom_rom_target(romserve src/romserve.c)
+# BENCH ONLY: drives the socket's /OE and address pins. Never in an Amiga.
+wifirom_rom_target(benchtest src/benchtest.c)
+# The bench test's RAM-resident measuring loop needs the room: a 512-byte RTT buffer is plenty for it.
+target_compile_definitions(benchtest PRIVATE BUFFER_SIZE_UP=512)
