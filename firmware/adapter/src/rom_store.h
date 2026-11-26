@@ -8,7 +8,8 @@
  * flash. No fixed slots: a 256 KB image takes 260 KB, a 1 MB one 1 MB + 4 KB.
  *
  * The chosen image is kept in its own sector just below the store, as its flash offset and CRC, so
- * adding or removing other images never changes which one boots.
+ * adding or removing other images never changes which one boots. The same sector holds this
+ * adapter's role (rom_role_t).
  */
 #define ROM_STORE_START   0x00100000u
 #define ROM_STORE_END     (16u * 1024u * 1024u)
@@ -27,8 +28,23 @@ typedef struct rom_entry {
 // Fills e[] with the images in flash, in order. Returns how many.
 int rom_store_scan(rom_entry_t *e, int max);
 
-// Images this adapter can serve on its own (256 or 512 KB). 1 MB images are for 32-bit pairs.
+/*
+ * Which part of the data bus this adapter drives. A 16-bit machine (A500, A600, A2000) has one adapter
+ * serving whole images. A 32-bit machine (A1200, A3000, A4000) has two, each serving one 16-bit half of
+ * every longword: HI = D31-D16, LO = D15-D0. The role is a setting, not wiring: if a pair is fitted the
+ * other way round, `swd.sh swap` fixes it, and the adapters also swap by themselves after a boot that
+ * dies at the reset vectors (romswitch.c).
+ */
+typedef enum { ROM_ROLE_16 = 0, ROM_ROLE_32_HI = 1, ROM_ROLE_32_LO = 2 } rom_role_t;
+rom_role_t rom_role(void);                 // as last read from flash (see rom_role_reread)
+bool rom_role_reread(void);                // reads it again; true if it changed (e.g. swd.sh swap)
+bool rom_role_set(rom_role_t r);           // saves it (erases and writes the settings sector)
+const char *rom_role_name(rom_role_t r);   // "16-bit", "32-bit high half", ...
+static inline bool rom_role_is_32(rom_role_t r) { return r == ROM_ROLE_32_HI || r == ROM_ROLE_32_LO; }
+
+// Images this adapter can serve in its role: 256 or 512 KB alone; 512 KB or 1 MB as half of a pair.
 static inline bool rom_entry_servable(const rom_entry_t *e) {
+    if (rom_role_is_32(rom_role())) return e->size == 512u * 1024u || e->size == 1024u * 1024u;
     return e->size == 256u * 1024u || e->size == 512u * 1024u;
 }
 

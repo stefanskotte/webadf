@@ -35,9 +35,9 @@ proc wrom_resume {} {
     targets rp2350.cm0
 }
 
-# Lists the store; returns the flash offset just past the last image.
+# Lists the store; leaves the flash offset just past the last image in wrom_end.
 proc wrom_list {} {
-    global WROM_START WROM_END WSEL_OFF
+    global WROM_START WROM_END WSEL_OFF wrom_end
     set sel_off -1
     set sel_crc -1
     if {[wrom_word [expr {0x10000000 + $WSEL_OFF}]] == 0x4c455357} {
@@ -62,7 +62,10 @@ proc wrom_list {} {
         incr i
     }
     echo [format "   %d image(s), %d KB free  (* = selected; none marked = the first boots)" $i [expr {($WROM_END - $off) / 1024}]]
-    return $off
+    echo "   role: [wrom_role_name [wrom_role_of [wrom_settings]]]"
+    set wrom_end $off
+    return
+
 }
 
 # Writes a WROM file at flash offset $off, and erases the sector after it so the list ends there.
@@ -78,24 +81,70 @@ proc wrom_write {file off} {
     wrom_resume
 }
 
+# The settings sector (rom_store.c): [0] 'WSEL' [1] offset [2] crc [3] ~offset [4] 'ROLE' [5] role [6] ~role.
+proc wrom_settings {} {
+    global WSEL_OFF
+    return [read_memory [expr {0x10000000 + $WSEL_OFF}] 32 7]
+}
+proc wrom_role_of {w} {
+    if {[lindex $w 4] == 0x454c4f52 && [lindex $w 6] == (~[lindex $w 5] & 0xffffffff)} { return [lindex $w 5] }
+    return 0
+}
+proc wrom_role_name {r} {
+    return [lindex {"16-bit (one adapter, whole images)" "32-bit pair, high half (D31-D16)" "32-bit pair, low half (D15-D0)"} $r]
+}
+# Writes the settings sector. sel = {offset crc} or {} for none.
+proc wrom_write_settings {sel role tmp} {
+    global WSEL_OFF
+    if {[llength $sel] == 2} {
+        set a [list 0x4c455357 [lindex $sel 0] [lindex $sel 1] [expr {~[lindex $sel 0] & 0xffffffff}]]
+    } else {
+        set a [list 0xffffffff 0xffffffff 0xffffffff 0xffffffff]
+    }
+    lappend a 0x454c4f52 $role [expr {~$role & 0xffffffff}]
+    set fp [open $tmp wb]
+    puts -nonewline $fp [binary format i7 $a]
+    close $fp
+    wrom_halt
+    flash write_image erase $tmp [expr {0x10000000 + $WSEL_OFF}] bin
+    wrom_resume
+}
+proc wrom_current_sel {} {
+    set w [wrom_settings]
+    if {[lindex $w 0] == 0x4c455357} { return [list [lindex $w 1] [lindex $w 2]] }
+    return {}
+}
+
 # Selects image n as the one to boot (from the Amiga's next reset).
 proc wrom_select {n tmp} {
-    global WROM_START WROM_END WSEL_OFF
+    global WROM_START WROM_END
     set off $WROM_START
     for {set i 0} {$off + 16 <= $WROM_END} {incr i} {
         set h [read_memory [expr {0x10000000 + $off}] 32 4]
         if {[lindex $h 0] != 0x4d4f5257 || [lindex $h 1] != 1} break
         if {$i == $n} {
-            set fp [open $tmp wb]
-            puts -nonewline $fp [binary format iiii 0x4c455357 $off [lindex $h 3] [expr {~$off}]]
-            close $fp
-            wrom_halt
-            flash write_image erase $tmp [expr {0x10000000 + $WSEL_OFF}] bin
-            wrom_resume
+            wrom_write_settings [list $off [lindex $h 3]] [wrom_role_of [wrom_settings]] $tmp
             echo [format "selected %d (@0x%07x): it boots from the Amiga's next reset" $n $off]
             return
         }
         set off [expr {($off + 16 + [lindex $h 2] + 0xfff) & ~0xfff}]
     }
     error "no image $n in the store"
+}
+
+# Sets this adapter's role: 16, hi, lo, or swap (hi <-> lo). Takes effect at the Amiga's next reset.
+proc wrom_set_role {what tmp} {
+    set cur [wrom_role_of [wrom_settings]]
+    switch -- $what {
+        16 { set r 0 }
+        hi { set r 1 }
+        lo { set r 2 }
+        swap {
+            if {$cur == 0} { error "this adapter is 16-bit: give it a half first (swd.sh role hi|lo)" }
+            set r [expr {$cur == 1 ? 2 : 1}]
+        }
+        default { error "role must be 16, hi, lo or swap" }
+    }
+    wrom_write_settings [wrom_current_sel] $r $tmp
+    echo "role: [wrom_role_name $cur] -> [wrom_role_name $r]"
 }

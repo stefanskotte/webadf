@@ -7,11 +7,10 @@
  * ROM switching. Rule: the table the Amiga reads never changes while it runs. A new image is only
  * put in place while the machine is held in reset (no ROM reads at all).
  *
- *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS, or one held for ROMSWITCH_HOLD_MS: serve the
- *     banner (banner_layout.h) for one boot, showing the next image. Each further reset while it shows
+ *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS: serve the banner (banner_layout.h) for one boot,
+ *     showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.) Each further reset while it shows
  *     steps to the next image (round to the current one, which cancels). Left alone for 8 s, the
- *     banner hands over to the image shown, which becomes the default. Holding past ROMSWITCH_CANCEL_MS
- *     also cancels. Works from a real keyboard and from a PiKVM, which can only tap the keys.
+ *     banner hands over to the image shown, which becomes the default. Works from a real keyboard and from a PiKVM, which can only tap the keys.
  *   - At every ordinary reset (ROMSWITCH_RESET_MS of quiet) the store is read again, so an image
  *     written or selected meanwhile (over SWD now, from the main board later) is put in place then,
  *     never under a running machine. romswitch_request does the same for a choice made here.
@@ -19,8 +18,9 @@
 #define ROMSWITCH_RESET_MS  300    // a keyboard reset is 500 ms with no ROM reads
 #define ROMSWITCH_ARM_MS    100    // the banner goes in this far into the second reset of a pair
 #define ROMSWITCH_DOUBLE_MS 3000   // second reset must start within this of the first one ending
-#define ROMSWITCH_HOLD_MS   2000
 #define ROMSWITCH_CANCEL_MS 10000
+#define ROMSWITCH_PROBE_MS  500    // after a reset: a real boot reads ROM hundreds of thousands of times
+#define ROMSWITCH_DEAD_READS 2000  // fewer than this after a reset = the CPU died at the vectors
 
 // Worked out in the background while the Amiga runs, so a banner can go in within the ~400 ms of a reset.
 typedef struct {
@@ -37,8 +37,13 @@ typedef struct {
     int current;   // being served (-1 if it has gone from the store since)
     int pending;   // to put in place at the next reset, or -1
     uint32_t serving_offset, serving_crc;  // what the table holds, independent of the list
-    uint32_t switches, cancels, aborts, steps;
+    uint32_t switches, cancels, aborts, steps, role_flips;
     uint32_t shown_ms;   // last banner: from the reset ending to its hand-over
+    // switch state machine (romswitch.c)
+    uint8_t phase;
+    int next;
+    bool started, reset_seen, probing, gave_up, banner_in_reset;
+    uint32_t last_reads, quiet_since, reset_end, probe_at, probe_reads, recheck_at, phase_since;
 } romswitch_t;
 
 // Scans the store and picks the selected image (not loaded yet). Returns false if there is nothing to serve.
@@ -50,6 +55,10 @@ bool romswitch_load(romswitch_t *s, int i);
 // Call often (every ms or so) once the bus is serving. May block for a few seconds while the banner
 // runs (the bus keeps serving: it doesn't need the CPU).
 void romswitch_poll(romswitch_t *s);
+
+// One ROM read seen at word index idx (A0-A17). The emulator calls this for every read; the adapter
+// calls it from romswitch_poll's tight loop while the banner runs.
+void romswitch_read(romswitch_t *s, uint32_t idx);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);

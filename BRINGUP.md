@@ -142,11 +142,25 @@ running (nothing is reset, a change applies at the Amiga's next reset):
 - These halt the adapter's CPU for the flash write only. The ROM bus keeps serving from SRAM (PIO + DMA), and
   `tools/romstore.tcl` keeps openocd's work area out of the ROM table and restores CPACR and both cores after.
 
-On the Amiga: two Ctrl+Amiga+Amiga about 1-3 s apart (or one held for 2-10 s) show a banner for the next image
+**Role.** Each adapter has a role in its settings sector: `16` (one adapter, whole images: A500, A600, A2000)
+or `hi`/`lo` (one half of a 32-bit pair: A1200, A3000, A4000, serving D31-D16 or D15-D0 of 512 KB or 1 MB
+images). It is a setting, not wiring: `swd.sh role 16|hi|lo` sets it, and `swd.sh swap` swaps hi and lo, so a
+pair fitted the other way round never needs reseating. Like images, it applies at the Amiga's next reset. A pair
+also repairs itself: after a reset that dies at the vectors (under 2000 ROM reads in 500 ms) each adapter swaps
+halves and saves it, and the next reset boots. Tested on the A500+: in `hi`, it died after 10 reads and swapped.
+
+On the Amiga: two Ctrl+Amiga+Amiga about 1-3 s apart show a banner for the next image (holding the keys is not a
+trigger: a crashed machine is just as quiet on the bus, and the reset after a crash must not switch ROMs)
 (`firmware/banner/banner.S`: runs before Kickstart, writes no RAM, text in sprites with Topaz taken from the image).
 Each further reset steps on; left alone for 8 s it boots the image shown, which becomes the default. Tested on
-the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap). The banner can be checked in headless WinUAE
-before flashing; it reproduces the real chips' sprite behaviour.
+the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap).
+
+**WinUAE model.** The switching firmware also runs inside WinUAE (`firmware/sim/`, built into the
+`wifirom-model` branch of the WinUAE fork with `-DWINUAE_UNIX_WIFIROM_DIR=<this repo>`): every Kickstart read
+goes through the firmware's own code against a flash image from `tools/mkflash.py`, and `WIFIROM_SCRIPT` drives
+resets, crashes, role changes and screenshots. A 32-bit pair is two flash images. Verified there: the double
+reset and banner, a reversed A1200 pair repairing itself at power-on, a role change applied during a crash,
+and no banner after a crash and reset.
 
 ## 8. Next
 

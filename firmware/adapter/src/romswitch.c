@@ -70,9 +70,11 @@ static void at_reset(romswitch_t *s) {
     s->current = -1;
     for (int i = 0; i < s->count; i++)
         if (s->entries[i].offset == s->serving_offset && s->entries[i].crc32 == s->serving_crc) s->current = i;
+    bool role_changed = rom_role_reread();   // swd.sh role/swap, applied here like any other change
     int want = s->pending >= 0 && s->pending < s->count ? s->pending : rom_store_selected(s->entries, s->count);
     s->pending = -1;
-    if (want < 0 || want == s->current) return;
+    if (role_changed) printf("switch    reset: role is now %s\n", rom_role_name(rom_role()));
+    if (want < 0 || (want == s->current && !role_changed)) return;
     bool ok = romswitch_load(s, want);
     printf("switch    reset: now serving entry %d%s\n", want, ok ? "" : " (CRC MISMATCH)");
     if (ok) rom_store_select(&s->entries[want]);
@@ -255,111 +257,23 @@ static void remove_banner(const romswitch_t *s) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The banner run. Blocks with interrupts off; the bus doesn't need the CPU. Runs from flash (XIP):
-// polling one DMA register is quick enough to catch a 68000 read, which lasts over 500 ns.
+// The banner run, as a state machine: romswitch_read() sees ROM reads (every read in the emulator; on
+// the adapter, the DMA's last address sampled in a tight loop: a 68000 read lasts over 500 ns), and
+// romswitch_poll() keeps time.
+//
+//   IDLE -> ARMED       banner in the table, machine still quiet (held in reset, or between two resets)
+//   ARMED -> SHOWING    ROM reads again: the banner runs. A reset while it shows steps to the next image.
+//   SHOWING -> RELEASING  it read MAGIC from its last loop: the new image goes in around that loop
+//   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
+enum { SW_IDLE, SW_ARMED, SW_SHOWING, SW_RELEASING };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
 static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS); }
 
-static run_result_t run_banner(romswitch_t *s, int *nextp) {
-    uint64_t t0 = time_us_64(), quiet_since = t0, peek_at = t0;
-    uint32_t reads = rom_bus_reads();
-    bool in_reset = false;
-    // 1. Wait for the banner's last loop to read MAGIC. Anything outside the banner means this wasn't a
-    //    reset. A reset while it shows steps to the next image.
-    for (;;) {
-        uint32_t idx = rom_bus_last_word_index();
-        if (idx == MAGIC_IDX && !in_reset) break;
-        if (!banner_word(idx)) return RUN_NOT_BANNER;
-        uint64_t now = time_us_64();
-        if (now - peek_at < 1000) continue;
-        peek_at = now;
-        uint32_t r = rom_bus_reads();
-        if (r != reads) {
-            reads = r;
-            quiet_since = now;
-            if (in_reset) { in_reset = false; t0 = now; }
-        } else if (!in_reset && now - quiet_since >= ROMSWITCH_ARM_MS * 1000u) {
-            in_reset = true;
-            *nextp = next_servable(s, *nextp);
-            install_banner(s, *nextp);
-            s->steps++;
-        } else if (in_reset && now - quiet_since >= ROMSWITCH_CANCEL_MS * 1000u) {
-            return RUN_TIMEOUT;
-        }
-        if (!in_reset && now - t0 > 8000000) return RUN_TIMEOUT;
-    }
-    const rom_entry_t *e = &s->entries[*nextp];
-    s->shown_ms = (uint32_t)((time_us_64() - t0) / 1000);
-    // 2. Load the new image everywhere except the loop the CPU is sitting in and the word it polls.
-    for (uint32_t i = 0; i < ROM_TABLE_WORDS; i++)
-        if (!in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
-    // 3. Release the loop: MAGIC no longer reads as the marker.
-    uint16_t m = rom_entry_word(e, MAGIC_IDX);
-    rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
-    // 4. The CPU resets and jumps through the new ROM's $F80002: once it reads anything else, fill in the rest.
-    uint64_t t1 = time_us_64();
-    for (;;) {
-        uint32_t idx = rom_bus_last_word_index();
-        if (!in_hold(idx)) break;
-        if (time_us_64() - t1 > 1000000) break;
-    }
-    put_entry_range(e, FINAL_IDX, FINAL_WORDS);
-    rom_table_put(MAGIC_IDX, m);
-    return RUN_SWITCHED;
-}
-
-// ---------------------------------------------------------------------------------------------------
-
-void romswitch_poll(romswitch_t *s) {
-    static uint32_t last_reads, quiet_since, reset_end = 0x80000000u;
-    static bool armed, started, reset_seen;
-    static int next;
-    uint32_t reads = rom_bus_reads(), t = now_ms();
-    if (!started) { started = true; last_reads = reads; quiet_since = t; }
-
-    if (reads == last_reads) {
-        uint32_t quiet = t - quiet_since;
-        bool double_reset = t - quiet >= reset_end && (t - quiet) - reset_end < ROMSWITCH_DOUBLE_MS;
-        if (!armed && !reset_seen && quiet >= (double_reset ? ROMSWITCH_ARM_MS : ROMSWITCH_RESET_MS)) {
-            reset_seen = true;
-            at_reset(s);
-        }
-        if (!armed && s->current >= 0 && romswitch_servable_count(s) > 1 &&
-            (quiet >= ROMSWITCH_HOLD_MS || (double_reset && quiet >= ROMSWITCH_ARM_MS))) {
-            next = next_servable(s, s->current);
-            if (next != s->current) {
-                install_banner(s, next);
-                armed = true;
-                printf("switch    %s: banner in place\n", quiet >= ROMSWITCH_HOLD_MS ? "long reset" : "second reset");
-            }
-        }
-        if (armed && quiet >= ROMSWITCH_CANCEL_MS) {
-            remove_banner(s);
-            armed = false;
-            s->cancels++;
-            printf("switch    held past %u s: cancelled, keeping entry %d\n", ROMSWITCH_CANCEL_MS / 1000, s->current);
-        }
-        return;
-    }
-
-    if (t - quiet_since >= ROMSWITCH_RESET_MS) reset_end = t;   // a reset just ended
-    last_reads = reads;
-    quiet_since = t;
-    reset_seen = false;
-    if (!armed) {
-        // Meanwhile, get ready: CRC and font of one image per call, so a banner can go in quickly.
-        for (int i = 0; i < s->count; i++)
-            if (rom_entry_servable(&s->entries[i]) && !cached(s, i)) { info_for(s, i); break; }
-        return;
-    }
-
-    armed = false;
-    reset_end = 0x80000000u;   // the banner's own resets don't count towards another pair
-    uint32_t irq = save_and_disable_interrupts();
-    run_result_t r = run_banner(s, &next);
-    restore_interrupts(irq);
+static void finish(romswitch_t *s, run_result_t r) {
+    s->phase = SW_IDLE;
+    int next = s->next;
     if (r == RUN_SWITCHED && next == s->current) {
         s->cancels++;
         printf("switch    stepped round to entry %d: no change\n", next);
@@ -378,6 +292,167 @@ void romswitch_poll(romswitch_t *s) {
         printf("switch    %s: kept entry %d\n", r == RUN_NOT_BANNER ? "reads outside the banner" : "banner timed out",
                s->current);
     }
-    last_reads = rom_bus_reads();
-    quiet_since = now_ms();
+    s->last_reads = rom_bus_reads();
+    s->quiet_since = now_ms();
+}
+
+void romswitch_read(romswitch_t *s, uint32_t idx) {
+    if (s->phase == SW_SHOWING && !s->banner_in_reset) {
+        if (idx == MAGIC_IDX) {
+            const rom_entry_t *e = &s->entries[s->next];
+            s->shown_ms = now_ms() - s->phase_since;
+            // Load the new image everywhere except the loop the CPU is sitting in and the word it polls,
+            // then release the loop: MAGIC no longer reads as the marker.
+            for (uint32_t i = 0; i < ROM_TABLE_WORDS; i++)
+                if (!in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
+            uint16_t m = rom_entry_word(e, MAGIC_IDX);
+            rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
+            s->phase = SW_RELEASING;
+            s->phase_since = now_ms();
+        } else if (!banner_word(idx)) {
+            finish(s, RUN_NOT_BANNER);
+        }
+    } else if (s->phase == SW_RELEASING && !in_hold(idx)) {
+        // The CPU did RESET and jumped through the new ROM's $F80002: fill in the loop's words too.
+        const rom_entry_t *e = &s->entries[s->next];
+        put_entry_range(e, FINAL_IDX, FINAL_WORDS);
+        rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
+        finish(s, RUN_SWITCHED);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+
+static void poll_core(romswitch_t *s) {
+    uint32_t reads = rom_bus_reads(), t = now_ms();
+    if (!s->started) {
+        // Power-on is checked like a reset (a 32-bit pair fitted the other way round already fails its first
+        // boot), but doesn't count as the first of a double reset.
+        s->started = true;
+        s->last_reads = reads;
+        s->quiet_since = t;
+        s->reset_end = 0x80000000u;
+        s->probing = true;
+        s->probe_at = t;
+        s->probe_reads = reads;
+    }
+    bool moved = reads != s->last_reads;
+    uint32_t quiet = t - s->quiet_since;
+
+    // Auto-repair for a 32-bit pair fitted the other way round: each adapter serves the wrong half, so the
+    // 68020 gets scrambled reset vectors and dies after a handful of reads. Both adapters see that and both
+    // swap halves, which puts the pair right for the next reset.
+    if (s->probing && t - s->probe_at >= ROMSWITCH_PROBE_MS) {
+        s->probing = false;
+        uint32_t n = reads - s->probe_reads;
+        // ...and the last read was a reset vector: a boot that died there stops on them, while a machine
+        // that only reads ROM now and then (caches, Kickstart copied to fast RAM) stops anywhere.
+        if (rom_role_is_32(rom_role()) && n < ROMSWITCH_DEAD_READS && rom_bus_last_word_index() < 4 &&
+            s->current >= 0 && s->phase == SW_IDLE) {
+            rom_role_t r = rom_role() == ROM_ROLE_32_HI ? ROM_ROLE_32_LO : ROM_ROLE_32_HI;
+            rom_role_set(r);
+            romswitch_load(s, s->current);   // the CPU is stuck, so nothing is reading: safe to reload
+            s->role_flips++;
+            printf("switch    only %lu ROM reads after the reset: halves swapped, now %s (reset the Amiga)\n",
+                   (unsigned long)n, rom_role_name(r));
+        }
+    }
+
+    if (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
+        if (moved) {
+            s->last_reads = reads;
+            s->quiet_since = t;
+            if (s->banner_in_reset) { s->banner_in_reset = false; s->phase_since = t; }
+        } else if (s->phase == SW_SHOWING && !s->banner_in_reset && quiet >= ROMSWITCH_ARM_MS) {
+            s->banner_in_reset = true;   // reset while it shows: step on
+            s->next = next_servable(s, s->next);
+            install_banner(s, s->next);
+            s->steps++;
+        } else if (s->banner_in_reset && quiet >= ROMSWITCH_CANCEL_MS) {
+            finish(s, RUN_TIMEOUT);
+            return;
+        }
+        if (s->phase == SW_SHOWING && !s->banner_in_reset && t - s->phase_since > 12000) finish(s, RUN_TIMEOUT);
+        else if (s->phase == SW_RELEASING && t - s->phase_since > 1000) {
+            const rom_entry_t *e = &s->entries[s->next];
+            put_entry_range(e, FINAL_IDX, FINAL_WORDS);
+            rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
+            finish(s, RUN_SWITCHED);
+        }
+        return;
+    }
+
+    if (!moved) {
+        bool double_reset = t - quiet >= s->reset_end && (t - quiet) - s->reset_end < ROMSWITCH_DOUBLE_MS;
+        bool armed = s->phase == SW_ARMED;
+        if (!armed && !s->reset_seen && quiet >= (double_reset ? ROMSWITCH_ARM_MS : ROMSWITCH_RESET_MS)) {
+            s->reset_seen = true;
+            s->recheck_at = t;
+            at_reset(s);
+        } else if (!armed && s->reset_seen && t - s->recheck_at >= 1000) {
+            // Still quiet (a crashed machine, or held in reset): check again, so a change made meanwhile
+            // (swd.sh role/select) is in place before the CPU starts. A reset inside a silence is invisible.
+            s->recheck_at = t;
+            at_reset(s);
+        }
+        // The banner is a 16-bit ROM for now: a 32-bit pair switches only by selection (swd.sh select).
+        // Only a second reset opens it. A long hold isn't used: a crashed machine (CPU halted) is just as
+        // quiet, and the reset that follows a crash must not switch ROMs.
+        if (!armed && !s->gave_up && s->current >= 0 && romswitch_servable_count(s) > 1 && !rom_role_is_32(rom_role()) &&
+            double_reset && quiet >= ROMSWITCH_ARM_MS) {
+            s->next = next_servable(s, s->current);
+            if (s->next != s->current) {
+                install_banner(s, s->next);
+                s->phase = SW_ARMED;
+                printf("switch    second reset: banner in place\n");
+            }
+        }
+        if (s->phase == SW_ARMED && quiet >= ROMSWITCH_CANCEL_MS) {
+            remove_banner(s);
+            s->phase = SW_IDLE;
+            s->gave_up = true;   // not again until the Amiga reads ROM (a crashed or switched-off machine stays quiet)
+            s->cancels++;
+            printf("switch    held past %u s: cancelled, keeping entry %d\n", ROMSWITCH_CANCEL_MS / 1000, s->current);
+        }
+        return;
+    }
+
+    if (quiet >= ROMSWITCH_RESET_MS) {   // a reset just ended: watch how the boot goes
+        s->reset_end = t;
+        s->probing = true;
+        s->probe_at = t;
+        s->probe_reads = s->last_reads;
+    }
+    s->last_reads = reads;
+    s->quiet_since = t;
+    s->reset_seen = false;
+    s->gave_up = false;
+    if (s->phase == SW_ARMED) {
+        s->phase = SW_SHOWING;           // reads again: the banner runs
+        s->phase_since = t;
+        s->banner_in_reset = false;
+        s->reset_end = 0x80000000u;      // the banner's own resets don't count towards another pair
+        s->probing = false;
+        return;
+    }
+    // Meanwhile, get ready: CRC and font of one image per call, so a banner can go in quickly.
+    for (int i = 0; i < s->count; i++)
+        if (rom_entry_servable(&s->entries[i]) && !cached(s, i)) { info_for(s, i); break; }
+}
+
+void romswitch_poll(romswitch_t *s) {
+    poll_core(s);
+#ifndef WIFIROM_SIM
+    // On the adapter, follow the banner closely: sample the DMA's last address in a tight loop (interrupts
+    // off; the bus itself needs no CPU), keeping time every millisecond.
+    if (s->phase != SW_SHOWING && s->phase != SW_RELEASING) return;
+    uint32_t irq = save_and_disable_interrupts();
+    uint64_t tick = time_us_64();
+    while (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
+        romswitch_read(s, rom_bus_last_word_index());
+        uint64_t now = time_us_64();
+        if (now - tick >= 1000) { tick = now; poll_core(s); }
+    }
+    restore_interrupts(irq);
+#endif
 }

@@ -78,6 +78,7 @@ int main(void) {
         printf("\n=== wifirom romserve, up %lu s, clk_sys %lu kHz ===\n",
                (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
         if (qe_set) printf("flash     QE was 0 and has been set\n");
+        printf("role      %s\n", rom_role_name(rom_role()));
         printf("store     %d image%s, %d servable\n", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
         for (int i = 0; i < sw.count; i++) {
             const rom_entry_t *e = &sw.entries[i];
@@ -86,16 +87,16 @@ int main(void) {
                    (unsigned long)e->offset, (unsigned long)(e->size / 1024), (unsigned long)e->crc32,
                    name ? name : (e->kick ? "Kickstart" : "?"));
             if (e->kick) printf(" (%u.%u)", e->ver, e->rev);
-            printf("%s\n", rom_entry_servable(e) ? "" : "  [not servable alone]");
+            printf("%s\n", rom_entry_servable(e) ? "" : "  [wrong size for this role]");
         }
         if (serving) {
             printf("serving   entry %d (crc32 %08lx) since %lu ms after power-on\n", sw.current,
                    (unsigned long)sw.serving_crc, (unsigned long)ready_ms);
             printf("bus       %lu reads, %lu late, last word 0x%05lx\n", (unsigned long)rom_bus_reads(),
                    (unsigned long)rom_bus_late(), (unsigned long)rom_bus_last_word_index());
-            printf("switch    %lu switched, %lu cancelled, %lu aborted (hold Ctrl+Amiga+Amiga %u-%u s)\n",
+            printf("switch    %lu switched, %lu cancelled, %lu aborted, %lu half swaps\n",
                    (unsigned long)sw.switches, (unsigned long)sw.cancels, (unsigned long)sw.aborts,
-                   ROMSWITCH_HOLD_MS / 1000, ROMSWITCH_CANCEL_MS / 1000);
+                   (unsigned long)sw.role_flips);
         } else {
             printf("bus       NOT DRIVEN (write an image with: firmware/tools/swd.sh rom <kickstart.rom>)\n");
         }

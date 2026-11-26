@@ -1,0 +1,186 @@
+/*
+ * WinUAE model of the wifirom adapter.
+ *
+ * The adapter's own firmware sources (rom_store.c, rom_image.c, romswitch.c, crc32.c) are compiled into
+ * WinUAE with WIFIROM_SIM and these stand-ins for the RP2350: the flash is a buffer loaded from (and
+ * saved back to) a file, the ROM table is a buffer the emulated Kickstart reads come from, the clock is
+ * emulated time. Every Kickstart read the CPU makes reaches romswitch_read() as on the real bus, and
+ * romswitch_poll() runs once per frame.
+ *
+ * One file = one adapter (16-bit machine). Two files ("hi.bin,lo.bin") = a 32-bit pair: each read of a
+ * longword reaches both adapters, the high word comes from the first, the low word from the second.
+ * Each adapter's role comes from its own flash (firmware/tools/mkflash.py), as on the hardware.
+ *
+ * Hooked in WinUAE's memory.cpp (Kickstart bank) and logical_hooks.cpp (frames, scripted resets).
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "hardware/flash.h"
+#include "rom_bus.h"
+#include "rom_image_sim.h"
+#include "romswitch.h"
+
+#define FLASH_BYTES (16u * 1024u * 1024u)
+
+typedef struct {
+    char path[512];
+    uint8_t *flash;
+    uint16_t table[ROM_TABLE_BYTES / 2];
+    romswitch_t sw;
+    uint32_t reads, last_idx;
+    int role_cache;
+    bool serving;
+    const char *name;
+} adapter_t;
+
+static adapter_t ad[2];
+static int n_ad;
+static uint64_t now_us;
+
+uint8_t *wifirom_sim_flash;
+uint16_t *wifirom_sim_table;
+int wifirom_sim_role_cache = -1;
+static adapter_t *cur;
+
+static void select_adapter(adapter_t *a) {
+    if (cur) cur->role_cache = wifirom_sim_role_cache;
+    cur = a;
+    wifirom_sim_flash = a->flash;
+    wifirom_sim_table = a->table;
+    wifirom_sim_role_cache = a->role_cache;
+}
+
+uint64_t time_us_64(void) { return now_us; }
+uint32_t rom_bus_reads(void) { return cur->reads; }
+uint32_t rom_bus_last_word_index(void) { return cur->last_idx; }
+uint32_t rom_bus_late(void) { return 0; }
+
+static void save_flash(void) {
+    FILE *f = fopen(cur->path, "r+b");
+    if (!f) return;
+    fwrite(cur->flash, 1, FLASH_BYTES, f);
+    fclose(f);
+}
+void flash_range_erase(uint32_t off, size_t count) {
+    if (off + count <= FLASH_BYTES) memset(cur->flash + off, 0xff, count);
+    save_flash();
+}
+void flash_range_program(uint32_t off, const uint8_t *data, size_t count) {
+    if (off + count <= FLASH_BYTES)
+        for (size_t i = 0; i < count; i++) cur->flash[off + i] &= data[i];
+    save_flash();
+}
+
+// printf from the firmware, labelled with the adapter it came from.
+int wifirom_sim_printf(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "wifirom[%s %.3fs] %s", cur ? cur->name : "-", now_us / 1e6, buf);
+    return 0;
+}
+
+int wifirom_sim_init(const char *files) {
+    char list[1100];
+    snprintf(list, sizeof list, "%s", files);
+    static const char *names[2] = {"A", "B"};
+    for (char *p = strtok(list, ","); p && n_ad < 2; p = strtok(NULL, ",")) {
+        adapter_t *a = &ad[n_ad];
+        memset(a, 0, sizeof *a);
+        snprintf(a->path, sizeof a->path, "%s", p);
+        a->flash = malloc(FLASH_BYTES);
+        memset(a->flash, 0xff, FLASH_BYTES);
+        FILE *f = fopen(p, "rb");
+        if (!f) { fprintf(stderr, "wifirom: can't open flash image %s\n", p); return 0; }
+        size_t n = fread(a->flash, 1, FLASH_BYTES, f);
+        fclose(f);
+        a->name = names[n_ad];
+        a->role_cache = -1;
+        n_ad++;
+        select_adapter(a);
+        a->serving = romswitch_init(&a->sw) && romswitch_load(&a->sw, a->sw.current);
+        wifirom_sim_printf("flash %s (%zu KB): %d image(s), role %s, %s entry %d\n", p, n / 1024, a->sw.count,
+                           rom_role_name(rom_role()), a->serving ? "serving" : "NOT serving", a->sw.current);
+    }
+    return n_ad;
+}
+
+static uint32_t read_impl(uint32_t ofs, int size);
+static int trace_left = -1;
+static const uint8_t *trace_ref;   // WIFIROM_TRACE_REF: the plain ROM file, to compare against
+
+// A read the CPU makes at Kickstart offset `ofs` (0-0x7ffff), as `size` bytes. Returns the data.
+// WIFIROM_TRACE=n prints the first n reads (with WIFIROM_TRACE_REF=<rom>: and what that ROM holds there).
+uint32_t wifirom_sim_read(uint32_t ofs, int size) {
+    if (trace_left < 0) {
+        const char *t = getenv("WIFIROM_TRACE");
+        trace_left = t ? atoi(t) : 0;
+        const char *r = getenv("WIFIROM_TRACE_REF");
+        if (r) {
+            FILE *f = fopen(r, "rb");
+            if (f) { uint8_t *b = malloc(1 << 20); fread(b, 1, 1 << 20, f); fclose(f); trace_ref = b; }
+        }
+    }
+    uint32_t v = read_impl(ofs, size);
+    if (trace_left > 0) {
+        uint32_t want = 0;
+        if (trace_ref)
+            for (int i = 0; i < size; i++) want = want << 8 | trace_ref[(ofs + i) & 0x7ffff];
+        if (trace_ref && want == v) return v;   // with a reference, only mismatches are printed
+        trace_left--;
+        fprintf(stderr, "wifirom-trace: ofs %05x size %d -> %0*x%s\n", ofs, size, size * 2, v,
+                trace_ref && want != v ? " MISMATCH" : "");
+    }
+    return v;
+}
+
+static uint32_t read_impl(uint32_t ofs, int size) {
+    // Byte by byte, through the bus cycles the access touches (a 68020 may read misaligned): one ROM
+    // read per word on a 16-bit machine (one adapter), one per longword on a 32-bit one (a pair: the high
+    // word is adapter A's, the low word B's, and both adapters see every read).
+    uint32_t v = 0, unit_seen = ~0u;
+    uint16_t w[2] = {0, 0};
+    for (int b = 0; b < size; b++) {
+        uint32_t o = (ofs + b) & 0x7ffff;
+        uint32_t unit = n_ad == 1 ? o >> 1 : o >> 2;
+        if (unit != unit_seen) {
+            unit_seen = unit;
+            uint32_t idx = unit & 0x3ffff;
+            for (int k = 0; k < n_ad; k++) {
+                select_adapter(&ad[k]);
+                ad[k].reads++;
+                ad[k].last_idx = idx;
+                w[k] = ad[k].table[idx];
+                romswitch_read(&ad[k].sw, idx);
+            }
+        }
+        uint16_t word = n_ad == 1 ? w[0] : w[(o >> 1) & 1];
+        v = v << 8 | ((o & 1) ? (word & 0xff) : (word >> 8));
+    }
+    return v;
+}
+
+// As `swd.sh role` does over SWD: writes adapter k's role into its flash settings sector (words 4-6),
+// without telling the firmware; it reads it again at the next reset, as on the hardware.
+void wifirom_sim_set_role(int k, int role) {
+    if (k < 0 || k >= n_ad) return;
+    uint32_t w[3] = {0x454c4f52u, (uint32_t)role, ~(uint32_t)role};
+    memcpy(ad[k].flash + 0xFF000 + 16, w, sizeof w);
+    adapter_t *keep = cur;
+    select_adapter(&ad[k]);
+    save_flash();
+    if (keep) select_adapter(keep);
+}
+
+// Once per frame, with the emulated time since start.
+void wifirom_sim_frame(uint64_t us) {
+    now_us = us;
+    for (int k = 0; k < n_ad; k++) {
+        select_adapter(&ad[k]);
+        if (ad[k].serving) romswitch_poll(&ad[k].sw);
+    }
+}

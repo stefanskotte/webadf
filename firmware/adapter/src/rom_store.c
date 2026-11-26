@@ -55,21 +55,79 @@ int rom_store_selected(const rom_entry_t *e, int n) {
     return -1;
 }
 
-bool rom_store_select(const rom_entry_t *e) {
-    const volatile uint32_t *s = (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET);
-    if (s[0] == SELECT_MAGIC && s[1] == e->offset && s[2] == e->crc32 && s[3] == ~e->offset) return true;
+/*
+ * Settings sector (ROM_SELECT_OFFSET), little-endian words:
+ *   [0] 'WSEL'  [1] selected offset  [2] its CRC  [3] ~offset
+ *   [4] 'ROLE'  [5] role             [6] ~role
+ * Either half may be missing (erased): no selection = first image, no role = 16-bit.
+ */
+#define ROLE_MAGIC 0x454c4f52u  // 'ROLE'
+static const volatile uint32_t *settings(void) { return (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET); }
+
+#ifdef WIFIROM_SIM
+extern int wifirom_sim_role_cache;   // per modelled adapter (a 32-bit pair is two of them)
+#define role_cache wifirom_sim_role_cache
+#else
+static int role_cache = -1;
+#endif
+
+rom_role_t rom_role(void) {
+    if (role_cache < 0) {
+        const volatile uint32_t *s = settings();
+        role_cache = (s[4] == ROLE_MAGIC && s[6] == ~s[5] && s[5] <= ROM_ROLE_32_LO) ? (int)s[5] : ROM_ROLE_16;
+    }
+    return (rom_role_t)role_cache;
+}
+
+bool rom_role_reread(void) {
+    int before = role_cache;
+    role_cache = -1;
+    return (int)rom_role() != before && before >= 0;
+}
+
+const char *rom_role_name(rom_role_t r) {
+    switch (r) {
+    case ROM_ROLE_32_HI: return "32-bit pair, high half (D31-D16)";
+    case ROM_ROLE_32_LO: return "32-bit pair, low half (D15-D0)";
+    default: return "16-bit, whole images";
+    }
+}
+
+// Rewrites the settings sector with these values (the ROM bus keeps serving from SRAM meanwhile).
+static bool write_settings(bool have_sel, uint32_t off, uint32_t crc, rom_role_t role) {
     uint32_t page[FLASH_PAGE_SIZE / 4];
     memset(page, 0xff, sizeof page);
-    page[0] = SELECT_MAGIC;
-    page[1] = e->offset;
-    page[2] = e->crc32;
-    page[3] = ~e->offset;
-    // The ROM bus runs from SRAM through PIO + DMA, so the Amiga keeps reading while XIP is off.
+    if (have_sel) {
+        page[0] = SELECT_MAGIC;
+        page[1] = off;
+        page[2] = crc;
+        page[3] = ~off;
+    }
+    page[4] = ROLE_MAGIC;
+    page[5] = role;
+    page[6] = ~(uint32_t)role;
     uint32_t irq = save_and_disable_interrupts();
     flash_range_erase(ROM_SELECT_OFFSET, FLASH_SECTOR_SIZE);
     flash_range_program(ROM_SELECT_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
     restore_interrupts(irq);
+    return true;
+}
+
+static bool have_selection(void) { const volatile uint32_t *s = settings(); return s[0] == SELECT_MAGIC && s[3] == ~s[1]; }
+
+bool rom_store_select(const rom_entry_t *e) {
+    const volatile uint32_t *s = settings();
+    if (have_selection() && s[1] == e->offset && s[2] == e->crc32) return true;
+    write_settings(true, e->offset, e->crc32, rom_role());
     return s[0] == SELECT_MAGIC && s[1] == e->offset;
+}
+
+bool rom_role_set(rom_role_t r) {
+    const volatile uint32_t *s = settings();
+    bool sel = have_selection();
+    write_settings(sel, s[1], s[2], r);
+    role_cache = r;
+    return s[4] == ROLE_MAGIC && s[5] == r;
 }
 
 const char *rom_kickstart_name(uint16_t ver, uint16_t rev) {

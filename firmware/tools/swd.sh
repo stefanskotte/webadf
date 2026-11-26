@@ -8,6 +8,8 @@
 #   swd.sh rom <rom> [<rom2>]      make this the only image in the store
 #   swd.sh rom-add <rom> [<rom2>]  add an image after the others
 #   swd.sh select <n>     boot image n
+#   swd.sh role 16|hi|lo  one adapter (A500) or one half of a 32-bit pair (A1200/A3000/A4000)
+#   swd.sh swap           swap halves (hi <-> lo): a pair fitted the other way round needs no reseating
 #                         Any Kickstart dump works (plain, swapped, split pair, zip, Amiga Forever).
 #                         Safe with the Amiga running: nothing is reset, the change applies at the
 #                         Amiga's next reset (or Ctrl+Amiga+Amiga held 2-10 s steps through them).
@@ -40,7 +42,7 @@ rom|rom-add)
         img="$(mktemp -t wifirom-img).bin"
         python3 "$TOOLS/romslot.py" -o "$img" "$@"
     fi
-    if [ "$cmd" = rom ]; then where='set off $WROM_START'; else where='set off [wrom_list]'; fi
+    if [ "$cmd" = rom ]; then where='set off $WROM_START'; else where='wrom_list; set off $wrom_end'; fi
     "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_safe_workarea -c "$where" \
         -c "wrom_write $img \$off" -c "echo {written; it is used from the Amiga's next reset}" -c wrom_list -c shutdown 2>&1 \
         | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
@@ -49,6 +51,13 @@ select)
     [ -n "${2:-}" ] || { echo "usage: swd.sh select <n>  (see swd.sh roms)"; exit 1; }
     "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_safe_workarea -c "wrom_select $2 $(mktemp -t wifirom-sel).bin" \
         -c wrom_list -c shutdown 2>&1 | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
+    ;;
+role|swap)
+    if [ "$1" = swap ]; then what=swap; else what="${2:?usage: swd.sh role 16|hi|lo}"; fi
+    # Like images, a new role is put in place at the Amiga's next reset.
+    "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_safe_workarea -c "wrom_set_role $what $(mktemp -t wifirom-role).bin" \
+        -c "echo {it applies from the Amiga's next reset}" -c shutdown 2>&1 \
+        | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
     ;;
 rtt)
     # Find the RTT control block from the ELF if given; otherwise search all of SRAM.
@@ -73,6 +82,6 @@ rtt)
     fi
     ;;
 *)
-    sed -n '2,17p' "$0"; exit 1
+    sed -n '2,19p' "$0"; exit 1
     ;;
 esac

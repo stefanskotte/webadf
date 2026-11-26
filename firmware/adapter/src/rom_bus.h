@@ -8,9 +8,15 @@
  * address into a 2^19-aligned base. The program's own RAM lives in the 8 KB scratch banks above it
  * (see CMakeLists.txt). A 256 KB image is stored twice, so A17 doesn't matter.
  */
+#ifdef WIFIROM_SIM   // the WinUAE model (firmware/sim): the table is a buffer the emulated ROM reads from
+extern uint16_t *wifirom_sim_table;
+#define ROM_TABLE_BASE  ((uintptr_t)wifirom_sim_table)
+#define ROM_TABLE       wifirom_sim_table
+#else
 #define ROM_TABLE_BASE  0x20000000u
-#define ROM_TABLE_BYTES (512u * 1024u)
 #define ROM_TABLE       ((volatile uint16_t *)ROM_TABLE_BASE)
+#endif
+#define ROM_TABLE_BYTES (512u * 1024u)
 
 /*
  * Images live in the flash store (rom_store.h), each a 'WROM' container as in INTEGRATION.md:
