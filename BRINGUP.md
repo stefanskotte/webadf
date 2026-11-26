@@ -162,6 +162,9 @@ boots the image shown, which becomes the default. Tested on the A500+ from the P
 Return booted Kickstart 1.3 (256 KB, mirrored) from a store of 3.1, 2.04 and 1.3. Tested on
 the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap).
 
+**Standalone (issue #1).** With the FFC unplugged (no main board at all) the A500+ switched with a double
+reset and the keys (picked Kickstart 2.05), and after a power cycle cold-booted the saved choice.
+
 **WinUAE model.** The switching firmware also runs inside WinUAE (`firmware/sim/`, built into the
 `wifirom-model` branch of the WinUAE fork with `-DWINUAE_UNIX_WIFIROM_DIR=<this repo>`): every Kickstart read
 goes through the firmware's own code against a flash image from `tools/mkflash.py`, and `WIFIROM_SCRIPT` drives
