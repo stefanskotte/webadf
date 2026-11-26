@@ -19,7 +19,9 @@
 #define BANNER_MAGIC      0x7EF00   // the word the last loop polls; reading it tells the adapter to swap
 #define BANNER_MARKER     0x5157    // MAGIC holds this until the new image is in place
 #define BANNER_BITMAP     0x7F000   // sprite rows: 8 sprites x (DATA, DATB) = 32 bytes per row
-#define BANNER_MAX_ROWS   ((0x80000 - BANNER_BITMAP) / 32)
+#define BANNER_MAX_ROWS   ((BANNER_KEYS - BANNER_BITMAP) / 32)
+#define BANNER_KEYS       0x7FC00   // key window: the banner reads word (raw key code) here when a key is pressed;
+                                    // the adapter sees which (128 words; the banner ROM has no other way to talk)
 
 // Parameters (all 16-bit words, at BANNER_PARAMS + offset)
 #define BP_COLOR_BG       0x00      // COLOR00

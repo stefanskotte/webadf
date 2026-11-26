@@ -9,6 +9,11 @@
  *
  * Text is drawn with all 8 sprites in manual mode (DMA off), the CPU writing each raster line's data
  * as the beam reaches it, so nothing is ever written to chip or fast RAM.
+ *
+ * Keys: once a frame the banner checks CIA-A for a key from the keyboard (doing the handshake itself),
+ * and reads the word at BANNER_KEYS + 2 * raw key code: the adapter sees that read and acts on it
+ * (step, pick a number), redrawing the text in the table. Every key restarts the countdown; Return,
+ * Enter and Esc end it at once (for Esc the adapter has put the current image back as the choice).
  */
 #include "../adapter/src/banner_layout.h"
 
@@ -94,8 +99,36 @@ row:
     move.l  %d0,0x16c(%a6)
     move.l  %d0,0x174(%a6)
     move.l  %d0,0x17c(%a6)
+    | keyboard: a byte in CIA-A's serial port (ICR bit 3; reading ICR clears it)
+    move.b  0xbfed01,%d0
+    btst    #3,%d0
+    beq.s   nokey
+    move.b  0xbfec01,%d2            | SDR: the key, inverted and rotated
+    bset    #6,0xbfee01             | handshake: SPMODE output pulls KDAT low...
+    move.b  6(%a6),%d3
+    addq.b  #3,%d3
+5:  cmp.b   6(%a6),%d3              | ...for about three raster lines (192 us, at least 85 needed)
+    bne.s   5b
+    bclr    #6,0xbfee01
+    not.b   %d2
+    ror.b   #1,%d2                  | d2 = key code, bit 7 set = released
+    bmi.s   nokey
+    andi.w  #0x7f,%d2
+    move.w  %d2,%d3
+    add.w   %d3,%d3
+    lea     R(BANNER_KEYS),%a4
+    tst.w   0(%a4,%d3.w)            | tell the adapter (read twice: it samples the bus)
+    tst.w   0(%a4,%d3.w)
+    move.w  BP_FRAMES(%a5),%d7      | restart the countdown
+    cmp.b   #0x44,%d2               | Return
+    beq.s   go
+    cmp.b   #0x43,%d2               | keypad Enter
+    beq.s   go
+    cmp.b   #0x45,%d2               | Esc (the adapter has made the current image the choice)
+    beq.s   go
+nokey:
     dbf     %d7,frame
-
+go:
     lea     0xf80002,%a0            | the new ROM's own reboot entry (jmp to its start code)
     jmp     R(BANNER_FINAL)
 

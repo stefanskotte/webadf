@@ -13,9 +13,10 @@
 #define FINAL_IDX   (BANNER_FINAL / 2)
 #define FINAL_WORDS (BANNER_FINAL_SIZE / 2)
 #define MAGIC_IDX   (BANNER_MAGIC / 2)
+#define KEYS_IDX    (BANNER_KEYS / 2)
 
 #define TEXT_COLS   16   // 8 sprites x 16 pixels, 8-pixel glyphs
-#define TEXT_LINES  3
+#define TEXT_LINES  4   // position, name, version, key hint
 #define LINE_ROWS   16   // 8 glyph rows, each shown twice
 #define GAP_ROWS    6
 #define BITMAP_ROWS (TEXT_LINES * LINE_ROWS + (TEXT_LINES - 1) * GAP_ROWS)
@@ -37,14 +38,19 @@ int romswitch_position(const romswitch_t *s, int i) {
     return n;
 }
 
-// The next image after `from` that can be served and passes its CRC (wrapping round, possibly to `from`).
-static int next_servable(romswitch_t *s, int from) {
+static bool usable(romswitch_t *s, int i) {
+    return rom_entry_servable(&s->entries[i]) && (i == s->current || info_for(s, i)->crc_ok);
+}
+
+// The next (dir 1) or previous (dir -1) usable image after `from`, wrapping round, possibly to `from`.
+static int step_servable(romswitch_t *s, int from, int dir) {
     for (int k = 1; k <= s->count; k++) {
-        int i = (from + k) % s->count;
-        if (rom_entry_servable(&s->entries[i]) && (i == s->current || info_for(s, i)->crc_ok)) return i;
+        int i = ((from + dir * k) % s->count + s->count) % s->count;
+        if (usable(s, i)) return i;
     }
     return from;
 }
+static int next_servable(romswitch_t *s, int from) { return step_servable(s, from, 1); }
 
 bool romswitch_init(romswitch_t *s) {
     memset(s, 0, sizeof *s);
@@ -225,11 +231,14 @@ static void install_banner(romswitch_t *s, int next) {
         snprintf(lines[1], sizeof lines[1], "%s", name ? name : (e->kick ? "Kickstart" : "ROM image"));
         if (e->kick) snprintf(lines[2], sizeof lines[2], "%u.%u%s", e->ver, e->rev, next == s->current ? " (now)" : "");
         else snprintf(lines[2], sizeof lines[2], "%08lx", (unsigned long)e->crc32);
+        if (total <= 9) snprintf(lines[3], sizeof lines[3], "<- -> 1-%d Return", total);
+        else snprintf(lines[3], sizeof lines[3], "<- ->   Return");
     } else {
         snprintf(lines[0], sizeof lines[0], "%d/%d", pos, total);
         lines[1][0] = 0;
         if (e->kick) snprintf(lines[2], sizeof lines[2], "%u.%u", e->ver, e->rev);
         else lines[2][0] = 0;
+        lines[3][0] = 0;
     }
 
     for (int i = 0; i < 4; i++) rom_table_put(i, banner_head[i]);
@@ -247,6 +256,7 @@ static void install_banner(romswitch_t *s, int next) {
         rom_table_put(p + BP_SPRCTL / 2 + i, (uint16_t)(((TEXT_Y + BITMAP_ROWS) & 0xff) << 8 | (h & 1)));
     }
     printf("switch    banner: \"%s\" / \"%s\" / \"%s\"%s\n", lines[0], lines[1], lines[2], font ? "" : " (no Topaz)");
+    (void)lines[3];
 }
 
 // Puts the current image back over what the banner used.
@@ -296,7 +306,33 @@ static void finish(romswitch_t *s, run_result_t r) {
     s->quiet_since = now_ms();
 }
 
+// A key read in the banner's key window (raw Amiga key code): step, jump to a number, or keep the current.
+static void on_key(romswitch_t *s, uint8_t code) {
+    static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
+    int to = -1, n = -1;
+    if (code == 0x4e || code == 0x4d) to = step_servable(s, s->next, 1);        // right, down
+    else if (code == 0x4f || code == 0x4c) to = step_servable(s, s->next, -1);  // left, up
+    else if (code == 0x45) to = s->current;                                     // Esc: keep the current one
+    else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
+    else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
+    if (n > 0)   // the n-th image this adapter can serve
+        for (int i = 0, pos = 0; i < s->count; i++)
+            if (rom_entry_servable(&s->entries[i]) && ++pos == n) { if (usable(s, i)) to = i; break; }
+    if (to < 0 || to == s->next) return;
+    s->next = to;
+    install_banner(s, to);
+    s->keys++;
+}
+
 void romswitch_read(romswitch_t *s, uint32_t idx) {
+    if (s->phase == SW_SHOWING && !s->banner_in_reset && idx >= KEYS_IDX && idx < KEYS_IDX + 128) {
+        // The banner reads the key's word twice, with instruction fetches between: act once per press.
+        uint32_t t = now_ms();
+        if (idx - KEYS_IDX != s->last_key || t - s->key_at > 50) on_key(s, (uint8_t)(idx - KEYS_IDX));
+        s->last_key = idx - KEYS_IDX;
+        s->key_at = t;
+        return;
+    }
     if (s->phase == SW_SHOWING && !s->banner_in_reset) {
         if (idx == MAGIC_IDX) {
             const rom_entry_t *e = &s->entries[s->next];
