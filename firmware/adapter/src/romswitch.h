@@ -65,6 +65,9 @@ void romswitch_read(romswitch_t *s, uint32_t idx);
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);
 
+// True while the banner is in the table (armed, showing or handing over): for the LED.
+bool romswitch_banner_up(const romswitch_t *s);
+
 // Number of images this adapter can serve, and the 1-based position of entry i among them.
 int romswitch_servable_count(const romswitch_t *s);
 int romswitch_position(const romswitch_t *s, int i);

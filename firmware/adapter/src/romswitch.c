@@ -26,6 +26,8 @@
 static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static rom_info_t *info_for(romswitch_t *s, int i);
 
+bool romswitch_banner_up(const romswitch_t *s) { return s->phase != 0; }
+
 int romswitch_servable_count(const romswitch_t *s) {
     int n = 0;
     for (int i = 0; i < s->count; i++) n += rom_entry_servable(&s->entries[i]);
@@ -476,6 +478,9 @@ static void poll_core(romswitch_t *s) {
         if (rom_entry_servable(&s->entries[i]) && !cached(s, i)) { info_for(s, i); break; }
 }
 
+// Called every millisecond while romswitch_poll follows the banner (the main loop is held meanwhile).
+__attribute__((weak)) void romswitch_busy_ms(const romswitch_t *s) { (void)s; }
+
 void romswitch_poll(romswitch_t *s) {
     poll_core(s);
 #ifndef WIFIROM_SIM
@@ -487,7 +492,7 @@ void romswitch_poll(romswitch_t *s) {
     while (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
         romswitch_read(s, rom_bus_last_word_index());
         uint64_t now = time_us_64();
-        if (now - tick >= 1000) { tick = now; poll_core(s); }
+        if (now - tick >= 1000) { tick = now; poll_core(s); romswitch_busy_ms(s); }
     }
     restore_interrupts(irq);
 #endif

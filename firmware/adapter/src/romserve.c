@@ -6,14 +6,15 @@
  * over RTT and blinks the LED. It never waits for the main board, so an adapter boots on its own
  * (issue #1).
  *
- * If the slot holds no valid image, nothing on the socket is ever driven: the LED blinks fast and the
+ * If the store holds no valid image, nothing on the socket is ever driven: the LED double-blinks and the
  * Amiga simply won't boot, as with an empty socket.
  *
  * Several images can be stored (rom_store.h). Holding Ctrl+Amiga+Amiga for 2-10 s steps to the next one,
  * with a banner on screen saying which (romswitch.h). The image being served never changes while the
  * Amiga runs: only while it is held in reset.
  *
- * LED: slow blink (2 Hz toggle) = serving; fast blink = no valid image, not driving.
+ * LED (led.c): slow breath = serving; quick pulse = switch banner armed; double blink = no valid image,
+ * not driving.
  */
 #include <stdio.h>
 #include "flash_qe.h"
@@ -24,10 +25,14 @@
 #include "pico/stdlib.h"
 #include "rom_bus.h"
 #include "romswitch.h"
+#include "led.h"
 
 #ifndef ROMSERVE_SYS_KHZ
 #define ROMSERVE_SYS_KHZ 200000  // 150 ns /OE-to-data with the sync bypass (benchtest); faster buys nothing
 #endif
+
+// While the banner is followed in romswitch_poll's tight loop, keep the LED pulsing.
+void romswitch_busy_ms(const romswitch_t *s) { led_update(romswitch_banner_up(s) ? LED_BANNER : LED_SERVING, time_us_32() / 1000); }
 
 int main(void) {
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);
@@ -37,9 +42,7 @@ int main(void) {
     timer1_hw->dbgpause = 0;
     stdio_init_all();
 
-    gpio_init(PICO_DEFAULT_LED_PIN);
-    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    gpio_put(PICO_DEFAULT_LED_PIN, 1);  // off (active low)
+    led_init();
 
     // Link to the main board: not used yet. Inputs, READY held low ("not ready").
     for (uint p = WIFIROM_LINK_MOSI_PIN; p <= WIFIROM_LINK_READY_PIN; p++) {
@@ -59,8 +62,7 @@ int main(void) {
     if (serving) rom_bus_start();
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
 
-    uint32_t led_at = time_us_32(), report_at = time_us_32() - 2000000u, scan_at = time_us_32();
-    bool led = false;
+    uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {
         uint32_t now = time_us_32();
         if (serving) romswitch_poll(&sw);
@@ -71,7 +73,7 @@ int main(void) {
             serving = true;
             ready_ms = to_ms_since_boot(get_absolute_time());
         }
-        if (now - led_at >= (serving ? 250000u : 62000u)) { led_at = now; led = !led; gpio_put(PICO_DEFAULT_LED_PIN, !led); }
+        led_update(!serving ? LED_NO_IMAGE : romswitch_banner_up(&sw) ? LED_BANNER : LED_SERVING, now / 1000);
         sleep_us(500);
         if (now - report_at < 2000000u) continue;
         report_at = now;
