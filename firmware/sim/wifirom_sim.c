@@ -164,12 +164,24 @@ static uint32_t read_impl(uint32_t ofs, int size) {
     return v;
 }
 
-// As `swd.sh role` does over SWD: writes adapter k's role into its flash settings sector (words 4-6),
-// without telling the firmware; it reads it again at the next reset, as on the hardware.
+// As `swd.sh role` does over SWD: writes adapter k's role into its settings (the A/B sector not in use,
+// keeping the selection), without telling the firmware; it reads it again at the next reset, as on the
+// hardware.
 void wifirom_sim_set_role(int k, int role) {
     if (k < 0 || k >= n_ad) return;
-    uint32_t w[3] = {0x454c4f52u, (uint32_t)role, ~(uint32_t)role};
-    memcpy(ad[k].flash + 0xFF000 + 16, w, sizeof w);
+    uint8_t *f = ad[k].flash;
+    uint32_t a[6], b[6], best[6] = {0, 0, 0xffffffffu, 0, 0, 0};
+    memcpy(a, f + 0xFE000, 24);
+    memcpy(b, f + 0xFF000, 24);
+    bool va = a[0] == 0x54455357u && a[5] == ~(a[0] ^ a[1] ^ a[2] ^ a[3] ^ a[4]);
+    bool vb = b[0] == 0x54455357u && b[5] == ~(b[0] ^ b[1] ^ b[2] ^ b[3] ^ b[4]);
+    bool use_a = va && (!vb || a[1] - b[1] < 0x80000000u);
+    if (use_a) memcpy(best, a, 24); else if (vb) memcpy(best, b, 24);
+    uint32_t off = use_a ? 0xFF000 : 0xFE000;
+    uint32_t w[6] = {0x54455357u, best[1] + 1, best[2], best[3], (uint32_t)role, 0};
+    w[5] = ~(w[0] ^ w[1] ^ w[2] ^ w[3] ^ w[4]);
+    memset(f + off, 0xff, 4096);
+    memcpy(f + off, w, 24);
     adapter_t *keep = cur;
     select_adapter(&ad[k]);
     save_flash();

@@ -62,13 +62,27 @@ bool romswitch_init(romswitch_t *s) {
     return s->current >= 0;
 }
 
-bool romswitch_load(romswitch_t *s, int i) {
+static bool load_one(romswitch_t *s, int i) {
     rom_image_t img;
     rom_image_load(&img, &s->entries[i]);
     s->current = i;
     s->serving_offset = s->entries[i].offset;
     s->serving_crc = s->entries[i].crc32;
     return img.status == ROM_OK;
+}
+
+// Loads entry i; if it fails its CRC (a damaged image), the next one that loads cleanly instead, so the
+// adapter serves something whenever any good image is left.
+bool romswitch_load(romswitch_t *s, int i) {
+    for (int k = 0; k < s->count; k++) {
+        int j = (i + k) % s->count;
+        if (!rom_entry_servable(&s->entries[j])) continue;
+        if (load_one(s, j)) {
+            if (j != i) printf("switch    entry %d fails its CRC: serving entry %d instead\n", i, j);
+            return true;
+        }
+    }
+    return false;
 }
 
 // At a reset: read the store again (it may have changed over SWD), then put the image that should
@@ -83,9 +97,9 @@ static void at_reset(romswitch_t *s) {
     s->pending = -1;
     if (role_changed) printf("switch    reset: role is now %s\n", rom_role_name(rom_role()));
     if (want < 0 || (want == s->current && !role_changed)) return;
-    bool ok = romswitch_load(s, want);
-    printf("switch    reset: now serving entry %d%s\n", want, ok ? "" : " (CRC MISMATCH)");
-    if (ok) rom_store_select(&s->entries[want]);
+    bool ok = romswitch_load(s, want);   // falls back to another image if this one is damaged
+    printf("switch    reset: now serving entry %d%s\n", s->current, ok ? "" : " (NO GOOD IMAGE)");
+    if (ok && s->current == want) rom_store_select(&s->entries[want]);
 }
 
 void romswitch_request(romswitch_t *s, int i) {

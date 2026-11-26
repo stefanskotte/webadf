@@ -138,7 +138,11 @@ Images are stacked in the adapter's flash from 1 MB up, any size (`rom_store.h`)
 running (nothing is reset, a change applies at the Amiga's next reset):
 
 - `swd.sh roms` lists them (`*` = selected), `swd.sh rom-add <rom>` adds one, `swd.sh select <n>` picks one,
-  `swd.sh rom <rom>` makes one the only image.
+  `swd.sh delete <n>` removes one, `swd.sh rom <rom>` makes one the only image (add, select, then delete the
+  rest).
+- A power cut during any of these leaves a working adapter: an image's header is written last, deleting
+  clears one word, and the settings (selection, role) alternate between two sectors with a sequence number.
+  An image that fails its CRC is skipped for the next good one.
 - These halt the adapter's CPU for the flash write only. The ROM bus keeps serving from SRAM (PIO + DMA), and
   `tools/romstore.tcl` keeps openocd's work area out of the ROM table and restores CPACR and both cores after.
 

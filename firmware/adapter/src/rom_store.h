@@ -14,7 +14,8 @@
 #define ROM_STORE_START   0x00100000u
 #define ROM_STORE_END     (16u * 1024u * 1024u)
 #define ROM_STORE_ALIGN   0x1000u
-#define ROM_SELECT_OFFSET 0x000FF000u
+#define ROM_SELECT_OFFSET 0x000FF000u   // settings sector B (and the old single-sector format)
+#define ROM_SETTINGS_A    0x000FE000u   // settings sector A
 #define ROM_STORE_MAX     32  // a 16 MB flash holds about 29 x 512 KB
 
 typedef struct rom_entry {

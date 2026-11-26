@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romslot
 
 FLASH = 16 << 20
-STORE_START, SELECT_OFF = 0x100000, 0xFF000
+STORE_START, SET_A = 0x100000, 0xFE000
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 
 def main():
@@ -33,13 +33,12 @@ def main():
         print(f"  {len(offs)}  @0x{off:07x}  {len(img) // 1024} KB  crc32 {crc:08x}  {ver}.{rev}  ({os.path.basename(r)})")
         offs.append((off, crc))
         off = (off + 16 + len(img) + 0xfff) & ~0xfff
-    words = [0xffffffff] * 4
-    if a.select is not None:
-        o, c = offs[a.select]
-        words = [0x4c455357, o, c, ~o & 0xffffffff]
+    # settings sector A (rom_store.c): 'WSET' seq sel_off sel_crc role check
+    so, sc = (offs[a.select] if a.select is not None else (0xffffffff, 0))
     role = ROLES[a.role]
-    words += [0x454c4f52, role, ~role & 0xffffffff]
-    flash[SELECT_OFF:SELECT_OFF + 28] = struct.pack("<7I", *words)
+    w = [0x54455357, 1, so, sc, role]
+    w.append(~(w[0] ^ w[1] ^ w[2] ^ w[3] ^ w[4]) & 0xffffffff)
+    flash[SET_A:SET_A + 24] = struct.pack("<6I", *w)
     open(a.output, "wb").write(flash)
     print(f"{a.output}: {len(offs)} image(s), role {a.role}" + (f", selected {a.select}" if a.select is not None else ""))
 

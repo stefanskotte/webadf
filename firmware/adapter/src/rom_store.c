@@ -3,6 +3,7 @@
 #include <string.h>
 #include "crc32.h"
 #include "hardware/flash.h"
+#include "hardware/xip_cache.h"
 #include "hardware/sync.h"
 #include "pico/platform.h"
 #include "rom_bus.h"
@@ -14,13 +15,21 @@ const uint8_t *rom_entry_data(const rom_entry_t *e) {
 }
 
 int rom_store_scan(rom_entry_t *e, int max) {
+    // The store may have been rewritten behind the XIP cache (over SWD, while this firmware ran).
+    xip_cache_invalidate_all();
     int n = 0;
     uint32_t off = ROM_STORE_START;
     while (n < max && off + 16 <= ROM_STORE_END) {
         const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + off);
-        if (h[0] != WROM_MAGIC || h[1] != WROM_VERSION) break;
+        // A header is written last, so an image cut off by a power loss has none and the list ends there
+        // (the next write reuses the space). A deleted image has its magic cleared to 0: skipped.
+        if ((h[0] != WROM_MAGIC && h[0] != 0) || h[1] != WROM_VERSION) break;
         uint32_t size = h[2];
         if (size == 0 || size > ROM_STORE_END - off - 16 || (size & 3)) break;
+        if (h[0] == 0) {
+            off = (off + 16 + size + ROM_STORE_ALIGN - 1) & ~(ROM_STORE_ALIGN - 1);
+            continue;
+        }
         rom_entry_t *r = &e[n++];
         memset(r, 0, sizeof *r);
         r->offset = off;
@@ -44,25 +53,66 @@ bool rom_entry_crc_ok(const rom_entry_t *e) {
     return ~crc == e->crc32;
 }
 
+
+/*
+ * Settings: two sectors, A (ROM_SETTINGS_A) and B (ROM_SELECT_OFFSET), so a power loss while one is being
+ * rewritten leaves the other. Each holds, as little-endian words:
+ *   [0] 'WSET'  [1] sequence  [2] selected offset (~0 = none)  [3] its CRC  [4] role  [5] check
+ * with check = ~(w0 ^ w1 ^ w2 ^ w3 ^ w4). The valid one with the higher sequence wins; a write goes to the
+ * other. The older single-sector format ('WSEL' + 'ROLE' in B) is still read when neither is valid.
+ */
+#define SET_MAGIC 0x54455357u   // 'WSET'
+#define ROLE_MAGIC 0x454c4f52u  // 'ROLE' (old format)
+
+typedef struct { uint32_t seq, sel_off, sel_crc, role; int where; } settings_t;   // where: 0 A, 1 B, -1 none
+
+static bool read_set(uint32_t off, settings_t *o, int where) {
+    const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + off);
+    if (w[0] != SET_MAGIC || w[5] != ~(w[0] ^ w[1] ^ w[2] ^ w[3] ^ w[4]) || w[4] > ROM_ROLE_32_LO) return false;
+    *o = (settings_t){w[1], w[2], w[3], w[4], where};
+    return true;
+}
+
+static settings_t settings_now(void) {
+    settings_t a, b, d = {0, ~0u, 0, ROM_ROLE_16, -1};
+    bool va = read_set(ROM_SETTINGS_A, &a, 0), vb = read_set(ROM_SELECT_OFFSET, &b, 1);
+    if (va && vb) return a.seq - b.seq < 0x80000000u ? a : b;   // newer by sequence (wrap-safe)
+    if (va) return a;
+    if (vb) return b;
+    const volatile uint32_t *s = (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET);   // old format
+    if (s[0] == SELECT_MAGIC && s[3] == ~s[1]) { d.sel_off = s[1]; d.sel_crc = s[2]; }
+    if (s[4] == ROLE_MAGIC && s[6] == ~s[5] && s[5] <= ROM_ROLE_32_LO) d.role = s[5];
+    return d;
+}
+
+// Writes new settings into the sector not holding the current ones. The ROM bus keeps serving from
+// SRAM (PIO + DMA) while XIP is off.
+static void settings_write(uint32_t sel_off, uint32_t sel_crc, rom_role_t role) {
+    settings_t cur = settings_now();
+    uint32_t off = cur.where == 0 ? ROM_SELECT_OFFSET : ROM_SETTINGS_A;
+    uint32_t page[FLASH_PAGE_SIZE / 4];
+    memset(page, 0xff, sizeof page);
+    page[0] = SET_MAGIC;
+    page[1] = cur.seq + 1;
+    page[2] = sel_off;
+    page[3] = sel_crc;
+    page[4] = role;
+    page[5] = ~(page[0] ^ page[1] ^ page[2] ^ page[3] ^ page[4]);
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_erase(off, FLASH_SECTOR_SIZE);
+    flash_range_program(off, (const uint8_t *)page, FLASH_PAGE_SIZE);
+    restore_interrupts(irq);
+}
+
 int rom_store_selected(const rom_entry_t *e, int n) {
-    const volatile uint32_t *s = (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET);
-    if (s[0] == SELECT_MAGIC && s[3] == ~s[1]) {
+    settings_t st = settings_now();
+    if (st.sel_off != ~0u)
         for (int i = 0; i < n; i++)
-            if (e[i].offset == s[1] && e[i].crc32 == s[2] && rom_entry_servable(&e[i])) return i;
-    }
+            if (e[i].offset == st.sel_off && e[i].crc32 == st.sel_crc && rom_entry_servable(&e[i])) return i;
     for (int i = 0; i < n; i++)
         if (rom_entry_servable(&e[i])) return i;
     return -1;
 }
-
-/*
- * Settings sector (ROM_SELECT_OFFSET), little-endian words:
- *   [0] 'WSEL'  [1] selected offset  [2] its CRC  [3] ~offset
- *   [4] 'ROLE'  [5] role             [6] ~role
- * Either half may be missing (erased): no selection = first image, no role = 16-bit.
- */
-#define ROLE_MAGIC 0x454c4f52u  // 'ROLE'
-static const volatile uint32_t *settings(void) { return (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET); }
 
 #ifdef WIFIROM_SIM
 extern int wifirom_sim_role_cache;   // per modelled adapter (a 32-bit pair is two of them)
@@ -72,10 +122,7 @@ static int role_cache = -1;
 #endif
 
 rom_role_t rom_role(void) {
-    if (role_cache < 0) {
-        const volatile uint32_t *s = settings();
-        role_cache = (s[4] == ROLE_MAGIC && s[6] == ~s[5] && s[5] <= ROM_ROLE_32_LO) ? (int)s[5] : ROM_ROLE_16;
-    }
+    if (role_cache < 0) role_cache = (int)settings_now().role;
     return (rom_role_t)role_cache;
 }
 
@@ -93,41 +140,19 @@ const char *rom_role_name(rom_role_t r) {
     }
 }
 
-// Rewrites the settings sector with these values (the ROM bus keeps serving from SRAM meanwhile).
-static bool write_settings(bool have_sel, uint32_t off, uint32_t crc, rom_role_t role) {
-    uint32_t page[FLASH_PAGE_SIZE / 4];
-    memset(page, 0xff, sizeof page);
-    if (have_sel) {
-        page[0] = SELECT_MAGIC;
-        page[1] = off;
-        page[2] = crc;
-        page[3] = ~off;
-    }
-    page[4] = ROLE_MAGIC;
-    page[5] = role;
-    page[6] = ~(uint32_t)role;
-    uint32_t irq = save_and_disable_interrupts();
-    flash_range_erase(ROM_SELECT_OFFSET, FLASH_SECTOR_SIZE);
-    flash_range_program(ROM_SELECT_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
-    restore_interrupts(irq);
-    return true;
-}
-
-static bool have_selection(void) { const volatile uint32_t *s = settings(); return s[0] == SELECT_MAGIC && s[3] == ~s[1]; }
-
 bool rom_store_select(const rom_entry_t *e) {
-    const volatile uint32_t *s = settings();
-    if (have_selection() && s[1] == e->offset && s[2] == e->crc32) return true;
-    write_settings(true, e->offset, e->crc32, rom_role());
-    return s[0] == SELECT_MAGIC && s[1] == e->offset;
+    settings_t st = settings_now();
+    if (st.sel_off == e->offset && st.sel_crc == e->crc32) return true;
+    settings_write(e->offset, e->crc32, rom_role());
+    st = settings_now();
+    return st.sel_off == e->offset && st.sel_crc == e->crc32;
 }
 
 bool rom_role_set(rom_role_t r) {
-    const volatile uint32_t *s = settings();
-    bool sel = have_selection();
-    write_settings(sel, s[1], s[2], r);
+    settings_t st = settings_now();
+    settings_write(st.sel_off, st.sel_crc, r);
     role_cache = r;
-    return s[4] == ROLE_MAGIC && s[5] == r;
+    return settings_now().role == r;
 }
 
 const char *rom_kickstart_name(uint16_t ver, uint16_t rev) {
