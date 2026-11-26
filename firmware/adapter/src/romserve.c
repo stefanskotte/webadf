@@ -1,7 +1,7 @@
 /*
  * wifirom ROM adapter: serve a Kickstart image on the ROM socket.
  *
- * At power-on: make sure the flash's QE bit is set, copy the image from the flash slot into SRAM
+ * At power-on: make sure the flash's QE bit is set, copy the selected image from flash into SRAM
  * (checking its CRC), then hand the bus to PIO + DMA (see rom_bus.pio). The CPU only reports status
  * over RTT and blinks the LED. It never waits for the main board, so an adapter boots on its own
  * (issue #1).
@@ -9,13 +9,21 @@
  * If the slot holds no valid image, nothing on the socket is ever driven: the LED blinks fast and the
  * Amiga simply won't boot, as with an empty socket.
  *
- * LED: slow blink (1 Hz) = serving; fast blink (8 Hz) = no valid image, not driving.
+ * Several images can be stored (rom_store.h). Holding Ctrl+Amiga+Amiga for 2-10 s steps to the next one,
+ * with a banner on screen saying which (romswitch.h). The image being served never changes while the
+ * Amiga runs: only while it is held in reset.
+ *
+ * LED: slow blink (2 Hz toggle) = serving; fast blink = no valid image, not driving.
  */
 #include <stdio.h>
 #include "flash_qe.h"
 #include "hardware/clocks.h"
+#include "hardware/resets.h"
+#include "hardware/structs/timer.h"
+#include "hardware/regs/addressmap.h"
 #include "pico/stdlib.h"
 #include "rom_bus.h"
+#include "romswitch.h"
 
 #ifndef ROMSERVE_SYS_KHZ
 #define ROMSERVE_SYS_KHZ 200000  // 150 ns /OE-to-data with the sync bypass (benchtest); faster buys nothing
@@ -23,6 +31,10 @@
 
 int main(void) {
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);
+    // Keep the timers running while a debugger has a core halted (e.g. while openocd writes an image
+    // to flash with the Amiga running): otherwise every sleep here would stop until both cores run.
+    timer0_hw->dbgpause = 0;
+    timer1_hw->dbgpause = 0;
     stdio_init_all();
 
     gpio_init(PICO_DEFAULT_LED_PIN);
@@ -37,38 +49,55 @@ int main(void) {
     gpio_pull_down(WIFIROM_LINK_READY_PIN);
 
     bool qe_set = flash_ensure_qe();
-    rom_image_t img;
-    rom_image_load(&img);
-    bool serving = img.status == ROM_OK;
+    // The switch state lives in the USB controller's 4 KB RAM: this firmware has no USB, and the
+    // scratch SRAM holding everything else is full (main SRAM is the ROM table).
+    unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
+    romswitch_t *swp = (romswitch_t *)USBCTRL_DPRAM_BASE;
+    _Static_assert(sizeof(romswitch_t) <= 4096, "romswitch_t must fit the USB RAM");
+#define sw (*swp)
+    bool serving = romswitch_init(&sw) && romswitch_load(&sw, sw.current);
     if (serving) rom_bus_start();
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
 
-    for (uint32_t n = 0;; n++) {
-        if (n % 4 == 0) {
-            printf("\n=== wifirom romserve, up %lu s, clk_sys %lu kHz ===\n",
-                   (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
-            if (qe_set) printf("flash     QE was 0 and has been set\n");
-            printf("image     %s", rom_status_str(img.status));
-            if (img.status == ROM_OK || img.status == ROM_BAD_CRC)
-                printf(", %lu KB, crc32 %08lx, loaded in %lu ms", (unsigned long)(img.size / 1024),
-                       (unsigned long)img.crc32, (unsigned long)(img.load_us / 1000));
-            printf("\n");
-            if (serving) {
-                printf("first     %04x %04x %04x %04x\n", img.first[0], img.first[1], img.first[2], img.first[3]);
-                printf("serving   since %lu ms after power-on\n", (unsigned long)ready_ms);
-                printf("bus       %lu reads, %lu late, last word 0x%05lx\n", (unsigned long)rom_bus_reads(),
-                       (unsigned long)rom_bus_late(), (unsigned long)rom_bus_last_word_index());
-            } else {
-                printf("bus       NOT DRIVEN (write an image with: firmware/tools/swd.sh rom <kickstart.rom>)\n");
-            }
+    uint32_t led_at = time_us_32(), report_at = time_us_32() - 2000000u, scan_at = time_us_32();
+    bool led = false;
+    for (;;) {
+        uint32_t now = time_us_32();
+        if (serving) romswitch_poll(&sw);
+        else if (now - scan_at >= 1000000u && (scan_at = now, romswitch_init(&sw)) && romswitch_load(&sw, sw.current)) {
+            // An image has been written to a blank adapter: serve it. The Amiga, if on, has been stuck with
+            // an empty socket, so this can't disturb it; it boots at its next reset.
+            rom_bus_start();
+            serving = true;
+            ready_ms = to_ms_since_boot(get_absolute_time());
         }
-        // 0.5 s of LED per iteration, a report every 2 s
-        uint half_ms = serving ? 250 : 62;
-        for (uint t = 0; t < 500; t += 2 * half_ms) {
-            gpio_put(PICO_DEFAULT_LED_PIN, 0);
-            sleep_ms(half_ms);
-            gpio_put(PICO_DEFAULT_LED_PIN, 1);
-            sleep_ms(half_ms);
+        if (now - led_at >= (serving ? 250000u : 62000u)) { led_at = now; led = !led; gpio_put(PICO_DEFAULT_LED_PIN, !led); }
+        sleep_us(500);
+        if (now - report_at < 2000000u) continue;
+        report_at = now;
+        printf("\n=== wifirom romserve, up %lu s, clk_sys %lu kHz ===\n",
+               (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
+        if (qe_set) printf("flash     QE was 0 and has been set\n");
+        printf("store     %d image%s, %d servable\n", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
+        for (int i = 0; i < sw.count; i++) {
+            const rom_entry_t *e = &sw.entries[i];
+            const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;
+            printf("  %c %2d  @%07lx %4lu KB crc32 %08lx  %s", i == sw.current ? '>' : (i == sw.pending ? '+' : ' '), i,
+                   (unsigned long)e->offset, (unsigned long)(e->size / 1024), (unsigned long)e->crc32,
+                   name ? name : (e->kick ? "Kickstart" : "?"));
+            if (e->kick) printf(" (%u.%u)", e->ver, e->rev);
+            printf("%s\n", rom_entry_servable(e) ? "" : "  [not servable alone]");
+        }
+        if (serving) {
+            printf("serving   entry %d (crc32 %08lx) since %lu ms after power-on\n", sw.current,
+                   (unsigned long)sw.serving_crc, (unsigned long)ready_ms);
+            printf("bus       %lu reads, %lu late, last word 0x%05lx\n", (unsigned long)rom_bus_reads(),
+                   (unsigned long)rom_bus_late(), (unsigned long)rom_bus_last_word_index());
+            printf("switch    %lu switched, %lu cancelled, %lu aborted (hold Ctrl+Amiga+Amiga %u-%u s)\n",
+                   (unsigned long)sw.switches, (unsigned long)sw.cancels, (unsigned long)sw.aborts,
+                   ROMSWITCH_HOLD_MS / 1000, ROMSWITCH_CANCEL_MS / 1000);
+        } else {
+            printf("bus       NOT DRIVEN (write an image with: firmware/tools/swd.sh rom <kickstart.rom>)\n");
         }
     }
 }

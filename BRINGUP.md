@@ -132,6 +132,22 @@ booted from the hard drive.
 - A blank adapter in a running Amiga sits in the RP2350 boot ROM (PC around 0x6086), and the flash reads all
   FF. The Amiga then shows nothing. Program it and power-cycle the Amiga.
 
+### Several images and switching (2026-11-26)
+
+Images are stacked in the adapter's flash from 1 MB up, any size (`rom_store.h`). From the Mac, with the Amiga
+running (nothing is reset, a change applies at the Amiga's next reset):
+
+- `swd.sh roms` lists them (`*` = selected), `swd.sh rom-add <rom>` adds one, `swd.sh select <n>` picks one,
+  `swd.sh rom <rom>` makes one the only image.
+- These halt the adapter's CPU for the flash write only. The ROM bus keeps serving from SRAM (PIO + DMA), and
+  `tools/romstore.tcl` keeps openocd's work area out of the ROM table and restores CPACR and both cores after.
+
+On the Amiga: two Ctrl+Amiga+Amiga about 1-3 s apart (or one held for 2-10 s) show a banner for the next image
+(`firmware/banner/banner.S`: runs before Kickstart, writes no RAM, text in sprites with Topaz taken from the image).
+Each further reset steps on; left alone for 8 s it boots the image shown, which becomes the default. Tested on
+the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap). The banner can be checked in headless WinUAE
+before flashing; it reproduces the real chips' sprite behaviour.
+
 ## 8. Next
 
 Adapter #1 in a machine, then splitting a 32-bit image across two adapters for the A1200, the link to the

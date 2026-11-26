@@ -24,20 +24,21 @@ pico_add_extra_outputs(bringup)
 
 # --- ROM serving: shared by romserve (the real firmware) and benchtest (bench loopback) ---
 # The 512 KB image table fills main SRAM (0x20000000-0x2007ffff), so the program's RAM moves into
-# the two 4 KB scratch banks above it: 5 KB for data/bss/heap, then the core 0 stack.
+# the two 4 KB scratch banks above it: 5.25 KB for data/bss/heap, then the core 0 stack (2.25 KB).
+# romserve keeps its ROM switch state in the 4 KB USB RAM (no USB in this firmware).
 set(ROMSERVE_SYS_KHZ 200000 CACHE STRING "clk_sys for romserve/benchtest, kHz")
 set(ROM_BUS_SYNC_BYPASS 1 CACHE STRING "1 = bypass PIO input synchronisers on /OE and A0-A17 (150 ns vs 190 ns at 200 MHz)")
 function(wifirom_rom_target name main_src)
-    add_executable(${name} ${main_src} src/rom_bus.c src/crc32.c src/flash_qe.c)
+    add_executable(${name} ${main_src} src/rom_bus.c src/rom_store.c src/romswitch.c src/crc32.c src/flash_qe.c)
     pico_generate_pio_header(${name} ${CMAKE_CURRENT_LIST_DIR}/src/rom_bus.pio)
     target_compile_options(${name} PRIVATE -Wall -Wextra)
     target_link_libraries(${name} pico_stdlib hardware_pio hardware_dma hardware_flash hardware_clocks hardware_vreg)
     pico_set_linker_script_var(${name} RAM_ORIGIN 0x20080000)
-    pico_set_linker_script_var(${name} RAM_LENGTH 0x1400)
-    pico_set_linker_script_var(${name} SCRATCH_X_ORIGIN 0x20081400)
+    pico_set_linker_script_var(${name} RAM_LENGTH 0x1500)
+    pico_set_linker_script_var(${name} SCRATCH_X_ORIGIN 0x20081500)
     pico_set_linker_script_var(${name} SCRATCH_X_LENGTH 0x200)
-    pico_set_linker_script_var(${name} SCRATCH_Y_ORIGIN 0x20081600)
-    pico_set_linker_script_var(${name} SCRATCH_Y_LENGTH 0xa00)
+    pico_set_linker_script_var(${name} SCRATCH_Y_ORIGIN 0x20081700)
+    pico_set_linker_script_var(${name} SCRATCH_Y_LENGTH 0x900)
     target_compile_definitions(${name} PRIVATE PICO_CORE1_STACK_SIZE=0x100 PICO_HEAP_SIZE=0x100
         ROMSERVE_SYS_KHZ=${ROMSERVE_SYS_KHZ} ROM_BUS_SYNC_BYPASS=${ROM_BUS_SYNC_BYPASS})
     pico_enable_stdio_rtt(${name} 1)

@@ -4,13 +4,19 @@
 #   swd.sh check          connect and read CHIP_ID (should end in 0004927)
 #   swd.sh flash <elf>    program, verify and reset
 #   swd.sh rtt [elf]      stream the adapter's RTT output (Ctrl-C to stop; RTT_SECS=n stops after n seconds)
-#   swd.sh rom <rom> [<rom2>]  write any Kickstart dump (plain, swapped, split pair, zip, Amiga Forever)
-#                         to the adapter's flash slot at 1 MB, then reset it
+#   swd.sh roms           list the images in the adapter's store (* = selected)
+#   swd.sh rom <rom> [<rom2>]      make this the only image in the store
+#   swd.sh rom-add <rom> [<rom2>]  add an image after the others
+#   swd.sh select <n>     boot image n
+#                         Any Kickstart dump works (plain, swapped, split pair, zip, Amiga Forever).
+#                         Safe with the Amiga running: nothing is reset, the change applies at the
+#                         Amiga's next reset (or Ctrl+Amiga+Amiga held 2-10 s steps through them).
 #
 # SPEED (kHz, default 1000) sets the SWD clock. Start slow; raise it once the link is proven.
 set -euo pipefail
 
 SPEED="${SPEED:-1000}"
+TOOLS="$(cd "$(dirname "$0")" && pwd)"
 OCD=(openocd -f interface/cmsis-dap.cfg -f target/rp2350.cfg -c "adapter speed $SPEED")
 
 case "${1:-}" in
@@ -21,17 +27,28 @@ flash)
     elf="${2:?usage: swd.sh flash <elf>}"
     "${OCD[@]}" -c "program $elf verify reset exit"
     ;;
-rom)
+roms)
+    "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_list -c shutdown 2>&1 | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
+    ;;
+rom|rom-add)
     # Any Kickstart dump: plain, byte/word-swapped, split hi/lo or even/odd pair, zip, Amiga Forever.
-    [ -n "${2:-}" ] || { echo "usage: swd.sh rom <rom> [<rom2>]  (or a WROM .bin from romslot.py)"; exit 1; }
-    shift
+    cmd="$1"; shift
+    [ $# -ge 1 ] || { echo "usage: swd.sh $cmd <rom> [<rom2>]  (or a WROM .bin from romslot.py)"; exit 1; }
     if [ $# -eq 1 ] && [ "$(head -c 4 "$1")" = "WROM" ]; then
-        slot="$1"
+        img="$1"
     else
-        slot="$(mktemp -t wifirom-slot).bin"
-        python3 "$(dirname "$0")/romslot.py" -o "$slot" "$@"
+        img="$(mktemp -t wifirom-img).bin"
+        python3 "$TOOLS/romslot.py" -o "$img" "$@"
     fi
-    "${OCD[@]}" -c "program $slot 0x10100000 verify reset exit"
+    if [ "$cmd" = rom ]; then where='set off $WROM_START'; else where='set off [wrom_list]'; fi
+    "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_safe_workarea -c "$where" \
+        -c "wrom_write $img \$off" -c "echo {written; it is used from the Amiga's next reset}" -c wrom_list -c shutdown 2>&1 \
+        | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
+    ;;
+select)
+    [ -n "${2:-}" ] || { echo "usage: swd.sh select <n>  (see swd.sh roms)"; exit 1; }
+    "${OCD[@]}" -f "$TOOLS/romstore.tcl" -c init -c wrom_safe_workarea -c "wrom_select $2 $(mktemp -t wifirom-sel).bin" \
+        -c wrom_list -c shutdown 2>&1 | grep -v "^Info \|^Warn \|^Open On\|^Licensed\|^For bug\|^\s*http\|_rv_reset_init\|^adapter speed\|^wrom_\|^[0-9]*$\|shutdown command"
     ;;
 rtt)
     # Find the RTT control block from the ELF if given; otherwise search all of SRAM.
@@ -56,6 +73,6 @@ rtt)
     fi
     ;;
 *)
-    sed -n '2,11p' "$0"; exit 1
+    sed -n '2,17p' "$0"; exit 1
     ;;
 esac

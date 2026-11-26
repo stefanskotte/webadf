@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include "crc32.h"
+#include "rom_store.h"
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
@@ -34,17 +35,15 @@ static inline uint32_t swap_bytes_in_halfwords(uint32_t w) {
     return ((w & 0x00ff00ffu) << 8) | ((w >> 8) & 0x00ff00ffu);
 }
 
-void rom_image_load(rom_image_t *img) {
-    const volatile uint32_t *slot = (const volatile uint32_t *)(XIP_BASE + ROM_SLOT_OFFSET);
+void rom_image_load(rom_image_t *img, const rom_entry_t *e) {
     memset(img, 0, sizeof *img);
-    if (slot[0] != WROM_MAGIC) { img->status = ROM_NO_IMAGE; return; }
-    if (slot[1] != WROM_VERSION) { img->status = ROM_BAD_VERSION; return; }
-    img->size = slot[2];
-    img->crc32 = slot[3];
-    if (img->size != 256u * 1024u && img->size != 512u * 1024u) { img->status = ROM_BAD_SIZE; return; }
+    if (!e) { img->status = ROM_NO_IMAGE; return; }
+    img->size = e->size;
+    img->crc32 = e->crc32;
+    if (!rom_entry_servable(e)) { img->status = ROM_BAD_SIZE; return; }
 
     uint64_t t0 = time_us_64();
-    const volatile uint32_t *src = slot + 4;
+    const volatile uint32_t *src = (const volatile uint32_t *)rom_entry_data(e);
     volatile uint32_t *dst = (volatile uint32_t *)ROM_TABLE_BASE;
     uint32_t words = img->size / 4, crc = 0xffffffffu;
     for (uint32_t i = 0; i < words; i++) {

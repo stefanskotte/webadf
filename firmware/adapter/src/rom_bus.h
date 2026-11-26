@@ -13,12 +13,11 @@
 #define ROM_TABLE       ((volatile uint16_t *)ROM_TABLE_BASE)
 
 /*
- * Flash slot holding the power-on image: a 'WROM' container, as in INTEGRATION.md.
- *   u32 magic 0x4D4F5257 ('WROM'), u32 version 1, u32 size (262144 or 524288), u32 crc32 of payload,
+ * Images live in the flash store (rom_store.h), each a 'WROM' container as in INTEGRATION.md:
+ *   u32 magic 0x4D4F5257 ('WROM'), u32 version 1, u32 size, u32 crc32 of payload (little-endian),
  *   then the payload exactly as the 68k sees it (big-endian, not byte-swapped, not split).
  * Written over SWD with `firmware/tools/swd.sh rom <file>` (see tools/romslot.py).
  */
-#define ROM_SLOT_OFFSET 0x00100000u  // 1 MB into flash; the firmware stays below this
 #define WROM_MAGIC      0x4D4F5257u
 #define WROM_VERSION    1u
 
@@ -40,8 +39,14 @@ typedef struct {
 
 const char *rom_status_str(rom_status_t s);
 
-// Copies the flash slot into the table and checks it. Leaves the table untouched unless the header is valid.
-void rom_image_load(rom_image_t *img);
+struct rom_entry;
+// Copies a store entry into the table and checks its CRC (NULL: no image).
+void rom_image_load(rom_image_t *img, const struct rom_entry *e);
+
+// One table word as the 68000 reads it (idx = A0-A17).
+static inline void rom_table_put(uint32_t idx, uint16_t w) { ROM_TABLE[idx] = w; }
+static inline uint16_t rom_table_get(uint32_t idx) { return ROM_TABLE[idx]; }
+#define ROM_TABLE_WORDS (ROM_TABLE_BYTES / 2)
 
 // Fills the table with a known pattern (word n = n ^ 0xa5c3), for bench tests without an image.
 void rom_table_fill_pattern(void);

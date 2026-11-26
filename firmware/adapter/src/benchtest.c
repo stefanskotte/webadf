@@ -20,6 +20,7 @@
 #include "hardware/structs/systick.h"
 #include "pico/stdlib.h"
 #include "rom_bus.h"
+#include "rom_store.h"
 
 #ifndef ROMSERVE_SYS_KHZ
 #define ROMSERVE_SYS_KHZ 200000
@@ -101,8 +102,10 @@ int main(void) {
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
 
     flash_ensure_qe();
+    rom_entry_t entries[4];
+    int n = rom_store_scan(entries, 4), sel = rom_store_selected(entries, n);
     rom_image_t img;
-    rom_image_load(&img);
+    rom_image_load(&img, sel >= 0 ? &entries[sel] : NULL);
     bool use_image = img.status == ROM_OK;
     if (!use_image) rom_table_fill_pattern();
     rom_bus_start();
