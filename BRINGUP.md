@@ -97,7 +97,7 @@ CRC-checked), then PIO + DMA answer every ROM read without the CPU: /OE low to v
   them). `tools/romslot.py` finds the layout from the Kickstart checksum and writes the one canonical `WROM`
   container, the same format webadf will send. `tools/test_romslot.py <your.rom>` checks every layout.
 - Load the firmware: `firmware/tools/swd.sh flash firmware/adapter/build/romserve.elf`.
-- `swd.sh rtt firmware/adapter/build/romserve.elf` shows the image, how many reads the bus has seen, and any
+- `swd.sh rtt firmware/adapter/build/romserve.elf` (add `RTT_SECS=6` to stop by itself) shows the image, how many reads the bus has seen, and any
   "late" words (data that arrived after /OE had gone high: should stay 0).
 - LED: 1 Hz = serving, 8 Hz = no valid image (not driving).
 - For an A500, use a 16-bit image (Kickstart 1.3, 2.04, 3.1 for A500/A600/A2000). A1200/A4000 images need
@@ -119,7 +119,20 @@ max:
 | 200 MHz | bypassed (default) | 150 ns |
 | 250 MHz | either | 152 ns |
 
+### First boot: A500+ (2026-11-26)
+
+Adapter #2 in an A500+ (rev 8), whose 42-pin socket takes the adapter with no overhang. Pin 1 (the crystal end)
+goes where the old ROM's notch was. Step 6 was skipped: the adapter's flash was still blank, so it was
+programmed in place over SWD with the Amiga powering it (`swd.sh flash` with `romserve`, then `swd.sh rom` with
+the A500+ Kickstart 2.04). After a power cycle it went through the white Kickstart screen to Workbench 2.04,
+booted from the hard drive.
+
+- RTT: 11.5 million reads in the first 16 s, 0 late. The image (512 KB, crc32 c3bdb240) was loaded and
+  served 67 ms after power-on, long before the 68000's first ROM read.
+- A blank adapter in a running Amiga sits in the RP2350 boot ROM (PC around 0x6086), and the flash reads all
+  FF. The Amiga then shows nothing. Program it and power-cycle the Amiga.
+
 ## 8. Next
 
-The first real boot: `romserve` with a 16-bit Kickstart on the A500 (after step 6). Then splitting a 32-bit
-image across two adapters for the A1200, the link to the main board, and the standalone test (issue #1).
+Adapter #1 in a machine, then splitting a 32-bit image across two adapters for the A1200, the link to the
+main board, and the standalone test (issue #1).

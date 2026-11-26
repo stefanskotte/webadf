@@ -3,7 +3,7 @@
 #
 #   swd.sh check          connect and read CHIP_ID (should end in 0004927)
 #   swd.sh flash <elf>    program, verify and reset
-#   swd.sh rtt [elf]      stream the adapter's RTT output (Ctrl-C to stop)
+#   swd.sh rtt [elf]      stream the adapter's RTT output (Ctrl-C to stop; RTT_SECS=n stops after n seconds)
 #   swd.sh rom <rom> [<rom2>]  write any Kickstart dump (plain, swapped, split pair, zip, Amiga Forever)
 #                         to the adapter's flash slot at 1 MB, then reset it
 #
@@ -45,7 +45,15 @@ rtt)
     ocd=$!
     trap 'kill $ocd 2>/dev/null' EXIT
     for _ in $(seq 50); do nc -z localhost 9090 2>/dev/null && break; sleep 0.1; done
-    nc localhost 9090
+    # -d: don't read stdin. Without it nc quits as soon as stdin is at EOF (a script, a pipe, </dev/null)
+    # and nothing is shown.
+    if [ -n "${RTT_SECS:-}" ]; then
+        nc -d localhost 9090 & nc_pid=$!
+        sleep "$RTT_SECS"
+        kill $nc_pid 2>/dev/null || true
+    else
+        nc -d localhost 9090
+    fi
     ;;
 *)
     sed -n '2,11p' "$0"; exit 1
