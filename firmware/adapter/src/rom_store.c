@@ -197,7 +197,7 @@ const char *rom_kickstart_name(uint16_t ver, uint16_t rev) {
     case 40: return "Kickstart 3.1";
     case 45: return "Kickstart 3.9";
     case 46: return "Kickstart 3.1.4";
-    case 47: return "Kickstart 3.2";
+    case 47: return rev >= 115 ? "Kickstart 3.2.3" : rev >= 111 ? "Kickstart 3.2.2" : rev >= 102 ? "Kickstart 3.2.1" : "Kickstart 3.2";
     }
     return 0;
 }

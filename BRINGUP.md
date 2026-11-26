@@ -170,7 +170,8 @@ uploaded in 5.3 s (48 KB/s, 0 late reads), selected, booted after a reset, delet
 puts the main board's Pico into BOOTSEL (the 1200-baud touch) for `picotool load -x`; the first install
 needs the BOOT button (with RESET, or with the Amiga off too, as the Pico is also powered from the Amiga).
 
-Supported: Kickstart 1.3 and up. 1.2 booted in WinUAE but hung grey on the A500+ (likely its IDE/CF
+Supported: Kickstart 1.3 and up. Booted on the A500+ from the adapter: 1.3, 2.04, 2.05, 3.1, 3.2 (47.96) and
+3.2.1 (47.102), the last two uploaded over the link. (3.1.4 not tried: only its A1200/A4000 builds were at hand.) 1.2 booted in WinUAE but hung grey on the A500+ (likely its IDE/CF
 controller's boot ROM), and the next Kickstart's first boot after that hang showed a guru (state the hung
 1.2 left in RAM); a second reset was clean.
 
