@@ -152,7 +152,10 @@ halves and saves it, and the next reset boots. Tested on the A500+: in `hi`, it 
 On the Amiga: two Ctrl+Amiga+Amiga about 1-3 s apart show a banner for the next image (holding the keys is not a
 trigger: a crashed machine is just as quiet on the bus, and the reset after a crash must not switch ROMs)
 (`firmware/banner/banner.S`: runs before Kickstart, writes no RAM, text in sprites with Topaz taken from the image).
-Each further reset steps on; left alone for 8 s it boots the image shown, which becomes the default. Tested on
+Each further reset steps on, and so do the keys: left/right (up/down) step, 1-9 pick an image, Return or
+Enter boot it at once, Esc keeps the current one (every key restarts the 8 s countdown). Left alone for 8 s it
+boots the image shown, which becomes the default. Tested on the A500+ from the PiKVM keyboard: right, 2, 3,
+Return booted Kickstart 1.3 (256 KB, mirrored) from a store of 3.1, 2.04 and 1.3. Tested on
 the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap).
 
 **WinUAE model.** The switching firmware also runs inside WinUAE (`firmware/sim/`, built into the
