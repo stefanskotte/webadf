@@ -175,6 +175,10 @@ def normalise(inputs: list[tuple[str, bytes]]) -> tuple[bytes, str]:
         if len(inputs) == 1:
             return inputs[0][1], "as is (WARNING: no Kickstart checksum or reset signature found in any layout)"
         raise RomError("no ordering of the pair gives a valid Kickstart")
+    if best_score >= 2:
+        ver = struct.unpack_from(">H", img, 12)[0]
+        if ver < 34:
+            desc += " (WARNING: Kickstart older than 1.3 is not supported: it may not boot, and can leave the machine in a state its next Kickstart trips over)"
     if best_score < 3:
         desc += " (WARNING: " + ("Kickstart checksum does not add up" if best_score == 1 else "no reset signature") + ")"
     ties = [c for c in candidates if c[0] == best_score and c[2] != img]

@@ -162,6 +162,18 @@ boots the image shown, which becomes the default. Tested on the A500+ from the P
 Return booted Kickstart 1.3 (256 KB, mirrored) from a store of 3.1, 2.04 and 1.3. Tested on
 the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap).
 
+**Main-board link.** The adapter is an SPI slave on the FFC (`firmware/adapter/src/link.c`); for now the
+main board runs debugprobe with its CDC port bridged to the link (`firmware/debugprobe/cdc_link.c`, built in
+by `build.sh`), so one USB cable gives SWD/RTT and the link. `tools/link.py` talks to it: `hello`, `list`,
+`select`, `role`, `delete`, `upload` (any dump). Tested on the A500+ with the Amiga running: Kickstart 1.2
+uploaded in 5.3 s (48 KB/s, 0 late reads), selected, booted after a reset, deleted again. `link.py bootsel`
+puts the main board's Pico into BOOTSEL (the 1200-baud touch) for `picotool load -x`; the first install
+needs the BOOT button (with RESET, or with the Amiga off too, as the Pico is also powered from the Amiga).
+
+Supported: Kickstart 1.3 and up. 1.2 booted in WinUAE but hung grey on the A500+ (likely its IDE/CF
+controller's boot ROM), and the next Kickstart's first boot after that hang showed a guru (state the hung
+1.2 left in RAM); a second reset was clean.
+
 **Standalone (issue #1).** With the FFC unplugged (no main board at all) the A500+ switched with a double
 reset and the keys (picked Kickstart 2.05), and after a power cycle cold-booted the saved choice.
 

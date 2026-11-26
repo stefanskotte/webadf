@@ -109,9 +109,18 @@ void link_init(link_buf_t *b, romswitch_t *sw) {
 
 // ---------------------------------------------------------------------------------------------------
 
-static uint8_t *put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; return p + 4; }
-static uint8_t *put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; return p + 2; }
-static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+// The frames live in the USB RAM, which is device memory: no unaligned access. Byte by byte through
+// volatile, so the compiler can't merge these into (unaligned) word accesses.
+static uint8_t *put32(uint8_t *p, uint32_t v) {
+    volatile uint8_t *q = p;
+    q[0] = (uint8_t)v; q[1] = (uint8_t)(v >> 8); q[2] = (uint8_t)(v >> 16); q[3] = (uint8_t)(v >> 24);
+    return p + 4;
+}
+static uint8_t *put16(uint8_t *p, uint16_t v) { volatile uint8_t *q = p; q[0] = (uint8_t)v; q[1] = (uint8_t)(v >> 8); return p + 2; }
+static uint32_t get32(const uint8_t *p) {
+    const volatile uint8_t *q = p;
+    return q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24;
+}
 
 static void flash_program_page(uint32_t addr, const uint8_t *page) {
     uint32_t irq = save_and_disable_interrupts();
@@ -179,9 +188,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         p = put32(p, rom_bus_reads());
         p = put32(p, rom_bus_late());
         p = put32(p, SW->switches);
-        const char *fw = "romserve " __DATE__ " " __TIME__;
-        memcpy(p, fw, strlen(fw));
-        p += strlen(fw);
+        for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
         break;
     }
     case 0x02: {   // LIST
