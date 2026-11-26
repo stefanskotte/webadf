@@ -9,7 +9,8 @@
  * Nothing here touches the ROM bus: it never needs the CPU, and writes to flash keep it running.
  */
 #define LINK_RX_MAX 1040   // a WRITE_DATA frame: 1 + 1 + 4 + 1024 bytes, with room
-#define LINK_TX_MAX 1040
+#define LINK_TX_MAX 600    // the largest response is LIST: 7 + 17 x 32 bytes
+#define LINK_LOG_SIZE 600  // the adapter's printf output, kept for the LOG command
 
 typedef struct {
     uint8_t rx[LINK_RX_MAX], tx[LINK_TX_MAX];
@@ -19,8 +20,13 @@ typedef struct {
     bool writing;
     uint32_t w_off, w_size, w_crc, w_pos, w_erased_to;
     uint32_t frames, errors;
+    uint8_t log[LINK_LOG_SIZE];   // ring of recent printf output
+    uint32_t log_head, log_tail;  // write and read positions (free-running)
 } link_buf_t;
 
 void link_init(link_buf_t *b, romswitch_t *sw);
 // Call from the main loop: handles a finished request and a consumed response.
 void link_poll(void);
+
+// Adds the firmware's printf output to the log ring (a stdio driver, alongside RTT).
+void link_log_init(void);

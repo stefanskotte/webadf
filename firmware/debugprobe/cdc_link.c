@@ -4,6 +4,8 @@
  * CMSIS-DAP (SWD + RTT) and gains the link on the same USB connection.
  *
  * Host -> bridge:  A5, len lo, len hi, frame[len]        one request frame for the adapter
+ *                  A6, ms lo, ms hi                       hold the Amiga's /RESET low for ms (GP20, Q1),
+ *                                                         answered 5A 0 0 0 when released
  * Bridge -> host:  5A, status, len lo, len hi, resp[len]  the adapter's response, as it sent it
  *   status: 0 ok, 1 no READY from the adapter (timeout), 2 adapter not powered (VSENSE low), 3 bad frame
  * Opening the port at 1200 baud reboots this Pico into BOOTSEL, so new firmware can be loaded with
@@ -51,6 +53,18 @@ static uint8_t host[FRAME_MAX + 3];
 static uint32_t host_len;
 static uint8_t resp[FRAME_MAX + 4];
 static bool link_on;
+
+#define PIN_RESET_OUT 20   // high = Q1 pulls the Amiga's /RESET low
+#define PIN_RESET_IN  21   // the Amiga's /RESET, through 10k
+
+static void amiga_reset(uint32_t ms) {
+    gpio_put(PIN_RESET_OUT, 1);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    gpio_put(PIN_RESET_OUT, 0);
+    uint8_t r[4] = {0x5a, 0, 0, 0};
+    tud_cdc_write(r, 4);
+    tud_cdc_write_flush();
+}
 
 static bool adapter_powered(void) {
     adc_select_input(VSENSE_ADC);
@@ -122,6 +136,11 @@ static void exchange(const uint8_t *frame, uint32_t n) {
 }
 
 void cdc_uart_init(void) {
+    gpio_init(PIN_RESET_OUT);
+    gpio_put(PIN_RESET_OUT, 0);
+    gpio_set_dir(PIN_RESET_OUT, GPIO_OUT);
+    gpio_init(PIN_RESET_IN);
+    gpio_set_dir(PIN_RESET_IN, GPIO_IN);
     adc_init();
     adc_gpio_init(26 + VSENSE_ADC);
     gpio_init(PIN_READY);
@@ -136,7 +155,14 @@ bool cdc_task(void) {
     while (tud_cdc_available() && host_len < sizeof host) {
         uint32_t n = tud_cdc_read(host + host_len, sizeof host - host_len);
         host_len += n;
-        if (host_len && host[0] != 0xa5) { host_len = 0; reply(3, NULL, 0); }   // resync on garbage
+        if (host_len && host[0] != 0xa5 && host[0] != 0xa6) { host_len = 0; reply(3, NULL, 0); }   // resync
+    }
+    if (host_len >= 3 && host[0] == 0xa6) {
+        uint32_t ms = host[1] | host[2] << 8;
+        memmove(host, host + 3, host_len - 3);
+        host_len -= 3;
+        amiga_reset(ms ? ms : 500);
+        return true;
     }
     if (host_len >= 3) {
         uint32_t n = host[1] | host[2] << 8;

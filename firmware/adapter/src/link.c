@@ -17,6 +17,7 @@
  *   0x03 SELECT i     boot image i from the Amiga's next reset
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
+ *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
@@ -36,6 +37,8 @@
 #include "hardware/spi.h"
 #include "hardware/sync.h"
 #include "hardware/xip_cache.h"
+#include "pico/stdio.h"
+#include "pico/stdio/driver.h"
 #include "pico/platform.h"
 #include "rom_bus.h"
 #include "rom_store.h"
@@ -225,6 +228,14 @@ static int handle(uint32_t n, uint32_t *plen) {
         printf("link      deleted image %u\n", a[0]);
         rescan();
         break;
+    case 0x06: {   // LOG
+        uint32_t n = L->log_head - L->log_tail;
+        if (n > LINK_LOG_SIZE) { L->log_tail = L->log_head - LINK_LOG_SIZE; n = LINK_LOG_SIZE; }
+        if (n > LINK_TX_MAX - 4) n = LINK_TX_MAX - 4;
+        for (uint32_t i = 0; i < n; i++) *(volatile uint8_t *)p++ = L->log[(L->log_tail + i) % LINK_LOG_SIZE];
+        L->log_tail += n;
+        break;
+    }
     case 0x10: {   // WRITE_BEGIN size crc
         if (na != 8) return ST_ARGS;
         uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();
@@ -280,6 +291,14 @@ static int handle(uint32_t n, uint32_t *plen) {
     *plen = (uint32_t)(p - o);
     return ST_OK;
 }
+
+static void log_out(const char *buf, int len) {
+    if (!L) return;
+    for (int i = 0; i < len; i++) L->log[L->log_head++ % LINK_LOG_SIZE] = (uint8_t)buf[i];
+}
+static stdio_driver_t log_driver = {.out_chars = log_out};
+
+void link_log_init(void) { stdio_set_driver_enabled(&log_driver, true); }
 
 void link_poll(void) {
     if (rx_dma < 0) return;

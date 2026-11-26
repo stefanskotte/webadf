@@ -7,7 +7,13 @@
     link.py role 16|hi|lo         from the Amiga's next reset
     link.py delete <n>
     link.py upload <rom> [<rom2>] any Kickstart dump (see romslot.py); added to the store
+    link.py log [-f]              the adapter's log (-f: keep following)
+    link.py reset [ms]            hold the Amiga's /RESET for ms (default 500)
+    link.py reset2                two resets 1.5 s apart (meant to open the ROM banner)
+      NOTE (issue #14): the main board pulls /RESET only, which resets the chips but not the 68000, so the
+      adapter doesn't see a reset: the new image/selection and the banner need a keyboard reset for now.
     link.py bootsel               reboot the main board's Pico into BOOTSEL (to load new firmware)
+    (select also takes --reset: select, then reset the Amiga into it)
 
 Everything is safe with the Amiga running: the adapter keeps serving from SRAM throughout, and a new
 image or selection is only used from the next reset. Frames: see firmware/adapter/src/link.c and
@@ -55,6 +61,12 @@ class Link:
             elif time.time() - t0 > timeout:
                 raise TimeoutError(f"no answer from the bridge ({len(out)}/{n} bytes)")
         return out
+
+    def reset(self, ms=500):
+        os.write(self.fd, b"\xa6" + struct.pack("<H", ms))
+        h = self._read(4, timeout=ms / 1000 + 5)
+        if h[0] != 0x5A:
+            raise IOError(f"bad bridge reply {h.hex()}")
 
     def call(self, cmd, payload=b""):
         frame = bytes([cmd]) + payload
@@ -120,8 +132,11 @@ def cmd_upload(l, roms):
 def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
-    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "bootsel"])
+    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "reset", "reset2",
+                                    "bootsel"])
     ap.add_argument("args", nargs="*")
+    ap.add_argument("--reset", action="store_true", help="with select: reset the Amiga into it")
+    ap.add_argument("-f", "--follow", action="store_true", help="with log: keep following")
     a = ap.parse_args()
     port = a.port or find_port()
     if a.cmd == "bootsel":
@@ -136,7 +151,29 @@ def main():
             cmd_list(l)
         elif a.cmd == "select":
             l.call(0x03, bytes([int(a.args[0])]))
-            print(f"selected {a.args[0]}: it boots from the Amiga's next reset")
+            if a.reset:
+                l.reset()
+                print(f"selected {a.args[0]} and reset the Amiga into it")
+            else:
+                print(f"selected {a.args[0]}: it boots from the Amiga's next reset")
+        elif a.cmd == "log":
+            while True:
+                t = l.call(0x06)
+                if t:
+                    sys.stdout.write(t.decode(errors="replace"))
+                    sys.stdout.flush()
+                if not a.follow:
+                    break
+                time.sleep(0.3)
+        elif a.cmd == "reset":
+            ms = int(a.args[0]) if a.args else 500
+            l.reset(ms)
+            print(f"Amiga reset ({ms} ms)")
+        elif a.cmd == "reset2":
+            l.reset()
+            time.sleep(1.5)
+            l.reset()
+            print("Amiga reset twice: the ROM banner should be up")
         elif a.cmd == "role":
             l.call(0x04, bytes([ROLES[a.args[0]]]))
             print(f"role {a.args[0]}: from the Amiga's next reset")

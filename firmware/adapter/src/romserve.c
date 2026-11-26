@@ -59,6 +59,7 @@ int main(void) {
     if (serving) rom_bus_start();
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
     link_init(linkb, &sw);   // works without an image too: that is how a first image can arrive
+    link_log_init();         // printf goes over the link as well as RTT
 
     uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {
