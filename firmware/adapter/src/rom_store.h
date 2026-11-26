@@ -39,7 +39,8 @@ int rom_store_scan(rom_entry_t *e, int max);
 typedef enum { ROM_ROLE_16 = 0, ROM_ROLE_32_HI = 1, ROM_ROLE_32_LO = 2 } rom_role_t;
 rom_role_t rom_role(void);                 // as last read from flash (see rom_role_reread)
 bool rom_role_reread(void);                // reads it again; true if it changed (e.g. swd.sh swap)
-bool rom_role_set(rom_role_t r);           // saves it (erases and writes the settings sector)
+bool rom_role_set(rom_role_t r);           // saves it and uses it now (the auto-repair)
+void rom_settings_set_role(rom_role_t r);  // saves it for the next reset (the link, like swd.sh role)
 const char *rom_role_name(rom_role_t r);   // "16-bit", "32-bit high half", ...
 static inline bool rom_role_is_32(rom_role_t r) { return r == ROM_ROLE_32_HI || r == ROM_ROLE_32_LO; }
 
@@ -61,6 +62,11 @@ static inline uint16_t rom_entry_word(const rom_entry_t *e, uint32_t idx) {
 int rom_store_selected(const rom_entry_t *e, int n);
 // Remembers e as the image to boot (erases and writes one sector; safe while serving).
 bool rom_store_select(const rom_entry_t *e);
+
+// The flash offset just past the last image (deleted ones included): where the next one goes.
+uint32_t rom_store_end(void);
+// Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it).
+bool rom_store_delete(const rom_entry_t *e);
 
 // CRC check of the payload against the header.
 bool rom_entry_crc_ok(const rom_entry_t *e);

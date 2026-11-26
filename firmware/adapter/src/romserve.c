@@ -26,6 +26,7 @@
 #include "rom_bus.h"
 #include "romswitch.h"
 #include "led.h"
+#include "link.h"
 
 #ifndef ROMSERVE_SYS_KHZ
 #define ROMSERVE_SYS_KHZ 200000  // 150 ns /OE-to-data with the sync bypass (benchtest); faster buys nothing
@@ -44,13 +45,6 @@ int main(void) {
 
     led_init();
 
-    // Link to the main board: not used yet. Inputs, READY held low ("not ready").
-    for (uint p = WIFIROM_LINK_MOSI_PIN; p <= WIFIROM_LINK_READY_PIN; p++) {
-        gpio_init(p);
-        gpio_disable_pulls(p);
-    }
-    gpio_pull_down(WIFIROM_LINK_READY_PIN);
-
     bool qe_set = flash_ensure_qe();
     // The switch state lives in the USB controller's 4 KB RAM: this firmware has no USB, and the
     // scratch SRAM holding everything else is full (main SRAM is the ROM table).
@@ -58,13 +52,18 @@ int main(void) {
     romswitch_t *swp = (romswitch_t *)USBCTRL_DPRAM_BASE;
     _Static_assert(sizeof(romswitch_t) <= 4096, "romswitch_t must fit the USB RAM");
 #define sw (*swp)
+    // The link's buffers follow it in the same RAM.
+    link_buf_t *linkb = (link_buf_t *)(USBCTRL_DPRAM_BASE + ((sizeof(romswitch_t) + 15) & ~15u));
+    _Static_assert(((sizeof(romswitch_t) + 15) & ~15u) + sizeof(link_buf_t) <= 4096, "switch state + link must fit the USB RAM");
     bool serving = romswitch_init(&sw) && romswitch_load(&sw, sw.current);
     if (serving) rom_bus_start();
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
+    link_init(linkb, &sw);   // works without an image too: that is how a first image can arrive
 
     uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {
         uint32_t now = time_us_32();
+        link_poll();
         if (serving) romswitch_poll(&sw);
         else if (now - scan_at >= 1000000u && (scan_at = now, romswitch_init(&sw)) && romswitch_load(&sw, sw.current)) {
             // An image has been written to a blank adapter: serve it. The Amiga, if on, has been stuck with
@@ -96,6 +95,7 @@ int main(void) {
                    (unsigned long)sw.serving_crc, (unsigned long)ready_ms);
             printf("bus       %lu reads, %lu late, last word 0x%05lx\n", (unsigned long)rom_bus_reads(),
                    (unsigned long)rom_bus_late(), (unsigned long)rom_bus_last_word_index());
+            printf("link      %lu frames, %lu errors\n", (unsigned long)linkb->frames, (unsigned long)linkb->errors);
             printf("switch    %lu switched, %lu cancelled, %lu aborted, %lu half swaps\n",
                    (unsigned long)sw.switches, (unsigned long)sw.cancels, (unsigned long)sw.aborts,
                    (unsigned long)sw.role_flips);

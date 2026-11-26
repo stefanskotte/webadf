@@ -24,6 +24,12 @@ mkdir -p "$WORK/boards"
 sed -E '/define PICO_DEFAULT_(UART|UART_TX_PIN|UART_RX_PIN|LED_PIN) /d' \
     "$PICO_SDK_PATH/src/boards/include/boards/pico2.h" > "$WORK/boards/pico2.h"
 
+# wifirom: the CDC port is bridged to the adapter link (SPI) instead of a UART: cdc_link.c replaces
+# cdc_uart.c, and the build links the SPI and ADC drivers it needs. Both edits are re-applied each time.
+cp "$HERE/cdc_link.c" "$WORK/debugprobe/src/cdc_uart.c"
+grep -q "hardware_spi" "$WORK/debugprobe/CMakeLists.txt" || \
+    sed -i.bak 's/^        hardware_pio$/        hardware_pio\n        hardware_spi\n        hardware_adc/' "$WORK/debugprobe/CMakeLists.txt"
+
 for port in a b; do
     n=$([ $port = a ] && echo 0 || echo 1)
     b="$WORK/build-$port"

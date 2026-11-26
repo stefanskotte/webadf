@@ -46,6 +46,30 @@ int rom_store_scan(rom_entry_t *e, int max) {
     return n;
 }
 
+uint32_t rom_store_end(void) {
+    xip_cache_invalidate_all();
+    uint32_t off = ROM_STORE_START;
+    while (off + 16 <= ROM_STORE_END) {
+        const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + off);
+        if ((h[0] != WROM_MAGIC && h[0] != 0) || h[1] != WROM_VERSION) break;
+        uint32_t size = h[2];
+        if (size == 0 || size > ROM_STORE_END - off - 16 || (size & 3)) break;
+        off = (off + 16 + size + ROM_STORE_ALIGN - 1) & ~(ROM_STORE_ALIGN - 1);
+    }
+    return off;
+}
+
+bool rom_store_delete(const rom_entry_t *e) {
+    uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, 0xff, sizeof page);
+    memset(page, 0, 4);   // the magic word: 0 = deleted; programming only clears bits, so no erase
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_program(e->offset, page, FLASH_PAGE_SIZE);
+    restore_interrupts(irq);
+    xip_cache_invalidate_all();
+    return *(const volatile uint32_t *)(XIP_BASE + e->offset) == 0;
+}
+
 bool rom_entry_crc_ok(const rom_entry_t *e) {
     const volatile uint32_t *w = (const volatile uint32_t *)rom_entry_data(e);
     uint32_t crc = 0xffffffffu;
@@ -146,6 +170,11 @@ bool rom_store_select(const rom_entry_t *e) {
     settings_write(e->offset, e->crc32, rom_role());
     st = settings_now();
     return st.sel_off == e->offset && st.sel_crc == e->crc32;
+}
+
+void rom_settings_set_role(rom_role_t r) {
+    settings_t st = settings_now();
+    settings_write(st.sel_off, st.sel_crc, r);   // the firmware's cached role changes at the next reset
 }
 
 bool rom_role_set(rom_role_t r) {

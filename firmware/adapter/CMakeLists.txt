@@ -48,8 +48,8 @@ function(wifirom_rom_target name main_src)
 endfunction()
 
 wifirom_rom_target(romserve src/romserve.c)
-target_sources(romserve PRIVATE src/led.c)
-target_link_libraries(romserve hardware_pwm)
+target_sources(romserve PRIVATE src/led.c src/link.c)
+target_link_libraries(romserve hardware_pwm hardware_spi)
 # BENCH ONLY: drives the socket's /OE and address pins. Never in an Amiga.
 wifirom_rom_target(benchtest src/benchtest.c)
 # The bench test's RAM-resident measuring loop needs the room: a 512-byte RTT buffer is plenty for it.

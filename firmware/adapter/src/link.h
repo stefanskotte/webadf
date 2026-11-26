@@ -1,0 +1,26 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "romswitch.h"
+
+/*
+ * The link to the main board over the FFC: SPI1 slave (mode 3, the main board clocks it at about 1 MHz)
+ * on GP40-43, and READY (GP44) to say a response is waiting. See link.c for the frames and commands.
+ * Nothing here touches the ROM bus: it never needs the CPU, and writes to flash keep it running.
+ */
+#define LINK_RX_MAX 1040   // a WRITE_DATA frame: 1 + 1 + 4 + 1024 bytes, with room
+#define LINK_TX_MAX 1040
+
+typedef struct {
+    uint8_t rx[LINK_RX_MAX], tx[LINK_TX_MAX];
+    uint8_t page[256];         // the flash page being filled by an upload
+    uint32_t page_addr;        // its flash address, ~0 if none
+    // upload in progress
+    bool writing;
+    uint32_t w_off, w_size, w_crc, w_pos, w_erased_to;
+    uint32_t frames, errors;
+} link_buf_t;
+
+void link_init(link_buf_t *b, romswitch_t *sw);
+// Call from the main loop: handles a finished request and a consumed response.
+void link_poll(void);
