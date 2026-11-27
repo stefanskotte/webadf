@@ -207,3 +207,19 @@ and no banner after a crash and reset.
 
 Adapter #1 in a machine, then splitting a 32-bit image across two adapters for the A1200, the link to the
 main board, and the standalone test (issue #1).
+
+**ROM boards in webadf, end to end on the A500+ (2026-11-27).** Adapter firmware (menu order, ARRANGE, READ,
+RESTART without saving the default, power-safe compaction) and main-board firmware (reports the adapters in status,
+runs jobs from the poll) on the boards; webadf master with ROM boards. Driven from the web app (Devices card):
+the card listed the adapter's 6 ROMs with running and ★; *Restart into it now* (1.3, later 2.05) restarted the
+running Amiga with ★ unchanged; *Copy to ROM:* read 1.3 and 2.05 off the adapter into ROM: (live "Copying to
+ROM:..." row; a first failure showed *Try again*); *Remove from board* took 2.05 off (free 12.2 -> 12.7 MB, removed
+space counts as free); *+ Add from ROM:* put it back while 1.3 ran, then the restart offer's *Restart now* booted it;
+*Move to top* + *Save to adapter* changed the adapter's own order (2.05 first, 3.1 still the default).
+Bugs the bench found (fixed): the main board's watch gave LIST 500 ms (LIST now only when HELLO changes, 3 s);
+the adapter's link idle() dropped READY before re-arming SPI/RX, losing a request sent straight after an answer
+(READY now last); READ hard-faulted on an unaligned halfword load from USB RAM (byte-wise reads, link.c built with
+-mno-unaligned-access). Bench aids: `rom quick` (times the watch's HELLO+LIST), `rom readtest <n>`, and `net` shows
+each port's last HELLO/LIST status. Open: the main board twice failed to get a DHCP address from the Wi-Fi
+(join code 4, NET_JOIN_NO_ADDRESS) and fell back to its setup page; a reboot fixed it each time.
+
