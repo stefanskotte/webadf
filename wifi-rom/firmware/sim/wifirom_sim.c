@@ -197,12 +197,12 @@ void wifirom_sim_set_role(int k, int role) {
 }
 
 // As the link's RESTART: restart the running machine into image i, or into the banner (i == -1), or into the
-// SPIKE (i == -2, RESTART 0xfe).
+// SPIKE (i == -2, RESTART 0xfe; i == -3, the FILL test, RESTART 0xfd).
 int wifirom_sim_restart(int i) {
     int ok = 1;
     for (int k = 0; k < n_ad; k++) {
         select_adapter(&ad[k]);
-        ok &= i == -2 ? romswitch_spike(&ad[k].sw) : romswitch_trap(&ad[k].sw, i, i < 0);
+        ok &= i <= -2 ? romswitch_spike(&ad[k].sw, i == -3) : romswitch_trap(&ad[k].sw, i, i < 0);
     }
     return ok;
 }

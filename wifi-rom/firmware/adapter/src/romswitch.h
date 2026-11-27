@@ -80,7 +80,8 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner);
 
 // SPIKE: as romswitch_trap, into the chip RAM backup test program (banner/spike.S), then back to the image
 // that was running. Link RESTART 0xfe.
-bool romswitch_spike(romswitch_t *s);
+// fill (TEST ONLY, RESTART 0xfd): the 68000 first fills the region with a known pattern and checks it after.
+bool romswitch_spike(romswitch_t *s, bool fill);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);

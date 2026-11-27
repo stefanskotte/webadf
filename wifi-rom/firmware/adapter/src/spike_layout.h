@@ -35,6 +35,13 @@
 #define SK_STATUS      0x02
 #define SK_CNT         0x04      // u32: bytes of the region received
 #define SK_SUM         0x08      // u32: the adapter's checksum of them
+#define SK_FLAGS       0x0C      // set by the adapter at install, kept across a reset
+#define SPIKE_FLAG_FILL 1        // TEST ONLY (RESTART 0xfd): fill the region with the pattern below first, and
+                                 // check the restored region against it too
+// The fill pattern: word i of the region = SPIKE_FILL_SEED + i * SPIKE_FILL_STEP (mod 2^16). The step is odd in
+// both bytes' terms, so the low and the high byte each run through all 256 values (every 256 words).
+#define SPIKE_FILL_SEED 0x1234
+#define SPIKE_FILL_STEP 0x9E37
 
 #define SPIKE_OK       0x600D
 #define SPIKE_BAD      0xBAD5

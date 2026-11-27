@@ -117,7 +117,7 @@ static rig_t *fresh(unsigned seed) {
     r.reset_after = -1;
     srand(seed);
     for (uint32_t i = 0; i < SPIKE_LEN; i++) orig[i] = ram[i] = (uint8_t)rand();
-    spike_install(&r.k);
+    spike_install(&r.k, 0);
     return &r;
 }
 
@@ -129,6 +129,11 @@ static void t_install(void) {
         CHECK(table[BANNER_FINAL / 2 + i] == banner_block[(BANNER_FINAL - BANNER_BLOCK) / 2 + i]);
     CHECK(ack() == 0 && rom_table_get(P_IDX + SK_STATUS / 2) == 0);
     CHECK(r->k.n == 0);
+    CHECK(rom_table_get(P_IDX + SK_FLAGS / 2) == 0);
+    spike_install(&r->k, SPIKE_FLAG_FILL);   // the FILL test's flag reaches the 68000, and survives a reset
+    CHECK(rom_table_get(P_IDX + SK_FLAGS / 2) == SPIKE_FLAG_FILL && r->k.flags == SPIKE_FLAG_FILL);
+    spike_reset(&r->k);
+    CHECK(rom_table_get(P_IDX + SK_FLAGS / 2) == SPIKE_FLAG_FILL && r->k.flags == SPIKE_FLAG_FILL);
 }
 
 static void t_clean(void) {

@@ -456,7 +456,7 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
     return true;
 }
 
-bool romswitch_spike(romswitch_t *s) {
+bool romswitch_spike(romswitch_t *s, bool fill) {
     if (s->phase != SW_IDLE || s->current < 0 || rom_role_is_32(rom_role())) return false;
     s->trap_banner = true;   // the same catch: RESET, then JMP to the block's entry
     s->trap_spike = true;
@@ -464,14 +464,15 @@ bool romswitch_spike(romswitch_t *s) {
     s->next = s->current;
     for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
     for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
-    spike_install(&s->spike);
+    spike_install(&s->spike, fill ? SPIKE_FLAG_FILL : 0);
     s->trap_n = 0;
     s->trap_at = s->trap_lo = s->trap_hi = ~0u;
     s->trap_reads = rom_bus_reads();
     s->traps++;
     s->phase = SW_TRAP;
     s->phase_since = now_ms();
-    printf("switch    trap: restarting into the spike (chip RAM backup test), then entry %d\n", s->current);
+    printf("switch    trap: restarting into the spike (chip RAM backup test%s), then entry %d\n",
+           fill ? ", FILL test: region overwritten with a pattern first" : "", s->current);
     return true;
 }
 

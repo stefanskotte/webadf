@@ -20,10 +20,12 @@ static void clear(spike_t *k) {
     for (uint32_t i = 0; i < 6; i++) rom_table_put(P_IDX + i, 0);   // ACK, STATUS, CNT, SUM
 }
 
-void spike_install(spike_t *k) {
+void spike_install(spike_t *k, uint8_t flags) {
     for (uint32_t i = 0; i < 4; i++) rom_table_put(i, spike_head[i]);
     for (uint32_t i = 0; i < BANNER_BLOCK_SIZE / 2; i++) rom_table_put(BANNER_BLOCK / 2 + i, spike_block[i]);
     clear(k);
+    k->flags = flags;
+    rom_table_put(P_IDX + SK_FLAGS / 2, flags);
 }
 
 void spike_reset(spike_t *k) {
@@ -34,9 +36,10 @@ void spike_reset(spike_t *k) {
         rom_table_put(P_IDX + SK_STATUS / 2, SPIKE_RESTORE);
         rom_table_put(P_IDX + SK_ACK / 2, (uint16_t)k->n);
     } else {
-        uint8_t runs = k->runs;
-        clear(k);   // not confirmed: RAM untouched, back it up again
+        uint8_t runs = k->runs, flags = k->flags;
+        clear(k);   // not confirmed: RAM untouched, back it up again (SK_FLAGS is left as it is)
         k->runs = runs;
+        k->flags = flags;
     }
 }
 
@@ -102,6 +105,13 @@ void spike_log(const spike_t *k) {
                (unsigned long)((k->t_confirm - k->t_start) / 1000),
                (unsigned long)((k->t_confirm - k->t_start) / (SPIKE_LEN + 4)),
                (unsigned long)((k->t_done - k->t_confirm) / 1000), (unsigned long)((k->t_done - k->t_restore) / 1000));
+    if (k->flags & SPIKE_FLAG_FILL) {   // TEST ONLY: the copy the adapter holds must be the pattern the 68000 wrote
+        uint32_t off = 0;
+        for (uint32_t i = 0; i < SPIKE_LEN / 2; i++)
+            off += rom_table_get(BUF_IDX + i) != (uint16_t)(SPIKE_FILL_SEED + i * SPIKE_FILL_STEP);
+        printf("switch    spike: FILL test: adapter's copy %s the pattern (%lu words differ)\n", off ? "DOES NOT MATCH" : "matches",
+               (unsigned long)off);
+    }
     if (k->status == SPIKE_ST_DONE)
         printf("switch    spike: %s, %lu mismatched words, 68000 retries %lu, adapter saw %lu repeat reads, %u run%s\n",
                rep(k, 0) == 'P' ? "PASS" : "FAIL", (unsigned long)bad, (unsigned long)retries, (unsigned long)k->dups, k->runs,

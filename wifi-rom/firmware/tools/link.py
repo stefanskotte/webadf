@@ -17,6 +17,8 @@
     link.py restart spike         SPIKE (boot menu phase 1): restart into the chip RAM backup test (32 KB at
                                   $40000 backed up into the adapter, overwritten, restored, verified), then
                                   back into the running image; prints the adapter's spike lines
+    link.py restart spike fill    TEST ONLY: the same, but the region is first filled with a known pattern (every
+                                  byte value; DESTROYS what was at $40000-$47FFF) and checked after the restore
       Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
       insert-disk screen); a program that has turned the OS off and never calls the ROM can't be caught.
@@ -201,10 +203,11 @@ def cmd_upload(l, roms):
 
 
 def restart(l, n):
-    """n: image index, None = the banner, "spike" = the chip RAM backup spike (RESTART 0xfe)."""
-    spike = n == "spike"
+    """n: image index, None = the banner, "spike" = the chip RAM backup spike (RESTART 0xfe), "spike fill" = its
+    TEST-ONLY variant that fills the region with a pattern first (RESTART 0xfd)."""
+    spike = n in ("spike", "spike fill")
     try:
-        l.call(0x07, bytes([0xFE if spike else 0xFF if n is None else n]))
+        l.call(0x07, bytes([0xFD if n == "spike fill" else 0xFE if spike else 0xFF if n is None else n]))
     except IOError as e:
         raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the menu, or busy)")
     # The adapter answers at once and then follows the CPU; its log says how it went. The spike shows its
@@ -265,7 +268,7 @@ def main():
             l.reset(ms)
             print(f"Amiga reset ({ms} ms)")
         elif a.cmd == "restart":
-            restart(l, a.args[0] if a.args[0] == "spike" else int(a.args[0]))
+            restart(l, " ".join(a.args) if a.args[0] == "spike" else int(a.args[0]))
         elif a.cmd == "menu":
             restart(l, None)
         elif a.cmd == "role":

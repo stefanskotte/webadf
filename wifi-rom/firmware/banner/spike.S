@@ -85,7 +85,17 @@ entry:
     bra     show_done
 
 backup:
+    | TEST ONLY (RESTART 0xfd, SPIKE_FLAG_FILL): overwrite the region with a known pattern first, so the
+    | channel carries every byte value (destroys what was there: never in the real menu).
+    btst    #0,SK_FLAGS+1(%a5)
+    beq.s   20f
     lea     SPIKE_REGION,%a3
+    move.w  #SPIKE_FILL_SEED,%d0
+    move.w  #SPIKE_LEN/2-1,%d7
+21: move.w  %d0,(%a3)+
+    add.w   #SPIKE_FILL_STEP,%d0
+    dbf     %d7,21b
+20: lea     SPIKE_REGION,%a3
     move.w  #SPIKE_LEN/2-1,%d7
 1:  move.w  (%a3)+,%d3
     rol.l   #1,%d6                  | checksum: rotl 1, add the word
@@ -163,7 +173,18 @@ show_done:
 7:  rol.l   #1,%d3
     add.l   %d0,%d3
     dbf     %d7,6b
-    move.l  %d2,%a3                 | mismatched words
+    | TEST ONLY: with SPIKE_FLAG_FILL the restored region must also be the pattern written at the start.
+    btst    #0,SK_FLAGS+1(%a5)
+    beq.s   22f
+    lea     SPIKE_REGION,%a3
+    move.w  #SPIKE_FILL_SEED,%d1
+    move.w  #SPIKE_LEN/2-1,%d7
+23: cmp.w   (%a3)+,%d1
+    beq.s   24f
+    addq.l  #1,%d2
+24: add.w   #SPIKE_FILL_STEP,%d1
+    dbf     %d7,23b
+22: move.l  %d2,%a3                 | mismatched words (with FILL: plus words that aren't the pattern)
     move.w  #0x080f,0x180(%a6)      | purple: sending the report
     move.w  #0x0fff,%d7             | PASS: white
     moveq   #'P',%d0
@@ -223,7 +244,7 @@ send:
 3:  jmp     (%a2)
 
     .org BANNER_PARAMS
-    .word 0, 0, 0, 0, 0, 0          | ACK, STATUS, CNT, SUM: the adapter writes them
+    .word 0, 0, 0, 0, 0, 0, 0       | ACK, STATUS, CNT, SUM, FLAGS: the adapter writes them
 
     .org BANNER_FINAL
 final:

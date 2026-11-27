@@ -22,12 +22,13 @@ typedef struct {
     uint16_t hold;                 // the region's word being put together (high byte first)
     uint8_t status;                // SPIKE_ST_*
     uint8_t runs;                  // program starts seen (more than 1: a reset during the spike)
+    uint8_t flags;                 // SPIKE_FLAG_* (spike_layout.h)
 } spike_t;
 
 enum { SPIKE_ST_RECEIVING, SPIKE_ST_CONFIRMED, SPIKE_ST_BAD, SPIKE_ST_DONE };
 
-// Puts the spike program (words 0-3 and the block) into the table; state cleared.
-void spike_install(spike_t *k);
+// Puts the spike program (words 0-3 and the block) into the table; state cleared. flags: SPIKE_FLAG_*.
+void spike_install(spike_t *k, uint8_t flags);
 // A reset while it ran (the machine is quiet): if the backup was confirmed, set the table up so the program,
 // started again, only restores; otherwise start over (RAM wasn't touched).
 void spike_reset(spike_t *k);
