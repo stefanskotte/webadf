@@ -57,6 +57,15 @@ export function romJobFailedWords(w: WatchedRomJob, now: number): string | null 
   return s === 'failed' || s === 'expired' ? failedWords(jobFailure(s, w.job.error)) : null;
 }
 
+/** How long a done job is kept after it settled: the panes have read its place again by then. */
+export const DONE_KEEP_MS = 60_000;
+
+/** The watched jobs without the done ones settled over DONE_KEEP_MS ago (failed ones stay until Try again or Dismiss). */
+export function pruneDone(watched: WatchedRomJob[], now: number): WatchedRomJob[] {
+  const keep = watched.filter((w) => !(w.job.state === 'done' && w.settledSeenAt !== null && now - w.settledSeenAt > DONE_KEEP_MS));
+  return keep.length === watched.length ? watched : keep;
+}
+
 const keyOf = (crc: string, size: number) => `${crc}-${size}`;
 const entryKey = (e: FsEntry) => (e.kind === 'rom' && e.rom?.crc && e.size !== null ? keyOf(e.rom.crc, e.size) : null);
 

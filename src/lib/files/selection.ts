@@ -33,6 +33,12 @@ export function moveCursor(s: Selection, delta: number, count: number, extend: b
 }
 
 /** The bank's All (Files 2 §2.3): every drawn row picked, the cursor on the first; nothing in an empty pane. */
+/** The selection without the rows `skip` names (a ROM on its way, job-rows.ts: nothing to pick); the same one when none is picked. */
+export function withoutRows(sel: Selection, skip: (index: number) => boolean): Selection {
+  if (![...sel.picked].some(skip)) return sel;
+  return { ...sel, picked: new Set([...sel.picked].filter((i) => !skip(i))), anchor: sel.anchor !== null && skip(sel.anchor) ? null : sel.anchor };
+}
+
 export function selectAll(count: number): Selection {
   return count <= 0 ? EMPTY_SELECTION : { anchor: 0, cursor: 0, picked: range(0, count - 1) };
 }

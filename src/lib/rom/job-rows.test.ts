@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { romJobFailedWords, romJobRows, settle, type WatchedRomJob } from './job-rows';
+import { DONE_KEEP_MS, pruneDone, romJobFailedWords, romJobRows, settle, type WatchedRomJob } from './job-rows';
 import type { FsEntry, Listing } from '@/lib/files/types';
 import type { RomJobView } from './types';
 
@@ -151,5 +151,17 @@ describe('romJobFailedWords', () => {
     expect(romJobFailedWords(watched('add', 'expired'), NOW)).toBe('Failed: the board did not answer within 5 minutes');
     expect(romJobFailedWords(watched('add', 'done'), NOW)).toBeNull();
     expect(romJobFailedWords(watched('add', 'sent'), NOW)).toBeNull();
+  });
+});
+
+describe('pruneDone', () => {
+  it('lets go of done jobs a while after they settled; keeps running, failed and freshly done ones', () => {
+    const old = watched('add', 'done', { settledSeenAt: NOW - DONE_KEEP_MS - 1 }, { id: 'old' });
+    const fresh = watched('add', 'done', { settledSeenAt: NOW - 1000 }, { id: 'fresh' });
+    const failed = watched('add', 'failed', { settledSeenAt: NOW - DONE_KEEP_MS * 10 }, { id: 'failed' });
+    const running = watched('add', 'sent', {}, { id: 'running' });
+    expect(pruneDone([old, fresh, failed, running], NOW).map((w) => w.job.id)).toEqual(['fresh', 'failed', 'running']);
+    const none = [fresh, running];
+    expect(pruneDone(none, NOW)).toBe(none);
   });
 });

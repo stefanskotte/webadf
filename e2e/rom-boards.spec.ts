@@ -160,6 +160,9 @@ test('copy ROM: -> board is an add job; the board fetches the WROM, reports it, 
   const rows = page.getByTestId(`rom-card-${deviceId}`).getByTestId('rom-row');
   await expect(rows.nth(0)).toHaveAttribute('data-default', 'true');
   await expect(page.locator('[data-testid="rom-row"][data-default="true"]')).toHaveCount(1);
+  // The board restarts into it: nothing in flight, so the card stops refreshing before the page closes.
+  await reportRom(request, token, romReport([A, B, C, D], { running: 3, jobAck: 2, job: { seq: 2, ok: true, error: null, index: null } }));
+  await expect(page.getByTestId(`rom-card-${deviceId}`).getByTestId('rom-row-doing')).toHaveCount(0, LIVE);
 });
 
 test('Files shows a copy onto a board live: Waiting for the board, Copying…, then the listed row', async ({ page, request }) => {
@@ -173,6 +176,12 @@ test('Files shows a copy onto a board live: Waiting for the board, Copying…, t
   const incoming = paneRow(page, 'right', 'Kickstart D');
   await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Waiting for the board', LIVE);
   await expect(incoming.getByRole('checkbox')).toBeDisabled();
+  // Select all passes over it: the listed three are picked, the header box reads all, the stand-in is not.
+  await page.getByTestId('pane-right-pick-all').check();
+  await expect(page.getByTestId('pane-right-pick-all')).toBeChecked();
+  await expect(incoming.getByRole('checkbox')).not.toBeChecked();
+  await expect(page.getByTestId('pane-right-foot')).toContainText('3 of 4 selected');
+  await page.getByTestId('pane-right-pick-all').uncheck();
   await expect(page.getByText(/Queued .* for the board/)).toHaveCount(0);   // the row says it, not a toast
 
   // The board's poll takes the job (sent): the row follows within a few seconds.
@@ -255,8 +264,10 @@ test('Arrange: drag and the arrows reorder, Save sends one arrange job, a new de
   expect(job!.args).toEqual({ order: [C, A, B].map((r) => ({ crc: r.crc, size: r.size })), default: { crc: A.crc, size: A.size } });
 
   // The board does it and reports the new order.
+  // The card's own refresh (every 3 s while a job is on its way) picks it up: no page.reload() racing that refresh, which
+  // would cut its server render short (Next logs "The destination stream closed early").
   await reportRom(request, token, romReport([C, A, B], { running: 1, default: 1, jobAck: 1, job: { seq: 1, ok: true, error: null, index: null } }));
-  await page.reload();
+  await expect(card.getByText('Saving to adapter…')).toHaveCount(0, LIVE);
   await expect.poll(order).toEqual([C.crc, A.crc, B.crc]);
   await expect(bar).toHaveCount(0);
 
@@ -313,8 +324,8 @@ test('a job the board never answers reads "expired" after five minutes, with Try
   expect(await getDb().select().from(romJobs).where(eq(romJobs.deviceId, deviceId)).then((r) => r[0].state)).toBe('sent');
 
   // Five minutes and a bit later (the clock is the row's created_at), the page reads it as expired.
+  // The card's own refresh reads it (no reload racing that refresh, as above).
   await getDb().update(romJobs).set({ createdAt: new Date(Date.now() - 6 * 60_000) }).where(eq(romJobs.deviceId, deviceId));
-  await page.reload();
   const problem = page.getByTestId(`rom-problem-${deviceId}`);
   await expect(problem).toContainText('did not answer within 5 minutes', LIVE);
   await expect(card.getByTestId('rom-row-doing')).toHaveCount(0);
@@ -327,4 +338,8 @@ test('a job the board never answers reads "expired" after five minutes, with Try
   // Try again queues a fresh job (seq 2) for the board.
   await problem.getByTestId(`rom-try-again-${deviceId}`).click();
   expect(await pollRomJob(request, token, 0)).toMatchObject({ seq: 2, kind: 'restart', args: { crc: B.crc, size: B.size } });
+  // The board does it. With nothing left in flight the card stops refreshing itself (router.refresh every 3 s), so the
+  // page does not close in the middle of one (Next then logs "The destination stream closed early").
+  await reportRom(request, token, romReport([A, B, C], { running: 1, jobAck: 2, job: { seq: 2, ok: true, error: null, index: null } }));
+  await expect(card.getByTestId('rom-row-doing')).toHaveCount(0, LIVE);
 });

@@ -178,7 +178,8 @@ export function Pane({ filterRef, ...p }: PaneProps) {
   const parent = upCrumb(crumbs);
 
   const picked = [...selection.picked].filter((i) => i < rows.length).sort((a, b) => a - b);
-  const allState = headerCheck(picked.length, rows.length);
+  // Select all is of the rows that can be picked: a ROM on its way (job-rows.ts) is not one.
+  const allState = headerCheck(picked.length, rows.filter((e) => !e.romJob?.placeholder).length);
   const pickedBytes = picked.reduce((n, i) => n + (rows[i].size ?? 0), 0);
   // A writable STASH: folder takes files from the computer, and a board's queue sends them (increment 3, C2): said
   // where the eye ends up, with nothing picked.

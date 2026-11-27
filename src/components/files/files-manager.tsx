@@ -9,7 +9,7 @@ import { MENU_ITEM } from '@/components/ui/menu-item-look';
 import { cn } from '@/lib/utils';
 import type { DiskInfo, FsEntry, Listing, RefusalCode, StripData } from '@/lib/files/types';
 import { nextSort, type FilesSort, type FilesSortKey } from '@/lib/files/sort';
-import { EMPTY_SELECTION, moveCursor, selectAll, selectClick, togglePick, type Selection } from '@/lib/files/selection';
+import { EMPTY_SELECTION, moveCursor, selectAll, selectClick, togglePick, withoutRows, type Selection } from '@/lib/files/selection';
 import type { BankCommand } from '@/lib/files/bank';
 import { commandFor, type FilesCommand } from '@/lib/files/keys';
 import { refusalWords } from '@/lib/files/words';
@@ -39,7 +39,7 @@ import { addedIn } from '@/lib/disk-history/added-in';
 import { readDroppedItems, type DroppedItem } from '@/lib/drop-reader';
 import { ingestRomFiles } from '@/lib/rom/ingest-client';
 import { RomLayoutError } from '@/lib/rom/layout';
-import { boardsToFollow, romJobFailedWords, romJobRows, settle, type WatchedRomJob } from '@/lib/rom/job-rows';
+import { boardsToFollow, pruneDone, romJobFailedWords, romJobRows, settle, type WatchedRomJob } from '@/lib/rom/job-rows';
 import type { RomJobKind } from '@/lib/rom/types';
 import { loadRomJobs, requestRomJob } from '@/components/devices/rom-board-actions';
 import { isFileDrag } from '@/components/disks/native-drop';
@@ -302,7 +302,8 @@ const errorDiskOf = (r: { code?: unknown; detail?: unknown }) =>
 
 /** The picked entries, in the order the rows are drawn. */
 function pickedOf(rows: FsEntry[], sel: Selection): FsEntry[] {
-  return [...sel.picked].filter((i) => i < rows.length).sort((a, b) => a - b).map((i) => rows[i]);
+  // A ROM on its way (job-rows.ts) is a row to read, never a source.
+  return [...sel.picked].filter((i) => i < rows.length && !rows[i].romJob?.placeholder).sort((a, b) => a - b).map((i) => rows[i]);
 }
 
 /** The "new in vN" marks of the disk a listing is inside, from its strip's History; none above the disks. */
@@ -437,6 +438,19 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   const rowsRight = useMemo(() => (shownRight ? paneRows(shownRight.entries, sorts[deviceOf(shownRight.path)], { filter: filterRight, hideInfo }) : []),
     [shownRight, sorts, filterRight, hideInfo]);
   const rowsOf = (s: Side) => (s === 'left' ? rowsLeft : rowsRight);
+  // A ROM job's row coming or going (romWatch) shifts the rows under the picks: they follow their entries, as after a
+  // re-read (remapSelection). Before the effect that keeps the rows of the render before.
+  const rowsBefore = useRef({ left: rowsLeft, right: rowsRight, lists: { left: panes.left.listing, right: panes.right.listing } });
+  useEffect(() => {
+    for (const side of ['left', 'right'] as const) {
+      const before = rowsBefore.current[side];
+      const after = side === 'left' ? rowsLeft : rowsRight;
+      // Only the job rows changed (the same listing): a listing that landed has had its picks remapped by load().
+      if (before !== after && rowsBefore.current.lists[side] === panes[side].listing) setPanes((ps) => ({ ...ps, [side]: { ...ps[side], selection: remapSelection(before, after, ps[side].selection) } }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [romWatch]);
+  useEffect(() => { rowsBefore.current = { left: rowsLeft, right: rowsRight, lists: { left: panes.left.listing, right: panes.right.listing } }; });
 
   // ---- loading and the URL ------------------------------------------------------------------------------------
 
@@ -684,7 +698,9 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   // ---- selection and sort -------------------------------------------------------------------------------------
 
   function setSelection(side: Side, f: (s: Selection) => Selection) {
-    setPanes((ps) => ({ ...ps, [side]: { ...ps[side], selection: f(ps[side].selection) } }));
+    // A ROM on its way (job-rows.ts) is never picked: Select all, a shift-range and the keys pass over it.
+    const rows = rowsOf(side);
+    setPanes((ps) => ({ ...ps, [side]: { ...ps[side], selection: withoutRows(f(ps[side].selection), (i) => !!rows[i]?.romJob?.placeholder) } }));
   }
 
   function changeSort(side: Side, key: FilesSortKey) {
@@ -1082,7 +1098,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
       return [{ job, boardId, boardName, name: e?.name ?? 'ROM', crc, size, bus: e?.rom?.bus ?? 16, settledSeenAt: null }];
     });
     const ids = new Set(added.map((w) => w.job.id));
-    setRomWatch((w) => [...w.filter((x) => !ids.has(x.job.id)), ...added]);
+    setRomWatch((w) => [...pruneDone(w, Date.now()).filter((x) => !ids.has(x.job.id)), ...added]);
   }
 
   /** A watched job's place: a board's volume for an add or a remove, ROM: for a fetch. */
@@ -1097,7 +1113,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
       const lists = await Promise.all(romFollow.split(',').map((b) => loadRomJobs(b, 100)));
       if (!alive.current) return;
       const { next, settled } = settle(romWatchRef.current, lists.flatMap((l) => l ?? []), Date.now());
-      setRomWatch(() => next);
+      setRomWatch(() => pruneDone(next, Date.now()));
       setRomTick((n) => n + 1);   // ask again in 3 s while one still waits, changed or not
       if (!settled.length) return;
       const { panes: cur } = latest.current;
@@ -1582,7 +1598,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   function dragStart(side: Side, indexes: number[], e: React.DragEvent) {
     const l = panes[side].listing;
     const rows = rowsOf(side);
-    const paths = indexes.map((i) => rows[i]?.path).filter((p): p is string => !!p);
+    const paths = indexes.filter((i) => !rows[i]?.romJob?.placeholder).map((i) => rows[i]?.path).filter((p): p is string => !!p);
     // Titles on LIBRARY: or in a collection drag, to be filed (Files 2 §3.2). A selection that holds a collection too
     // drags as well, and its drop says why it is refused (fix round 1): never a drag that silently does not start.
     const shelf = shelfOf(l) !== null && indexes.every((i) => rows[i]?.kind === 'title' || rows[i]?.kind === 'collection');

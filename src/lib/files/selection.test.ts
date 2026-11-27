@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_SELECTION, headerCheck, moveCursor, selectAll, selectClick, togglePick, type Selection } from './selection';
+import { EMPTY_SELECTION, headerCheck, moveCursor, selectAll, selectClick, togglePick, withoutRows, type Selection } from './selection';
 
 const none = { shift: false, toggle: false };
 const picked = (s: Selection) => [...s.picked].sort((a, b) => a - b);
@@ -92,5 +92,16 @@ describe('headerCheck', () => {
   });
   it('counts stale picks beyond the rows as all', () => {
     expect(headerCheck(5, 4)).toBe('all');
+  });
+});
+
+describe('withoutRows (a ROM on its way is never picked)', () => {
+  it('drops the skipped rows from Select all, and the anchor with them', () => {
+    const all = selectAll(4);
+    const out = withoutRows(all, (i) => i === 0 || i === 3);
+    expect([...out.picked]).toEqual([1, 2]);
+    expect(out.anchor).toBeNull();
+    expect(withoutRows(all, () => false)).toBe(all);
+    expect(withoutRows(EMPTY_SELECTION, () => true)).toBe(EMPTY_SELECTION);
   });
 });

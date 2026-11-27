@@ -16,18 +16,19 @@ import { Button } from '@/components/ui/button';
  * ROM: uses it too (rom boards, Task 10) as its "Browse files": one Kickstart file, or the two halves of a split ROM,
  * added as a drop on ROM: adds them; `label` and `hint` say so there.
  */
-export function AddFilesButton({ side, place, label, hint, reason, onFiles }: {
+type AddFilesProps = {
   side: 'left' | 'right';
-  /** The disk and folder the files land in (insideDiskPlace): "Empty · Disk 1/Docs". */
-  place?: string;
-  /** The button's words in place of "Add files to <place>". */
-  label?: string;
-  /** The line under it in place of the disk's. */
-  hint?: string;
   /** Why files cannot be added here now, or null. */
   reason: string | null;
   onFiles(files: File[]): void;
-}) {
+} & (
+  /** Inside a disk: the disk and folder the files land in (insideDiskPlace): "Empty · Disk 1/Docs". */
+  | { place: string; label?: never; hint?: never }
+  /** Elsewhere (ROM:): the button's own words and the line under it. */
+  | { place?: never; label: string; hint: string }
+);
+
+export function AddFilesButton({ side, place, label, hint, reason, onFiles }: AddFilesProps) {
   const input = useRef<HTMLInputElement>(null);
   const tid = (s: string) => `pane-${side}-${s}`;
   return (
