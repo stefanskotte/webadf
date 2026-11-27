@@ -82,6 +82,9 @@ describe('WIFIROM: listing', () => {
     expect(by.get('WIFIROM:/woff')!.marks).toEqual(['offline']);
     expect(by.get('WIFIROM:/wamiga')!.marks).toEqual(['amiga-off']);
     expect(by.get('WIFIROM:/wnoreport')!.marks).toEqual(['no-report']);
+    const nr = (await wifiromDriver.list(ctx, P('WIFIROM:/wnoreport')))!;
+    expect(nr.writable).toBe(false);
+    expect(nr.readOnlyReason).toBe("The board hasn't reported its ROMs yet");
   });
 
   it('lists a board images in menu order with running, default and known', async () => {

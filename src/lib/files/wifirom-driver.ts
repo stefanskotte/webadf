@@ -13,7 +13,7 @@ import {
   refuse, Refused, type FileBytes, type FsCtx, type IncomingItem, type IncomingTop, type OnClash, type OpCtx, type OpItem, type Outcome,
   type VolumeDriver,
 } from './driver';
-import { BOARD_WIDE, boardMarks, findRomBoard, imageOf, listRomBoards, refuseJob, type RomBoard } from './rom-files';
+import { BOARD_WIDE, JOB_WORDS, boardMarks, findRomBoard, imageOf, listRomBoards, refuseJob, type RomBoard } from './rom-files';
 import type { Crumb, FsEntry, Listing } from './types';
 
 const ROOT: Crumb = { label: 'WIFIROM:', path: 'WIFIROM:' };
@@ -46,10 +46,11 @@ async function listBoard(ctx: FsCtx, b: RomBoard): Promise<Listing> {
   });
   const online = romBoardOnline(b);
   const marks = boardMarks(b);
+  const why = online.ok ? null : JOB_WORDS[online.reason];
   return {
     path: boardPath(b.id), crumbs: [ROOT, { label: b.name, path: boardPath(b.id) }], entries, writable: online.ok,
-    readOnlyReason: online.ok ? null : marks[0] === 'offline' ? 'Board is offline' : 'Amiga is off', disk: null,
-    meta: `${count(entries.length, 'ROM')}${st ? ` · ${(st.free / 1024).toFixed(0)} KB free` : ''}${marks.length ? ` · ${marks[0]}` : ''}`,
+    readOnlyReason: why, disk: null,
+    meta: `${count(entries.length, 'ROM')}${st ? ` · ${(st.free / 1024).toFixed(0)} KB free` : ''}${why ? ` · ${why}` : ''}`,
   };
 }
 

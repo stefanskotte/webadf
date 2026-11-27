@@ -35,7 +35,7 @@ export function romVersion(img: { ver: number | null; rev: number | null }): str
 
 export type RomBoardStatus = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off'; words: string };
 
-/** The server's rule (board.ts romBoardOnline): polled within 60 s and every adapter "ok". */
+/** The server's rule (board.ts romBoardOnline): polled within 60 s, a status report, and every adapter "ok". */
 export function romBoardStatus(lastSeenAt: Date | null, state: RomState | null, now: number): RomBoardStatus {
   if (!lastSeenAt || now - lastSeenAt.getTime() > ONLINE_MS) return { ok: false, reason: 'offline', words: 'Board is offline' };
   if (!state) return { ok: false, reason: 'no_report', words: "The board hasn't reported its ROMs yet" };
