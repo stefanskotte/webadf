@@ -24,11 +24,13 @@
                                   chips only, and an idle CPU (in STOP) then sleeps for good: use restart.
     link.py bootsel               reboot the main board's Pico into BOOTSEL (to load new firmware)
     link.py menu-set <file.json>  store the boot menu's config on the adapter: {"title": "wifirom", "countdown": 10,
-                                  "items": [{"crc": "9a3b1c2d", "size": 524288, "name": "3.2.3", "note": "A1200",
-                                  "hidden": false}, ...]}; images by crc32 (hex string or number) and size in bytes,
-                                  as list shows them. title <= 32 bytes, name <= 32, note <= 24 (printable Latin-1), <= 32
-                                  items; countdown 0 = off, else 3..60 s. Missing keys: title "wifirom",
-                                  countdown 10, note "", hidden false.
+                                  "trigger": 1, "items": [{"crc": "9a3b1c2d", "size": 524288, "name": "3.2.3",
+                                  "note": "A1200", "hidden": false}, ...]}; images by crc32 (hex string or number) and
+                                  size in bytes, as list shows them. title <= 32 bytes, name <= 32, note <= 24
+                                  (printable Latin-1), <= 32 items; countdown 0 = off, else 3..60 s; trigger: what,
+                                  held while the Amiga powers on or resets, opens the menu: 0 nothing (off), 1 the
+                                  right mouse button, 2 Help, 3 either (or "off", "rmb", "help", "either"). Missing
+                                  keys: title "wifirom", countdown 10, trigger 1, note "", hidden false.
     link.py menu-get              print the stored config as that JSON (the defaults if none is stored)
     (select also takes --restart: select, then restart the Amiga into it)
 
@@ -52,7 +54,7 @@ import romslot  # noqa: E402
 STATUS = {0: "ok", 1: "unknown command", 2: "bad arguments", 3: "no space", 4: "CRC mismatch",
           5: "out of order", 6: "flash write failed", 7: "busy (compacting the store, or the banner / boot menu shows: ask again later)"}
 PHASES = {0: "serving", 1: "banner armed", 2: "banner showing", 3: "handing over", 4: "restarting the Amiga",
-          6: "boot menu"}
+          5: "start-up check", 6: "boot menu"}
 BRIDGE = {1: "no READY from the adapter (timeout)", 2: "adapter not powered (Amiga off?)", 3: "bad frame"}
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 ROLE_NAMES = ["16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"]
@@ -113,12 +115,14 @@ class Link:
 
 
 # The boot menu's config blob (firmware/adapter/src/menu_config.h), little-endian:
-#   'WMN1', u16 total length, u8 countdown, u8 title_len + title, u8 n,
+#   'WMN2', u16 total length, u8 countdown, u8 trigger, u8 title_len + title, u8 n,
 #   n x {u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note}, u32 CRC-32 of the rest.
-MENU_MAGIC = b"WMN1"
+# 'WMN1' (older adapters' configs, older main boards) has no trigger byte; it reads as trigger 1.
+MENU_MAGIC, MENU_MAGIC_V1 = b"WMN2", b"WMN1"
 MENU_TITLE_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, MENU_ITEMS_MAX = 32, 32, 24, 32
 MENU_PIECE = 512   # MENU_SET's / MENU_GET's data per frame
-MENU_DEFAULTS = {"title": "wifirom", "countdown": 10, "items": []}
+MENU_TRIGGERS = {"off": 0, "rmb": 1, "help": 2, "either": 3}   # the start-up trigger: 0 off, 1 right button, 2 Help, 3 either
+MENU_DEFAULTS = {"title": "wifirom", "countdown": 10, "trigger": 1, "items": []}
 
 
 def _menu_char_ok(c):
@@ -148,15 +152,25 @@ def _menu_u32(v, what):
     return n
 
 
+def _menu_trigger(v):
+    if isinstance(v, str) and v.lower() in MENU_TRIGGERS:
+        return MENU_TRIGGERS[v.lower()]
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 3:
+        raise ValueError(f"trigger {v!r}: 0 (off), 1 (right mouse button), 2 (Help) or 3 (either), "
+                         f"or one of {', '.join(MENU_TRIGGERS)}")
+    return v
+
+
 def menu_build(cfg):
-    """The blob for a config dict {title, countdown, items}; ValueError if it breaks a limit."""
+    """The blob ('WMN2') for a config dict {title, countdown, trigger, items}; ValueError if it breaks a limit."""
     cd = int(cfg.get("countdown", 10))
     if cd != 0 and not 3 <= cd <= 60:
         raise ValueError(f"countdown {cd}: 0 (off) or 3..60 seconds")
+    trig = _menu_trigger(cfg.get("trigger", 1))
     items = cfg.get("items", [])
     if len(items) > MENU_ITEMS_MAX:
         raise ValueError(f"{len(items)} items: at most {MENU_ITEMS_MAX}")
-    body = bytes([cd]) + _menu_text(cfg.get("title", "wifirom"), MENU_TITLE_MAX, "title") + bytes([len(items)])
+    body = bytes([cd, trig]) + _menu_text(cfg.get("title", "wifirom"), MENU_TITLE_MAX, "title") + bytes([len(items)])
     for i, it in enumerate(items):
         if "crc" not in it or "size" not in it:
             raise ValueError(f"item {i}: needs crc and size")
@@ -171,8 +185,10 @@ def menu_build(cfg):
 
 
 def menu_parse(b):
-    """The config dict from a blob, or ValueError (the adapter's menu_config_parse rules)."""
-    if len(b) < 13 or b[:4] != MENU_MAGIC or struct.unpack_from("<H", b, 4)[0] != len(b):
+    """The config dict from a blob ('WMN2', or 'WMN1': trigger 1), or ValueError (the adapter's menu_config_parse
+    rules)."""
+    v2 = b[:4] == MENU_MAGIC
+    if len(b) < 13 + v2 or not (v2 or b[:4] == MENU_MAGIC_V1) or struct.unpack_from("<H", b, 4)[0] != len(b):
         raise ValueError("not a menu blob (magic or length)")
     if struct.unpack_from("<I", b, len(b) - 4)[0] != zlib.crc32(b[:-4]) & 0xFFFFFFFF:
         raise ValueError("menu blob CRC mismatch")
@@ -197,7 +213,10 @@ def menu_parse(b):
     cd = take(1)[0]
     if cd != 0 and not 3 <= cd <= 60:
         raise ValueError(f"menu blob: countdown {cd}")
-    cfg = {"title": text(MENU_TITLE_MAX, "title"), "countdown": cd, "items": []}
+    trig = take(1)[0] if v2 else 1
+    if trig > 3:
+        raise ValueError(f"menu blob: trigger {trig}")
+    cfg = {"title": text(MENU_TITLE_MAX, "title"), "countdown": cd, "trigger": trig, "items": []}
     n = take(1)[0]
     if n > MENU_ITEMS_MAX:
         raise ValueError(f"menu blob: {n} items")

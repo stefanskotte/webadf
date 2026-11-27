@@ -18,6 +18,12 @@
  *   - At every ordinary reset (ROMSWITCH_RESET_MS of quiet) the store is read again, so an image
  *     written or selected meanwhile (over SWD now, from the main board later) is put in place then,
  *     never under a running machine. romswitch_request does the same for a choice made here.
+ *   - The start-up check (banner_layout.h, banner/peek.S): at every power-on and ordinary reset, unless the boot menu's
+ *     config turns it off (its trigger, menu_config.h), the adapter watches for the reset's vector fetch and sends the
+ *     CPU through a short check of the right mouse button and/or Help first: held, the boot menu opens with the
+ *     default highlighted; not, the image boots as it would have, a fraction of a millisecond later (Help: once the
+ *     keyboard's power-up stream has ended). Never in place of the banner (a second reset of a pair), and the table is
+ *     only touched once the vector fetch is seen; any failure boots the image.
  */
 #define ROMSWITCH_RESET_MS  300    // a keyboard reset is 500 ms with no ROM reads
 #define ROMSWITCH_ARM_MS    100    // the banner goes in this far into the second reset of a pair
@@ -45,8 +51,10 @@ typedef struct {
     uint32_t shown_ms;   // last banner: from the reset ending to its hand-over
     // switch state machine (romswitch.c)
     uint8_t phase;
+    uint8_t peek;   // the start-up check: PEEK_* (in the padding after phase: the struct must not grow)
     int next;
     bool started, reset_seen, probing, gave_up, banner_in_reset;
+    bool peek_off;  // a check that never answered: not served again until the adapter restarts (in padding too)
     uint32_t last_reads, quiet_since, reset_end, probe_at, probe_reads, recheck_at, phase_since;
     uint32_t last_key, key_at;   // banner key window: the last key read and when
     // trap (romswitch_trap): catching a running CPU in the ROM
@@ -56,14 +64,35 @@ typedef struct {
     // each: the USB RAM is nearly full.) The menu's own state lives in the table while it runs (menu_run.h).
     uint8_t trap_prog;
     bool prog_in_reset;
-    uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads, traps, catches;
+    union {   // the trap's state, or the start-up check's: never both at once
+        struct { uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads; };
+        // peek_pc: word index of the image's reset PC; peek_idx: the bus's last word when the watch began (on the
+        // adapter, sampling: the first read after the quiet is the first index that differs); peek_t0: fine us at the
+        // vector fetch; peek_trigger: MENU_TRIGGER_*; peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads:
+        // rom_bus_reads() at the vector fetch (the log: how many reads the check took)
+        struct { uint32_t peek_pc, peek_idx, peek_t0, peek_trigger, peek_said, peek_reads; };
+    };
+    uint32_t traps, catches;
 } romswitch_t;
+
+// romswitch_t.peek
+enum {
+    PEEK_NONE = 0,     // not served (or done)
+    PEEK_WATCH = 1,    // the machine is quiet: the next read decides (the vector fetch: the check runs); table untouched
+    PEEK_PARKED = 2,   // the vector fetch seen: bra.s * at the reset PC, the CPU about to loop there
+    PEEK_RUNNING = 3,  // the check runs (and, with phase RELEASING, its hand-over to the image)
+    PEEK_MENU = 4,     // it asked for the boot menu: the menu goes in at its MAGIC read
+};
 
 // Scans the store and picks the selected image (not loaded yet). Returns false if there is nothing to serve.
 bool romswitch_init(romswitch_t *s);
 
 // Loads entry i into the table now. Only while the Amiga isn't reading (power-on, or held in reset).
 bool romswitch_load(romswitch_t *s, int i);
+
+// The Amiga is powering on (after romswitch_load, before the bus serves): the start-up check watches for its first
+// vector fetch, if the config asks for one. (Later resets arm it themselves.)
+void romswitch_power_on(romswitch_t *s);
 
 // Call often (every ms or so) once the bus is serving. May block for a few seconds while the banner
 // runs (the bus keeps serving: it doesn't need the CPU).
@@ -112,7 +141,8 @@ enum {
     ROMSWITCH_SHOWING = 2,    // the banner shows
     ROMSWITCH_RELEASING = 3,  // handing over to the image chosen (a few ms)
     ROMSWITCH_TRAP = 4,       // restarting the running Amiga (catching the CPU), into an image, the banner or the menu
-    ROMSWITCH_MENU = 6,       // the boot menu runs (backing up, showing, restoring). (5 was the spike's.)
+    ROMSWITCH_PEEK = 5,       // the start-up check runs (a few hundred us; with Help, until the keyboard's stream ends)
+    ROMSWITCH_MENU = 6,       // the boot menu runs (backing up, showing, restoring)
 };
 
 // entries[] is in menu order (rom_store_order), so stepping, the 1-9 keys and these follow it.

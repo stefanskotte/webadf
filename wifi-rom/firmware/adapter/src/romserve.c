@@ -61,6 +61,7 @@ int main(void) {
     link_buf_t *linkb = (link_buf_t *)(USBCTRL_DPRAM_BASE + ((sizeof(romswitch_t) + 15) & ~15u));
     _Static_assert(((sizeof(romswitch_t) + 15) & ~15u) + sizeof(link_buf_t) <= 4096, "switch state + link must fit the USB RAM");
     bool serving = romswitch_init(&sw) && romswitch_load(&sw, sw.current);
+    if (serving) romswitch_power_on(&sw);   // the start-up check watches for the Amiga's first vector fetch
     if (serving) rom_bus_start();
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
     link_init(linkb, &sw);   // works without an image too: that is how a first image can arrive

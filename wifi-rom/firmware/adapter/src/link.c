@@ -14,8 +14,10 @@
  *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
  *                        (free: the largest image an upload can add now or after a compaction)
  *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
- *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 6 the boot menu runs
- *                        (backing up, showing, restoring). Not 0: BUSY (below).
+ *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 5 the start-up check
+ *                        runs (at a reset: well under a ms, or until the keyboard's power-up stream ends), 6 the boot
+ *                        menu runs (backing up, showing, restoring). Not 0: BUSY (below). (While the machine is held
+ *                        in reset the check only watches: phase 0.)
  *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
  *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
  *                        in this role). Every index on the link is a position in this list.
@@ -58,11 +60,13 @@
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
  *
- * BUSY. While the banner or the boot menu is in the table (HELLO's phase not 0), the link still answers (romswitch
- * follows the Amiga in a tight loop then, and calls link_poll once a millisecond: romserve.c), but nothing may change
- * the store or the table under it: SELECT, ROLE, DELETE, RESTART, ARRANGE, MENU_SET and WRITE_BEGIN/DATA/END answer 7
- * and change nothing (an upload carries on from where it was when asked again). HELLO, LIST, LOG, READ and MENU_GET
- * answer as ever (LIST and READ from the list as it is: the store can't change meanwhile).
+ * BUSY. While the banner, the start-up check or the boot menu is in the table (HELLO's phase not 0), the link still
+ * answers (romswitch follows the Amiga in a tight loop then, and calls link_poll once a millisecond: romserve.c), but
+ * nothing may change the store or the table under it: SELECT, ROLE, DELETE, RESTART, ARRANGE, MENU_SET and
+ * WRITE_BEGIN/DATA/END answer 7 and change nothing (an upload carries on from where it was when asked again). HELLO,
+ * LIST, LOG, READ and MENU_GET answer as ever (LIST and READ from the list as it is: the store can't change meanwhile).
+ * While the start-up check only watches (the Amiga held in reset, phase 0) everything is answered as ever: romswitch
+ * follows the bus then too, so link_poll is called from that loop.
  */
 /*
  * ALIGNMENT. The frames (L->rx, L->tx) and the rest of link_buf_t live in the USB controller's RAM (DPRAM), which

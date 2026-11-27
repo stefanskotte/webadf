@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h and the boot menu (menu.S) into
-# ../adapter/src/menu_rom.h.
+# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h, the boot menu (menu.S) into
+# ../adapter/src/menu_rom.h and the start-up check (peek.S) into ../adapter/src/peek_rom.h.
 # Needs m68k-elf-gcc (brew install m68k-elf-gcc). The generated header is committed, so the adapter
 # firmware builds without it.
 set -euo pipefail
@@ -42,5 +42,13 @@ echo "wrote ../adapter/src/$1_rom.h"
 }
 build banner
 build menu
+build peek
+# The start-up check must write no RAM: no stack at all (no bsr/jsr/rts, no push, no sp).
+m68k-elf-objdump -d -m68000 "$out/peek.o" | awk '/<entry>:/,/<code_end>/' > "$out/peek.dis"
+if grep -Eq '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/peek.dis"; then
+    grep -En '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/peek.dis"
+    echo "peek.S: uses the stack (it must write no RAM)" >&2; exit 1
+fi
+echo "peek.S: $(grep -c '^ *[0-9a-f]*:' "$out/peek.dis") instructions, no stack"
 rm -r "$out"
 m68k-elf-objdump -d -m68000 --start-address=0x7e000 --stop-address=0x7ef10 <(true) >/dev/null 2>&1 || true

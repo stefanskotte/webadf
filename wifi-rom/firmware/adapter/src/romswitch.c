@@ -12,11 +12,13 @@
 #include "menu_config.h"
 #include "menu_layout.h"
 #include "menu_run.h"
+#include "peek_rom.h"
 #include "topaz.h"
 
 #ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
 uint32_t wifirom_sim_fine_us(void);
-void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands back (the model dumps chip RAM)
+void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands back, 2: the start-up check starts,
+                                       // 3: it hands over to the image (the model dumps chip RAM)
 #define fine_us() wifirom_sim_fine_us()
 #else
 #define fine_us() time_us_32()
@@ -33,6 +35,8 @@ enum { PROG_NONE, PROG_MENU = 2 };   // romswitch_t.trap_prog (1 was the spike's
 #define FINAL_WORDS (BANNER_FINAL_SIZE / 2)
 #define MAGIC_IDX   (BANNER_MAGIC / 2)
 #define KEYS_IDX    (BANNER_KEYS / 2)
+#define SAY_IDX     (PEEK_SAY / 2)
+#define PK_IDX      (PEEK_PARAMS / 2)
 
 #define TEXT_COLS   16   // 8 sprites x 16 pixels, 8-pixel glyphs
 #define TEXT_LINES  4   // position, name, version, key hint
@@ -296,7 +300,7 @@ static void remove_banner(const romswitch_t *s) {
 //   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
 enum { SW_IDLE = ROMSWITCH_IDLE, SW_ARMED = ROMSWITCH_ARMED, SW_SHOWING = ROMSWITCH_SHOWING,
-       SW_RELEASING = ROMSWITCH_RELEASING, SW_TRAP = ROMSWITCH_TRAP, SW_MENU = ROMSWITCH_MENU };
+       SW_RELEASING = ROMSWITCH_RELEASING, SW_TRAP = ROMSWITCH_TRAP, SW_PEEK = ROMSWITCH_PEEK, SW_MENU = ROMSWITCH_MENU };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
 static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS); }
@@ -435,6 +439,7 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
     }
     s->trap_banner = banner;
     s->trap_prog = PROG_NONE;
+    s->peek = PEEK_NONE;   // (a watch for the start-up check: nothing of it is in the table)
     s->restarting = !banner;
     s->next = i;
     // The field. The vector table points into it too: once the chips are reset (OVL set) the vectors are
@@ -459,7 +464,10 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
 
 bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
     if (s->current < 0 || rom_role_is_32(rom_role())) return false;
-    if (from_banner ? s->phase != SW_SHOWING || s->banner_in_reset : s->phase != SW_IDLE) return false;
+    // from_banner: a program in its FINAL loop asked for it, the banner or the start-up check
+    bool in_final = (s->phase == SW_SHOWING && !s->banner_in_reset) || s->phase == SW_PEEK;
+    if (from_banner ? !in_final : s->phase != SW_IDLE) return false;
+    bool peek = s->phase == SW_PEEK;
     if (start_idx < 0 || start_idx >= s->count || !rom_entry_servable(&s->entries[start_idx])) start_idx = s->current;
     // As the banner's trap (RESET, then JMP to the block's entry), back to the running image unless the menu says
     // otherwise, default untouched. next = the highlight to start with, until the menu decides.
@@ -474,8 +482,12 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
         // and MAGIC in once it runs.
         menu_run_install(true);
         rom_table_put(MAGIC_IDX, (uint16_t)~BANNER_MARKER);
-        printf("switch    banner: into the boot menu (entry %d highlighted, %d running; banner ran %lu ms)\n", start_idx,
-               s->current, (unsigned long)s->shown_ms);
+        if (peek)
+            printf("switch    start-up check: into the boot menu (entry %d highlighted, entry %d on a Cancel; check ran %lu us)\n",
+                   start_idx, s->current, (unsigned long)(fine_us() - s->peek_t0));
+        else
+            printf("switch    banner: into the boot menu (entry %d highlighted, %d running; banner ran %lu ms)\n", start_idx,
+                   s->current, (unsigned long)s->shown_ms);
     } else {
         // The field: see romswitch_trap.
         for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
@@ -484,6 +496,7 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
         s->traps++;
         printf("switch    trap: restarting into the boot menu (entry %d highlighted, %d running)\n", start_idx, s->current);
     }
+    s->peek = PEEK_NONE;
     s->trap_n = 0;
     s->trap_at = s->trap_lo = s->trap_hi = ~0u;
     s->trap_reads = rom_bus_reads();
@@ -567,7 +580,141 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The start-up check (banner_layout.h, banner/peek.S): at a power-on or reset, the right button or Help held opens the
+// boot menu.
+//
+//   (quiet)  WATCH     the table is the image, untouched; the next read decides
+//   vector fetch -> PARKED   bra.s * at the reset PC (the CPU fetches it some 1.5 us after word 0)
+//   it loops there -> RUNNING   the check in the block, a jmp to it beside the loop, the loop a branch to the jmp
+//   PEEK_SAY RMB/HELP -> MENU   acked; at MAGIC the menu goes in (romswitch_menu), the default highlighted
+//   MAGIC (no menu) -> RELEASING   the image back around FINAL; the CPU leaves it: done, it boots
+// Any other first read, or the CPU not at its reset PC next: nothing done (the loop's word put back). A reset while it
+// runs: dropped, the image whole again. No answer in PEEK_TIMEOUT_MS: handed over regardless, and no more checks.
+
+#define PEEK_TIMEOUT_MS (PEEK_KEY_WAIT_MS + 1000)   // the check's longest run (the key wait, the ack), with room
+#define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
+
+// While the machine is quiet (after at_reset, or at power-on): watch for the reset's vector fetch, if the config asks
+// for the check and it can run here (a 16-bit role; a reset PC in the ROM, clear of words 0-3 and of the block).
+static void peek_watch(romswitch_t *s) {
+    s->peek = PEEK_NONE;
+    if (s->peek_off || s->current < 0 || rom_role_is_32(rom_role())) return;
+    uint32_t len;
+    const uint8_t *blob = menu_config_blob(&len);
+    uint8_t trig = menu_config_blob_trigger(blob, len);
+    if (trig == MENU_TRIGGER_OFF) return;
+    uint32_t pc = ((uint32_t)rom_table_get(2) << 16 | rom_table_get(3)) & 0xffffffu;   // what the CPU will fetch
+    uint32_t at = (pc - BANNER_ROM_BASE) / 2;
+    if ((pc & 1) || pc < BANNER_ROM_BASE || at < 4 || at + PC_WORDS > BLOCK_IDX) return;
+    s->peek_pc = at;
+    s->peek_trigger = trig;
+    s->peek_said = 0;
+    s->peek_idx = rom_bus_last_word_index();
+    s->peek = PEEK_WATCH;
+}
+
+void romswitch_power_on(romswitch_t *s) { peek_watch(s); }
+
+// The image's words back over what the check changed: those at the reset PC, and (block) the block, but FINAL and
+// MAGIC if keep_hold (the CPU sits in that loop).
+static void peek_restore(romswitch_t *s, bool block, bool keep_hold) {
+    const rom_entry_t *e = &s->entries[s->current];
+    put_entry_range(e, s->peek_pc, PC_WORDS);
+    if (block)
+        for (uint32_t w = BLOCK_IDX; w < BLOCK_IDX + BLOCK_WORDS; w++)
+            if (!keep_hold || !banner_in_hold(w)) rom_table_put(w, rom_entry_word(e, w));
+}
+
+// The first read after the quiet. The reset's vector fetch (words 0-3): park the CPU at its reset PC, first thing.
+// Anything else: a program carrying on after a quiet (the OS off, running from RAM), and nothing was touched.
+static void peek_first(romswitch_t *s, uint32_t idx) {
+    s->peek = PEEK_NONE;
+    if (idx >= 4 || s->current < 0) return;
+    rom_table_put(s->peek_pc, TRAP_LOOP);
+    wifirom_sim_menu_event(2);
+    s->peek = PEEK_PARKED;
+    s->peek_t0 = fine_us();
+    s->peek_reads = rom_bus_reads();
+    s->phase = SW_PEEK;
+    s->phase_since = now_ms();
+    s->next = s->current;
+    s->trap_prog = PROG_NONE;
+}
+
+// The CPU loops at its reset PC: the check into the block, a jmp to it beside the loop, then the loop made a branch to
+// that jmp (going round, the 68000 fetches only the loop's word and the one after it).
+static void peek_start(romswitch_t *s) {
+    for (uint32_t i = 0; i < BLOCK_WORDS; i++) rom_table_put(BLOCK_IDX + i, peek_block[i]);
+    rom_table_put(PK_IDX + PK_TRIGGER / 2, (uint16_t)s->peek_trigger);
+    rom_table_put(PK_IDX + PK_LINES / 2, (PEEK_KEY_WAIT_MS * 1000u + 63) / 64);
+    rom_table_put(PK_IDX + PK_ACK / 2, 0);
+    rom_table_put(s->peek_pc + 2, 0x4ef9);   // jmp entry
+    rom_table_put(s->peek_pc + 3, peek_head[2]);
+    rom_table_put(s->peek_pc + 4, peek_head[3]);
+    rom_table_put(s->peek_pc, 0x6002);       // bra.s *+4: to the jmp
+    s->peek = PEEK_RUNNING;
+}
+
+// The check sits in its FINAL loop: the image back around it, MAGIC released. It does RESET + JMP $F80002: the image
+// boots as from the reset.
+static void peek_release(romswitch_t *s) {
+    peek_restore(s, true, true);
+    uint16_t m = rom_entry_word(&s->entries[s->current], MAGIC_IDX);
+    rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
+    s->next = s->current;
+    s->peek = PEEK_RUNNING;   // (RELEASING with peek set: the check's hand-over, not the banner's)
+    s->phase = SW_RELEASING;
+    s->phase_since = now_ms();
+}
+
+// The CPU has left FINAL into the image (FINAL and MAGIC are its own again).
+static void peek_finish(romswitch_t *s) {
+    wifirom_sim_menu_event(3);
+    s->phase = SW_IDLE;
+    s->peek = PEEK_NONE;
+    printf("switch    start-up check: nothing held, entry %d boots (%lu us, %lu ROM reads after the reset's vector fetch)\n",
+           s->current, (unsigned long)(fine_us() - s->peek_t0), (unsigned long)(rom_bus_reads() - s->peek_reads));
+}
+
+static void peek_read(romswitch_t *s, uint32_t idx) {
+    if (s->peek == PEEK_PARKED) {
+        if (idx < 4) return;   // still the vectors
+        if (idx == s->peek_pc || idx == s->peek_pc + 1) { peek_start(s); return; }   // it loops there: in
+        // Anywhere else: no reset after all (a program read the ROM's first words), or the loop went in too late and the
+        // CPU runs the image's own code. Its word goes back; nothing else was touched.
+        peek_restore(s, false, false);
+        s->peek = PEEK_NONE;
+        s->phase = SW_IDLE;
+        printf("switch    start-up check: the CPU went on to word %05lx, not its reset PC: left alone\n", (unsigned long)idx);
+        return;
+    }
+    if (idx == MAGIC_IDX) {   // in FINAL: the menu, or the image
+        if (s->peek == PEEK_MENU) {
+            put_entry_range(&s->entries[s->current], s->peek_pc, PC_WORDS);   // (the menu's hand-over reloads all anyway)
+            int def = rom_store_selected(s->entries, s->count);
+            if (romswitch_menu(s, true, def >= 0 ? def : s->current)) return;
+        }
+        peek_release(s);
+        return;
+    }
+    uint32_t say = idx - SAY_IDX;
+    if (say == PEEK_SAY_RMB || say == PEEK_SAY_HELP) {
+        if (s->peek != PEEK_MENU)
+            printf("switch    start-up check: %s held: the boot menu\n", say == PEEK_SAY_RMB ? "the right mouse button" : "Help");
+        s->peek = PEEK_MENU;
+        rom_table_put(PK_IDX + PK_ACK / 2, 1);
+    } else if ((say == PEEK_SAY_KEYS_END || say == PEEK_SAY_KEYS_TIMEOUT) && !(s->peek_said & 1u << say)) {
+        s->peek_said |= 1u << say;
+        printf("switch    start-up check: keyboard: %s %lu ms\n",
+               say == PEEK_SAY_KEYS_END ? "end of its power-up stream (no Help) after" : "no end of its power-up stream in",
+               (unsigned long)((fine_us() - s->peek_t0) / 1000));
+    }
+}
+
 void romswitch_read(romswitch_t *s, uint32_t idx) {
+    if (s->peek == PEEK_WATCH) { peek_first(s, idx); return; }
+    if (s->phase == SW_PEEK) { peek_read(s, idx); return; }
     if (s->phase == SW_TRAP) { trap_read(s, idx); return; }
     if (s->phase == SW_MENU) {
         if (idx == MAGIC_IDX) menu_hand_over(s);   // in its last loop
@@ -597,11 +744,27 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
         const rom_entry_t *e = &s->entries[s->next];
         put_entry_range(e, FINAL_IDX, FINAL_WORDS);
         rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
-        finish(s, RUN_SWITCHED);
+        if (s->peek) peek_finish(s);
+        else finish(s, RUN_SWITCHED);
     }
 }
 
 // ---------------------------------------------------------------------------------------------------
+
+// Reads again after a quiet: if it was as long as a reset, one just ended (watch how the boot goes; the first of a
+// double reset).
+static void reads_again(romswitch_t *s, uint32_t reads, uint32_t t, uint32_t quiet) {
+    if (quiet >= ROMSWITCH_RESET_MS) {
+        s->reset_end = t;
+        s->probing = true;
+        s->probe_at = t;
+        s->probe_reads = s->last_reads;
+    }
+    s->last_reads = reads;
+    s->quiet_since = t;
+    s->reset_seen = false;
+    s->gave_up = false;
+}
 
 static void poll_core(romswitch_t *s) {
     uint32_t reads = rom_bus_reads(), t = now_ms();
@@ -638,6 +801,34 @@ static void poll_core(romswitch_t *s) {
         }
     }
 
+    if (s->phase == SW_PEEK) {
+        if (moved) {
+            reads_again(s, reads, t, quiet);   // (the check began at the reset's first read, before this saw it)
+        } else if (quiet >= ROMSWITCH_ARM_MS) {
+            // A reset while it runs (the second of a pair; a long Ctrl+Amiga+Amiga while it waits for the keyboard):
+            // dropped, the image whole again, and the reset handled as any other, below (the banner, or a check).
+            peek_restore(s, s->peek != PEEK_PARKED, false);
+            s->peek = PEEK_NONE;
+            s->phase = SW_IDLE;
+            printf("switch    start-up check: a reset while it ran: dropped\n");
+        }
+        if (s->phase == SW_PEEK && t - s->phase_since > PEEK_TIMEOUT_MS) {
+            // Never got to FINAL (or its MAGIC read was never seen): hand over regardless. A check that can't finish
+            // isn't tried again until the adapter restarts, so the next reset boots the image plainly.
+            s->peek_off = true;
+            s->aborts++;
+            printf("switch    start-up check: no answer in %u ms: entry %d boots; no more checks until the adapter restarts\n",
+                   PEEK_TIMEOUT_MS, s->current);
+            if (s->peek == PEEK_PARKED) {
+                peek_restore(s, false, false);
+                s->peek = PEEK_NONE;
+                s->phase = SW_IDLE;
+            } else {
+                peek_release(s);
+            }
+        }
+        if (s->phase != SW_IDLE) return;
+    }
     if (s->phase == SW_TRAP) {
         if (t - s->phase_since > 3000) {
             // Never got there. If it didn't read the ROM at all (a program running from RAM with the OS
@@ -683,7 +874,9 @@ static void poll_core(romswitch_t *s) {
         return;
     }
     if (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
-        if (moved) {
+        if (moved && s->peek) {
+            reads_again(s, reads, t, quiet);   // the start-up check's hand-over: the reset that began it counts
+        } else if (moved) {
             s->last_reads = reads;
             s->quiet_since = t;
             if (s->banner_in_reset) { s->banner_in_reset = false; s->phase_since = t; }
@@ -702,7 +895,8 @@ static void poll_core(romswitch_t *s) {
             const rom_entry_t *e = &s->entries[s->next];
             put_entry_range(e, FINAL_IDX, FINAL_WORDS);
             rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
-            finish(s, RUN_SWITCHED);
+            if (s->peek) peek_finish(s);
+            else finish(s, RUN_SWITCHED);
         }
         return;
     }
@@ -714,11 +908,13 @@ static void poll_core(romswitch_t *s) {
             s->reset_seen = true;
             s->recheck_at = t;
             at_reset(s);
+            peek_watch(s);   // the start-up check, at the reset's end (unless the banner goes in, below)
         } else if (!armed && s->reset_seen && t - s->recheck_at >= 1000) {
             // Still quiet (a crashed machine, or held in reset): check again, so a change made meanwhile
             // (swd.sh role/select) is in place before the CPU starts. A reset inside a silence is invisible.
             s->recheck_at = t;
             at_reset(s);
+            peek_watch(s);
         }
         // The banner is a 16-bit ROM for now: a 32-bit pair switches only by selection (swd.sh select).
         // Only a second reset opens it. A long hold isn't used: a crashed machine (CPU halted) is just as
@@ -729,6 +925,7 @@ static void poll_core(romswitch_t *s) {
             if (s->next != s->current) {
                 install_banner(s, s->next);
                 s->phase = SW_ARMED;
+                s->peek = PEEK_NONE;   // the banner, not the start-up check
                 printf("switch    second reset: banner in place\n");
             }
         }
@@ -742,16 +939,8 @@ static void poll_core(romswitch_t *s) {
         return;
     }
 
-    if (quiet >= ROMSWITCH_RESET_MS) {   // a reset just ended: watch how the boot goes
-        s->reset_end = t;
-        s->probing = true;
-        s->probe_at = t;
-        s->probe_reads = s->last_reads;
-    }
-    s->last_reads = reads;
-    s->quiet_since = t;
-    s->reset_seen = false;
-    s->gave_up = false;
+    reads_again(s, reads, t, quiet);
+    s->peek = PEEK_NONE;   // (a watch that saw no vector fetch: the table was never touched)
     if (s->phase == SW_ARMED) {
         s->phase = SW_SHOWING;           // reads again: the banner runs
         s->trap_prog = PROG_NONE;
@@ -772,7 +961,8 @@ __attribute__((weak)) void romswitch_busy_ms(const romswitch_t *s) { (void)s; }
 
 #ifndef WIFIROM_SIM
 static bool followed(const romswitch_t *s) {
-    return s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP || s->phase == SW_MENU;
+    return s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP || s->phase == SW_PEEK ||
+           s->phase == SW_MENU || s->peek == PEEK_WATCH;
 }
 #endif
 
@@ -785,7 +975,10 @@ void romswitch_poll(romswitch_t *s) {
     uint32_t irq = save_and_disable_interrupts();
     uint64_t tick = time_us_64();
     while (followed(s)) {
-        romswitch_read(s, rom_bus_last_word_index());
+        // While the start-up check watches a quiet bus, the DMA's last address is the last read before the quiet: the
+        // first that differs is the first read after it (the reset's vector fetch, or not). Some 1.5 us to answer it.
+        uint32_t idx = rom_bus_last_word_index();
+        if (s->peek != PEEK_WATCH || idx != s->peek_idx) romswitch_read(s, idx);
         uint64_t now = time_us_64();
         if (now - tick >= 1000) {
             tick = now;

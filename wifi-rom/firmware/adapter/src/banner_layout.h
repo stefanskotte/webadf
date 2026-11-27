@@ -39,6 +39,37 @@ static inline bool banner_in_hold(uint32_t w) {
 }
 #endif
 
+/*
+ * The start-up check (banner/peek.S; romswitch.c), served at a power-on or reset when the boot menu's config asks for
+ * it (menu_config.h: the trigger), to see whether the right mouse button or Help is held as the Amiga starts. It is not
+ * served in place of the image: the table keeps the image, and the CPU comes to the check from the image's own reset
+ * vector. While the machine is quiet (held in reset; or a program running from RAM, which must find the ROM as it left
+ * it) the adapter only watches the bus. If the first read after the quiet is the reset's vector fetch (words 0-3), it
+ * parks the CPU at the image's reset PC (bra.s * there, before the CPU fetches it), puts the check into the block and
+ * sends the CPU to it (jmp BANNER_BLOCK beside the loop, then the loop branched to that). Any other first read: the
+ * table is never touched.
+ * The check reads the right button (rmb.i) and/or the keyboard's power-up stream ($FD, the keys held, $FE: answered
+ * byte by byte, as Kickstart would), tells the adapter what it found by reading PEEK_SAY + 2 * code, and goes to the
+ * FINAL loop: the adapter puts the image back around it (or the boot menu, if it was asked for: its own backup runs
+ * first) and releases MAGIC; RESET + JMP $F80002 and the image boots as from the reset. It writes no RAM at all (no
+ * stack: no bsr), only POTGO and CIA-A's serial-port handshake, and every loop in it is bounded.
+ */
+#define PEEK_PARAMS       BANNER_PARAMS   // the words below, written by the adapter
+#define PK_TRIGGER        0x00      // MENU_TRIGGER_* (menu_config.h): bit 0 the right button, bit 1 Help
+#define PK_LINES          0x02      // Help: how long to wait for the stream's end, in raster lines (64 us each)
+#define PK_ACK            0x04      // not 0 once the adapter has taken a "menu" answer
+#define PEEK_SAY          BANNER_KEYS   // the check reads PEEK_SAY + 2 * PEEK_SAY_*: what it found
+#define PEEK_SAY_RMB      1         // the right button is held: the boot menu (read until PK_ACK, at most
+                                    // PEEK_ASK_POLLS times)
+#define PEEK_SAY_HELP     2         // Help is held (key down in the stream): the boot menu (the same)
+#define PEEK_SAY_KEYS_END 3         // the stream ended ($FE) without Help (read BANNER_KEY_READS times: for the log)
+#define PEEK_SAY_KEYS_TIMEOUT 4     // no end of the stream within PK_LINES (the same)
+#define PEEK_ASK_POLLS    30000     // a "menu" answer is read until the ACK at most this often (about 220 ms on a 7 MHz
+                                    // 68000; unacked, the check goes to FINAL anyway and the image boots)
+#define PEEK_KEY_WAIT_MS  1500      // the longest wait for the stream's end (Help: trigger 2 or 3). A first guess: the
+                                    // A500+ keyboard's real time from the reset to $FE is to be measured (the adapter
+                                    // logs it: "keyboard: end of its power-up stream after N ms")
+
 // Parameters (all 16-bit words, at BANNER_PARAMS + offset)
 #define BP_COLOR_BG       0x00      // COLOR00
 #define BP_COLOR_TEXT     0x02      // sprite colour 1 (COLOR17/21/25/29)

@@ -12,6 +12,7 @@ static void fill(char *s, int n, char c) { memset(s, c, (size_t)n); s[n] = 0; }
 static void make_max(menu_config_t *c) {
     memset(c, 0, sizeof *c);
     c->countdown = 60;
+    c->trigger = MENU_TRIGGER_EITHER;
     fill(c->title, MENU_TITLE_MAX, 'T');
     c->n = MENU_ITEMS_MAX;
     for (int i = 0; i < c->n; i++) {
@@ -26,6 +27,7 @@ static void make_max(menu_config_t *c) {
 static void make_small(menu_config_t *c, const char *title, uint8_t countdown) {
     memset(c, 0, sizeof *c);
     c->countdown = countdown;
+    c->trigger = MENU_TRIGGER_DEF;
     strcpy(c->title, title);
     c->n = 2;
     c->item[0] = (menu_item_t){.crc = 0x11111111u, .size = 262144u, .flags = 0, .name = "Workbench 1.3", .note = "A500"};
@@ -33,7 +35,7 @@ static void make_small(menu_config_t *c, const char *title, uint8_t countdown) {
 }
 
 static bool same(const menu_config_t *a, const menu_config_t *b) {
-    if (a->countdown != b->countdown || strcmp(a->title, b->title) || a->n != b->n) return false;
+    if (a->countdown != b->countdown || a->trigger != b->trigger || strcmp(a->title, b->title) || a->n != b->n) return false;
     for (int i = 0; i < a->n; i++) {
         const menu_item_t *x = &a->item[i], *y = &b->item[i];
         if (x->crc != y->crc || x->size != y->size || x->flags != y->flags || strcmp(x->name, y->name) ||
@@ -50,7 +52,8 @@ static void test_roundtrip(void) {
     make_max(&cfg);
     uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
     CHECK(n == MENU_BLOB_MAX);
-    CHECK(blob[0] == 'W' && blob[1] == 'M' && blob[2] == 'N' && blob[3] == '1');
+    CHECK(blob[0] == 'W' && blob[1] == 'M' && blob[2] == 'N' && blob[3] == '2');
+    CHECK(blob[6] == 60 && blob[7] == MENU_TRIGGER_EITHER);   // countdown, then the start-up trigger
     CHECK((uint32_t)(blob[4] | blob[5] << 8) == n);
     CHECK(crc32_update(0, blob, n - 4) == (uint32_t)(blob[n - 4] | blob[n - 3] << 8 | blob[n - 2] << 16 | (uint32_t)blob[n - 1] << 24));
     memset(&got, 0x5a, sizeof got);
@@ -65,11 +68,18 @@ static void test_roundtrip(void) {
     CHECK(n > 0 && menu_config_parse(blob, n, &got) && same(&cfg, &got));
     cfg.n = 0;
     n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == 4 + 2 + 1 + 1 + 0 + 1 + 4 && menu_config_parse(blob, n, &got) && same(&cfg, &got));
+    CHECK(n == 4 + 2 + 1 + 1 + 1 + 0 + 1 + 4 && menu_config_parse(blob, n, &got) && same(&cfg, &got));
     for (int cd = 3; cd <= 60; cd += 57) {
         make_small(&cfg, "x", (uint8_t)cd);
         n = menu_config_build(&cfg, blob, sizeof blob);
         CHECK(n > 0 && menu_config_parse(blob, n, &got) && got.countdown == cd);
+    }
+    for (int tr = 0; tr <= 3; tr++) {   // off, right button, Help, either
+        make_small(&cfg, "x", 10);
+        cfg.trigger = (uint8_t)tr;
+        n = menu_config_build(&cfg, blob, sizeof blob);
+        CHECK(n > 0 && blob[7] == tr && menu_config_parse(blob, n, &got) && got.trigger == tr && same(&cfg, &got));
+        CHECK(menu_config_blob_trigger(blob, n) == tr);
     }
 }
 
@@ -83,37 +93,44 @@ static void test_rejects(void) {
     make_small(&cfg, "wifirom", 10);
     uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
     CHECK(n > 0 && menu_config_parse(blob, n, NULL));
-    // Offsets in this blob: 6 countdown, 7 title_len, 8..14 title, 15 n, 16 item 0 (crc 16, size 20, flags 24,
-    // name_len 25).
-    CHECK(blob[7] == 7 && blob[15] == 2 && blob[25] == 13);
+    // Offsets in this blob: 6 countdown, 7 trigger, 8 title_len, 9..15 title, 16 n, 17 item 0 (crc 17, size 21,
+    // flags 25, name_len 26).
+    CHECK(blob[7] == MENU_TRIGGER_DEF && blob[8] == 7 && blob[16] == 2 && blob[26] == 13);
 
     memcpy(blob2, blob, n); blob2[0] = 'X'; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // bad magic
     memcpy(blob2, blob, n); blob2[n - 1] ^= 1;
     CHECK(!menu_config_parse(blob2, n, &got));                         // bad CRC
-    memcpy(blob2, blob, n); blob2[10] ^= 0x20;
+    memcpy(blob2, blob, n); blob2[11] ^= 0x20;
     CHECK(!menu_config_parse(blob2, n, &got));                         // a text byte changed: bad CRC
     CHECK(!menu_config_parse(blob, n - 1, &got));                      // length mismatch (shorter)
     CHECK(!menu_config_parse(blob, n + 1, &got));                      // (longer)
     memcpy(blob2, blob, n); blob2[4]++; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // the length field disagrees
-    memcpy(blob2, blob, n); blob2[15] = 33; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[16] = 33; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // n > 32
-    memcpy(blob2, blob, n); blob2[15] = 3; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[16] = 3; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // n says more items than there are
-    memcpy(blob2, blob, n); blob2[15] = 1; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[16] = 1; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // ... or fewer (bytes left over)
-    memcpy(blob2, blob, n); blob2[25] = 33; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[26] = 33; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // name_len 33
-    memcpy(blob2, blob, n); blob2[7] = 33; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[8] = 33; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // title_len 33
-    memcpy(blob2, blob, n); blob2[9] = 0; recrc(blob2, n);
+    memcpy(blob2, blob, n); blob2[10] = 0; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // a NUL in the title
     static const uint8_t bad_cd[] = {1, 2, 61, 255};
     for (unsigned i = 0; i < sizeof bad_cd; i++) {
         memcpy(blob2, blob, n); blob2[6] = bad_cd[i]; recrc(blob2, n);
         CHECK(!menu_config_parse(blob2, n, &got));                     // countdown 1, 2, 61, 255
     }
+    static const uint8_t bad_tr[] = {4, 0x80, 255};
+    for (unsigned i = 0; i < sizeof bad_tr; i++) {
+        memcpy(blob2, blob, n); blob2[7] = bad_tr[i]; recrc(blob2, n);
+        CHECK(!menu_config_parse(blob2, n, &got));                     // trigger 4, 0x80, 255
+    }
+    memcpy(blob2, blob, n); blob2[3] = '3'; recrc(blob2, n);
+    CHECK(!menu_config_parse(blob2, n, &got));                         // 'WMN3': unknown
     for (uint32_t k = 0; k < n; k++) CHECK(!menu_config_parse(blob, k, NULL));   // every truncation
     CHECK(!menu_config_parse(NULL, 0, NULL));
 
@@ -140,23 +157,87 @@ static void test_rejects(void) {
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
     make_small(&cfg, "t", 10); memset(cfg.title, 'T', sizeof cfg.title);                 // 33
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+    make_small(&cfg, "t", 10); cfg.trigger = 4;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
 }
 
-// A blob from tools/link.py's menu_build (what webadf and the main board must also produce): the C side parses it and
-// builds the same bytes back.
+// A blob from tools/link.py's menu_build (what webadf and the main board must also produce), with "trigger": 2: the C
+// side parses it and builds the same bytes back.
 static void test_python_vector(void) {
     static const uint8_t v[] = {
-        0x57, 0x4d, 0x4e, 0x31, 0x40, 0x00, 0x05, 0x08, 0x4d, 0x79, 0x20, 0x41, 0x6d, 0x69, 0x67, 0x61, 0x02, 0x2d,
-        0x1c, 0x3b, 0x9a, 0x00, 0x00, 0x08, 0x00, 0x01, 0x05, 0x33, 0x2e, 0x32, 0x2e, 0x33, 0x08, 0x41, 0x31, 0x32,
-        0x30, 0x30, 0x20, 0x48, 0x49, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x04, 0x00, 0x00, 0x08, 0x4b, 0x69, 0x63,
-        0x6b, 0x20, 0x31, 0x2e, 0x33, 0x00, 0x9d, 0x71, 0x18, 0xd5};
+        0x57, 0x4d, 0x4e, 0x32, 0x41, 0x00, 0x05, 0x02, 0x08, 0x4d, 0x79, 0x20, 0x41, 0x6d, 0x69, 0x67, 0x61, 0x02,
+        0x2d, 0x1c, 0x3b, 0x9a, 0x00, 0x00, 0x08, 0x00, 0x01, 0x05, 0x33, 0x2e, 0x32, 0x2e, 0x33, 0x08, 0x41, 0x31,
+        0x32, 0x30, 0x30, 0x20, 0x48, 0x49, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x04, 0x00, 0x00, 0x08, 0x4b, 0x69,
+        0x63, 0x6b, 0x20, 0x31, 0x2e, 0x33, 0x00, 0x37, 0xcb, 0x8b, 0x2d};
     CHECK(menu_config_parse(v, sizeof v, &got));
-    CHECK(got.countdown == 5 && strcmp(got.title, "My Amiga") == 0 && got.n == 2);
+    CHECK(got.countdown == 5 && got.trigger == MENU_TRIGGER_HELP && strcmp(got.title, "My Amiga") == 0 && got.n == 2);
     CHECK(got.item[0].crc == 0x9a3b1c2du && got.item[0].size == 524288u && got.item[0].flags == MENU_FLAG_HIDDEN);
     CHECK(strcmp(got.item[0].name, "3.2.3") == 0 && strcmp(got.item[0].note, "A1200 HI") == 0);
     CHECK(got.item[1].crc == 0x11223344u && got.item[1].size == 262144u && got.item[1].flags == 0);
     CHECK(strcmp(got.item[1].name, "Kick 1.3") == 0 && got.item[1].note[0] == 0);
     CHECK(menu_config_build(&got, blob, sizeof blob) == sizeof v && memcmp(blob, v, sizeof v) == 0);
+    CHECK(menu_config_blob_trigger(v, sizeof v) == MENU_TRIGGER_HELP);
+    CHECK(menu_config_blob_hidden(v, sizeof v, 0x9a3b1c2du, 524288u) && !menu_config_blob_hidden(v, sizeof v, 0x11223344u, 262144u));
+}
+
+// The same config as an older main board or webadf sends it: 'WMN1', no trigger byte. It parses (trigger: the right
+// button, the default), is read in place the same way, and builds back as 'WMN2'.
+static void test_wmn1_still_parses(void) {
+    static const uint8_t v[] = {
+        0x57, 0x4d, 0x4e, 0x31, 0x40, 0x00, 0x05, 0x08, 0x4d, 0x79, 0x20, 0x41, 0x6d, 0x69, 0x67, 0x61, 0x02, 0x2d,
+        0x1c, 0x3b, 0x9a, 0x00, 0x00, 0x08, 0x00, 0x01, 0x05, 0x33, 0x2e, 0x32, 0x2e, 0x33, 0x08, 0x41, 0x31, 0x32,
+        0x30, 0x30, 0x20, 0x48, 0x49, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x04, 0x00, 0x00, 0x08, 0x4b, 0x69, 0x63,
+        0x6b, 0x20, 0x31, 0x2e, 0x33, 0x00, 0x9d, 0x71, 0x18, 0xd5};
+    memset(&got, 0x5a, sizeof got);
+    CHECK(menu_config_parse(v, sizeof v, &got) && menu_config_parse(v, sizeof v, NULL));
+    CHECK(got.countdown == 5 && got.trigger == MENU_TRIGGER_RMB && strcmp(got.title, "My Amiga") == 0 && got.n == 2);
+    CHECK(got.item[0].crc == 0x9a3b1c2du && got.item[0].flags == MENU_FLAG_HIDDEN && strcmp(got.item[0].note, "A1200 HI") == 0);
+    CHECK(strcmp(got.item[1].name, "Kick 1.3") == 0 && got.item[1].size == 262144u);
+    CHECK(menu_config_blob_trigger(v, sizeof v) == MENU_TRIGGER_RMB);
+    CHECK(menu_config_blob_hidden(v, sizeof v, 0x9a3b1c2du, 524288u) && !menu_config_blob_hidden(v, sizeof v, 0x11223344u, 262144u));
+    uint32_t n = menu_config_build(&got, blob, sizeof blob);
+    CHECK(n == sizeof v + 1 && blob[3] == '2' && blob[7] == MENU_TRIGGER_RMB);
+    CHECK(menu_config_parse(blob, n, &cfg) && same(&cfg, &got));
+    // WMN1's own checks still apply: a bad CRC, a cut, a countdown out of range.
+    memcpy(blob2, v, sizeof v); blob2[sizeof v - 1] ^= 1;
+    CHECK(!menu_config_parse(blob2, sizeof v, NULL));
+    for (uint32_t k = 0; k < sizeof v; k++) CHECK(!menu_config_parse(v, k, NULL));
+    memcpy(blob2, v, sizeof v); blob2[6] = 2; recrc(blob2, sizeof v);
+    CHECK(!menu_config_parse(blob2, sizeof v, NULL));
+    // The largest WMN1 blob (one byte under WMN2's largest) parses too.
+    make_max(&cfg);
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n == MENU_BLOB_MAX);
+    memcpy(blob2, blob, 7);
+    memcpy(blob2 + 7, blob + 8, n - 8);   // the trigger byte out
+    blob2[3] = '1'; blob2[4] = (uint8_t)(n - 1); blob2[5] = (uint8_t)((n - 1) >> 8);
+    recrc(blob2, n - 1);
+    CHECK(menu_config_parse(blob2, n - 1, &got) && got.trigger == MENU_TRIGGER_RMB && got.n == MENU_ITEMS_MAX);
+    got.trigger = cfg.trigger;
+    CHECK(same(&cfg, &got));
+}
+
+// The trigger read in place (romswitch.c, at every reset): no blob, or one that isn't a menu blob, is the default.
+static void test_blob_trigger(void) {
+    CHECK(menu_config_blob_trigger(NULL, 0) == MENU_TRIGGER_DEF && MENU_TRIGGER_DEF == MENU_TRIGGER_RMB);
+    make_small(&cfg, "t", 10);
+    cfg.trigger = MENU_TRIGGER_OFF;
+    uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(menu_config_blob_trigger(blob, n) == MENU_TRIGGER_OFF);
+    CHECK(menu_config_blob_trigger(blob, 5) == MENU_TRIGGER_DEF);   // too short to be one
+    blob[0] = 'X';
+    CHECK(menu_config_blob_trigger(blob, n) == MENU_TRIGGER_DEF);
+    // and the stored one, through the flash record
+    host_reset_flash();
+    uint32_t len;
+    const uint8_t *b = menu_config_blob(&len);
+    CHECK(!b && menu_config_blob_trigger(b, len) == MENU_TRIGGER_DEF);
+    cfg.trigger = MENU_TRIGGER_EITHER;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(menu_config_save(blob, n));
+    b = menu_config_blob(&len);
+    CHECK(b && menu_config_blob_trigger(b, len) == MENU_TRIGGER_EITHER);
+    CHECK(menu_config_load(&got) && got.trigger == MENU_TRIGGER_EITHER);
 }
 
 // Text bytes: 0x20-0x7E and 0xA0-0xFF only, in parse and in build, in every text field.
@@ -204,7 +285,7 @@ static void test_defaults_when_empty(void) {
     memset(&got, 0x5a, sizeof got);
     uint32_t len = 99;
     CHECK(!menu_config_load(&got));
-    CHECK(got.countdown == 10 && strcmp(got.title, "wifirom") == 0 && got.n == 0);
+    CHECK(got.countdown == 10 && got.trigger == MENU_TRIGGER_DEF && strcmp(got.title, "wifirom") == 0 && got.n == 0);
     CHECK(menu_config_blob(&len) == NULL && len == 0);
     // Garbage in both sectors is no config either.
     memset(wifirom_sim_flash + ROM_MENU_A, 0x00, 0x1000);
@@ -340,6 +421,8 @@ int main(void) {
         {"parse_roundtrip: build then parse, at the limits", test_roundtrip},
         {"parse_rejects: magic, CRC, length, n, text lengths, countdown", test_rejects},
         {"a blob from tools/link.py parses and rebuilds byte for byte", test_python_vector},
+        {"a WMN1 blob (older main boards, webadf) still parses: trigger = the right button", test_wmn1_still_parses},
+        {"the start-up trigger read in place", test_blob_trigger},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
         {"defaults_when_empty", test_defaults_when_empty},

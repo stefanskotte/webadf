@@ -3,15 +3,19 @@
 #include <stdint.h>
 
 /*
- * The boot menu's settings, customised from webadf: a title, a countdown and, per image, a name, a note and
- * whether it is hidden. Images are named by {crc32, size}, as ARRANGE and READ name them, so a setting follows its
- * image through compaction and survives a delete and re-upload.
+ * The boot menu's settings, customised from webadf: a title, a countdown, the start-up trigger (what, held while the
+ * Amiga starts, opens the menu: romswitch.c's start-up check) and, per image, a name, a note and whether it is
+ * hidden. Images are named by {crc32, size}, as ARRANGE and READ name them, so a setting follows its image through
+ * compaction and survives a delete and re-upload.
  *
  * The blob (the flash record's body and the link's MENU_SET/MENU_GET payload), little-endian:
- *   'WMN1' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 title_len + title,
- *   u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note },
- *   u32 CRC-32 (crc32.h) of all the bytes before it.
- * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds. Text is
+ *   'WMN2' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 trigger,
+ *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name,
+ *   u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
+ * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
+ * writes 'WMN2'.
+ * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger 0 = off,
+ * 1 = the right mouse button, 2 = Help, 3 = either (MENU_TRIGGER_*). Text is
  * Latin-1, printable only: every byte 0x20-0x7E or 0xA0-0xFF (no controls, no NUL: the parsed strings are C
  * strings). An unknown or invalid blob is no config.
  *
@@ -19,7 +23,8 @@
  * -DMENU_CONFIG_NO_FLASH, to encode and check the same blob. load/save use the adapter's flash (ROM_MENU_A/B in
  * rom_store.h).
  */
-#define MENU_MAGIC        0x314e4d57u   // 'WMN1'
+#define MENU_MAGIC        0x324e4d57u   // 'WMN2'
+#define MENU_MAGIC_V1     0x314e4d57u   // 'WMN1': no trigger byte
 #define MENU_TITLE_MAX    32
 #define MENU_NAME_MAX     32
 #define MENU_NOTE_MAX     24
@@ -29,21 +34,26 @@
 #define MENU_COUNTDOWN_MAX 60
 #define MENU_TITLE_DEF    "wifirom"
 #define MENU_FLAG_HIDDEN  0x01u
-// The largest valid blob: 4 + 2 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2189 bytes.
-#define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + MENU_TITLE_MAX + 1 + \
+#define MENU_TRIGGER_OFF    0           // no start-up check
+#define MENU_TRIGGER_RMB    1           // the right mouse button held at a power-on or reset opens the menu
+#define MENU_TRIGGER_HELP   2           // Help held
+#define MENU_TRIGGER_EITHER 3           // either (bit 0: the right button, bit 1: Help)
+#define MENU_TRIGGER_DEF    MENU_TRIGGER_RMB
+// The largest valid blob: 4 + 2 + 1 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2190 bytes.
+#define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + 1 + MENU_TITLE_MAX + 1 + \
                            MENU_ITEMS_MAX * (4 + 4 + 1 + 1 + MENU_NAME_MAX + 1 + MENU_NOTE_MAX) + 4)
 #define MENU_BUF_SIZE     2304          // the most a receiver takes (MENU_SET's total), a little over MENU_BLOB_MAX
 _Static_assert(MENU_BLOB_MAX <= MENU_BUF_SIZE, "the largest blob must fit in MENU_BUF_SIZE");
 
 typedef struct { uint32_t crc, size; uint8_t flags; char name[33], note[25]; } menu_item_t;
-typedef struct { uint8_t countdown; char title[33]; int n; menu_item_t item[32]; } menu_config_t;
+typedef struct { uint8_t countdown, trigger; char title[33]; int n; menu_item_t item[32]; } menu_config_t;
 
 // True if blob[0..len) is a valid blob (exactly len bytes); fills *out if out isn't NULL (NULL: only check, which
 // needs no 2 KB menu_config_t on a small stack). Bytes are read one at a time (blob may be in device memory).
 bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out);
 // Encodes c into out[0..cap): the blob's length, or 0 if c breaks a limit or the blob doesn't fit in cap.
 uint32_t menu_config_build(const menu_config_t *c, uint8_t *out, uint32_t cap);
-// The defaults: countdown 10, title "wifirom", no items.
+// The defaults: countdown 10, trigger 1 (the right button), title "wifirom", no items.
 void menu_config_defaults(menu_config_t *out);
 // The first item naming {crc, size}, or NULL.
 const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32_t size);
@@ -52,6 +62,9 @@ const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32
 // adapter has no RAM for one): false if there is none, or the blob's body isn't well formed (its CRC isn't
 // re-checked: menu_config_save already did).
 bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, uint32_t size);
+// The start-up trigger of a stored blob, read in place (romswitch.c, at every reset): MENU_TRIGGER_DEF if blob is
+// NULL or doesn't start like a blob (the body isn't walked or re-checked: menu_config_save did that).
+uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len);
 
 #ifndef MENU_CONFIG_NO_FLASH
 // The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.

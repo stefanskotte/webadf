@@ -111,6 +111,7 @@ int wifirom_sim_init(const char *files) {
         n_ad++;
         select_adapter(a);
         a->serving = romswitch_init(&a->sw) && romswitch_load(&a->sw, a->sw.current);
+        if (a->serving) romswitch_power_on(&a->sw);   // the emulated Amiga's power-on comes next
         wifirom_sim_printf("flash %s (%zu KB): %d image(s), role %s, %s entry %d\n", p, n / 1024, a->sw.count,
                            rom_role_name(rom_role()), a->serving ? "serving" : "NOT serving", a->sw.current);
     }

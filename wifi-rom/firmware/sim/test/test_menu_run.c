@@ -1,7 +1,8 @@
 // The boot menu's adapter side (menu_run.c, wired into romswitch.c), with a C model of banner/menu.S as the 68000:
 // the backup over the channel, the confirm, input events and redraws, the restore and the hand-over through
 // romswitch's FINAL/MAGIC path, against a store with three images. Also: the way in from the banner (Help, the right
-// button), resets and chip resets at each phase, and the link (link.c) answering while the menu shows.
+// button), resets and chip resets at each phase, and the link (link.c) answering while the menu shows. And the
+// start-up check (banner/peek.S, with a C model of it): the right button or Help held at a reset opens the menu.
 // Run: make -C wifi-rom/firmware/sim/test
 #include <stdlib.h>
 #include <string.h>
@@ -79,13 +80,18 @@ static void snapshot(void) {
 static uint16_t P(uint32_t off) { return table[P_IDX + off / 2]; }
 static uint32_t P32(uint32_t off) { return (uint32_t)P(off) << 16 | P(off + 2); }
 
+static bool auto_poll;      // romswitch_poll every ms of bus time, as the adapter's loop does (the start-up check's tests)
+static uint64_t polled_ms;
+
 static void bus(uint32_t idx) {
     now_us += 2;
     reads++;
     last_idx = idx;
-    if (dead || (unsigned)(rand() % 100) < miss_pct) return;
-    romswitch_read(&sw, idx);
-    if (twice) romswitch_read(&sw, idx);
+    if (!dead && (unsigned)(rand() % 100) >= miss_pct) {
+        romswitch_read(&sw, idx);
+        if (twice) romswitch_read(&sw, idx);
+    }
+    if (auto_poll && now_us / 1000 != polled_ms) { polled_ms = now_us / 1000; romswitch_poll(&sw); }
 }
 
 // ---- the 68000 (menu.S)
@@ -291,12 +297,14 @@ static void setup(unsigned seed, int countdown) {
     memset(table, 0x5a, sizeof table);
     now_us = 1000000;
     miss_pct = 0;
-    twice = dead = false;
+    twice = dead = auto_poll = false;
     ovl_off();
     chipreset_backup_at = chipreset_restore_at = reset_restore_at = -1;
     static const uint16_t ver[3][2] = {{40, 63}, {34, 5}, {37, 175}};
     for (int i = 0; i < 3; i++) {
         make_payload(img[i], K256, ver[i][0], ver[i][1], seed + i);
+        static const uint8_t pc[4] = {0x00, 0xfc, 0x00, 0xd2};   // the reset PC, as Kickstart 1.3's: $FC00D2
+        memcpy(img[i] + 4, pc, 4);
         CHECK(host_add_image(img[i], K256) != HOST_ADD_FAIL);
     }
     if (countdown >= 0) {
@@ -831,6 +839,380 @@ static void t_link_answers_while_menu_shows(void) {
     CHECK(link_call((uint8_t[]){0x03, 2}, 2, &n) == 7 && rom_store_selected(sw.entries, sw.count) == 0);
 }
 
+
+// ---- the start-up check (banner/peek.S): the right button or Help held at a power-on or reset opens the menu
+
+#define FINAL_IDX (BANNER_FINAL / 2)
+#define BLOCK_IDX (BANNER_BLOCK / 2)
+#define PK_IDX    (PEEK_PARAMS / 2)
+#define SAY_IDX   (PEEK_SAY / 2)
+#define PC_IDX    ((0xFC00D2u & 0x7ffffu) / 2)   // the test images' reset PC, as a table word (setup)
+
+// What is held as the Amiga starts, and what goes wrong.
+typedef struct {
+    bool rmb;               // the right mouse button, ...
+    uint32_t rmb_from_us;   // ... from this long after the reset
+    const uint8_t *keys;    // the keyboard's power-up stream (raw codes: $FD, the keys held, $FE), ...
+    int nkeys;
+    uint32_t gap_us;        // ... a byte every gap_us from the reset (each answered by the check's handshake)
+    bool deaf;              // the adapter misses every read of the check's "menu" answer
+    bool stuck;             // the check never gets to FINAL (a broken check)
+    uint32_t stop_us;       // a reset stops the CPU this long after it started (0: never)
+} hold_t;
+static hold_t held;
+static int handshakes;      // key bytes the check answered
+static bool parked_seen;    // the CPU found bra.s * at its reset PC
+static uint8_t phase_in_check;   // romswitch's phase while the check ran
+static uint64_t t_cpu, boot_us;  // the reset's first read; then the time to the image's first instruction
+
+static bool stopped(void) { return held.stop_us && now_us - t_cpu >= held.stop_us; }
+static bool rmb_down(void) { return held.rmb && now_us - t_cpu >= held.rmb_from_us; }
+// One read by the CPU: the word as it got it (the adapter reacts to the read after it).
+static uint16_t fetch(uint32_t idx) { uint16_t w = table[idx]; bus(idx); return w; }
+static void spin_us(uint32_t us) { for (uint32_t i = 0; i < us / 2; i++) fetch(BLOCK_IDX + 0x10); }
+
+// peek.S from its entry, to FINAL ('F'); 'X' a reset stopped it, 'S' stuck.
+static char peek_cpu(void) {
+    phase_in_check = sw.phase;
+    uint16_t trig = fetch(PK_IDX + PK_TRIGGER / 2);
+    int say = 0;
+    if (trig & 1) {
+        spin_us(128);   // POTGO set: the pin settles (two raster lines)
+        if (rmb_down()) say = PEEK_SAY_RMB;
+    }
+    if (!say && (trig & 2)) {
+        uint32_t lines = fetch(PK_IDX + PK_LINES / 2), k = 0;
+        uint64_t t0 = now_us;
+        int end = PEEK_SAY_KEYS_TIMEOUT;
+        while ((now_us - t0) / 64 < lines) {
+            if (stopped()) return 'X';
+            if ((trig & 1) && rmb_down()) { say = PEEK_SAY_RMB; break; }
+            if ((int)k < held.nkeys && now_us - t_cpu >= (uint64_t)held.gap_us * (k + 1)) {
+                uint8_t c = held.keys[k++];
+                handshakes++;
+                spin_us(192);
+                if (c == BANNER_KEY_HELP) { say = PEEK_SAY_HELP; break; }
+                if (c == 0xfe) { end = PEEK_SAY_KEYS_END; break; }
+                continue;
+            }
+            fetch(BLOCK_IDX + 0x20);   // a turn of the wait
+        }
+        if (!say) for (int i = 0; i < BANNER_KEY_READS; i++) fetch(SAY_IDX + end);
+    }
+    if (say) {   // the boot menu: read the answer until the adapter acks it, or give up (the image boots then)
+        dead = held.deaf;
+        for (int i = 0; i < PEEK_ASK_POLLS; i++) { fetch(SAY_IDX + say); if (fetch(PK_IDX + PK_ACK / 2)) break; }
+        dead = false;
+    }
+    if (held.stuck) {
+        while (!stopped() && now_us - t_cpu < (PEEK_KEY_WAIT_MS + 3000) * 1000ull) fetch(BLOCK_IDX + 0x30);
+        return 'S';
+    }
+    return 'F';
+}
+
+// The 68000 from a reset: the vectors (words 0-3, the image's), its reset PC, and wherever that leads. 'I' the image
+// runs from its reset PC (boot_us after the first read), 'M' the boot menu's entry, 'X' stopped by a reset, 'S' lost.
+static char cpu_reset(void) {
+    t_cpu = now_us;
+    parked_seen = false;
+    handshakes = 0;
+    phase_in_check = 0xff;
+    fetch(0);
+    fetch(1);
+    uint32_t pc = (uint32_t)fetch(2) << 16 | fetch(3), at = (pc & 0x7ffff) / 2;
+    for (int turn = 0; turn < 100000; turn++) {
+        if (stopped()) return 'X';
+        uint16_t w = fetch(at);
+        fetch(at + 1);   // the prefetch
+        if (w == 0x60fe) { parked_seen = true; continue; }   // bra.s *
+        if (w != 0x6002) { boot_us = now_us - t_cpu; return 'I'; }   // the image's own code
+        // bra.s to the jmp beside the loop: into the check
+        if (fetch(at + 2) != 0x4ef9) return 'S';
+        uint32_t to = (uint32_t)fetch(at + 3) << 16 | fetch(at + 4);
+        if (to != BANNER_ROM_BASE + BANNER_BLOCK) return 'S';
+        fetch(BLOCK_IDX);
+        char p = peek_cpu();
+        if (p != 'F') return p;
+        for (int t = 0; t < 100000 && table[MAGIC_IDX] == BANNER_MARKER; t++) {   // FINAL
+            if (stopped()) return 'X';
+            fetch(FINAL_IDX);
+            fetch(MAGIC_IDX);
+        }
+        if (table[MAGIC_IDX] == BANNER_MARKER) return 'S';
+        if (fetch(1) != 0x4ef9) return 'S';   // RESET + JMP (a0): $F80002
+        pc = (uint32_t)fetch(2) << 16 | fetch(3);
+        at = (pc & 0x7ffff) / 2;
+        if (at == BLOCK_IDX) { fetch(BLOCK_IDX); return 'M'; }   // the boot menu's entry: it runs
+        turn = 0;   // the image's reset PC again: its own code now
+    }
+    return 'S';
+}
+
+// The Amiga runs for ms (reads all over its ROM), then is held in reset for ms (no reads at all).
+static void amiga_runs(int ms) {
+    for (int k = 0; k < ms; k++) {
+        for (int j = 0; j < 4; j++) bus(PC_IDX + 40 + (uint32_t)(j * 97));
+        now_us += 1000 - 8;
+        romswitch_poll(&sw);
+    }
+}
+static void held_in_reset(int ms) { for (int k = 0; k < ms; k++) { now_us += 1000; romswitch_poll(&sw); } }
+
+static void set_trigger(int trigger) {
+    menu_config_t c;
+    menu_config_defaults(&c);
+    c.countdown = 0;
+    c.trigger = (uint8_t)trigger;
+    uint8_t b[MENU_BUF_SIZE];
+    uint32_t len = menu_config_build(&c, b, sizeof b);
+    CHECK(len && menu_config_save(b, len));
+}
+
+// Three images, entry 0 the default and running, the trigger stored (-1: no config: the default, the right button);
+// the Amiga has run a while and is now held in a keyboard reset.
+static void start_reset(unsigned seed, int trigger) {
+    setup(seed, -1);
+    if (trigger >= 0) set_trigger(trigger);
+    held = (hold_t){0};
+    amiga_runs(200);
+    held_in_reset(600);
+    auto_poll = true;
+}
+
+static void t_peek_nothing_held_boots_the_image(void) {
+    start_reset(60, -1);   // no config stored: the default trigger, the right button
+    CHECK(sw.peek == PEEK_WATCH && !romswitch_banner_up(&sw));   // watching: the link isn't busy meanwhile
+    CHECK(serving(0));    // and the table is the image, untouched
+    char r = cpu_reset();
+    CHECK(r == 'I' && parked_seen && phase_in_check == ROMSWITCH_PEEK && handshakes == 0);
+    CHECK(serving(0) && sw.peek == PEEK_NONE && !memcmp(ram, orig, MENU_LEN));
+    CHECK(boot_us < 1000);   // the image starts well under a millisecond late
+    printf("    nothing held: the image starts %llu us after the reset's first read\n", (unsigned long long)boot_us);
+    // ...and at every reset: the next one is checked too
+    auto_poll = false;
+    amiga_runs(4000);   // (long after: an ordinary reset, not the second of a pair)
+    held_in_reset(600);
+    auto_poll = true;
+    CHECK(sw.peek == PEEK_WATCH && cpu_reset() == 'I' && parked_seen && serving(0));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0 && sw.switches == 0);
+}
+
+static void t_peek_right_button_opens_menu_default_highlighted(void) {
+    start_reset(61, -1);
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M');
+    held.rmb = false;
+    CHECK(sw.phase == ROMSWITCH_MENU && menu_run_state()->start_idx == 0 && menu_run_state()->running_idx == 0);
+    run_t o = run((ev_t[]){KEY(0x45)}, 1);   // Esc: what would have booted boots
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && o.synced && snap.action == MA_CANCEL);
+    CHECK(serving(0) && rom_store_selected(sw.entries, sw.count) == 0);
+
+    // Another default, chosen while the Amiga ran (a SELECT): the reset loads it, and the menu highlights it, not the
+    // image that ran before; Return on another boots that one once.
+    setup(62, -1);
+    held = (hold_t){0};
+    amiga_runs(200);
+    CHECK(rom_store_select(&sw.entries[1]));
+    held_in_reset(600);
+    CHECK(sw.current == 1 && serving(1));
+    auto_poll = true;
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M');
+    CHECK(menu_run_state()->start_idx == 1 && menu_run_state()->running_idx == 1 && menu_run_state()->default_idx == 1);
+    run_t o2 = run((ev_t[]){KEY(0x4d), KEY(0x44)}, 2);   // Down, Return: entry 2, once
+    CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(2));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 1);
+}
+
+static void t_peek_help_in_the_power_up_stream(void) {
+    static const uint8_t help[] = {0xfd, 0x5f, 0xfe}, none[] = {0xfd, 0xfe}, other[] = {0xfd, 0x40, 0xfe};
+    for (int trig = 0; trig <= 3; trig++) {
+        // Help held: the menu with trigger 2 or 3
+        start_reset(63 + (unsigned)trig, trig);
+        held.keys = help; held.nkeys = 3; held.gap_us = 20000;
+        char r = cpu_reset();
+        CHECK(r == (trig & 2 ? 'M' : 'I'));
+        CHECK(handshakes == (trig & 2 ? 2 : 0));   // the keyboard is only waited for (and answered) with Help on
+        CHECK(parked_seen == (trig != 0));
+        if (r == 'M') CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS);
+        CHECK(serving(0) && !memcmp(ram, orig, MENU_LEN));
+        // the right button held: the menu with trigger 1 or 3
+        start_reset(70 + (unsigned)trig, trig);
+        held.keys = none; held.nkeys = 2; held.gap_us = 20000; held.rmb = true;
+        r = cpu_reset();
+        CHECK(r == (trig & 1 ? 'M' : 'I'));
+        if (r == 'M') { held.rmb = false; CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS); }
+        CHECK(serving(0) && !memcmp(ram, orig, MENU_LEN));
+    }
+    // Help: another key held, the stream ends: the image boots as soon as the $FE is in
+    start_reset(80, MENU_TRIGGER_HELP);
+    held.keys = other; held.nkeys = 3; held.gap_us = 30000;
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
+    CHECK(boot_us >= 90000 && boot_us < 95000 && (sw.peek_said & 1u << PEEK_SAY_KEYS_END));
+    // no stream at all (a reset that wasn't the keyboard's): it waits PEEK_KEY_WAIT_MS, then boots
+    start_reset(81, MENU_TRIGGER_EITHER);
+    CHECK(cpu_reset() == 'I' && handshakes == 0 && serving(0));
+    CHECK(boot_us >= PEEK_KEY_WAIT_MS * 1000u && boot_us < PEEK_KEY_WAIT_MS * 1000u + 5000u);
+    CHECK(sw.peek_said & 1u << PEEK_SAY_KEYS_TIMEOUT);
+    // the right button pressed while it waits for the stream (trigger 3): the menu, there and then
+    start_reset(82, MENU_TRIGGER_EITHER);
+    held.keys = none; held.nkeys = 2; held.gap_us = 300000;
+    held.rmb = true; held.rmb_from_us = 50000;
+    CHECK(cpu_reset() == 'M' && handshakes == 0 && now_us - t_cpu < 60000);
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+}
+
+static void t_peek_trigger_off_never_served(void) {
+    start_reset(83, MENU_TRIGGER_OFF);
+    CHECK(sw.peek == PEEK_NONE && serving(0));
+    held.rmb = true;
+    CHECK(cpu_reset() == 'I' && !parked_seen && phase_in_check == 0xff && boot_us < 20);
+    CHECK(serving(0) && sw.phase == ROMSWITCH_IDLE);
+    romswitch_power_on(&sw);   // at a power-on neither
+    CHECK(sw.peek == PEEK_NONE);
+}
+
+static void t_peek_quick_switch_keeps_priority(void) {
+    // Two resets in a row (the quick switch): the first is checked (nothing held), the second opens the banner.
+    start_reset(84, -1);
+    CHECK(cpu_reset() == 'I');
+    auto_poll = false;
+    amiga_runs(300);
+    held_in_reset(150);
+    CHECK(sw.phase == ROMSWITCH_ARMED && sw.peek == PEEK_NONE);
+    for (int i = 0; i < 4; i++) CHECK(table[i] == banner_head[i]);
+    held.rmb = true;   // (the right button held makes no difference: the banner, not the check)
+    reads++;
+    romswitch_poll(&sw);
+    CHECK(sw.phase == ROMSWITCH_SHOWING);
+
+    // The second reset comes while the check waits for the keyboard (Help, a long Ctrl+Amiga+Amiga): the check is
+    // dropped, the image put back, and the banner goes in.
+    start_reset(85, MENU_TRIGGER_HELP);
+    // (the first reset of the pair ended just now: the check is its boot)
+    held.stop_us = 200000;
+    CHECK(cpu_reset() == 'X');
+    CHECK(sw.phase == ROMSWITCH_PEEK);
+    auto_poll = false;
+    held_in_reset(150);
+    CHECK(sw.phase == ROMSWITCH_ARMED && sw.peek == PEEK_NONE);
+    for (int i = 0; i < 4; i++) CHECK(table[i] == banner_head[i]);
+    bool image = true;   // the image's, around the banner (its reset code put back)
+    for (uint32_t w = 4; w < BLOCK_IDX; w++) image &= table[w] == rom_entry_word(&sw.entries[0], w);
+    CHECK(image);
+}
+
+static void t_peek_reset_while_it_runs(void) {
+    // A reset while the check waits (not the second of a pair: after a power-on): dropped; the next start is checked.
+    setup(86, -1);
+    set_trigger(MENU_TRIGGER_HELP);
+    held = (hold_t){0};
+    romswitch_power_on(&sw);
+    CHECK(sw.peek == PEEK_WATCH);
+    auto_poll = true;
+    held.stop_us = 100000;
+    CHECK(cpu_reset() == 'X' && sw.phase == ROMSWITCH_PEEK);
+    auto_poll = false;
+    held_in_reset(200);
+    CHECK(sw.phase == ROMSWITCH_IDLE && sw.peek == PEEK_NONE && serving(0));   // dropped, the image whole again
+    held_in_reset(400);
+    CHECK(sw.peek == PEEK_WATCH && serving(0));   // the reset itself: checked again
+    auto_poll = true;
+    held.stop_us = 0;
+    static const uint8_t help[] = {0xfd, 0x5f, 0xfe};
+    held.keys = help; held.nkeys = 3; held.gap_us = 10000;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+}
+
+static void t_peek_power_on(void) {
+    setup(87, -1);
+    held = (hold_t){0};
+    romswitch_power_on(&sw);
+    CHECK(sw.peek == PEEK_WATCH && serving(0));
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && parked_seen && serving(0));
+    setup(88, -1);
+    held = (hold_t){0};
+    romswitch_power_on(&sw);
+    auto_poll = true;
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M' && menu_run_state()->start_idx == 0);
+    held.rmb = false;
+    CHECK(run((ev_t[]){KEY(0x44)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+}
+
+static void t_peek_failures_boot_the_image(void) {
+    // The adapter never takes the "menu" answer (missed samples): the check gives up and goes to FINAL; the image.
+    start_reset(89, -1);
+    held.rmb = held.deaf = true;
+    CHECK(cpu_reset() == 'I' && serving(0) && !memcmp(ram, orig, MENU_LEN));
+    // A check that never gets to FINAL: the adapter hands over anyway after its timeout, and doesn't serve the check
+    // again (until it restarts): the next reset boots the image plainly.
+    start_reset(90, -1);
+    held.stuck = true;
+    CHECK(cpu_reset() == 'S');
+    CHECK(sw.peek_off && sw.phase == ROMSWITCH_IDLE);
+    auto_poll = false;
+    held_in_reset(600);
+    CHECK(sw.peek == PEEK_NONE && serving(0));
+    held = (hold_t){0};
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && !parked_seen && serving(0));
+    // The vector fetch missed (the adapter away from the bus just then): the image boots unpatched.
+    start_reset(91, -1);
+    dead = true;
+    fetch(0); fetch(1); fetch(2); fetch(3);
+    dead = false;
+    CHECK(fetch(PC_IDX) == rom_entry_word(&sw.entries[0], PC_IDX) && sw.peek == PEEK_NONE && serving(0));
+    // An image whose reset PC isn't in the ROM (not a Kickstart): no check.
+    start_reset(92, -1);
+    auto_poll = false;
+    sw.peek = PEEK_NONE;
+    table[2] = 0x0001;   // PC $0001xxxx
+    amiga_runs(4000);
+    held_in_reset(600);
+    CHECK(sw.peek == PEEK_NONE);
+}
+
+static void t_peek_quiet_without_a_reset(void) {
+    // A program running from RAM (the OS off) reads no ROM for a while, then carries on with a ROM call: the first
+    // read after the quiet isn't the vector fetch, so nothing happens, and the table was never touched.
+    start_reset(93, -1);
+    CHECK(sw.peek == PEEK_WATCH);
+    fetch(PC_IDX + 0x400);
+    CHECK(sw.peek == PEEK_NONE && sw.phase == ROMSWITCH_IDLE && serving(0));
+    // ...or it reads ROM words 0-3 (the ROM's header) first: the PC is patched for a moment, and put back at the next
+    // read elsewhere.
+    start_reset(94, -1);
+    fetch(0);
+    CHECK(sw.peek == PEEK_PARKED && table[PC_IDX] == 0x60fe);
+    fetch(1);
+    fetch(PC_IDX + 0x400);
+    CHECK(sw.peek == PEEK_NONE && sw.phase == ROMSWITCH_IDLE && serving(0));
+    // ...and the next real reset is checked as ever
+    auto_poll = false;
+    amiga_runs(4000);
+    held_in_reset(600);
+    auto_poll = true;
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M');
+}
+
+static void t_peek_link_answers(void) {
+    start_reset(95, MENU_TRIGGER_HELP);
+    link_init(&lb, &sw);
+    uint32_t n;
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4 + 5] == ROMSWITCH_IDLE);   // watching: idle
+    CHECK(link_call((uint8_t[]){0x03, 1}, 2, &n) == 0 && rom_store_selected(sw.entries, sw.count) == 1);
+    CHECK(link_call((uint8_t[]){0x03, 0}, 2, &n) == 0);
+    held.stop_us = 50000;
+    CHECK(cpu_reset() == 'X' && sw.phase == ROMSWITCH_PEEK);
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4 + 5] == ROMSWITCH_PEEK);   // running: busy
+    CHECK(link_call((uint8_t[]){0x03, 1}, 2, &n) == 7 && rom_store_selected(sw.entries, sw.count) == 0);
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"menu run: program installed, state in the table's scratch", t_install},
@@ -855,6 +1237,16 @@ int main(void) {
         {"menu run: the link answers while the menu or the banner shows (BUSY for changes)", t_link_answers_while_menu_shows},
         {"menu run: a banner key survives a gap in the adapter's sampling, acted on once", t_banner_key_survives_a_gap_in_sampling},
         {"menu run: a reset the adapter didn't see: leave or restore", t_unseen_reset},
+        {"start-up: nothing held: the image boots, under a ms late, at every reset", t_peek_nothing_held_boots_the_image},
+        {"start-up: the right button opens the menu, the default highlighted", t_peek_right_button_opens_menu_default_highlighted},
+        {"start-up: Help in the power-up stream (trigger 2, 3); the right button (1, 3)", t_peek_help_in_the_power_up_stream},
+        {"start-up: trigger 0: never served", t_peek_trigger_off_never_served},
+        {"start-up: the quick switch keeps priority (the banner, not the check)", t_peek_quick_switch_keeps_priority},
+        {"start-up: a reset while the check runs drops it", t_peek_reset_while_it_runs},
+        {"start-up: at power-on", t_peek_power_on},
+        {"start-up: any failure boots the image", t_peek_failures_boot_the_image},
+        {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
+        {"start-up: the link answers while it watches; busy while it runs", t_peek_link_answers},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }
