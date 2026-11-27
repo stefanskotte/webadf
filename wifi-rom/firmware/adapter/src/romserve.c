@@ -32,8 +32,13 @@
 #define ROMSERVE_SYS_KHZ 200000  // 150 ns /OE-to-data with the sync bypass (benchtest); faster buys nothing
 #endif
 
-// While the banner is followed in romswitch_poll's tight loop, keep the LED pulsing.
-void romswitch_busy_ms(const romswitch_t *s) { led_update(romswitch_banner_up(s) ? LED_BANNER : LED_SERVING, time_us_32() / 1000); }
+// While the banner or the boot menu is followed in romswitch_poll's tight loop (once a millisecond): keep the LED
+// pulsing, and answer the main board, so its calls don't time out meanwhile (link.c: BUSY for anything that would
+// change the store or the table; HELLO reports the phase).
+void romswitch_busy_ms(const romswitch_t *s) {
+    led_update(romswitch_banner_up(s) ? LED_BANNER : LED_SERVING, time_us_32() / 1000);
+    link_poll();
+}
 
 int main(void) {
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);

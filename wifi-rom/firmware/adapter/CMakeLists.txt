@@ -29,7 +29,7 @@ pico_add_extra_outputs(bringup)
 set(ROMSERVE_SYS_KHZ 200000 CACHE STRING "clk_sys for romserve/benchtest, kHz")
 set(ROM_BUS_SYNC_BYPASS 1 CACHE STRING "1 = bypass PIO input synchronisers on /OE and A0-A17 (150 ns vs 190 ns at 200 MHz)")
 function(wifirom_rom_target name main_src)
-    add_executable(${name} ${main_src} src/rom_bus.c src/rom_image.c src/rom_store.c src/romswitch.c src/topaz.c src/spike.c src/crc32.c src/flash_qe.c)
+    add_executable(${name} ${main_src} src/rom_bus.c src/rom_image.c src/rom_store.c src/romswitch.c src/topaz.c src/crc32.c src/flash_qe.c)
     pico_generate_pio_header(${name} ${CMAKE_CURRENT_LIST_DIR}/src/rom_bus.pio)
     target_compile_options(${name} PRIVATE -Wall -Wextra)
     target_link_libraries(${name} pico_stdlib hardware_pio hardware_dma hardware_flash hardware_clocks hardware_vreg hardware_xip_cache)
@@ -54,9 +54,9 @@ set_source_files_properties(src/link.c PROPERTIES COMPILE_OPTIONS -mno-unaligned
 # menu_config.c parses MENU_SET's blob and copies blobs a byte at a time; built the same way so a merged access to a
 # blob in device memory can never be unaligned.
 set_source_files_properties(src/menu_config.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
-# The same for the switch state (romswitch_t, with the spike's state, lives in the USB RAM too): the first spike
-# hardware run hard-faulted on a merged, unaligned ldr in spike_log.
-set_source_files_properties(src/romswitch.c src/topaz.c src/spike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# The same for the switch state (romswitch_t lives in the USB RAM too): the boot menu's first backup test on the
+# hardware hard-faulted on a merged, unaligned ldr reading its state there.
+set_source_files_properties(src/romswitch.c src/topaz.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # The boot menu: menu_run.c copies romswitch's entries out of the USB RAM, and the model and renderer get pointers
 # that started there; all three built the same way, so no merged access can be unaligned whatever they are given.
 set_source_files_properties(src/menu_run.c src/menu_model.c src/menu_render.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)

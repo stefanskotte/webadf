@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h, the backup spike
-# (spike.S, boot menu phase 1) into ../adapter/src/spike_rom.h, and the boot menu (menu.S) into
+# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h and the boot menu (menu.S) into
 # ../adapter/src/menu_rom.h.
 # Needs m68k-elf-gcc (brew install m68k-elf-gcc). The generated header is committed, so the adapter
 # firmware builds without it.
@@ -42,7 +41,6 @@ PY
 echo "wrote ../adapter/src/$1_rom.h"
 }
 build banner
-build spike
 build menu
 rm -r "$out"
 m68k-elf-objdump -d -m68000 --start-address=0x7e000 --stop-address=0x7ef10 <(true) >/dev/null 2>&1 || true

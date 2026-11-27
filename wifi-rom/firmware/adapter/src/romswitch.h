@@ -2,7 +2,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "rom_store.h"
-#include "spike.h"
 #include "topaz.h"
 
 /*
@@ -15,6 +14,7 @@
  *     steps to the next image (round to the current one, which cancels). Images the boot menu's config hides
  *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default. Left alone for 8 s, the
  *     banner hands over to the image shown, which becomes the default. Works from a real keyboard and from a PiKVM, which can only tap the keys.
+ *     Help or the right mouse button on the banner opens the boot menu instead (romswitch_menu), the image shown highlighted.
  *   - At every ordinary reset (ROMSWITCH_RESET_MS of quiet) the store is read again, so an image
  *     written or selected meanwhile (over SWD now, from the main board later) is put in place then,
  *     never under a running machine. romswitch_request does the same for a choice made here.
@@ -51,13 +51,11 @@ typedef struct {
     uint32_t last_key, key_at;   // banner key window: the last key read and when
     // trap (romswitch_trap): catching a running CPU in the ROM
     bool trap_banner, restarting;
-    // A program the trap leads to instead of the banner (ROMSWITCH_PROG_*: the spike, the boot menu), and whether
-    // a reset is holding it. (One byte, not a bool each: the USB RAM has a few bytes left.) The boot menu's own
-    // state lives in the table while it runs (menu_run.h), not here.
+    // The boot menu (PROG_MENU, romswitch.c): the trap leads to it instead of the banner, or the banner asked for it
+    // (Help, the right button) and hands over into it; and whether a reset is holding it. (One byte, not a bool
+    // each: the USB RAM is nearly full.) The menu's own state lives in the table while it runs (menu_run.h).
     uint8_t trap_prog;
     bool prog_in_reset;
-    // SPIKE (boot menu phase 1): the chip RAM backup test program, see spike.h
-    spike_t spike;
     uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads, traps, catches;
 } romswitch_t;
 
@@ -84,18 +82,16 @@ void romswitch_read(romswitch_t *s, uint32_t idx);
 // Returns false if it can't (32-bit pair, no such image, already switching).
 bool romswitch_trap(romswitch_t *s, int i, bool banner);
 
-// SPIKE: as romswitch_trap, into the chip RAM backup test program (banner/spike.S), then back to the image
-// that was running. Link RESTART 0xfe.
-// fill (TEST ONLY, RESTART 0xfd): the 68000 first fills the region with a known pattern and checks it after.
-bool romswitch_spike(romswitch_t *s, bool fill);
-
 /*
- * The boot menu (menu_layout.h, banner/menu.S): as romswitch_trap, into the menu program, which backs up chip RAM
- * into the adapter, shows the menu with entry start_idx highlighted (not a servable entry: the running one), and
- * hands over to what the Amiga chose: Boot and the countdown boot that image once (the default stays), Set default
- * makes it the default and boots it, Cancel goes back to the running image. RAM is put back on every way out.
- * Link RESTART 0xff. from_banner: opened from the banner (its Help key / right button), not by a restart; that
- * path is Task 5's and refused for now. False if it can't (32-bit pair, already switching, nothing running).
+ * The boot menu (menu_layout.h, banner/menu.S): the menu program backs up chip RAM into the adapter, shows the menu
+ * with entry start_idx highlighted (not a servable entry: the running one), and hands over to what the Amiga chose:
+ * Boot and the countdown boot that image once (the default stays), Set default makes it the default and boots it,
+ * Cancel goes back to the running image. RAM is put back on every way out; a reset while it runs is a Cancel.
+ *   from_banner false: as romswitch_trap, into the menu program (link RESTART 0xff; start_idx: the running image).
+ *   from_banner true: the banner asked for it (Help, the right button) and sits in its last loop: the menu program
+ *     goes in around that loop instead of an image (start_idx: the image the banner showed). romswitch_read calls
+ *     this at the banner's MAGIC read.
+ * False if it can't (32-bit pair, already switching / no banner in its last loop, nothing running).
  */
 bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx);
 
@@ -105,8 +101,19 @@ void romswitch_request(romswitch_t *s, int i);
 // A Topaz 8 for the boot menu: the running image's, else the first stored image that has one. False if none has.
 bool romswitch_font(romswitch_t *s, topaz_t *t);
 
-// True while the banner is in the table (armed, showing or handing over): for the LED.
+// True while the banner or the boot menu is in the table (armed, showing, handing over, a trap): for the LED, and the
+// link answers BUSY to anything that would change the store or the table meanwhile.
 bool romswitch_banner_up(const romswitch_t *s);
+
+// What romswitch is doing (romswitch_t.phase; the link's HELLO reports it).
+enum {
+    ROMSWITCH_IDLE = 0,       // serving an image
+    ROMSWITCH_ARMED = 1,      // the banner is in the table, the machine held in reset
+    ROMSWITCH_SHOWING = 2,    // the banner shows
+    ROMSWITCH_RELEASING = 3,  // handing over to the image chosen (a few ms)
+    ROMSWITCH_TRAP = 4,       // restarting the running Amiga (catching the CPU), into an image, the banner or the menu
+    ROMSWITCH_MENU = 6,       // the boot menu runs (backing up, showing, restoring). (5 was the spike's.)
+};
 
 // entries[] is in menu order (rom_store_order), so stepping, the 1-9 keys and these follow it.
 // Number of images this adapter can serve, and the 1-based position of entry i among them.

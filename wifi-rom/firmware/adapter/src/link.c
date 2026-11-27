@@ -13,6 +13,9 @@
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
  *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
  *                        (free: the largest image an upload can add now or after a compaction)
+ *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
+ *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 6 the boot menu runs
+ *                        (backing up, showing, restoring). Not 0: BUSY (below).
  *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
  *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
  *                        in this role). Every index on the link is a position in this list.
@@ -21,12 +24,10 @@
  *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
  *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the boot menu, banner/menu.S, the running
- *                     image highlighted, chip RAM kept: romswitch_menu; 0xfc: into the banner, for the bench; 0xfe:
- *                     SPIKE, the chip RAM backup test, banner/spike.S, then back to the running image; 0xfd: the
- *                     same, TEST ONLY: the region is first filled with a known pattern, so it destroys what was there),
+ *                     image highlighted, chip RAM kept: romswitch_menu; 0xfc: into the banner, for the bench),
  *                     with no reset line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once;
- *                     the restart takes a frame or two, and the link is busy until it is done (the menu: until the
- *                     Amiga has chosen; the countdown ends it).
+ *                     the restart takes a frame or two (the menu: until the Amiga has chosen; the countdown ends it),
+ *                     and the adapter is BUSY until it is done.
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
  *                     (images not named follow in store order) and, if has_default, the default; one
  *                     settings write. Two copies of one image (same crc and size) are named by naming it
@@ -55,7 +56,13 @@
  *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
  *        at the end the CRC is checked over flash and only then the WROM header is written (issue #11).
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
- * 6 flash write failed, 7 busy compacting (ask again).
+ * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
+ *
+ * BUSY. While the banner or the boot menu is in the table (HELLO's phase not 0), the link still answers (romswitch
+ * follows the Amiga in a tight loop then, and calls link_poll once a millisecond: romserve.c), but nothing may change
+ * the store or the table under it: SELECT, ROLE, DELETE, RESTART, ARRANGE, MENU_SET and WRITE_BEGIN/DATA/END answer 7
+ * and change nothing (an upload carries on from where it was when asked again). HELLO, LIST, LOG, READ and MENU_GET
+ * answer as ever (LIST and READ from the list as it is: the store can't change meanwhile).
  */
 /*
  * ALIGNMENT. The frames (L->rx, L->tx) and the rest of link_buf_t live in the USB controller's RAM (DPRAM), which
@@ -265,11 +272,21 @@ static void rescan(void) {
 // The live entry with this {crc, size}, or -1 (the first, if there are copies).
 static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->entries, SW->count, crc, size, NULL, 0); }
 
+// Commands that change the store, the settings or the table: refused while the banner or the menu is up (BUSY).
+static bool changes(uint8_t cmd) {
+    switch (cmd) {
+    case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x10: case 0x11: case 0x12: return true;
+    default: return false;
+    }
+}
+
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
 static int handle(uint32_t n, uint32_t *plen) {
     const uint8_t *a = L->rx + 1;
     uint8_t *o = L->tx + 4, *p = o;
     uint32_t na = n - 1;
+    bool busy = romswitch_banner_up(SW);
+    if (busy && changes(L->rx[0])) return ST_BUSY;
     switch (L->rx[0]) {
     case 0x01: {   // HELLO
         *p++ = PROTO;
@@ -287,7 +304,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         break;
     }
     case 0x02: {   // LIST
-        rescan();
+        if (!busy) rescan();
         *p++ = (uint8_t)SW->count;
         *p++ = (uint8_t)find_selected();
         *p++ = (uint8_t)SW->current;
@@ -331,7 +348,6 @@ static int handle(uint32_t n, uint32_t *plen) {
     case 0x07:   // RESTART i (0xff: the boot menu, 0xfc: the banner): restart the running Amiga, see romswitch_trap
         rescan();
         if (na != 1) return ST_ARGS;
-        if (a[0] == 0xfe || a[0] == 0xfd) { if (!romswitch_spike(SW, a[0] == 0xfd)) return ST_ARGS; break; }   // SPIKE
         if (a[0] == 0xff) { if (!romswitch_menu(SW, false, SW->current)) return ST_ARGS; break; }
         if (!romswitch_trap(SW, a[0] == 0xfc ? -1 : a[0], a[0] == 0xfc)) return ST_ARGS;
         break;
@@ -360,7 +376,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         break;
     }
     case 0x09: {   // READ crc size pos len
-        rescan();
+        if (!busy) rescan();
         if (na != 14) return ST_ARGS;
         int i = find_image(get32(a), get32(a + 4));
         uint32_t pos = get32(a + 8), len = get16(a + 12);

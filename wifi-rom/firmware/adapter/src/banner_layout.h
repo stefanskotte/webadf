@@ -22,6 +22,9 @@
 #define BANNER_MAX_ROWS   ((BANNER_KEYS - BANNER_BITMAP) / 32)
 #define BANNER_KEYS       0x7FC00   // key window: the banner reads word (raw key code) here when a key is pressed;
                                     // the adapter sees which (128 words; the banner ROM has no other way to talk)
+#define BANNER_KEY_HELP   0x5F      // Help: the boot menu (the banner goes to its last loop; the adapter puts the menu in)
+#define BANNER_KEY_RMB    0x7F      // not a key: the right mouse button was pressed (also the boot menu)
+#define BANNER_MENU_READS 1000      // Help / the right button: the banner reads the key word this often (~3 ms)
 
 // Parameters (all 16-bit words, at BANNER_PARAMS + offset)
 #define BP_COLOR_BG       0x00      // COLOR00

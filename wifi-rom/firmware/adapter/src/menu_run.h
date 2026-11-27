@@ -8,8 +8,8 @@
 
 /*
  * The adapter's side of the boot menu program (menu_layout.h, banner/menu.S): the chip RAM backup, the input
- * events, the redraws and the outcome. Pure table logic, no timers or bus, like spike.c: romswitch.c feeds it the
- * ROM reads and the time, the host test (sim/test/test_menu_run.c) plays the 68000.
+ * events, the redraws and the outcome. Pure table logic, no bus: romswitch.c feeds it the ROM reads and the time,
+ * the host test (sim/test/test_menu_run.c) plays the 68000. (It reads the clock only to time its renders.)
  *
  * Its state, menu_run_t, lives in the table's scratch area (menu_run_state()), not in the adapter's RAM (full) or
  * the USB RAM. It is set up when the program starts running (menu_run_start), since until then the trap's field
@@ -28,6 +28,9 @@ typedef struct {
     uint32_t t_start, t_confirm, t_done, t_last;   // us: first byte, confirm, DONE, last byte (no-progress timeout)
     uint32_t last_us, ms;           // the menu's own millisecond clock, from the us times (wraps cleanly)
     uint32_t keys, clicks, ticks, redraws;
+    uint32_t stored;                // region bytes stored into MENU_BUF (MP_CNT at the confirm)
+    uint32_t render_us_max;         // the longest render (the confirm's full one, or a redraw), us: inside an ACK
+    uint32_t busy_us_max;           // the longest the adapter's loop was away from the bus at once (LED, link), us
     uint16_t hold;                  // the region's word being put together (high byte first)
     uint16_t seq;                   // MP_SEQ
     uint8_t status;                 // MR_*
@@ -36,18 +39,23 @@ typedef struct {
     int8_t chosen;                  // the entry it acts on (MA_BOOT / MA_SET_DEFAULT)
     char result;                    // the 68000's restore result: 'P', 'F', or 0 (not reported)
     uint8_t runs;                   // program starts seen (more than 1: a reset while it ran)
+    bool lost;                      // it ended because the 68000 took the way out itself (a timeout, a chip reset)
 } menu_run_t;
 
-enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE };
+// MR_LEFT: a reset before the confirm; the program, started again, leaves (STATUS LEAVE), RAM untouched.
+enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE, MR_LEFT };
 
 // The state, at the start of the table's scratch area (aligned for the struct).
 menu_run_t *menu_run_state(void);
 
 // Puts the program into the table: words 0-3 and the block (code, cleared parameters, FINAL, MAGIC, CRC table).
-void menu_run_install(void);
+// around_final: the banner's 68000 sits in its FINAL loop polling MAGIC: leave those words alone (the caller then
+// releases MAGIC; menu_run_start puts the menu's own in).
+void menu_run_install(bool around_final);
 
 /*
- * The program has started (its first fetches seen): sets the state up. e[0..n) the entries in menu order (copied),
+ * The program has started (its first fetches seen): sets the state up, and puts the program's FINAL loop and MAGIC in
+ * (for a menu that came in around the banner's). e[0..n) the entries in menu order (copied),
  * default_idx/running_idx/start_idx entry indices (-1: none; start: the one to highlight first), font NULL for the
  * built-in one. The config is loaded from flash here. Cheap: the screen is drawn at the confirm.
  */
@@ -58,8 +66,12 @@ void menu_run_start(menu_run_t *r, const rom_entry_t *e, int n, int default_idx,
 void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us);
 
 // A reset while it ran (the machine is quiet): confirmed -> the program, started again, only restores (and the
-// outcome becomes a cancel unless an action had already been chosen); not confirmed -> it starts over.
+// outcome becomes a cancel unless an action had already been chosen); not confirmed -> it leaves, RAM untouched
+// (a cancel). menu_layout.h.
 void menu_run_reset(menu_run_t *r);
+
+// The adapter's loop was away from the bus for us (romswitch.c, on the adapter): keeps the longest, for the log.
+void menu_run_busy(menu_run_t *r, uint32_t us);
 
 /*
  * What the hand-over does, once the 68000 is in FINAL: MA_BOOT (boot *chosen once), MA_SET_DEFAULT (make *chosen

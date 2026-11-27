@@ -7,6 +7,7 @@
 #include "menu_layout.h"
 #include "menu_render.h"
 #include "menu_rom.h"
+#include "pico/time.h"
 #include "rom_bus.h"
 
 #define P_IDX    (MENU_PARAMS / 2)
@@ -24,6 +25,15 @@ _Static_assert(MENU_STACK - MENU_REGION == MENU_LEN, "everything the 68000 write
 static void put16(uint32_t off, uint16_t v) { rom_table_put(P_IDX + off / 2, v); }
 static void put32(uint32_t off, uint32_t v) { put16(off, (uint16_t)(v >> 16)); put16(off + 2, (uint16_t)v); }
 
+// The words the banner's (and the menu's) last loop runs on: the FINAL loop and the MAGIC it polls.
+static bool in_hold(uint32_t w) {
+    return (w >= BANNER_FINAL / 2 && w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2) || w == BANNER_MAGIC / 2;
+}
+static uint16_t block_word(uint32_t w) { return menu_block[w - BANNER_BLOCK / 2]; }
+
+// The clock, only to time the renders (the adapter's us timer; on the host and in the model their stand-ins).
+static uint32_t clock_us(void) { return (uint32_t)time_us_64(); }
+
 menu_run_t *menu_run_state(void) {
     uintptr_t p = ((uintptr_t)ROM_TABLE + MENU_SCRATCH + 15) & ~(uintptr_t)15;
     return (menu_run_t *)p;
@@ -32,9 +42,10 @@ menu_run_t *menu_run_state(void) {
 // The screen inside the table, as the renderer wants it (the table is plain SRAM: the cast drops volatile only).
 static uint16_t *screen(void) { return (uint16_t *)(uintptr_t)ROM_TABLE + MENU_SCREEN / 2; }
 
-void menu_run_install(void) {
+void menu_run_install(bool around_final) {
     for (uint32_t i = 0; i < 4; i++) rom_table_put(i, menu_head[i]);
-    for (uint32_t i = 0; i < BANNER_BLOCK_SIZE / 2; i++) rom_table_put(BANNER_BLOCK / 2 + i, menu_block[i]);
+    for (uint32_t w = BANNER_BLOCK / 2; w < (BANNER_BLOCK + BANNER_BLOCK_SIZE) / 2; w++)
+        if (!around_final || !in_hold(w)) rom_table_put(w, block_word(w));
     for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
 }
 
@@ -53,10 +64,21 @@ void menu_run_start(menu_run_t *r, const rom_entry_t *e, int n, int default_idx,
     r->chosen = -1;
     r->runs = 1;
     for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
+    // The program runs, so it isn't in a FINAL loop: its own FINAL and MAGIC go in (they are the banner's, unless it
+    // came in around the banner's last loop: menu_run_install(true)).
+    for (uint32_t w = BANNER_FINAL / 2; w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2; w++) rom_table_put(w, block_word(w));
+    rom_table_put(BANNER_MAGIC / 2, block_word(BANNER_MAGIC / 2));
+}
+
+void menu_run_busy(menu_run_t *r, uint32_t us) {
+    if (us > r->busy_us_max) r->busy_us_max = us;
 }
 
 static void redraw(menu_run_t *r, int first, int last) {
+    uint32_t t0 = clock_us();
     menu_render_full(&r->m, r->cfg.title, r->has_font ? &r->font : NULL, screen());
+    uint32_t dt = clock_us() - t0;
+    if (dt > r->render_us_max) r->render_us_max = dt;
     r->seq++;
     r->redraws++;
     put16(MP_FIRST, (uint16_t)first);
@@ -66,13 +88,13 @@ static void redraw(menu_run_t *r, int first, int last) {
 
 // The 68000's last checksum byte is in: confirm (or not), and with a good backup draw the whole screen.
 static void confirm(menu_run_t *r, uint32_t us) {
-    bool ok = r->crc == r->cpu_crc;
+    bool ok = r->stored == MENU_LEN && r->crc == r->cpu_crc;
     if (ok) {
         menu_init(&r->m, r->e, r->n, &r->cfg, r->default_idx, r->running_idx, r->start_idx);
         menu_tick(&r->m, r->ms);   // the countdown starts now
         redraw(r, 0, MENU_SCREEN_H - 1);
     }
-    put32(MP_CNT, MENU_LEN);
+    put32(MP_CNT, r->stored);   // the bytes really stored: the 68000 checks it is the whole region
     put32(MP_CRC, r->crc);
     put16(MP_STATUS, ok ? MENU_ST_OK : MENU_ST_BAD);   // before the ACK: the 68000 reads it next
     r->status = ok ? MR_SHOWN : MR_BAD;
@@ -128,29 +150,48 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
     act(r, b2 != MA_NONE ? b2 : a, us);
 }
 
+// A control byte (R, P, F: the restore) after the confirm. While the menu shows it means the 68000 took the way out
+// on its own (it lost the adapter, or saw a chip reset), perhaps in the middle of an event: that event is dropped and
+// the menu ends as a Cancel, so half an event can never turn into another action.
+static void control(menu_run_t *r, uint8_t b, uint32_t us) {
+    if (r->status == MR_SHOWN) {
+        r->ev = 0;
+        r->lost = true;
+        act(r, MA_CANCEL, us);
+    }
+    if (b == MENU_RES_PASS || b == MENU_RES_FAIL) r->result = (char)b;
+}
+
 void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us) {
     if (idx < CHAN_IDX || idx >= CHAN_IDX + MENU_CHAN_WORDS) return;
     uint32_t off = idx - CHAN_IDX, b = off & 0xff, n = r->bytes;
-    if ((off >> 8) != (n & 1) || r->status == MR_BAD) { r->dups++; return; }
+    bool ctrl = (off & MENU_CHAN_CTRL) != 0;
+    // The other parity: the byte before, seen again. Nothing is taken after a BAD backup or a reset before the
+    // confirm, and a control byte only after the confirm (the 68000 never sends one before).
+    if (((off >> 8) & 1) != (n & 1) || r->status == MR_BAD || r->status == MR_LEFT || (ctrl && n < CONFIRM_AT)) {
+        r->dups++;
+        return;
+    }
     if (n == 0) { r->t_start = us; r->last_us = us; }
     r->ms += (us - r->last_us) / 1000;   // whole ms only: the rest carries into the next step
     r->last_us += (us - r->last_us) / 1000 * 1000;
-    if (n < MENU_LEN) {
+    if (ctrl) {
+        control(r, (uint8_t)b, us);
+    } else if (n < MENU_LEN) {
         uint8_t c = (uint8_t)b;
         r->crc = crc32_update(r->crc, &c, 1);
         if (!(n & 1)) {
             r->hold = (uint16_t)(b << 8);
         } else {
             rom_table_put(BUF_IDX + n / 2, (uint16_t)(r->hold | b));
+            r->stored += 2;
         }
     } else if (n < CONFIRM_AT) {
         r->cpu_crc = r->cpu_crc << 8 | b;
         if (n == CONFIRM_AT - 1) confirm(r, us);
     } else if (r->status == MR_SHOWN) {
         event_byte(r, (uint8_t)b, us);
-    } else if (r->status == MR_DONE && b != MENU_EV_RESTORE) {
-        if (b == MENU_RES_PASS || b == MENU_RES_FAIL) r->result = (char)b;
-    }
+    }   // (a data byte after DONE: none is sent; ignored)
     r->bytes = n + 1;
     r->t_last = us;
     put16(MP_ACK, (uint16_t)r->bytes);
@@ -172,11 +213,9 @@ void menu_run_reset(menu_run_t *r) {
         put16(MP_STATUS, MENU_ST_RESTORE);
         put16(MP_ACK, (uint16_t)r->bytes);
     } else {
-        // Not confirmed: RAM untouched, back it up again.
-        r->bytes = 0;
-        r->crc = r->cpu_crc = 0;
-        r->status = MR_RECEIVING;
-        for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
+        // Not confirmed (backing up, or BAD): RAM was never written. Started again, the program leaves: a Cancel.
+        r->status = MR_LEFT;
+        put16(MP_STATUS, MENU_ST_LEAVE);
     }
 }
 
@@ -189,19 +228,21 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen) {
 
 void menu_run_log(const menu_run_t *r) {
     static const char *const names[] = {"none", "redraw", "boot", "set default", "cancel"};
-    uint32_t got = r->bytes < MENU_LEN ? r->bytes : MENU_LEN;
-    printf("switch    menu: %lu of %u bytes, crc %08lx (68000 %08lx), %s\n", (unsigned long)got, MENU_LEN,
+    printf("switch    menu: %lu of %u bytes, crc %08lx (68000 %08lx), %s\n", (unsigned long)r->stored, MENU_LEN,
            (unsigned long)r->crc, (unsigned long)r->cpu_crc,
            r->status == MR_BAD ? "MISMATCH: not confirmed, RAM untouched"
-           : r->status == MR_RECEIVING ? "NOT CONFIRMED (channel gave up), RAM untouched" : "confirmed");
+           : r->status == MR_LEFT ? "not confirmed, a reset: left, RAM untouched"
+           : r->status == MR_RECEIVING ? "NOT CONFIRMED (channel gave up, or a chip reset), RAM untouched" : "confirmed");
     if (r->t_confirm)
         printf("switch    menu: backup %lu ms; %lu keys, %lu clicks, %lu ticks, %lu redraws; shown %lu ms\n",
                (unsigned long)((r->t_confirm - r->t_start) / 1000), (unsigned long)r->keys, (unsigned long)r->clicks,
                (unsigned long)r->ticks, (unsigned long)r->redraws,
                (unsigned long)(((r->t_done ? r->t_done : r->t_last) - r->t_confirm) / 1000));
+    printf("switch    menu: longest render %lu us, longest time off the bus (LED, link) %lu us\n",
+           (unsigned long)r->render_us_max, (unsigned long)r->busy_us_max);
     if (r->status == MR_DONE)
-        printf("switch    menu: %s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
-               r->chosen >= 0 ? " (entry chosen)" : "",
+        printf("switch    menu: %s%s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
+               r->chosen >= 0 ? " (entry chosen)" : "", r->lost ? " (the 68000 took the way out: lost or a chip reset)" : "",
                r->result == MENU_RES_PASS ? "PASS" : r->result == MENU_RES_FAIL ? "FAIL" : "not reported", r->runs,
                r->runs == 1 ? "" : "s (a reset while it ran)");
 }

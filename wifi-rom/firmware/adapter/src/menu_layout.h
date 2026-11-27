@@ -9,25 +9,28 @@
  *                    The adapter's own RAM is full, so its menu state lives here. The 68000 never reads it.
  *   0x60000-0x67CFF  MENU_SCREEN: the screen as the adapter renders it (menu_render.h), plane 0 then plane 1
  *   0x70000-0x77FFF  MENU_BUF: the adapter's copy of the region (the backup), served back for the restore
- *   0x78000-0x783FF  MENU_CHAN: the channel, 512 words (only the address of a read counts)
- *   0x7E000-0x7EBFF  the program (BANNER_BLOCK: the entry, as the banner's and the spike's)
+ *   0x78000-0x787FF  MENU_CHAN: the channel, 1024 words (only the address of a read counts)
+ *   0x7E000-0x7EBFF  the program (BANNER_BLOCK: the entry, as the banner's)
  *   0x7EC00          MENU_PARAMS (= BANNER_PARAMS): the words below, written by the adapter
  *   0x7EE00, 0x7EF00 FINAL loop and MAGIC, in the banner's places, so romswitch's hand_over works unchanged
  *   0x7F000-0x7F3FF  MENU_CRCTAB: the CRC-32 table (assembled into the program)
  *   0x7F400-         MENU_PTRIMG: the pointer sprite's image, copied into chip RAM
  *
- * CHIP RAM: only the region, $40000-$47FFF (32 KB; why there: spike_layout.h / the spike report). The 68000 writes
- * it only once the adapter has confirmed a full backup, and puts it back on every way out:
+ * CHIP RAM: only the region, $40000-$47FFF (32 KB, 256 KB in: in the first 512 KB every Amiga has, clear of the
+ * vectors and exec's low structures, and of what Kickstart and reset-proof RAM disks put at the top of chip RAM).
+ * The 68000 writes it only once the adapter has confirmed a full backup, and puts it back on every way out:
  *   $40000  plane 0 (16,000 bytes)      $43E80  plane 1 (16,000 bytes)
  *   $47D00  copper list (< 128 bytes)   $47D80  pointer sprite (52 bytes)   $47DC0  empty sprite (4 bytes)
  *   $47DC4  the 68000's variables       $47E00-$47FFF  its stack (used only between the confirm and the restore)
  *
- * CHANNEL 68000 -> adapter, as the spike's: one byte per handshake. To send byte number n (0, 1, 2, ...; counted
- * over the whole session) with value b, the 68000 reads the ROM word at MENU_CHAN + 2 * ((n & 1) << 8 | b) and polls
- * MP_ACK until it reads (n + 1) & 0xffff, reading the channel word again on every turn. The adapter takes a channel
- * read whose parity bit is n & 1 as byte n and sets MP_ACK to n + 1; a read with the other parity is the previous
- * byte seen again and is ignored. A missed or doubled sample costs a turn, never a byte. Whatever a byte makes the
- * adapter do (the confirm, a redraw, DONE) is in the table before its ACK.
+ * CHANNEL 68000 -> adapter: one byte per handshake. To send byte number n (0, 1, 2, ...; counted over the whole
+ * session) with value b, the 68000 reads the ROM word at MENU_CHAN + 2 * (c << 9 | (n & 1) << 8 | b) and polls MP_ACK
+ * until it reads (n + 1) & 0xffff, reading the channel word again on every turn. c is 1 for a control byte (R, P, F:
+ * MENU_CHAN_CTRL), 0 for data (the region, its CRC, events), so a control byte can never be taken for an event's
+ * argument, whatever its value. The adapter takes a channel read whose parity bit is n & 1 as byte n and sets MP_ACK
+ * to n + 1; a read with the other parity is the previous byte seen again and is ignored. A missed or doubled sample
+ * costs a turn, never a byte. Whatever a byte makes the adapter do (the confirm, a redraw, DONE) is in the table
+ * before its ACK.
  *
  * STREAM:
  *   [0, 32768)   the region, word by word, high byte first
@@ -47,18 +50,31 @@
  *                writes MP_TARGET and MP_STATUS = DONE. Then the ACK. The 68000 copies MP_FIRST..MP_LAST into its
  *                planes whenever MP_SEQ is not the one it copied last, before it sends anything else: so the adapter
  *                only ever draws while the 68000 waits for an ACK, never under a copy.
- *   'R'          after DONE: the 68000 turns the display off and restores the region from MENU_BUF
- *   'P' or 'F'   the restored region's CRC-32 is its own from the backup (and the adapter's), or not
+ *   'R'          (control) the 68000 turns the display off and restores the region from MENU_BUF: after DONE, or on
+ *                its own when it lost the adapter (a timeout) or saw a chip reset. A control byte while the menu
+ *                shows (an event perhaps half sent) ends it as a Cancel: STATUS DONE, the event dropped.
+ *   'P' or 'F'   (control) the restored region's CRC-32 is its own from the backup (and the adapter's), or not
  *   then the FINAL loop: the adapter hands over at the MAGIC read (BOOT: the chosen image, booted once, or made the
  *   default first for Set default; CANCEL: the image that was running).
  *
  * TIMEOUTS. The 68000 polls an ACK MENU_POLLS times (over a second). Before the confirm a timeout means: FINAL, RAM
- * untouched. After it: restore and FINAL (the adapter then hands back to the running image). The adapter, with no
- * byte for 15 s (the ticks stop), hands over as at MAGIC.
+ * untouched. After it: restore and FINAL (the adapter then hands back to the running image); the 68000 first takes
+ * its byte count from MP_ACK, so the 'R' goes as the byte the adapter waits for. The adapter, with no byte for 15 s
+ * (the ticks stop), hands over as at MAGIC.
  *
- * A RESET while it runs (the adapter sees the bus quiet): if the backup was confirmed, the adapter sets MP_STATUS to
- * RESTORE, MP_ACK to the byte count and MP_TARGET to CANCEL, so the program, started again from words 0-3, skips the
- * backup and restores from MENU_BUF against MP_CRC (it has lost its own); otherwise it starts over.
+ * A RESET while it runs (the adapter sees the bus quiet: a keyboard reset or a power glitch stops the 68000), and the
+ * program, started again from words 0-3, finds in MP_STATUS what to do:
+ *   - backup confirmed (the menu shows, or the restore was under way): RESTORE. MP_ACK holds the byte count and
+ *     MP_TARGET CANCEL (or the action already chosen), so it skips the backup and restores from MENU_BUF against
+ *     MP_CRC (it has lost its own), then FINAL: the running image (or the chosen one) boots.
+ *   - not confirmed (backing up, or BAD): LEAVE. RAM was never written: straight to FINAL, back to the running image.
+ * Every reset while it runs is a Cancel, however long or however many (a long Ctrl+Amiga+Amiga too).
+ *
+ * A CHIP RESET with the 68000 running on (the main board pulling /RST; a 68000's RESET line resets only the chips)
+ * resets CIA-A, which turns OVL on again: chip RAM reads then return ROM, and writes may be lost. The program clears
+ * OVL itself (CIA-A DDRA = 3, PRA = 2) and watches DDRA, which the chip reset clears: if it changed during the backup,
+ * the backup may hold ROM bytes, so it leaves with RAM untouched (no confirm); while the menu shows, it takes the
+ * way out (restore, as when lost); during the restore it clears OVL and restores again.
  */
 #include "banner_layout.h"
 
@@ -78,7 +94,8 @@
 #define MENU_SCREEN_BYTES 32000
 #define MENU_BUF         0x70000
 #define MENU_CHAN        0x78000
-#define MENU_CHAN_WORDS  512
+#define MENU_CHAN_WORDS  1024
+#define MENU_CHAN_CTRL   0x200     // channel word offset bit: a control byte (R, P, F)
 #define MENU_PARAMS      BANNER_PARAMS
 #define MENU_CRCTAB      0x7F000
 #define MENU_PTRIMG      0x7F400
@@ -97,7 +114,8 @@
 #define MENU_ST_OK       0x600D    // backup confirmed: the screen is drawn, the 68000 may write RAM
 #define MENU_ST_BAD      0xBAD5    // the backup didn't check: RAM must stay untouched
 #define MENU_ST_DONE     0xD0E0    // an action: restore and go to FINAL
-#define MENU_ST_RESTORE  0x8E57    // after a reset: restore only
+#define MENU_ST_RESTORE  0x8E57    // after a reset with the backup confirmed: restore only
+#define MENU_ST_LEAVE    0x1EA7    // after a reset before the confirm: leave, RAM untouched
 
 #define MENU_TG_BOOT     1         // an image is booted (Boot, Set default, the countdown)
 #define MENU_TG_CANCEL   2         // back to the running image

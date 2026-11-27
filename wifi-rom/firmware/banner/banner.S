@@ -14,8 +14,13 @@
  * and reads the word at BANNER_KEYS + 2 * raw key code: the adapter sees that read and acts on it
  * (step, pick a number), redrawing the text in the table. Every key restarts the countdown; Return,
  * Enter and Esc end it at once (for Esc the adapter has put the current image back as the choice).
+ *
+ * Help, or a press of the right mouse button (read each frame, rmb.i; reported as BANNER_KEY_RMB), asks for the
+ * boot menu: the banner reads that key word for a few ms (so the adapter's sampling can't miss it) and goes to its
+ * last loop, where the adapter puts the menu program in instead of an image.
  */
 #include "../adapter/src/banner_layout.h"
+#include "rmb.i"
 
 #define R(off) (BANNER_ROM_BASE + (off))
 
@@ -44,6 +49,8 @@ entry:
     move.w  #0,0x1fc(%a6)           | FMODE (AGA)
     move.w  #0x2c81,0x8e(%a6)       | DIWSTRT
     move.w  #0x2cc1,0x90(%a6)       | DIWSTOP
+    RMB_SETUP
+    st      %d4                     | right button "down" until seen up: one held from before isn't a press
 
     lea     R(BANNER_PARAMS),%a5
     move.w  BP_COLOR_BG(%a5),0x180(%a6)
@@ -62,6 +69,7 @@ entry:
     addq.l  #8,%a1
     dbf     %d1,1b
 
+    lea     R(BANNER_KEYS),%a4
     moveq   #0,%d5
     move.w  BP_FRAMES(%a5),%d7
 frame:
@@ -114,9 +122,10 @@ row:
     ror.b   #1,%d2                  | d2 = key code, bit 7 set = released
     bmi.s   nokey
     andi.w  #0x7f,%d2
+    cmp.b   #BANNER_KEY_HELP,%d2    | Help: the boot menu
+    beq.s   menu
     move.w  %d2,%d3
     add.w   %d3,%d3
-    lea     R(BANNER_KEYS),%a4
     tst.w   0(%a4,%d3.w)            | tell the adapter (read twice: it samples the bus)
     tst.w   0(%a4,%d3.w)
     move.w  BP_FRAMES(%a5),%d7      | restart the countdown
@@ -127,7 +136,23 @@ row:
     cmp.b   #0x45,%d2               | Esc (the adapter has made the current image the choice)
     beq.s   go
 nokey:
-    dbf     %d7,frame
+    | the right mouse button: a press (down now, up the frame before) asks for the boot menu too
+    move.b  %d4,%d3                 | the frame before
+    RMB_DOWN
+    seq     %d4                     | $ff = down now
+    bne.s   2f                      | up
+    tst.b   %d3
+    bne.s   2f                      | down the frame before too: held, not a press
+    moveq   #BANNER_KEY_RMB,%d2
+    bra.s   menu
+2:  dbf     %d7,frame
+    bra.s   go
+menu:
+    | Help or the right button: read its key word for about 3 ms, so no gap in the adapter's sampling can hide it
+    add.w   %d2,%d2
+    move.w  #BANNER_MENU_READS-1,%d3
+3:  tst.w   0(%a4,%d2.w)
+    dbf     %d3,3b
 go:
     lea     0xf80002,%a0            | the new ROM's own reboot entry (jmp to its start code)
     jmp     R(BANNER_FINAL)

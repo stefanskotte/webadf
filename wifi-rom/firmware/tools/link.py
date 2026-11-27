@@ -17,12 +17,7 @@
                                   highlighted; chip RAM is backed up into the adapter and put back): waits for the
                                   Amiga's choice and prints the adapter's menu lines. `link.py menu` is the same.
     link.py restart banner        restart into the quick-switch banner instead (RESTART 0xfc; bench)
-    link.py restart spike         SPIKE (boot menu phase 1): restart into the chip RAM backup test (32 KB at
-                                  $40000 backed up into the adapter, overwritten, restored, verified), then
-                                  back into the running image; prints the adapter's spike lines
-    link.py restart spike fill    TEST ONLY: the same, but the region is first filled with a known pattern (every
-                                  byte value; DESTROYS what was at $40000-$47FFF) and checked after the restore
-      Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
+      These need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
       insert-disk screen); a program that has turned the OS off and never calls the ROM can't be caught.
     link.py reset [ms]            hold the Amiga's /RST for ms (default 500). On a 68000 that resets the
@@ -55,7 +50,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romslot  # noqa: E402
 
 STATUS = {0: "ok", 1: "unknown command", 2: "bad arguments", 3: "no space", 4: "CRC mismatch",
-          5: "out of order", 6: "flash write failed", 7: "busy compacting the store (ask again)"}
+          5: "out of order", 6: "flash write failed", 7: "busy (compacting the store, or the banner / boot menu shows: ask again later)"}
+PHASES = {0: "serving", 1: "banner armed", 2: "banner showing", 3: "handing over", 4: "restarting the Amiga",
+          6: "boot menu"}
 BRIDGE = {1: "no READY from the adapter (timeout)", 2: "adapter not powered (Amiga off?)", 3: "bad frame"}
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 ROLE_NAMES = ["16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"]
@@ -250,7 +247,7 @@ def cmd_hello(l):
     print(f"{b[26:].decode(errors='replace')}  (link protocol {proto})")
     print(f"role {ROLE_NAMES[role]}; {count} image(s); serving {cur} (crc32 {crc:08x}); selected {sel}")
     print(f"free {free // 1024} KB (removed images' space included: an upload compacts first)")
-    print(f"bus {reads} reads, {late} late; {switches} switches; banner phase {phase}")
+    print(f"bus {reads} reads, {late} late; {switches} switches; phase {phase} ({PHASES.get(phase, '?')})")
 
 
 def cmd_list(l):
@@ -334,28 +331,25 @@ def cmd_upload(l, roms):
     print(f"\r  added as image {idx} at 0x{off:07x} in {dt:.1f} s ({len(img) / 1024 / dt:.0f} KB/s)")
 
 
-RESTART_CODES = {"menu": 0xFF, "banner": 0xFC, "spike": 0xFE, "spike fill": 0xFD}
+RESTART_CODES = {"menu": 0xFF, "banner": 0xFC}
 
 
 def restart(l, n):
-    """n: image index, or "menu" (the boot menu, RESTART 0xff), "banner" (the quick-switch banner, 0xfc), "spike"
-    (the chip RAM backup spike, 0xfe), "spike fill" (its TEST-ONLY variant that fills the region first, 0xfd)."""
-    spike = n in ("spike", "spike fill")
+    """n: image index, or "menu" (the boot menu, RESTART 0xff), "banner" (the quick-switch banner, 0xfc)."""
     menu = n == "menu"
     try:
         l.call(0x07, bytes([RESTART_CODES[n] if isinstance(n, str) else n]))
     except IOError as e:
         raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the banner, or busy)")
-    # The adapter answers at once and then follows the CPU; its log says how it went. The spike shows its
-    # pattern for 2 s and its result for 1 s; the menu stays up until the Amiga chooses (or its countdown runs
-    # out), and the link is busy all the while the adapter follows it: keep asking.
-    time.sleep(5.0 if spike else 1.0)
+    # The adapter answers at once and then follows the CPU; its log says how it went. The menu stays up until the
+    # Amiga chooses (or its countdown runs out); the link answers meanwhile (LOG among others): keep asking.
+    time.sleep(1.0)
     t = ""
     done = ("restarted", "now serving", "timed out", "no progress", "lost the CPU", "isn't reading")
-    for _ in range(600 if menu else 20 if spike else 10):
+    for _ in range(600 if menu else 10):
         try:
             t += l.call(0x06).decode(errors="replace")
-            if (not spike and not menu) or "spike: PASS" in t or "spike: FAIL" in t or any(d in t for d in done):
+            if not menu or any(d in t for d in done):
                 break
         except (IOError, TimeoutError):
             pass
@@ -406,7 +400,7 @@ def main():
             l.reset(ms)
             print(f"Amiga reset ({ms} ms)")
         elif a.cmd == "restart":
-            restart(l, " ".join(a.args) if a.args[0] in RESTART_CODES or a.args[0] == "spike" else int(a.args[0]))
+            restart(l, a.args[0] if a.args[0] in RESTART_CODES else int(a.args[0]))
         elif a.cmd == "menu":
             restart(l, "menu")
         elif a.cmd == "role":

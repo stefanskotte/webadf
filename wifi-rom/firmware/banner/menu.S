@@ -10,6 +10,9 @@
  * writes (planes, copper list, pointer sprite, its variables and its stack) lies inside the backed-up region, and
  * the restore is straight-line code that needs none of it.
  *
+ * Started again by a reset, it does what the adapter left in MP_STATUS: RESTORE (restore only) or LEAVE (RAM never
+ * written: straight to FINAL). A chip reset under it (CIA-A's DDRA cleared) is caught too: menu_layout.h.
+ *
  * COLOR00 shows where it is if it hangs: grey $AAA backing up (then the menu), magenta $F0F not confirmed (RAM
  * untouched), black $000 restoring.
  *
@@ -32,6 +35,31 @@
     lea     .Lr\@(%pc),%a2
     bra     send
 .Lr\@:
+.endm
+
+| send the byte in d0 as a control byte (R, P, F: never an event's argument; menu_layout.h)
+.macro SENDC
+    lea     .Lr\@(%pc),%a2
+    bra     sendc
+.Lr\@:
+.endm
+
+| answer the key byte in CIA-A's serial port (the keyboard waits for this before it sends the next): SPMODE output
+| pulls KDAT low for about three raster lines (192 us, at least 85 needed). Uses d1.
+.macro KEYACK
+    bset    #6,0xbfee01
+    move.b  6(%a6),%d1
+    addq.b  #3,%d1
+.Lk\@:
+    cmp.b   6(%a6),%d1
+    bne.s   .Lk\@
+    bclr    #6,0xbfee01
+.endm
+
+| OVL off: chip RAM, not ROM, at $0 (CIA-A DDRA: OVL and LED are outputs; PRA: OVL = 0, LED off)
+.macro OVLOFF
+    move.b  #3,0xbfe201
+    move.b  #2,0xbfe001
 .endm
 
 | wait for the start of the next frame (raster line 16)
@@ -82,9 +110,16 @@ entry:
     move.w  #0x7fff,0x9c(%a6)       | INTREQ: clear
     move.w  #0x7fff,0x96(%a6)       | DMACON: all off (no DMA writes RAM)
     | The RESET that brought us here reset CIA-A: OVL is set again and ROM hides chip RAM at $0. Clear it, as
-    | Kickstart does, so the region is RAM. The next image's boot sets it again.
-    move.b  #3,0xbfe201             | DDRA: OVL and LED are outputs
-    move.b  #2,0xbfe001             | OVL = 0, LED off
+    | Kickstart does, so the region is RAM. The next image's boot sets it again. DDRA stays 3 from here on unless
+    | the chips are reset under us (the main board's /RST): the program checks it (menu_layout.h, CHIP RESET).
+    OVLOFF
+    | A key byte waiting in CIA-A's serial port from before: take it and answer it, so the menu doesn't start with it.
+    move.b  0xbfed01,%d0            | ICR (reading clears it)
+    btst    #3,%d0
+    beq.s   0f
+    tst.b   0xbfec01                | SDR
+    KEYACK
+0:
     move.w  #0x0200,0x100(%a6)      | BPLCON0: no bitplanes, colour burst
     move.w  #0x0000,0x102(%a6)
     move.w  #0x0024,0x104(%a6)      | BPLCON2: sprites in front
@@ -98,6 +133,9 @@ entry:
     lea     untouched(%pc),%a1      | until the confirm, a timeout means: leave, RAM untouched
     moveq   #0,%d5
 
+    | Started again by a reset before the confirm: RAM was never written, leave (back to the running image).
+    cmp.w   #MENU_ST_LEAVE,MP_STATUS(%a5)
+    beq     leave
     | Started again by a reset after the backup was confirmed: RAM may hold the menu, the adapter still has
     | the copy. Restore only, against the adapter's CRC (ours is lost).
     cmp.w   #MENU_ST_RESTORE,MP_STATUS(%a5)
@@ -116,6 +154,8 @@ backup:
     SEND
     dbf     %d7,1b
     not.l   %d6
+    cmp.b   #3,0xbfe201             | a chip reset during the backup (DDRA cleared, OVL on): it may hold ROM bytes
+    bne     untouched
 
     move.l  %d6,%d3                 | the CRC, big-endian
     moveq   #3,%d7
@@ -188,6 +228,8 @@ backup:
 
 loop:
     WAITFRAME
+    cmp.b   #3,0xbfe201             | DDRA cleared: a chip reset (display off, OVL on): restore and leave
+    bne     lost
     | ---- the mouse: JOY0DAT counters (Y high byte, X low byte), deltas since the last frame
     move.w  0xa(%a6),%d0
     move.w  V_JOY(%a3),%d1
@@ -242,12 +284,7 @@ nobtn:
     btst    #3,%d0
     beq.s   nokey
     move.b  0xbfec01,%d7            | SDR: the key, inverted and rotated
-    bset    #6,0xbfee01             | handshake: SPMODE output pulls KDAT low...
-    move.b  6(%a6),%d1
-    addq.b  #3,%d1
-5:  cmp.b   6(%a6),%d1              | ...for about three raster lines (192 us, at least 85 needed)
-    bne.s   5b
-    bclr    #6,0xbfee01
+    KEYACK
     not.b   %d7
     ror.b   #1,%d7                  | the raw key code, bit 7 set = released
     moveq   #MENU_EV_KEY,%d0
@@ -331,11 +368,14 @@ lost:
 done:
     move.w  #0x7fff,0x96(%a6)       | DMA off: the copper list and the planes are about to go
     move.w  #0x0200,0x100(%a6)
+    move.w  MP_ACK(%a5),%d5         | lost: the byte that timed out may not have been taken; go on from the adapter's count
 restore:
     move.w  #0x0000,0x180(%a6)      | black: restoring
     suba.l  %a1,%a1                 | timeouts now: carry on (RAM goes back whatever the channel does)
     moveq   #MENU_EV_RESTORE,%d0
-    SEND
+    SENDC
+again:
+    OVLOFF                          | (again: a chip reset turns OVL on)
     lea     R(MENU_BUF),%a0
     lea     MENU_REGION,%a3
     move.w  #MENU_LEN/4-1,%d7
@@ -349,13 +389,15 @@ restore:
 2:  CRCSTEP %d3
     dbf     %d7,2b
     not.l   %d3
+    cmp.b   #3,0xbfe201             | a chip reset meanwhile: writes may be lost and reads were ROM. Once more.
+    bne.s   again
     moveq   #MENU_RES_FAIL,%d0
     cmp.l   %d6,%d3
     bne.s   3f
     cmp.l   MP_CRC(%a5),%d3
     bne.s   3f
     moveq   #MENU_RES_PASS,%d0
-3:  SEND
+3:  SENDC
     bra.s   leave
 
 untouched:
@@ -366,11 +408,16 @@ leave:
     jmp     R(BANNER_FINAL)
 
 | Sends byte d0 as byte number d5 (menu_layout.h), then d5 += 1. Returns through a2; on a timeout goes to a1, or
-| returns as well if a1 is 0. Uses d1, d2.
+| returns as well if a1 is 0. Uses d1, d2. sendc: the same, as a control byte.
+sendc:
+    moveq   #0,%d1
+    move.b  %d0,%d1
+    bset    #9,%d1
+    bra.s   0f
 send:
     moveq   #0,%d1
     move.b  %d0,%d1
-    btst    #0,%d5
+0:  btst    #0,%d5
     beq.s   1f
     bset    #8,%d1
 1:  add.w   %d1,%d1

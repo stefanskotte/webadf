@@ -1,12 +1,17 @@
 // The boot menu's adapter side (menu_run.c, wired into romswitch.c), with a C model of banner/menu.S as the 68000:
 // the backup over the channel, the confirm, input events and redraws, the restore and the hand-over through
-// romswitch's FINAL/MAGIC path, against a store with three images.
+// romswitch's FINAL/MAGIC path, against a store with three images. Also: the way in from the banner (Help, the right
+// button), resets and chip resets at each phase, and the link (link.c) answering while the menu shows.
 // Run: make -C wifi-rom/firmware/sim/test
 #include <stdlib.h>
 #include <string.h>
 #include "banner_layout.h"
+#include "banner_rom.h"
 #include "crc32.h"
 #include "harness.h"
+#include "link.h"
+#include "linkstub/link_stub.h"
+#include "menu_config.h"
 #include "menu_geometry.h"
 #include "menu_layout.h"
 #include "menu_render.h"
@@ -34,6 +39,7 @@ uint32_t rom_bus_late(void) { return 0; }
 #define BUF_IDX    (MENU_BUF / 2)
 #define SCREEN_IDX (MENU_SCREEN / 2)
 #define MAGIC_IDX  (BANNER_MAGIC / 2)
+#define KEYS_IDX   (BANNER_KEYS / 2)
 #define POLLS      2000   // the 68000's ACK polls per byte (MENU_POLLS on the real one: fewer here, same logic)
 
 static romswitch_t sw;
@@ -42,6 +48,22 @@ static unsigned miss_pct;   // the adapter's sampling misses this share of reads
 static bool twice;          // ... or sees every read twice
 static bool dead;           // ... or never answers
 static uint32_t ram_writes_unconfirmed;   // the 68000 model's RAM writes before a confirm (must stay 0)
+
+// CIA-A as the 68000 sees it: DDRA (3 once the program has cleared OVL; a chip reset clears it) and OVL. With OVL on,
+// chip RAM reads return ROM (here: the table at the same offset) and writes are lost, as WinUAE has it.
+static uint8_t ddra;
+static bool ovl;
+static void chip_reset(void) { ddra = 0; ovl = true; }
+static void ovl_off(void) { ddra = 3; ovl = false; }
+static uint8_t rd(uint32_t a) {
+    if (!ovl) return ram[a];
+    uint16_t w = table[(MENU_REGION + a) / 2];
+    return (uint8_t)(a & 1 ? w : w >> 8);
+}
+static void wr(uint32_t a, uint8_t v) { if (!ovl) ram[a] = v; }
+// Faults to inject, by position: a chip reset before backup byte k / before restoring word k; a reset (the 68000
+// stops, 'X') before restoring word k. -1: none. One-shot.
+static int chipreset_backup_at = -1, chipreset_restore_at = -1, reset_restore_at = -1;
 
 // The adapter's menu state lives in the table, which the hand-over fills with the image: the tests look at a copy
 // taken just before (snapshot), with the screen as it was.
@@ -75,9 +97,9 @@ typedef struct {
     bool confirmed;
 } cpu_t;
 
-// send: true when acked, false on a timeout.
-static bool send(cpu_t *c, uint8_t b) {
-    uint32_t idx = CHAN_IDX + ((c->n & 1) << 8 | b);
+// send (sendc: a control byte): true when acked, false on a timeout.
+static bool send_any(cpu_t *c, uint8_t b, bool ctrl) {
+    uint32_t idx = CHAN_IDX + ((ctrl ? MENU_CHAN_CTRL : 0) | (c->n & 1) << 8 | b);
     c->n++;
     for (int t = 0; t < POLLS; t++) {
         bus(idx);
@@ -85,6 +107,8 @@ static bool send(cpu_t *c, uint8_t b) {
     }
     return false;
 }
+static bool send(cpu_t *c, uint8_t b) { return send_any(c, b, false); }
+static bool sendc(cpu_t *c, uint8_t b) { return send_any(c, b, true); }
 
 static int copied_first, copied_last;   // the last redraw's lines, as the 68000 copied them
 
@@ -102,8 +126,8 @@ static int copy(cpu_t *c) {
             for (int i = 0; i < MENU_LINE_WORDS; i++) {
                 uint16_t w = table[SCREEN_IDX + pl * MENU_PLANE_WORDS + y * MENU_LINE_WORDS + i];
                 uint32_t a = (uint32_t)(pl * (MENU_PLANE1 - MENU_PLANE0) + y * 80 + i * 2);
-                ram[a] = (uint8_t)(w >> 8);
-                ram[a + 1] = (uint8_t)w;
+                wr(a, (uint8_t)(w >> 8));
+                wr(a + 1, (uint8_t)w);
             }
     return last - first + 1;
 }
@@ -117,11 +141,15 @@ static bool planes_synced(void) {
     return true;
 }
 
-typedef struct { char op; int a, b; } ev_t;   // 'K' code, 'M' x y (left button), 'T' (ticks), 'X' a reset now
+// 'K' code, 'M' x y (left button), 'T' (ticks), 'X' a reset now, 'C' a chip reset now (the 68000 runs on),
+// 'Z' x y: a click whose third byte the adapter never takes (it stalls past the 68000's timeout)
+typedef struct { char op; int a, b; } ev_t;
 #define KEY(c) {'K', (c), 0}
 #define CLICK(x, y) {'M', (x), (y)}
 #define TICKS(n) {'T', (n), 0}
 #define RESET {'X', 0, 0}
+#define CHIPRESET {'C', 0, 0}
+#define HALFCLICK(x, y) {'Z', (x), (y)}
 
 typedef struct {
     char result;        // 'P'/'F' restored, 'H' left with RAM untouched, 'X' stopped by a reset, 'L' lost (no hand-over)
@@ -137,47 +165,81 @@ static bool after(cpu_t *c, run_t *o) {
     return false;
 }
 
-static char restore_and_leave(cpu_t *c) {
-    send(c, MENU_EV_RESTORE);
-    for (uint32_t i = 0; i < MENU_LEN / 2; i++) {
-        uint16_t w = table[BUF_IDX + i];
-        ram[2 * i] = (uint8_t)(w >> 8);
-        ram[2 * i + 1] = (uint8_t)w;
-    }
-    uint32_t crc = crc32_update(0, ram, MENU_LEN);
-    char res = crc == c->crc && crc == P32(MP_CRC) ? MENU_RES_PASS : MENU_RES_FAIL;
-    send(c, (uint8_t)res);
-    snapshot();
-    // FINAL: poll MAGIC until the adapter has put the image in, then RESET + JMP $F80002 (the image's word 1).
+// FINAL: poll MAGIC until the adapter has put the image in, then RESET + JMP $F80002 (the image's word 1).
+static bool final_loop(void) {
     for (int t = 0; t < 10 && table[MAGIC_IDX] == BANNER_MARKER; t++) bus(MAGIC_IDX);
-    if (table[MAGIC_IDX] == BANNER_MARKER) return 'L';
+    if (table[MAGIC_IDX] == BANNER_MARKER) return false;
     for (int t = 0; t < 10 && romswitch_banner_up(&sw); t++) bus(1);
-    return res;
+    return true;
+}
+
+// menu.S's restore: 'R' (control), then OVL off, the copy and its CRC, again if DDRA shows a chip reset meanwhile;
+// 'P'/'F' (control); FINAL. 'X': stopped by a reset (reset_restore_at).
+static char restore_and_leave(cpu_t *c) {
+    sendc(c, MENU_EV_RESTORE);
+    uint32_t crc;
+    do {
+        ovl_off();
+        for (uint32_t i = 0; i < MENU_LEN / 2; i++) {
+            if ((int)i == reset_restore_at) { reset_restore_at = -1; return 'X'; }
+            if ((int)i == chipreset_restore_at) { chipreset_restore_at = -1; chip_reset(); }
+            uint16_t w = table[BUF_IDX + i];
+            wr(2 * i, (uint8_t)(w >> 8));
+            wr(2 * i + 1, (uint8_t)w);
+        }
+        crc = 0;
+        for (uint32_t i = 0; i < MENU_LEN; i++) { uint8_t v = rd(i); crc = crc32_update(crc, &v, 1); }
+    } while (ddra != 3);
+    char res = crc == c->crc && crc == P32(MP_CRC) ? MENU_RES_PASS : MENU_RES_FAIL;
+    sendc(c, (uint8_t)res);
+    snapshot();
+    return final_loop() ? res : 'L';
 }
 
 // menu.S from its entry, then the events, then (if they didn't end it) ticks until the countdown does.
 static run_t run(const ev_t *ev, int nev) {
     run_t o = {0};
     cpu_t c = {0};
-    if (P(MP_STATUS) == MENU_ST_RESTORE) {   // started again by a reset: restore only
+    ovl_off();   // the entry clears OVL (the RESET that brought it here turned it on)
+    if (P(MP_STATUS) == MENU_ST_LEAVE) {   // started again by a reset before the confirm: leave, RAM untouched
+        snapshot();
+        o.result = final_loop() ? 'H' : 'L';
+        return o;
+    }
+    if (P(MP_STATUS) == MENU_ST_RESTORE) {   // started again by a reset after the confirm: restore only
         c.crc = P32(MP_CRC);
         c.n = P(MP_ACK);
         o.result = restore_and_leave(&c);
         return o;
     }
-    c.crc = crc32_update(0, ram, MENU_LEN);
-    for (uint32_t i = 0; i < MENU_LEN; i++)
-        if (!send(&c, ram[i])) { o.result = 'H'; goto untouched; }
+    uint32_t crc = 0;
+    for (uint32_t i = 0; i < MENU_LEN; i++) {
+        if ((int)i == chipreset_backup_at) { chipreset_backup_at = -1; chip_reset(); }
+        uint8_t v = rd(i);
+        crc = crc32_update(crc, &v, 1);
+        if (!send(&c, v)) { o.result = 'H'; goto untouched; }
+    }
+    c.crc = crc;
+    if (ddra != 3) { o.result = 'H'; goto untouched; }   // a chip reset during the backup: it may hold ROM bytes
     for (int i = 3; i >= 0; i--)
         if (!send(&c, (uint8_t)(c.crc >> (8 * i)))) { o.result = 'H'; goto untouched; }
     if (P(MP_STATUS) != MENU_ST_OK || P32(MP_CNT) != MENU_LEN || P32(MP_CRC) != c.crc) { o.result = 'H'; goto untouched; }
     c.confirmed = true;
-    memset(ram + (MENU_COPPER - MENU_REGION), 0xee, MENU_STACK - MENU_COPPER);   // copper, sprite, variables, stack
+    for (uint32_t a = MENU_COPPER - MENU_REGION; a < MENU_STACK - MENU_REGION; a++) wr(a, 0xee);   // copper, sprite, vars, stack
     copy(&c);   // the whole screen
-    bool done = false;
-    for (int i = 0; i < nev && !done; i++) {
+    bool done = false, lost = false;
+    for (int i = 0; i < nev && !done && !lost; i++) {
         bool ok = true;
         if (ev[i].op == 'X') { o.result = 'X'; return o; }
+        if (ev[i].op == 'C') { chip_reset(); lost = true; break; }   // the loop's next frame sees DDRA cleared
+        if (ev[i].op == 'Z') {
+            ok = send(&c, MENU_EV_MOUSE) && send(&c, (uint8_t)(MENU_M_LEFT | ev[i].a >> 8));
+            dead = true;
+            ok = ok && send(&c, (uint8_t)ev[i].a);   // never taken: a timeout
+            dead = false;
+            if (!ok) { lost = true; break; }
+            continue;
+        }
         if (ev[i].op == 'K') {
             ok = send(&c, MENU_EV_KEY) && send(&c, (uint8_t)ev[i].a);
             done = after(&c, &o);
@@ -192,21 +254,21 @@ static run_t run(const ev_t *ev, int nev) {
                 done = after(&c, &o);
             }
         }
-        if (!ok) break;   // lost: restore and leave
+        if (!ok) lost = true;   // lost: restore and leave
     }
-    for (int t = 0; t < 1000 && !done; t++) {   // nothing left to press: the countdown (if any) ends it
+    for (int t = 0; t < 1000 && !done && !lost; t++) {   // nothing left to press: the countdown (if any) ends it
         now_us += MENU_TICK_FRAMES * 20000;
-        if (!send(&c, MENU_EV_TICK)) break;
+        if (!send(&c, MENU_EV_TICK)) { lost = true; break; }
         done = after(&c, &o);
     }
     o.synced = planes_synced();
+    if (lost) c.n = (c.n & ~0xffffu) | P(MP_ACK);   // lost: go on from the adapter's count (menu.S's lost:)
     o.result = restore_and_leave(&c);
     return o;
 untouched:
     if (!c.confirmed && memcmp(ram, orig, MENU_LEN)) ram_writes_unconfirmed++;
     snapshot();
-    for (int t = 0; t < 10 && table[MAGIC_IDX] == BANNER_MARKER; t++) bus(MAGIC_IDX);
-    for (int t = 0; t < 10 && table[MAGIC_IDX] != BANNER_MARKER && romswitch_banner_up(&sw); t++) bus(1);
+    final_loop();
     return o;
 }
 
@@ -214,14 +276,16 @@ untouched:
 
 static uint8_t img[3][K256];
 
-// Three images in the store, entry 0 the default and running; the menu opened by a link RESTART (the running image
-// highlighted), its program started. countdown: a config with that countdown (-1: none stored).
-static void open_menu(unsigned seed, int countdown) {
+// Three images in the store, entry 0 the default and running. countdown: a config with that countdown (-1: none
+// stored). The region in RAM pseudo-random from the seed.
+static void setup(unsigned seed, int countdown) {
     host_reset_flash();
     memset(table, 0x5a, sizeof table);
     now_us = 1000000;
     miss_pct = 0;
     twice = dead = false;
+    ovl_off();
+    chipreset_backup_at = chipreset_restore_at = reset_restore_at = -1;
     static const uint16_t ver[3][2] = {{40, 63}, {34, 5}, {37, 175}};
     for (int i = 0; i < 3; i++) {
         make_payload(img[i], K256, ver[i][0], ver[i][1], seed + i);
@@ -238,11 +302,39 @@ static void open_menu(unsigned seed, int countdown) {
     CHECK(romswitch_init(&sw));
     CHECK(romswitch_load(&sw, sw.current));
     CHECK(sw.count == 3 && sw.current == 0 && rom_store_selected(sw.entries, sw.count) == 0);
-    CHECK(romswitch_menu(&sw, false, sw.current));
-    bus(BANNER_BLOCK / 2);   // the catch's JMP lands on the program's entry: it runs
+    romswitch_poll(&sw);   // started: the bus reads, no reset seen yet
     srand(seed);
     for (uint32_t i = 0; i < MENU_LEN; i++) orig[i] = ram[i] = (uint8_t)rand();
     ram_writes_unconfirmed = 0;
+}
+
+// As setup, then the menu opened by a link RESTART (the running image highlighted), its program started.
+static void open_menu(unsigned seed, int countdown) {
+    setup(seed, countdown);
+    CHECK(romswitch_menu(&sw, false, sw.current));
+    bus(BANNER_BLOCK / 2);   // the catch's JMP lands on the program's entry: it runs
+}
+
+// ---- the banner (banner.S): opened by a link RESTART 0xfc (showing entry 1, the next after the running one)
+
+static void open_banner(unsigned seed) {
+    setup(seed, -1);
+    CHECK(romswitch_trap(&sw, -1, true));
+    bus(BANNER_BLOCK / 2);   // the trap's JMP lands on the banner's entry: it shows
+    CHECK(sw.phase == ROMSWITCH_SHOWING && sw.next == 1);
+}
+
+// A key (or BANNER_KEY_RMB) on the banner: its key word read twice, or BANNER_MENU_READS times for the menu's.
+static void banner_key(uint8_t code) {
+    int n = code == BANNER_KEY_HELP || code == BANNER_KEY_RMB ? BANNER_MENU_READS : 2;
+    for (int i = 0; i < n; i++) bus(KEYS_IDX + code);
+}
+
+// The banner's last loop: it polls MAGIC until the adapter releases it, then RESET + JMP $F80002 (word 1) and on.
+static void banner_final(void) {
+    for (int t = 0; t < 10 && table[MAGIC_IDX] == BANNER_MARKER; t++) bus(MAGIC_IDX);
+    CHECK(table[MAGIC_IDX] != BANNER_MARKER);
+    bus(1); bus(2); bus(3);
 }
 
 // The table holds image i again (the hand-over), and romswitch is back to idle with it.
@@ -417,9 +509,40 @@ static void t_no_progress_timeout_hands_back(void) {
     CHECK(sw.aborts == 1);
 }
 
-static void t_reset_while_shown_restores(void) {   // (Task 5 builds on this) a reset after the confirm: restore only
+// Held in reset for ms (no ROM reads), then the CPU starts again (from words 0-3).
+static void hold_reset(int ms) {
+    for (int k = 0; k < ms; k++) { now_us += 1000; romswitch_poll(&sw); }
+    reads++;
+    romswitch_poll(&sw);   // reads again
+}
+
+static void t_reset_during_backup_hands_back_without_restore(void) {   // not confirmed: RAM untouched, back to running
+    open_menu(18, 0);
+    cpu_t c = {0};
+    for (uint32_t i = 0; i < 5000; i++) send(&c, ram[i]);
+    for (int k = 0; k < 200; k++) { now_us += 1000; romswitch_poll(&sw); }   // held in reset
+    CHECK(P(MP_STATUS) == MENU_ST_LEAVE && menu_run_state()->status == MR_LEFT);
+    reads++;
+    romswitch_poll(&sw);
+    run_t o = run(NULL, 0);   // started again: it leaves at once
+    CHECK(o.result == 'H' && !memcmp(ram, orig, MENU_LEN));
+    CHECK(snap.status == MR_LEFT && snap.runs == 2 && snap.redraws == 0);
+    CHECK(serving(0) && rom_store_selected(sw.entries, sw.count) == 0);
+
+    open_menu(19, 0);   // the same after a BAD backup (nothing was drawn either)
+    c = (cpu_t){0};
+    for (uint32_t i = 0; i < MENU_LEN; i++) send(&c, ram[i]);
+    for (int i = 0; i < 4; i++) send(&c, 0);   // a wrong CRC
+    CHECK(P(MP_STATUS) == MENU_ST_BAD);
+    hold_reset(200);
+    CHECK(P(MP_STATUS) == MENU_ST_LEAVE);
+    run_t o2 = run(NULL, 0);
+    CHECK(o2.result == 'H' && !memcmp(ram, orig, MENU_LEN) && serving(0));
+}
+
+static void t_reset_while_shown_restores_then_running(void) {
     open_menu(17, 0);
-    ev_t ev[] = {KEY(0x4d), RESET};
+    ev_t ev[] = {KEY(0x4d), RESET};   // Down (entry 1 highlighted), then a reset
     run_t o = run(ev, 2);
     CHECK(o.result == 'X' && memcmp(ram, orig, MENU_LEN) != 0);   // the menu is in RAM
     for (int k = 0; k < 200; k++) { now_us += 1000; romswitch_poll(&sw); }   // held in reset: no reads
@@ -428,18 +551,236 @@ static void t_reset_while_shown_restores(void) {   // (Task 5 builds on this) a 
     romswitch_poll(&sw);   // reads again: it runs from its vectors
     run_t o2 = run(NULL, 0);
     CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
-    CHECK(serving(0) && snap.runs == 2);
+    CHECK(serving(0) && snap.runs == 2 && snap.action == MA_CANCEL);
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0);
 
-    open_menu(18, 0);   // a reset during the backup: backed up again from the start
-    cpu_t c = {0};
-    for (uint32_t i = 0; i < 5000; i++) send(&c, ram[i]);
-    for (int k = 0; k < 200; k++) { now_us += 1000; romswitch_poll(&sw); }
-    CHECK(P(MP_ACK) == 0 && menu_run_state()->status == MR_RECEIVING);
+    // A boot-once image running (not the default): a reset in the menu goes back to it, not to the default.
+    open_menu(20, 0);
+    run_t ob = run((ev_t[]){KEY(0x4d), KEY(0x44)}, 2);   // Down, Return: entry 1 once
+    CHECK(ob.result == MENU_RES_PASS && serving(1) && rom_store_selected(sw.entries, sw.count) == 0);
+    CHECK(romswitch_menu(&sw, false, sw.current));
+    bus(BANNER_BLOCK / 2);
+    run_t o3 = run((ev_t[]){KEY(0x4c), RESET}, 2);   // Up (entry 0), reset
+    CHECK(o3.result == 'X');
+    hold_reset(600);
+    run_t o4 = run(NULL, 0);
+    CHECK(o4.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(1));
+}
+
+static void t_reset_during_restore_restores_again(void) {
+    open_menu(21, 0);
+    reset_restore_at = 9000;   // the restore after Return is cut short by a reset, a third of the way in
+    run_t o = run((ev_t[]){KEY(0x4d), KEY(0x44)}, 2);
+    CHECK(o.result == 'X' && memcmp(ram, orig, MENU_LEN) != 0);
+    hold_reset(200);
+    CHECK(P(MP_STATUS) == MENU_ST_RESTORE && P(MP_TARGET) == MENU_TG_BOOT);   // the choice made stands
+    run_t o2 = run(NULL, 0);
+    CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
+    CHECK(serving(1) && snap.runs == 2 && rom_store_selected(sw.entries, sw.count) == 0);
+
+    open_menu(22, 0);   // a reset while it restores after a reset (in RESTORE mode): restored all the same
+    run_t o3 = run((ev_t[]){RESET}, 1);
+    CHECK(o3.result == 'X');
+    hold_reset(200);
+    reset_restore_at = 100;
+    CHECK(run(NULL, 0).result == 'X');
+    hold_reset(200);
+    run_t o4 = run(NULL, 0);
+    CHECK(o4.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0) && snap.runs == 3);
+}
+
+static void t_long_caa_while_shown_cancels(void) {
+    // A long Ctrl+Amiga+Amiga (two resets within ROMSWITCH_DOUBLE_MS) while the menu shows: a Cancel, not the banner.
+    open_menu(23, 0);
+    run_t o = run((ev_t[]){KEY(0x4d), RESET}, 2);
+    CHECK(o.result == 'X');
+    hold_reset(500);
+    reset_restore_at = 4000;   // the second reset lands in the restore
+    CHECK(run(NULL, 0).result == 'X');
+    hold_reset(500);
+    run_t o2 = run(NULL, 0);
+    CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+    CHECK(snap.action == MA_CANCEL && snap.runs == 3);
+
+    open_menu(24, 0);   // the second reset after the hand-over: an ordinary reset, no banner
+    CHECK(run((ev_t[]){KEY(0x4d), RESET}, 2).result == 'X');
+    hold_reset(500);
+    run_t o3 = run(NULL, 0);
+    CHECK(o3.result == MENU_RES_PASS && serving(0));
+    for (int k = 0; k < 200; k++) { reads++; now_us += 1000; romswitch_poll(&sw); }   // Kickstart runs 200 ms
+    for (int k = 0; k < 500; k++) { now_us += 1000; romswitch_poll(&sw); }          // the second reset
+    CHECK(!romswitch_banner_up(&sw) && sw.current == 0);
     reads++;
     romswitch_poll(&sw);
-    ev_t ev2[] = {KEY(0x45)};
-    run_t o3 = run(ev2, 1);
-    CHECK(o3.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+    CHECK(!romswitch_banner_up(&sw) && serving(0) && !memcmp(ram, orig, MENU_LEN));
+}
+
+// ---- chip resets (the main board's /RST: the chips reset, OVL comes back on, the 68000 runs on)
+
+static void t_chip_reset_each_phase(void) {
+    open_menu(25, 0);   // in the backup: it may have backed up ROM bytes, so it leaves, RAM untouched
+    chipreset_backup_at = 20000;
+    run_t o = run(NULL, 0);
+    CHECK(o.result == 'H' && !memcmp(ram, orig, MENU_LEN) && ram_writes_unconfirmed == 0);
+    CHECK(snap.status == MR_RECEIVING && serving(0));
+
+    open_menu(26, 0);   // while it shows: restore and leave, a Cancel
+    run_t o2 = run((ev_t[]){KEY(0x4d), CHIPRESET, KEY(0x44)}, 3);
+    CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
+    CHECK(snap.action == MA_CANCEL && snap.lost && serving(0));
+
+    open_menu(27, 0);   // in the restore: OVL off again, restored again
+    chipreset_restore_at = 6000;
+    run_t o3 = run((ev_t[]){KEY(0x4d), KEY(0x44)}, 2);
+    CHECK(o3.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(1));
+}
+
+static void t_lost_mid_event_cancels(void) {
+    // The adapter stalls on a click's third byte past the 68000's timeout: the 68000 takes the way out (restore); its
+    // 'R' is a control byte, so it can't finish the click (which was on Boot): a Cancel.
+    open_menu(28, 0);
+    run_t o = run((ev_t[]){KEY(0x4d), HALFCLICK(MENU_BTN_X + 10, MENU_BTN_BOOT_Y + 5)}, 2);
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
+    CHECK(snap.action == MA_CANCEL && snap.lost && snap.clicks == 0 && snap.chosen == -1 && serving(0));
+    CHECK(snap.stored == MENU_LEN);
+}
+
+static void t_counts_and_timings(void) {   // MP_CNT is the count stored; the log has the timings
+    open_menu(29, -1);
+    cpu_t c = {0};
+    c.crc = crc32_update(0, ram, MENU_LEN);
+    for (uint32_t i = 0; i < MENU_LEN; i++) send(&c, ram[i]);
+    for (int i = 3; i >= 0; i--) send(&c, (uint8_t)(c.crc >> (8 * i)));
+    CHECK(P(MP_STATUS) == MENU_ST_OK && P32(MP_CNT) == menu_run_state()->stored && menu_run_state()->stored == MENU_LEN);
+    menu_run_busy(menu_run_state(), 17);
+    menu_run_busy(menu_run_state(), 5);
+    CHECK(menu_run_state()->busy_us_max == 17);
+    menu_run_log(menu_run_state());
+}
+
+// ---- the way in from the banner
+
+static void t_help_in_banner_opens_menu_on_banner_rom(void) {
+    open_banner(30);
+    banner_key(0x4d);   // Down: entry 2 shown
+    CHECK(sw.next == 2);
+    banner_key(BANNER_KEY_HELP);
+    banner_final();     // its last loop; the adapter puts the menu in around it
+    for (int i = 0; i < 4; i++) CHECK(table[i] == menu_head[i]);
+    CHECK(sw.phase == ROMSWITCH_TRAP);
+    bus(BANNER_BLOCK / 2);   // JMP $F80002 -> the menu's entry: it runs
+    CHECK(sw.phase == ROMSWITCH_MENU && menu_run_state()->start_idx == 2 && table[MAGIC_IDX] == BANNER_MARKER);
+    for (uint32_t w = BANNER_FINAL / 2; w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2; w++)
+        CHECK(table[w] == menu_block[w - BANNER_BLOCK / 2]);
+    run_t o = run((ev_t[]){KEY(0x45)}, 1);   // Esc
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && o.synced);
+    CHECK(snap.m.hl == 2 && snap.action == MA_CANCEL);
+    CHECK(serving(0) && rom_store_selected(sw.entries, sw.count) == 0);
+
+    open_banner(31);   // Help, then Return in the menu: the banner's image once, the default kept
+    banner_key(BANNER_KEY_HELP);
+    banner_final();
+    bus(BANNER_BLOCK / 2);
+    run_t o2 = run((ev_t[]){KEY(0x44)}, 1);
+    CHECK(o2.result == MENU_RES_PASS && serving(1) && rom_store_selected(sw.entries, sw.count) == 0);
+
+    open_banner(32);   // without Help the banner is as before: Return boots the image shown and saves it
+    banner_key(0x44);
+    banner_final();
+    bus(4);
+    CHECK(serving(1) && rom_store_selected(sw.entries, sw.count) == 1);
+}
+
+static void t_right_button_opens_menu(void) {
+    open_banner(33);
+    banner_key(BANNER_KEY_RMB);
+    banner_final();
+    bus(BANNER_BLOCK / 2);
+    CHECK(sw.phase == ROMSWITCH_MENU && menu_run_state()->start_idx == 1);
+    run_t o = run((ev_t[]){KEY(0x4d), KEY(0x44)}, 2);   // Down, Return: entry 2 once
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(2));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0);
+
+    open_banner(34);   // the button, then a reset before the banner's hand-over: it steps on, the request forgotten
+    banner_key(BANNER_KEY_RMB);
+    for (int k = 0; k < 200; k++) { now_us += 1000; romswitch_poll(&sw); }
+    reads++;
+    romswitch_poll(&sw);
+    CHECK(sw.phase == ROMSWITCH_SHOWING && sw.next == 2);
+    banner_key(0x44);
+    banner_final();
+    bus(4);
+    CHECK(serving(2));
+}
+
+// ---- the link while the menu (or the banner) shows
+
+static link_buf_t lb;
+link_stub_dma_t link_stub_dma;
+bool link_stub_ncs = true, link_stub_ready;
+
+// One exchange as the main board makes it: the request, READY, the response read. Returns the status; the payload
+// is at lb.tx + 4, *plen bytes.
+static int link_call(const uint8_t *req, uint32_t n, uint32_t *plen) {
+    memcpy(lb.rx, req, n);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - n;   // the receive DMA (channel 0) took n bytes
+    link_poll();
+    if (!link_stub_ready) return -1;
+    uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+    int st = lb.tx[3];
+    *plen = len - 2;
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);   // the response read clocks bytes in too
+    link_poll();   // read: idle again
+    CHECK(!link_stub_ready);
+    return st;
+}
+
+static void t_link_answers_while_menu_shows(void) {
+    open_menu(35, 0);
+    link_init(&lb, &sw);
+    uint32_t cfg_len0;
+    const uint8_t *cfg0 = menu_config_blob(&cfg_len0);
+    uint8_t cfg_copy[64];
+    CHECK(cfg0 && cfg_len0 <= sizeof cfg_copy);
+    memcpy(cfg_copy, cfg0, cfg_len0);
+    cpu_t c = {0};
+    c.crc = crc32_update(0, ram, MENU_LEN);
+    for (uint32_t i = 0; i < MENU_LEN; i++) send(&c, ram[i]);
+    for (int i = 3; i >= 0; i--) send(&c, (uint8_t)(c.crc >> (8 * i)));
+    CHECK(P(MP_STATUS) == MENU_ST_OK);
+    uint32_t n;
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && n > 26);   // HELLO
+    CHECK(lb.tx[4 + 5] == ROMSWITCH_MENU && lb.tx[4 + 2] == 3 && (int8_t)lb.tx[4 + 3] == 0);
+    CHECK(link_call((uint8_t[]){0x02}, 1, &n) == 0 && n == 3 + 17 * 3);   // LIST
+    CHECK(link_call((uint8_t[]){0x06}, 1, &n) == 0);                      // LOG
+    CHECK(link_call((uint8_t[]){0x0B, 0, 0}, 3, &n) == 0);                // MENU_GET
+    uint8_t rd_req[15] = {0x09};
+    for (int i = 0; i < 4; i++) { rd_req[1 + i] = (uint8_t)(sw.entries[1].crc32 >> (8 * i)); rd_req[5 + i] = (uint8_t)(K256 >> (8 * i)); }
+    rd_req[13] = 16;
+    CHECK(link_call(rd_req, 15, &n) == 0 && n == 16 && !memcmp(lb.tx + 4, img[1], 16));   // READ
+    // Everything that would change the store, the settings or the table: BUSY, and nothing changes.
+    static const uint8_t busy_reqs[][10] = {{0x03, 1}, {0x04, 1}, {0x05, 0}, {0x07, 0xff}, {0x07, 1}, {0x08, 0, 0},
+                                            {0x0A, 0, 0, 4, 0, 1, 2, 3, 4}, {0x10, 0, 0, 4, 0, 1, 2, 3, 4}, {0x11, 0},
+                                            {0x12}};
+    static const uint8_t busy_len[] = {2, 2, 2, 2, 2, 3, 9, 9, 2, 1};
+    for (unsigned k = 0; k < sizeof busy_len; k++) CHECK(link_call(busy_reqs[k], busy_len[k], &n) == 7 && n == 0);
+    CHECK(sw.count == 3 && rom_store_selected(sw.entries, sw.count) == 0 && rom_role() == ROM_ROLE_16);
+    const uint8_t *cfg = menu_config_blob(&n);
+    CHECK(cfg && n == cfg_len0 && !memcmp(cfg, cfg_copy, n));   // the config in force: unchanged
+    CHECK(sw.phase == ROMSWITCH_MENU && P(MP_STATUS) == MENU_ST_OK);   // the menu runs on
+    // ...and the 68000 carries on where it was (run() would start over: play the rest by hand): Down, Return
+    CHECK(send(&c, MENU_EV_KEY) && send(&c, 0x4d) && send(&c, MENU_EV_KEY) && send(&c, 0x44));
+    CHECK(P(MP_STATUS) == MENU_ST_DONE);
+    CHECK(link_call((uint8_t[]){0x03, 2}, 2, &n) == 7);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(1));
+    // Idle again: answered as ever.
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4 + 5] == ROMSWITCH_IDLE);
+    CHECK(link_call((uint8_t[]){0x03, 2}, 2, &n) == 0 && rom_store_selected(sw.entries, sw.count) == 2);
+
+    open_banner(36);   // the banner showing: the same
+    link_init(&lb, &sw);
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4 + 5] == ROMSWITCH_SHOWING);
+    CHECK(link_call((uint8_t[]){0x03, 2}, 2, &n) == 7 && rom_store_selected(sw.entries, sw.count) == 0);
 }
 
 int main(void) {
@@ -454,7 +795,16 @@ int main(void) {
         {"menu run: Esc and Cancel return to the running image", t_cancel_returns_running},
         {"menu run: missed or doubled samples: slower, bit-exact", t_lossy_channel},
         {"menu run: no progress for 15 s hands back", t_no_progress_timeout_hands_back},
-        {"menu run: reset while shown restores; reset in the backup starts over", t_reset_while_shown_restores},
+        {"menu run: reset in the backup hands back, RAM untouched, no restore", t_reset_during_backup_hands_back_without_restore},
+        {"menu run: reset while shown restores, then the running image", t_reset_while_shown_restores_then_running},
+        {"menu run: reset in the restore restores again", t_reset_during_restore_restores_again},
+        {"menu run: long Ctrl+Amiga+Amiga while shown cancels (no banner)", t_long_caa_while_shown_cancels},
+        {"menu run: chip reset in the backup, while shown, in the restore", t_chip_reset_each_phase},
+        {"menu run: lost in the middle of an event: a Cancel", t_lost_mid_event_cancels},
+        {"menu run: MP_CNT is the count stored; timings logged", t_counts_and_timings},
+        {"menu run: Help on the banner opens the menu on the banner's image", t_help_in_banner_opens_menu_on_banner_rom},
+        {"menu run: the right button on the banner opens the menu", t_right_button_opens_menu},
+        {"menu run: the link answers while the menu or the banner shows (BUSY for changes)", t_link_answers_while_menu_shows},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }
