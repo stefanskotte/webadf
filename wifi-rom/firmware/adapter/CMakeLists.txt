@@ -58,6 +58,9 @@ set_source_files_properties(src/menu_config.c PROPERTIES COMPILE_OPTIONS -mno-un
 # hardware run hard-faulted on a merged, unaligned ldr in spike_log.
 set_source_files_properties(src/romswitch.c src/spike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 target_link_libraries(romserve hardware_pwm hardware_spi)
+# The firmware must end below ROM_MENU_A (rom_store.h): an implicit linker script with an ASSERT on __flash_binary_end.
+target_link_options(romserve PRIVATE ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
+set_property(TARGET romserve APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
 # BENCH ONLY: drives the socket's /OE and address pins. Never in an Amiga.
 wifirom_rom_target(benchtest src/benchtest.c)
 # The bench test's RAM-resident measuring loop needs the room: a 512-byte RTT buffer is plenty for it.

@@ -11,8 +11,9 @@
  *   'WMN1' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 title_len + title,
  *   u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note },
  *   u32 CRC-32 (crc32.h) of all the bytes before it.
- * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds. Text holds no
- * NUL byte (the parsed strings are C strings). An unknown or invalid blob is no config.
+ * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds. Text is
+ * Latin-1, printable only: every byte 0x20-0x7E or 0xA0-0xFF (no controls, no NUL: the parsed strings are C
+ * strings). An unknown or invalid blob is no config.
  *
  * parse/build/find are pure (no flash, no SDK): the main board builds this file too, with
  * -DMENU_CONFIG_NO_FLASH, to encode and check the same blob. load/save use the adapter's flash (ROM_MENU_A/B in

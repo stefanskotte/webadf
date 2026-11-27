@@ -27,6 +27,9 @@ static void defaults(menu_config_t *c) {
 
 void menu_config_defaults(menu_config_t *out) { defaults(out); }
 
+// The characters a text may hold: printable ASCII and Latin-1 (0x20-0x7E, 0xA0-0xFF); no controls, no NUL.
+static bool char_ok(uint32_t c) { return c >= 0x20 && (c < 0x7f || c >= 0xa0) && c <= 0xff; }
+
 static bool countdown_ok(uint32_t v) { return v == 0 || (v >= MENU_COUNTDOWN_MIN && v <= MENU_COUNTDOWN_MAX); }
 
 // A reader over blob[0..len): every read is bounds-checked; `ok` drops to false on the first overrun.
@@ -42,13 +45,13 @@ static uint32_t rd32(rd_t *r) {
     v |= rd8(r) << 16;
     return v | rd8(r) << 24;
 }
-// A length-prefixed string of at most max bytes, no NUL, into out (max + 1 bytes; NULL: skip).
+// A length-prefixed string of at most max bytes, every one char_ok, into out (max + 1 bytes; NULL: skip).
 static void rd_str(rd_t *r, char *out, uint32_t max) {
     uint32_t n = rd8(r);
     if (n > max) { r->ok = false; return; }
     for (uint32_t i = 0; i < n && r->ok; i++) {
         uint32_t c = rd8(r);
-        if (c == 0) r->ok = false;
+        if (!char_ok(c)) r->ok = false;
         if (out) out[i] = (char)c;
     }
     if (out && r->ok) out[n] = 0;
@@ -92,8 +95,10 @@ static void wr8(wr_t *w, uint32_t v) {
 }
 static void wr32(wr_t *w, uint32_t v) { wr8(w, v); wr8(w, v >> 8); wr8(w, v >> 16); wr8(w, v >> 24); }
 static bool wr_str(wr_t *w, const char *s, size_t field, uint32_t max) {
-    size_t n = strnlen(s, field);
+    size_t n = 0;
+    while (n < field && s[n]) n++;   // bounded strlen (strnlen isn't C11)
     if (n > max) return false;
+    for (size_t i = 0; i < n; i++) if (!char_ok((uint8_t)s[i])) return false;
     wr8(w, (uint32_t)n);
     for (size_t i = 0; i < n; i++) wr8(w, (uint8_t)s[i]);
     return true;

@@ -22,7 +22,7 @@
  * 0xFE000-0xFFFFF; the firmware is written from 0 up (romserve is ~70 KB). So the two sectors under the settings:
  * the firmware keeps 0-0xFBFFF (1008 KB), and the menu config never touches an image or the settings.
  */
-#define ROM_MENU_A        0x000FC000u
+#define ROM_MENU_A        0x000FC000u   // flash_limit.ld: the romserve link fails if the firmware reaches it
 #define ROM_MENU_B        0x000FD000u
 #define ROM_STORE_MAX     32  // a 16 MB flash holds about 29 x 512 KB
 

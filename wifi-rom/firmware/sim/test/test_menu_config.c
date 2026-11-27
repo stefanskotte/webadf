@@ -159,6 +159,35 @@ static void test_python_vector(void) {
     CHECK(menu_config_build(&got, blob, sizeof blob) == sizeof v && memcmp(blob, v, sizeof v) == 0);
 }
 
+// Text bytes: 0x20-0x7E and 0xA0-0xFF only, in parse and in build, in every text field.
+static void test_charset(void) {
+    static const uint8_t bad[] = {0x01, 0x1f, 0x7f, 0x80, 0x9f}, good[] = {0x20, 0x7e, 0xa0, 0xff};
+    for (int field = 0; field < 3; field++)
+        for (unsigned k = 0; k < sizeof bad + sizeof good; k++) {
+            bool ok = k >= sizeof bad;
+            uint8_t ch = ok ? good[k - sizeof bad] : bad[k];
+            make_small(&cfg, "ab", 10);
+            char *t = field == 0 ? cfg.title : field == 1 ? cfg.item[0].name : cfg.item[1].note;
+            t[0] = 'x'; t[1] = (char)ch; t[2] = 0;
+            uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+            CHECK((n != 0) == ok);
+            // The same blob built with a harmless byte, then that byte patched in (CRC redone): parse must agree.
+            t[1] = 'y';
+            n = menu_config_build(&cfg, blob, sizeof blob);
+            CHECK(n > 0);
+            uint8_t *at = memchr(blob, 'y', n);
+            CHECK(at != NULL);
+            if (!at) continue;
+            *at = ch;
+            recrc(blob, n);
+            CHECK(menu_config_parse(blob, n, &got) == ok);
+            if (ok) {
+                const char *g = field == 0 ? got.title : field == 1 ? got.item[0].name : got.item[1].note;
+                CHECK((uint8_t)g[1] == ch);
+            }
+        }
+}
+
 static void test_find(void) {
     make_small(&cfg, "t", 10);
     cfg.item[2] = cfg.item[0];
@@ -311,6 +340,7 @@ int main(void) {
         {"parse_roundtrip: build then parse, at the limits", test_roundtrip},
         {"parse_rejects: magic, CRC, length, n, text lengths, countdown", test_rejects},
         {"a blob from tools/link.py parses and rebuilds byte for byte", test_python_vector},
+        {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
         {"defaults_when_empty", test_defaults_when_empty},
         {"save + load alternate sectors, newest wins", test_save_load},

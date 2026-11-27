@@ -28,7 +28,7 @@
     link.py menu-set <file.json>  store the boot menu's config on the adapter: {"title": "wifirom", "countdown": 10,
                                   "items": [{"crc": "9a3b1c2d", "size": 524288, "name": "3.2.3", "note": "A1200",
                                   "hidden": false}, ...]}; images by crc32 (hex string or number) and size in bytes,
-                                  as list shows them. title <= 32 bytes, name <= 32, note <= 24 (Latin-1), <= 32
+                                  as list shows them. title <= 32 bytes, name <= 32, note <= 24 (printable Latin-1), <= 32
                                   items; countdown 0 = off, else 3..60 s. Missing keys: title "wifirom",
                                   countdown 10, note "", hidden false.
     link.py menu-get              print the stored config as that JSON (the defaults if none is stored)
@@ -121,11 +121,31 @@ MENU_PIECE = 512   # MENU_SET's / MENU_GET's data per frame
 MENU_DEFAULTS = {"title": "wifirom", "countdown": 10, "items": []}
 
 
+def _menu_char_ok(c):
+    """Printable Latin-1 only: 0x20-0x7E and 0xA0-0xFF (the adapter's char_ok)."""
+    return 0x20 <= c <= 0x7E or 0xA0 <= c <= 0xFF
+
+
 def _menu_text(s, mx, what):
-    b = str(s).encode("latin-1")   # the Amiga's character set; raises on anything else
-    if len(b) > mx or b"\0" in b:
-        raise ValueError(f"{what} {s!r}: at most {mx} bytes, no NUL")
+    try:
+        b = str(s).encode("latin-1")   # the Amiga's character set
+    except UnicodeEncodeError:
+        raise ValueError(f"{what} {s!r}: not Latin-1") from None
+    if len(b) > mx:
+        raise ValueError(f"{what} {s!r}: at most {mx} bytes")
+    if not all(_menu_char_ok(c) for c in b):
+        raise ValueError(f"{what} {s!r}: printable characters only (0x20-0x7E, 0xA0-0xFF)")
     return bytes([len(b)]) + b
+
+
+def _menu_u32(v, what):
+    try:
+        n = int(v, 16) if isinstance(v, str) else int(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} {v!r}: not a number{' (hex)' if isinstance(v, str) else ''}") from None
+    if not 0 <= n <= 0xFFFFFFFF:
+        raise ValueError(f"{what} {v!r}: out of range (0..2^32-1)")
+    return n
 
 
 def menu_build(cfg):
@@ -137,12 +157,14 @@ def menu_build(cfg):
     if len(items) > MENU_ITEMS_MAX:
         raise ValueError(f"{len(items)} items: at most {MENU_ITEMS_MAX}")
     body = bytes([cd]) + _menu_text(cfg.get("title", "wifirom"), MENU_TITLE_MAX, "title") + bytes([len(items)])
-    for it in items:
-        crc = it["crc"]
-        crc = int(crc, 16) if isinstance(crc, str) else int(crc)
+    for i, it in enumerate(items):
+        if "crc" not in it or "size" not in it:
+            raise ValueError(f"item {i}: needs crc and size")
+        crc, size = _menu_u32(it["crc"], f"item {i} crc"), _menu_u32(it["size"], f"item {i} size")
         flags = 1 if it.get("hidden") else 0
-        body += struct.pack("<IIB", crc & 0xFFFFFFFF, int(it["size"]), flags)
-        body += _menu_text(it.get("name", ""), MENU_NAME_MAX, "name") + _menu_text(it.get("note", ""), MENU_NOTE_MAX, "note")
+        body += struct.pack("<IIB", crc, size, flags)
+        body += _menu_text(it.get("name", ""), MENU_NAME_MAX, f"item {i} name")
+        body += _menu_text(it.get("note", ""), MENU_NOTE_MAX, f"item {i} note")
     total = 4 + 2 + len(body) + 4
     head = MENU_MAGIC + struct.pack("<H", total) + body
     return head + struct.pack("<I", zlib.crc32(head) & 0xFFFFFFFF)
@@ -163,24 +185,26 @@ def menu_parse(b):
         pos += n
         return b[pos - n:pos]
 
-    def text(mx):
+    def text(mx, what):
         n = take(1)[0]
         t = take(n)
-        if n > mx or b"\0" in t:
-            raise ValueError("menu blob: a text too long or with a NUL")
+        if n > mx:
+            raise ValueError(f"menu blob: {what} longer than {mx} bytes")
+        if not all(_menu_char_ok(c) for c in t):
+            raise ValueError(f"menu blob: {what} holds a non-printable byte")
         return t.decode("latin-1")
 
     cd = take(1)[0]
     if cd != 0 and not 3 <= cd <= 60:
         raise ValueError(f"menu blob: countdown {cd}")
-    cfg = {"title": text(MENU_TITLE_MAX), "countdown": cd, "items": []}
+    cfg = {"title": text(MENU_TITLE_MAX, "title"), "countdown": cd, "items": []}
     n = take(1)[0]
     if n > MENU_ITEMS_MAX:
         raise ValueError(f"menu blob: {n} items")
-    for _ in range(n):
+    for i in range(n):
         crc, size, flags = struct.unpack("<IIB", take(9))
-        cfg["items"].append({"crc": f"{crc:08x}", "size": size, "name": text(MENU_NAME_MAX),
-                             "note": text(MENU_NOTE_MAX), "hidden": bool(flags & 1)})
+        cfg["items"].append({"crc": f"{crc:08x}", "size": size, "name": text(MENU_NAME_MAX, f"item {i} name"),
+                             "note": text(MENU_NOTE_MAX, f"item {i} note"), "hidden": bool(flags & 1)})
     if pos != len(b) - 4:
         raise ValueError("menu blob: bytes left over")
     return cfg
