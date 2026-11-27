@@ -48,7 +48,7 @@ function(wifirom_rom_target name main_src)
 endfunction()
 
 wifirom_rom_target(romserve src/romserve.c)
-target_sources(romserve PRIVATE src/led.c src/link.c src/menu_config.c src/menu_model.c src/menu_render.c)
+target_sources(romserve PRIVATE src/led.c src/link.c src/menu_config.c src/menu_model.c src/menu_render.c src/menu_run.c)
 # link.c works on frames in the USB RAM (device memory): an unaligned access there faults (see link.c's top).
 set_source_files_properties(src/link.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # menu_config.c parses MENU_SET's blob and copies blobs a byte at a time; built the same way so a merged access to a
@@ -57,6 +57,9 @@ set_source_files_properties(src/menu_config.c PROPERTIES COMPILE_OPTIONS -mno-un
 # The same for the switch state (romswitch_t, with the spike's state, lives in the USB RAM too): the first spike
 # hardware run hard-faulted on a merged, unaligned ldr in spike_log.
 set_source_files_properties(src/romswitch.c src/topaz.c src/spike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# The boot menu: menu_run.c copies romswitch's entries out of the USB RAM, and the model and renderer get pointers
+# that started there; all three built the same way, so no merged access can be unaligned whatever they are given.
+set_source_files_properties(src/menu_run.c src/menu_model.c src/menu_render.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 target_link_libraries(romserve hardware_pwm hardware_spi)
 # The firmware must end below ROM_MENU_A (rom_store.h): an implicit linker script with an ASSERT on __flash_binary_end.
 target_link_options(romserve PRIVATE ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)

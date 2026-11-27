@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h, and the backup spike
-# (spike.S, boot menu phase 1) into ../adapter/src/spike_rom.h.
+# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h, the backup spike
+# (spike.S, boot menu phase 1) into ../adapter/src/spike_rom.h, and the boot menu (menu.S) into
+# ../adapter/src/menu_rom.h.
 # Needs m68k-elf-gcc (brew install m68k-elf-gcc). The generated header is committed, so the adapter
 # firmware builds without it.
 set -euo pipefail
@@ -15,6 +16,20 @@ b = open(sys.argv[1], "rb").read()
 name = sys.argv[3]
 assert len(b) == 0x80000, len(b)
 head, block = b[:8], b[0x7E000:0x80000]
+if name == "menu":   # the assembler worked the CRC-32 table out: it must be zlib's
+    t = [int.from_bytes(b[0x7F000 + 4 * i:0x7F004 + 4 * i], "big") for i in range(256)]
+    def ref(n):
+        for _ in range(8):
+            n = (n >> 1) ^ 0xEDB88320 if n & 1 else n >> 1
+        return n
+    assert t == [ref(i) for i in range(256)], "menu.S: CRC table wrong"
+    import binascii
+    def crc68k(data):   # menu.S's CRCSTEP, with the table it assembled
+        c = 0xffffffff
+        for x in data:
+            c = t[(c ^ x) & 0xff] ^ (c >> 8)
+        return c ^ 0xffffffff
+    assert crc68k(b"123456789") == binascii.crc32(b"123456789") == 0xCBF43926
 def arr(name, d):
     words = [d[i] << 8 | d[i + 1] for i in range(0, len(d), 2)]
     lines = ",\n".join("    " + ", ".join(f"0x{w:04x}" for w in words[i:i + 12]) for i in range(0, len(words), 12))
@@ -28,5 +43,6 @@ echo "wrote ../adapter/src/$1_rom.h"
 }
 build banner
 build spike
+build menu
 rm -r "$out"
 m68k-elf-objdump -d -m68000 --start-address=0x7e000 --stop-address=0x7ef10 <(true) >/dev/null 2>&1 || true

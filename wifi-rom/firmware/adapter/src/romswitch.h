@@ -51,8 +51,12 @@ typedef struct {
     uint32_t last_key, key_at;   // banner key window: the last key read and when
     // trap (romswitch_trap): catching a running CPU in the ROM
     bool trap_banner, restarting;
+    // A program the trap leads to instead of the banner (ROMSWITCH_PROG_*: the spike, the boot menu), and whether
+    // a reset is holding it. (One byte, not a bool each: the USB RAM has a few bytes left.) The boot menu's own
+    // state lives in the table while it runs (menu_run.h), not here.
+    uint8_t trap_prog;
+    bool prog_in_reset;
     // SPIKE (boot menu phase 1): the chip RAM backup test program, see spike.h
-    bool trap_spike, spike_in_reset;
     spike_t spike;
     uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads, traps, catches;
 } romswitch_t;
@@ -84,6 +88,16 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner);
 // that was running. Link RESTART 0xfe.
 // fill (TEST ONLY, RESTART 0xfd): the 68000 first fills the region with a known pattern and checks it after.
 bool romswitch_spike(romswitch_t *s, bool fill);
+
+/*
+ * The boot menu (menu_layout.h, banner/menu.S): as romswitch_trap, into the menu program, which backs up chip RAM
+ * into the adapter, shows the menu with entry start_idx highlighted (not a servable entry: the running one), and
+ * hands over to what the Amiga chose: Boot and the countdown boot that image once (the default stays), Set default
+ * makes it the default and boots it, Cancel goes back to the running image. RAM is put back on every way out.
+ * Link RESTART 0xff. from_banner: opened from the banner (its Help key / right button), not by a restart; that
+ * path is Task 5's and refused for now. False if it can't (32-bit pair, already switching, nothing running).
+ */
+bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);

@@ -13,7 +13,10 @@
     link.py log [-f]              the adapter's log (-f: keep following)
     link.py read <n> <file>       copy image n's payload back out of the adapter's flash (512 bytes at a time)
     link.py restart <n>           restart the running Amiga into image n now (the default is left alone)
-    link.py menu                  restart the running Amiga into the ROM banner (pick with the keys)
+    link.py restart menu          restart the running Amiga into the boot menu (RESTART 0xff; the running image
+                                  highlighted; chip RAM is backed up into the adapter and put back): waits for the
+                                  Amiga's choice and prints the adapter's menu lines. `link.py menu` is the same.
+    link.py restart banner        restart into the quick-switch banner instead (RESTART 0xfc; bench)
     link.py restart spike         SPIKE (boot menu phase 1): restart into the chip RAM backup test (32 KB at
                                   $40000 backed up into the adapter, overwritten, restored, verified), then
                                   back into the running image; prints the adapter's spike lines
@@ -331,22 +334,28 @@ def cmd_upload(l, roms):
     print(f"\r  added as image {idx} at 0x{off:07x} in {dt:.1f} s ({len(img) / 1024 / dt:.0f} KB/s)")
 
 
+RESTART_CODES = {"menu": 0xFF, "banner": 0xFC, "spike": 0xFE, "spike fill": 0xFD}
+
+
 def restart(l, n):
-    """n: image index, None = the banner, "spike" = the chip RAM backup spike (RESTART 0xfe), "spike fill" = its
-    TEST-ONLY variant that fills the region with a pattern first (RESTART 0xfd)."""
+    """n: image index, or "menu" (the boot menu, RESTART 0xff), "banner" (the quick-switch banner, 0xfc), "spike"
+    (the chip RAM backup spike, 0xfe), "spike fill" (its TEST-ONLY variant that fills the region first, 0xfd)."""
     spike = n in ("spike", "spike fill")
+    menu = n == "menu"
     try:
-        l.call(0x07, bytes([0xFD if n == "spike fill" else 0xFE if spike else 0xFF if n is None else n]))
+        l.call(0x07, bytes([RESTART_CODES[n] if isinstance(n, str) else n]))
     except IOError as e:
-        raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the menu, or busy)")
+        raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the banner, or busy)")
     # The adapter answers at once and then follows the CPU; its log says how it went. The spike shows its
-    # pattern for 2 s and its result for 1 s, so give it longer (the link is busy while the adapter follows it).
+    # pattern for 2 s and its result for 1 s; the menu stays up until the Amiga chooses (or its countdown runs
+    # out), and the link is busy all the while the adapter follows it: keep asking.
     time.sleep(5.0 if spike else 1.0)
     t = ""
-    for _ in range(20 if spike else 10):
+    done = ("restarted", "now serving", "timed out", "no progress", "lost the CPU", "isn't reading")
+    for _ in range(600 if menu else 20 if spike else 10):
         try:
             t += l.call(0x06).decode(errors="replace")
-            if not spike or "spike: PASS" in t or "spike: FAIL" in t or "restarted" in t or "timed out" in t:
+            if (not spike and not menu) or "spike: PASS" in t or "spike: FAIL" in t or any(d in t for d in done):
                 break
         except (IOError, TimeoutError):
             pass
@@ -397,9 +406,9 @@ def main():
             l.reset(ms)
             print(f"Amiga reset ({ms} ms)")
         elif a.cmd == "restart":
-            restart(l, " ".join(a.args) if a.args[0] == "spike" else int(a.args[0]))
+            restart(l, " ".join(a.args) if a.args[0] in RESTART_CODES or a.args[0] == "spike" else int(a.args[0]))
         elif a.cmd == "menu":
-            restart(l, None)
+            restart(l, "menu")
         elif a.cmd == "role":
             l.call(0x04, bytes([ROLES[a.args[0]]]))
             print(f"role {a.args[0]}: from the Amiga's next reset")

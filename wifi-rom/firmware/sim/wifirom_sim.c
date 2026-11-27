@@ -1,7 +1,7 @@
 /*
  * WinUAE model of the wifirom adapter.
  *
- * The adapter's own firmware sources (rom_store.c, rom_image.c, romswitch.c, crc32.c) are compiled into
+ * The adapter's own firmware sources (rom_store.c, rom_image.c, romswitch.c, the boot menu's, ...) are compiled into
  * WinUAE with WIFIROM_SIM and these stand-ins for the RP2350: the flash is a buffer loaded from (and
  * saved back to) a file, the ROM table is a buffer the emulated Kickstart reads come from, the clock is
  * emulated time. Every Kickstart read the CPU makes reaches romswitch_read() as on the real bus, and
@@ -196,13 +196,15 @@ void wifirom_sim_set_role(int k, int role) {
     if (keep) select_adapter(keep);
 }
 
-// As the link's RESTART: restart the running machine into image i, or into the banner (i == -1), or into the
-// SPIKE (i == -2, RESTART 0xfe; i == -3, the FILL test, RESTART 0xfd).
+// As the link's RESTART: restart the running machine into image i, or into the boot menu (i == -1, RESTART 0xff),
+// the banner (i == -4, RESTART 0xfc), or the SPIKE (i == -2, RESTART 0xfe; i == -3, the FILL test, RESTART 0xfd).
 int wifirom_sim_restart(int i) {
     int ok = 1;
     for (int k = 0; k < n_ad; k++) {
         select_adapter(&ad[k]);
-        ok &= i <= -2 ? romswitch_spike(&ad[k].sw, i == -3) : romswitch_trap(&ad[k].sw, i, i < 0);
+        romswitch_t *s = &ad[k].sw;
+        ok &= i == -1 ? romswitch_menu(s, false, s->current) : i == -4 ? romswitch_trap(s, -1, true)
+            : i <= -2 ? romswitch_spike(s, i == -3) : romswitch_trap(s, i, false);
     }
     return ok;
 }

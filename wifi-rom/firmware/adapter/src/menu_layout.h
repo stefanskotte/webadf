@@ -1,0 +1,115 @@
+#pragma once
+/*
+ * The boot menu's 68000 program (banner/menu.S) and its protocol with the adapter (menu_run.c). Shared by both
+ * (the assembler includes it too: #defines only). Offsets are bytes into the 512 KB ROM window ($F80000 + offset).
+ *
+ * THE TABLE while the menu runs (it holds no image then; hand_over reloads the image from flash):
+ *   0x00000-0x00007  words 0-3: SSP, JMP, the entry (a reset while it runs starts it again)
+ *   0x40000-0x5FFFF  the adapter's scratch (menu_run_t: the model, the config, a copy of the entries, the font).
+ *                    The adapter's own RAM is full, so its menu state lives here. The 68000 never reads it.
+ *   0x60000-0x67CFF  MENU_SCREEN: the screen as the adapter renders it (menu_render.h), plane 0 then plane 1
+ *   0x70000-0x77FFF  MENU_BUF: the adapter's copy of the region (the backup), served back for the restore
+ *   0x78000-0x783FF  MENU_CHAN: the channel, 512 words (only the address of a read counts)
+ *   0x7E000-0x7EBFF  the program (BANNER_BLOCK: the entry, as the banner's and the spike's)
+ *   0x7EC00          MENU_PARAMS (= BANNER_PARAMS): the words below, written by the adapter
+ *   0x7EE00, 0x7EF00 FINAL loop and MAGIC, in the banner's places, so romswitch's hand_over works unchanged
+ *   0x7F000-0x7F3FF  MENU_CRCTAB: the CRC-32 table (assembled into the program)
+ *   0x7F400-         MENU_PTRIMG: the pointer sprite's image, copied into chip RAM
+ *
+ * CHIP RAM: only the region, $40000-$47FFF (32 KB; why there: spike_layout.h / the spike report). The 68000 writes
+ * it only once the adapter has confirmed a full backup, and puts it back on every way out:
+ *   $40000  plane 0 (16,000 bytes)      $43E80  plane 1 (16,000 bytes)
+ *   $47D00  copper list (< 128 bytes)   $47D80  pointer sprite (52 bytes)   $47DC0  empty sprite (4 bytes)
+ *   $47DC4  the 68000's variables       $47E00-$47FFF  its stack (used only between the confirm and the restore)
+ *
+ * CHANNEL 68000 -> adapter, as the spike's: one byte per handshake. To send byte number n (0, 1, 2, ...; counted
+ * over the whole session) with value b, the 68000 reads the ROM word at MENU_CHAN + 2 * ((n & 1) << 8 | b) and polls
+ * MP_ACK until it reads (n + 1) & 0xffff, reading the channel word again on every turn. The adapter takes a channel
+ * read whose parity bit is n & 1 as byte n and sets MP_ACK to n + 1; a read with the other parity is the previous
+ * byte seen again and is ignored. A missed or doubled sample costs a turn, never a byte. Whatever a byte makes the
+ * adapter do (the confirm, a redraw, DONE) is in the table before its ACK.
+ *
+ * STREAM:
+ *   [0, 32768)   the region, word by word, high byte first
+ *   4 bytes      the 68000's CRC-32 of the region (crc32.h's: IEEE, as zlib), big-endian. Before acking the last,
+ *                the adapter checks it against its own and writes MP_CNT, MP_CRC and MP_STATUS (OK or BAD); with OK
+ *                it has also drawn the whole screen (MP_SEQ 1, lines 0-199). The 68000 writes RAM only if STATUS is
+ *                OK, CNT is 32768 and CRC equals its own; otherwise it goes straight to FINAL, RAM untouched.
+ *   events       one opcode byte, then its arguments:
+ *                  'K' code          a raw key code from the keyboard (a key-up has bit 7 set; the model ignores it)
+ *                  'M' xh xl y       a mouse button pressed, at pointer x = (xh & 3) << 8 | xl (0-639), y (0-199);
+ *                                    xh bit 7 = the left button, bit 6 = the right one (MENU_M_LEFT / MENU_M_RIGHT)
+ *                  'T'               a tick, every MENU_TICK_FRAMES frames: the countdown (timed by the adapter's own
+ *                                    clock) is looked at only then, and the tick is the heartbeat the 15 s
+ *                                    no-progress timeout waits for
+ *                With an event's last byte the adapter updates the model; if the screen changed it renders it into
+ *                MENU_SCREEN, writes MP_FIRST/MP_LAST (the lines that differ) and bumps MP_SEQ; on an action it
+ *                writes MP_TARGET and MP_STATUS = DONE. Then the ACK. The 68000 copies MP_FIRST..MP_LAST into its
+ *                planes whenever MP_SEQ is not the one it copied last, before it sends anything else: so the adapter
+ *                only ever draws while the 68000 waits for an ACK, never under a copy.
+ *   'R'          after DONE: the 68000 turns the display off and restores the region from MENU_BUF
+ *   'P' or 'F'   the restored region's CRC-32 is its own from the backup (and the adapter's), or not
+ *   then the FINAL loop: the adapter hands over at the MAGIC read (BOOT: the chosen image, booted once, or made the
+ *   default first for Set default; CANCEL: the image that was running).
+ *
+ * TIMEOUTS. The 68000 polls an ACK MENU_POLLS times (over a second). Before the confirm a timeout means: FINAL, RAM
+ * untouched. After it: restore and FINAL (the adapter then hands back to the running image). The adapter, with no
+ * byte for 15 s (the ticks stop), hands over as at MAGIC.
+ *
+ * A RESET while it runs (the adapter sees the bus quiet): if the backup was confirmed, the adapter sets MP_STATUS to
+ * RESTORE, MP_ACK to the byte count and MP_TARGET to CANCEL, so the program, started again from words 0-3, skips the
+ * backup and restores from MENU_BUF against MP_CRC (it has lost its own); otherwise it starts over.
+ */
+#include "banner_layout.h"
+
+#define MENU_REGION      0x40000   // chip RAM
+#define MENU_LEN         0x8000    // 32 KB backed up
+#define MENU_PLANE0      0x40000
+#define MENU_PLANE1      0x43E80   // MENU_PLANE0 + 16,000
+#define MENU_COPPER      0x47D00
+#define MENU_SPRITE      0x47D80
+#define MENU_NULLSPR     0x47DC0
+#define MENU_VARS        0x47DC4
+#define MENU_STACK       0x48000   // top (first push lands at $47FFE)
+
+#define MENU_SCRATCH     0x40000   // table offsets
+#define MENU_SCRATCH_END 0x60000
+#define MENU_SCREEN      0x60000
+#define MENU_SCREEN_BYTES 32000
+#define MENU_BUF         0x70000
+#define MENU_CHAN        0x78000
+#define MENU_CHAN_WORDS  512
+#define MENU_PARAMS      BANNER_PARAMS
+#define MENU_CRCTAB      0x7F000
+#define MENU_PTRIMG      0x7F400
+
+// Words at MENU_PARAMS + offset, written by the adapter.
+#define MP_ACK           0x00      // bytes accepted so far, low 16 bits
+#define MP_STATUS        0x02      // MENU_ST_*
+#define MP_CNT           0x04      // u32: region bytes received (at the confirm)
+#define MP_CRC           0x08      // u32: the adapter's CRC-32 of them
+#define MP_SEQ           0x0C      // bumped with every redraw
+#define MP_FIRST         0x0E      // first and last screen line the redraw changed (inclusive)
+#define MP_LAST          0x10
+#define MP_TARGET        0x12      // MENU_TG_*, with STATUS DONE (or RESTORE)
+#define MP_WORDS         10
+
+#define MENU_ST_OK       0x600D    // backup confirmed: the screen is drawn, the 68000 may write RAM
+#define MENU_ST_BAD      0xBAD5    // the backup didn't check: RAM must stay untouched
+#define MENU_ST_DONE     0xD0E0    // an action: restore and go to FINAL
+#define MENU_ST_RESTORE  0x8E57    // after a reset: restore only
+
+#define MENU_TG_BOOT     1         // an image is booted (Boot, Set default, the countdown)
+#define MENU_TG_CANCEL   2         // back to the running image
+
+#define MENU_EV_KEY      'K'
+#define MENU_EV_MOUSE    'M'
+#define MENU_EV_TICK     'T'
+#define MENU_EV_RESTORE  'R'
+#define MENU_RES_PASS    'P'
+#define MENU_RES_FAIL    'F'
+#define MENU_M_LEFT      0x80
+#define MENU_M_RIGHT     0x40
+
+#define MENU_TICK_FRAMES 8
+#define MENU_POLLS       200000    // ACK polls before the 68000 gives up on a byte (about 1.5 s at 7 MHz)

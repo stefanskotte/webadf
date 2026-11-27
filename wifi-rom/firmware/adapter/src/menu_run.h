@@ -1,0 +1,72 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "menu_config.h"
+#include "menu_model.h"
+#include "rom_store.h"
+#include "topaz.h"
+
+/*
+ * The adapter's side of the boot menu program (menu_layout.h, banner/menu.S): the chip RAM backup, the input
+ * events, the redraws and the outcome. Pure table logic, no timers or bus, like spike.c: romswitch.c feeds it the
+ * ROM reads and the time, the host test (sim/test/test_menu_run.c) plays the 68000.
+ *
+ * Its state, menu_run_t, lives in the table's scratch area (menu_run_state()), not in the adapter's RAM (full) or
+ * the USB RAM. It is set up when the program starts running (menu_run_start), since until then the trap's field
+ * covers that area. The model works on a copy of the entries, so neither it nor the renderer reads the USB RAM.
+ */
+typedef struct {
+    menu_t m, prev;                 // the model, and its state before the event being handled (for the dirty lines)
+    menu_config_t cfg;
+    rom_entry_t e[ROM_STORE_MAX];   // a copy of romswitch's entries (in menu order)
+    topaz_t font;
+    int n, default_idx, running_idx, start_idx;
+    bool has_font, has_cfg;
+    uint32_t bytes;                 // bytes accepted = the ACK
+    uint32_t crc, cpu_crc;          // CRC-32 of the region as received (running, then final), and the 68000's
+    uint32_t dups;                  // channel reads of the byte already taken (the 68000 still polling)
+    uint32_t t_start, t_confirm, t_done, t_last;   // us: first byte, confirm, DONE, last byte (no-progress timeout)
+    uint32_t last_us, ms;           // the menu's own millisecond clock, from the us times (wraps cleanly)
+    uint32_t keys, clicks, ticks, redraws;
+    uint16_t hold;                  // the region's word being put together (high byte first)
+    uint16_t seq;                   // MP_SEQ
+    uint8_t status;                 // MR_*
+    uint8_t ev, ev_got, ev_arg[3];  // the event being received: opcode, arguments so far
+    uint8_t action;                 // menu_action_t that ended it (MA_BOOT, MA_SET_DEFAULT, MA_CANCEL), or MA_NONE
+    int8_t chosen;                  // the entry it acts on (MA_BOOT / MA_SET_DEFAULT)
+    char result;                    // the 68000's restore result: 'P', 'F', or 0 (not reported)
+    uint8_t runs;                   // program starts seen (more than 1: a reset while it ran)
+} menu_run_t;
+
+enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE };
+
+// The state, at the start of the table's scratch area (aligned for the struct).
+menu_run_t *menu_run_state(void);
+
+// Puts the program into the table: words 0-3 and the block (code, cleared parameters, FINAL, MAGIC, CRC table).
+void menu_run_install(void);
+
+/*
+ * The program has started (its first fetches seen): sets the state up. e[0..n) the entries in menu order (copied),
+ * default_idx/running_idx/start_idx entry indices (-1: none; start: the one to highlight first), font NULL for the
+ * built-in one. The config is loaded from flash here. Cheap: the screen is drawn at the confirm.
+ */
+void menu_run_start(menu_run_t *r, const rom_entry_t *e, int n, int default_idx, int running_idx, int start_idx,
+                    const topaz_t *font);
+
+// One ROM read at word index idx, at time us. Only channel reads do anything.
+void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us);
+
+// A reset while it ran (the machine is quiet): confirmed -> the program, started again, only restores (and the
+// outcome becomes a cancel unless an action had already been chosen); not confirmed -> it starts over.
+void menu_run_reset(menu_run_t *r);
+
+/*
+ * What the hand-over does, once the 68000 is in FINAL: MA_BOOT (boot *chosen once), MA_SET_DEFAULT (make *chosen
+ * the default, then boot it) or MA_CANCEL (back to the running image: also the answer when no action was chosen,
+ * the backup never checked, or the channel was lost).
+ */
+menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen);
+
+// printf's how it went.
+void menu_run_log(const menu_run_t *r);

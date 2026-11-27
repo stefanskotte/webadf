@@ -20,11 +20,13 @@
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
- *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner; 0xfe: SPIKE, the chip RAM
- *                     backup test, banner/spike.S, then back to the running image; 0xfd: the same, TEST ONLY: the
- *                     region is first filled with a known pattern, so it destroys what was there), with no reset
- *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
- *                     restart takes a frame or two, and the link is busy until it is done.
+ *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the boot menu, banner/menu.S, the running
+ *                     image highlighted, chip RAM kept: romswitch_menu; 0xfc: into the banner, for the bench; 0xfe:
+ *                     SPIKE, the chip RAM backup test, banner/spike.S, then back to the running image; 0xfd: the
+ *                     same, TEST ONLY: the region is first filled with a known pattern, so it destroys what was there),
+ *                     with no reset line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once;
+ *                     the restart takes a frame or two, and the link is busy until it is done (the menu: until the
+ *                     Amiga has chosen; the countdown ends it).
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
  *                     (images not named follow in store order) and, if has_default, the default; one
  *                     settings write. Two copies of one image (same crc and size) are named by naming it
@@ -326,11 +328,12 @@ static int handle(uint32_t n, uint32_t *plen) {
         L->log_tail += n;
         break;
     }
-    case 0x07:   // RESTART i (0xff: into the banner): restart the running Amiga, see romswitch_trap
+    case 0x07:   // RESTART i (0xff: the boot menu, 0xfc: the banner): restart the running Amiga, see romswitch_trap
         rescan();
         if (na != 1) return ST_ARGS;
         if (a[0] == 0xfe || a[0] == 0xfd) { if (!romswitch_spike(SW, a[0] == 0xfd)) return ST_ARGS; break; }   // SPIKE
-        if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
+        if (a[0] == 0xff) { if (!romswitch_menu(SW, false, SW->current)) return ST_ARGS; break; }
+        if (!romswitch_trap(SW, a[0] == 0xfc ? -1 : a[0], a[0] == 0xfc)) return ST_ARGS;
         break;
     case 0x08: {   // ARRANGE n {crc size}*n has_default {crc size}
         rescan();

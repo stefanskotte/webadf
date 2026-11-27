@@ -16,6 +16,11 @@ test_%: test_%.c $(COMMON) $(DEPS)
 test_spike: test_spike.c $(COMMON) $(DEPS) $(SRC)/spike.c $(SRC)/spike.h $(SRC)/spike_layout.h $(SRC)/spike_rom.h
 	$(CC) $(CFLAGS) -DWIFIROM_SIM -o $@ $< $(COMMON) $(SRC)/spike.c
 
+# The boot menu's program protocol (menu_run.c) through romswitch.c's trap and hand-over, with a C model of menu.S.
+MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/spike.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c
+test_menu_run: test_menu_run.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h)
+	$(CC) $(CFLAGS) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC)
+
 # The boot menu's model: pure logic, on top of the config and the store's names.
 test_menu_model: test_menu_model.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_geometry.h $(SRC)/rom_step.h $(SRC)/rom_listed.h
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c
