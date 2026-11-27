@@ -47,6 +47,9 @@ export type PaneProps = {
   onDragStartRows(indexes: number[], e: React.DragEvent): void; onDropRows(e: React.DragEvent): void;
   /** A disk image's own Add to library on its STASH: row (R8): that one row, whatever is picked. */
   onAddToLibrary(index: number): void;
+  /** A ROM row whose job failed (job-rows.ts): Try again asks for the job afresh; Dismiss lets the row's words go. */
+  onRomRetry?(jobId: string): void;
+  onRomDismiss?(jobId: string): void;
   strip?: ReactNode;   // the disk strip of the disk the pane is in (also one whose image could not be read)
   /** Inside a disk, below lg: Add files to <disk> (add-files-button.tsx), under the strip. */
   addFiles?: ReactNode;
@@ -426,21 +429,23 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                 const sel = selection.picked.has(i);
                 const glyph = e.kind === 'disk' ? null : glyphOf(e);
                 const grey = greyed || (e.kind === 'romboard' && e.marks.length > 0);
+                // A ROM on its way (an add or a fetch the board has not reported yet): a row to read, nothing to pick.
+                const standIn = !!e.romJob?.placeholder;
                 return (
                   <tr key={e.path} data-testid="pane-row" data-name={e.name} data-kind={e.kind} aria-selected={sel}
-                      data-greyed={grey || undefined}
+                      data-greyed={grey || undefined} data-job={e.romJob?.state}
                       data-cursor={p.active && selection.cursor === i ? 'true' : undefined}
-                      draggable={drags && e.kind !== 'collection'}
+                      draggable={drags && e.kind !== 'collection' && !standIn}
                       onDragStart={(ev) => p.onDragStartRows(sel ? picked : [i], ev)}
-                      onClick={(ev) => p.onRowClick(i, { shift: ev.shiftKey, toggle: ev.metaKey || ev.ctrlKey })}
-                      onDoubleClick={() => p.onRowOpen(i, 'dblclick')}
+                      onClick={(ev) => { if (!standIn) p.onRowClick(i, { shift: ev.shiftKey, toggle: ev.metaKey || ev.ctrlKey }); }}
+                      onDoubleClick={() => { if (!standIn) p.onRowOpen(i, 'dblclick'); }}
                       className="cursor-default select-none hover:bg-[var(--surface-2)] data-[cursor=true]:outline data-[cursor=true]:outline-1 data-[cursor=true]:-outline-offset-1 data-[cursor=true]:outline-(--line-strong)"
                       style={{ ...(sel ? { background: 'var(--warning-bg)' } : {}), ...(grey ? { opacity: 0.55 } : {}) }}>
                     <td className={`${cell} max-lg:p-0`} style={cellStyle}>
                       {/* Below lg the whole cell is the checkbox's finger-sized target; its click is the checkbox's
                           alone, never the row's. */}
                       <label className="max-lg:flex max-lg:min-h-12 max-lg:items-center max-lg:justify-center" onClick={(ev) => ev.stopPropagation()}>
-                        <input type="checkbox" checked={sel} aria-label={`Select ${e.name}`}
+                        <input type="checkbox" checked={sel} aria-label={`Select ${e.name}`} disabled={standIn}
                                onClick={(ev) => ev.stopPropagation()}
                                onChange={() => p.onRowClick(i, { shift: false, toggle: true })}
                                className="h-3.5 w-3.5 align-middle max-lg:h-5 max-lg:w-5" style={{ accentColor: 'var(--accent-amber)' }} />
@@ -449,7 +454,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                     <td className={`${cell} max-lg:py-1.5`} style={cellStyle}>
                       <span className="flex min-w-0 items-center gap-[7px]">
                         {/* A board's image: its place in the Amiga's ROM menu (its 1-9 key), the order the pane keeps. */}
-                        {e.rom?.menu !== undefined && (
+                        {e.rom?.menu !== undefined && !standIn && (
                           <span data-testid="pane-rom-menu" title="Place in the Amiga's ROM menu" className="w-5 shrink-0 text-right font-mono text-[11px]"
                                 style={{ color: 'var(--muted-2)' }}>{e.rom.menu}</span>
                         )}
@@ -483,6 +488,23 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                                 className="shrink-0 rounded-full border px-[7px] text-[11px] max-lg:min-w-0 max-lg:shrink max-lg:truncate"
                                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)', color: 'var(--muted-2)' }}>{m}</span>
                         ))}
+                        {/* A ROM job this tab started (job-rows.ts): how it goes, live; a failed one says why, to try again. */}
+                        {e.romJob && (
+                          <span data-testid="pane-rom-job" data-state={e.romJob.state} role="status" title={e.romJob.words}
+                                className="shrink-0 rounded-full px-[7px] text-[11px] max-lg:min-w-0 max-lg:shrink max-lg:truncate"
+                                style={e.romJob.state === 'failed' ? { background: 'var(--danger-bg)', color: 'var(--danger-fg)' }
+                                  : { background: 'var(--warning-bg)', color: 'var(--warning-fg)' }}>{e.romJob.words}</span>
+                        )}
+                        {e.romJob?.state === 'failed' && (
+                          <>
+                            <button type="button" data-testid="pane-rom-retry" aria-label={`Try again: ${e.name}`}
+                                    onClick={(ev) => { ev.stopPropagation(); p.onRomRetry?.(e.romJob!.id); }} onDoubleClick={(ev) => ev.stopPropagation()}
+                                    className={rowAct} style={{ color: 'var(--accent-blue)' }}>Try again</button>
+                            <button type="button" data-testid="pane-rom-dismiss" aria-label={`Dismiss: ${e.name}`}
+                                    onClick={(ev) => { ev.stopPropagation(); p.onRomDismiss?.(e.romJob!.id); }} onDoubleClick={(ev) => ev.stopPropagation()}
+                                    className={rowAct} style={{ color: 'var(--muted)' }}>Dismiss</button>
+                          </>
+                        )}
                         {/* An archive opens as a read-only folder (ruling 7): a double-click or Enter, and on a phone,
                             where a tap picks it, this. Its own click is never the row's. */}
                         {e.kind === 'archive' && (

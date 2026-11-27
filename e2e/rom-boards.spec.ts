@@ -162,6 +162,70 @@ test('copy ROM: -> board is an add job; the board fetches the WROM, reports it, 
   await expect(page.locator('[data-testid="rom-row"][data-default="true"]')).toHaveCount(1);
 });
 
+test('Files shows a copy onto a board live: Waiting for the board, Copying…, then the listed row', async ({ page, request }) => {
+  const { deviceId, token } = await world(page, request);
+  await openFiles(page, 'ROM:', `WIFIROM:/${deviceId}`);
+  await expect(rowsOf(page, 'right')).toHaveCount(3, LIVE);
+  await paneRow(page, 'left', 'Kickstart D').click();
+  await page.getByTestId('files-copy').click();
+
+  // At once: a row for the incoming ROM, waiting for the board (it has not polled yet). Nothing to pick on it.
+  const incoming = paneRow(page, 'right', 'Kickstart D');
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Waiting for the board', LIVE);
+  await expect(incoming.getByRole('checkbox')).toBeDisabled();
+  await expect(page.getByText(/Queued .* for the board/)).toHaveCount(0);   // the row says it, not a toast
+
+  // The board's poll takes the job (sent): the row follows within a few seconds.
+  expect(await pollRomJob(request, token, 0)).toMatchObject({ seq: 1, kind: 'add' });
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Copying…', LIVE);
+
+  // The board reports it: the row becomes the listed image, in its menu place, with nothing more to say.
+  await reportRom(request, token, romReport([A, B, C, D], { jobAck: 1, job: { seq: 1, ok: true, error: null, index: 3 } }));
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveCount(0, LIVE);
+  await expect(rowsOf(page, 'right')).toHaveCount(4);
+  await expect(page.getByTestId('pane-right').getByTestId('pane-rom-menu')).toHaveText(['1', '2', '3', '4']);
+  await expect(incoming.getByRole('checkbox')).toBeEnabled();
+  // ROM: says where D sits now too.
+  await expect(paneRow(page, 'left', 'Kickstart D')).toContainText('on ROM board', LIVE);
+});
+
+test('a failed add says why on its row, and Try again queues it afresh', async ({ page, request }) => {
+  const { deviceId, token } = await world(page, request);
+  await openFiles(page, 'ROM:', `WIFIROM:/${deviceId}`);
+  await expect(rowsOf(page, 'right')).toHaveCount(3, LIVE);
+  await paneRow(page, 'left', 'Kickstart D').click();
+  await page.getByTestId('files-copy').click();
+  const incoming = paneRow(page, 'right', 'Kickstart D');
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Waiting for the board', LIVE);
+  expect(await pollRomJob(request, token, 0)).toMatchObject({ seq: 1, kind: 'add' });
+
+  // The board could not write it.
+  await reportRom(request, token, romReport([A, B, C], { jobAck: 1, job: { seq: 1, ok: false, error: 'no_room', index: null } }));
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Failed: Not enough room left on the board', LIVE);
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveAttribute('data-state', 'failed');
+
+  // Try again: a fresh add job, and the row is waiting again.
+  await incoming.getByTestId('pane-rom-retry').click();
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Waiting for the board', LIVE);
+  expect(await pollRomJob(request, token, 1)).toMatchObject({ seq: 2, kind: 'add', args: { sha256: sha(D.bytes) } });
+  await expect(incoming.getByTestId('pane-rom-job')).toHaveText('Copying…', LIVE);
+  expect(await getDb().select().from(romJobs).where(eq(romJobs.deviceId, deviceId))).toHaveLength(2);
+});
+
+test('a delete on a board volume reads "Removing…" on its row until the board drops it', async ({ page, request }) => {
+  const { deviceId, token } = await world(page, request);
+  await openFiles(page, 'ROM:', `WIFIROM:/${deviceId}`, 'right');
+  const row = paneRow(page, 'right', 'Kickstart 39.106');
+  await row.click();
+  await page.getByTestId('files-delete').click();
+  await page.getByTestId('files-delete-confirm').click();
+  await expect(row.getByTestId('pane-rom-job')).toHaveText('Removing…', LIVE);
+  expect(await pollRomJob(request, token, 0)).toMatchObject({ seq: 1, kind: 'remove', args: { crc: B.crc, size: B.size } });
+  await reportRom(request, token, romReport([A, C], { jobAck: 1, job: { seq: 1, ok: true, error: null, index: null } }));
+  await expect(row).toHaveCount(0, LIVE);
+  await expect(rowsOf(page, 'right')).toHaveCount(2);
+});
+
 test('Arrange: drag and the arrows reorder, Save sends one arrange job, a new default from the Amiga drops the draft', async ({ page, request }) => {
   const { deviceId, token } = await world(page, request);
   await page.goto('/devices');

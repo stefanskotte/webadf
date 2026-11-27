@@ -39,8 +39,9 @@ import { addedIn } from '@/lib/disk-history/added-in';
 import { readDroppedItems, type DroppedItem } from '@/lib/drop-reader';
 import { ingestRomFiles } from '@/lib/rom/ingest-client';
 import { RomLayoutError } from '@/lib/rom/layout';
-import { jobProblem } from '@/lib/rom/card-look';
-import { loadRomJobs } from '@/components/devices/rom-board-actions';
+import { boardsToFollow, romJobFailedWords, romJobRows, settle, type WatchedRomJob } from '@/lib/rom/job-rows';
+import type { RomJobKind } from '@/lib/rom/types';
+import { loadRomJobs, requestRomJob } from '@/components/devices/rom-board-actions';
 import { isFileDrag } from '@/components/disks/native-drop';
 import { IdentityConfirmDialog, requestUndo } from '@/components/disks/file-actions';
 import { Pane } from './pane';
@@ -416,8 +417,18 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   const marksRight = useMarks(panes.right.listing, strips);
   const arrLeft = useArriving(panes.left.listing);
   const arrRight = useArriving(panes.right.listing);
-  const shownLeft = useMemo(() => shown(panes.left.listing, marksLeft, arrLeft), [panes.left.listing, marksLeft, arrLeft]);
-  const shownRight = useMemo(() => shown(panes.right.listing, marksRight, arrRight), [panes.right.listing, marksRight, arrRight]);
+  // The ROM jobs this tab started (rom boards): their state on the rows of the places they change (job-rows.ts).
+  const [romWatch, setRomWatchState] = useState<WatchedRomJob[]>([]);
+  const romWatchRef = useRef<WatchedRomJob[]>([]);
+  const [romTick, setRomTick] = useState(0);
+  const setRomWatch = (next: (cur: WatchedRomJob[]) => WatchedRomJob[]) => { romWatchRef.current = next(romWatchRef.current); setRomWatchState(romWatchRef.current); };
+  const withJobs = (l: Listing | null, read: Listing | null) => romJobRows(l, romWatch, read ? readAt.get(read) : undefined, Date.now());
+  const shownLeft = useMemo(() => withJobs(shown(panes.left.listing, marksLeft, arrLeft), panes.left.listing),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panes.left.listing, marksLeft, arrLeft, romWatch]);
+  const shownRight = useMemo(() => withJobs(shown(panes.right.listing, marksRight, arrRight), panes.right.listing),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panes.right.listing, marksRight, arrRight, romWatch]);
   // The rows each pane draws, in its order (paneRows: sorted, then the filter and Show .info): the only row order here.
   const filterLeft = panes.left.filter;
   const filterRight = panes.right.filter;
@@ -748,7 +759,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   /** Enter, a desktop double-click, a row's Open. A phone double tap on a file only picks it (Info is under More). */
   function openRow(side: Side, index: number, how: 'dblclick' | 'key' = 'key') {
     const e = rowsOf(side)[index];
-    if (!e) return;
+    if (!e || e.romJob?.placeholder) return;   // a ROM on its way (job-rows.ts) is not there to open yet
     if (how === 'dblclick' && isPhone() && e.kind === 'file') return;
     if (e.kind === 'file') setDialog({ kind: 'info', side, entry: e });
     else if (e.kind === 'archive') openArchive(side, e.path);
@@ -1043,47 +1054,77 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
 
   /**
    * The jobs a ROM operation queued on a ROM board (rom boards): an add per ROM copied onto it, a fetch per image copied
-   * off it, a remove per image deleted. The op answers with ONE job id however many it queued, so the board's own job
-   * list is followed from that job's seq on, every 3 s, until none of them waits; then both panes read again and a
-   * job that failed or expired is said. `dest` is where the ROMs land (ROM: for a fetch: they arrive later).
+   * off it, a remove per image deleted. The op answers with ONE job id; the board's job list says the rest (the ones of
+   * this kind from that job's seq on, one per source the op queued, in order). Each becomes a watched job: its row says
+   * how it goes (romJobRows), the board's list is read every 3 s while one waits (the effect below), and the panes read
+   * again as each settles. No toast while the rows say it.
    */
-  function watchRomJobs(boardId: string, firstJobId: string, count: number, dest: string) {
-    const fetching = dest.startsWith('ROM:');
-    toast(fetching ? `Asked the board for ${count === 1 ? 'the ROM' : `${count} ROMs`}; they arrive in ROM: when it has sent them.`
-      : `Queued ${count === 1 ? '1 job' : `${count} jobs`} for the board; it does them in turn.`);
-    let fromSeq: number | null = null;
-    let tries = 0;
-    const tick = async () => {
-      if (!alive.current) return;
-      // Up to 100: an op that queued many jobs (or others queued since) keeps its first job in the list.
-      const jobs = await loadRomJobs(boardId, 100);
-      if (jobs) {
-        fromSeq ??= jobs.find((j) => j.id === firstJobId)?.seq ?? null;
-        const mine = fromSeq === null ? [] : jobs.filter((j) => j.seq >= fromSeq!);
-        if (fromSeq !== null && !mine.some((j) => j.state === 'pending' || j.state === 'sent')) {
-          reloadBoth();
-          const bad = mine.filter((j) => j.state === 'failed' || j.state === 'expired');
-          if (bad.length) {
-            const words = bad.map((j) => jobProblem([j], [], Date.now())?.words).filter((x): x is string => !!x);
-            toast.error(`${bad.length === 1 ? 'One job' : `${bad.length} jobs`} on the board did not work.`, {
-              description: <ul data-testid="files-rom-failures">{words.map((w, i) => <li key={i}>{w}</li>)}</ul>,
-            });
-          } else toast.success(fetching ? 'The board sent the ROMs to ROM:.' : 'The board is done.');
-          return;
-        }
-      }
-      // A job expires after 5 minutes (read-side): past that the list says so; this stops a little later regardless,
-      // or once 10 answers in a row do not hold the first job (it fell out of the list): said, and the panes read again.
-      const lost = jobs !== null && fromSeq === null && tries >= 10;
-      if (++tries > 120 || lost) {
-        reloadBoth();
-        toast("Stopped following the board's jobs — see its card on Devices for how they went.");
-        return;
-      }
-      window.setTimeout(() => void tick(), 3_000);
-    };
-    window.setTimeout(() => void tick(), 3_000);
+  async function watchRomJobs(boardId: string, firstJobId: string, kind: RomJobKind, items: OpItem[]) {
+    const queued = items.filter((i) => i.ok && !i.skipped && (kind !== 'fetch' || parsePath(i.source)?.device === 'WIFIROM')).map((i) => i.source);
+    const jobs = await loadRomJobs(boardId, 100);
+    if (!alive.current) return;
+    const first = jobs?.find((j) => j.id === firstJobId);
+    if (!jobs || !first) {
+      reloadBoth();
+      toast("The board's jobs could not be read — see its card on Devices for how they go.");
+      return;
+    }
+    const mine = jobs.filter((j) => j.seq >= first.seq && j.kind === kind).sort((a, b) => a.seq - b.seq).slice(0, queued.length);
+    const { panes: cur } = latest.current;
+    const listings = [cur.left.listing, cur.right.listing].filter((l): l is Listing => l !== null);
+    const boardName = listings.find((l) => l.path === `WIFIROM:/${boardId}`)?.crumbs.at(-1)?.label ?? 'the board';
+    const added = mine.flatMap((job, k): WatchedRomJob[] => {
+      const e = listings.flatMap((l) => l.entries).find((x) => x.path === queued[k]);
+      const a = (job.args ?? {}) as { crc?: unknown; size?: unknown };
+      const crc = typeof a.crc === 'string' ? a.crc : e?.rom?.crc;
+      const size = typeof a.size === 'number' ? a.size : e?.size;
+      if (!crc || typeof size !== 'number') return [];
+      return [{ job, boardId, boardName, name: e?.name ?? 'ROM', crc, size, bus: e?.rom?.bus ?? 16, settledSeenAt: null }];
+    });
+    const ids = new Set(added.map((w) => w.job.id));
+    setRomWatch((w) => [...w.filter((x) => !ids.has(x.job.id)), ...added]);
   }
+
+  /** A watched job's place: a board's volume for an add or a remove, ROM: for a fetch. */
+  const romJobPlace = (w: WatchedRomJob) => (w.job.kind === 'fetch' ? 'ROM:' : `WIFIROM:/${w.boardId}`);
+
+  // While a watched job waits or is on its way, its board's job list is read every 3 s (as the ROM card does); a job that
+  // settles has the panes showing its place, ROM: and WIFIROM: read again. One that failed where no pane shows it is a toast.
+  const romFollow = boardsToFollow(romWatch, Date.now()).join(',');
+  useEffect(() => {
+    if (!romFollow) return;
+    const t = window.setTimeout(async () => {
+      const lists = await Promise.all(romFollow.split(',').map((b) => loadRomJobs(b, 100)));
+      if (!alive.current) return;
+      const { next, settled } = settle(romWatchRef.current, lists.flatMap((l) => l ?? []), Date.now());
+      setRomWatch(() => next);
+      setRomTick((n) => n + 1);   // ask again in 3 s while one still waits, changed or not
+      if (!settled.length) return;
+      const { panes: cur } = latest.current;
+      const places = new Set(settled.flatMap((w) => [romJobPlace(w), 'ROM:', 'WIFIROM:']));
+      for (const side of ['left', 'right'] as const) if (places.has(cur[side].path)) void load(side, cur[side].path, { keep: true });
+      const unseen = settled.filter((w) => romJobFailedWords(w, Date.now()) !== null && cur.left.path !== romJobPlace(w) && cur.right.path !== romJobPlace(w));
+      if (unseen.length) {
+        toast.error(`${unseen.length === 1 ? 'One job' : `${unseen.length} jobs`} on the board did not work.`, {
+          description: <ul data-testid="files-rom-failures">{unseen.map((w) => <li key={w.job.id}>{w.name}: {romJobFailedWords(w, Date.now())}</li>)}</ul>,
+        });
+      }
+    }, 3_000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [romFollow, romTick]);
+
+  /** Try again on a failed row: the same job asked for afresh (a refusal is said in words); the row follows the new one. */
+  async function retryRomJob(id: string) {
+    const w = romWatchRef.current.find((x) => x.job.id === id);
+    if (!w) return;
+    const job = await requestRomJob(w.boardId, w.job.kind, w.job.args);
+    if (!job || !alive.current) return;
+    setRomWatch((cur) => cur.map((x) => (x.job.id === id ? { ...x, job, settledSeenAt: null } : x)));
+  }
+
+  /** Dismiss on a failed row: the row goes (a remove's row stays listed, without the words). */
+  const dismissRomJob = (id: string) => setRomWatch((cur) => cur.filter((x) => x.job.id !== id));
 
   /**
    * Kickstart files dropped on ROM: (rom boards): one file, or a split pair (two halves, or odd/even), normalised in the
@@ -1096,6 +1137,12 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     activate(side);
     // Read synchronously, before any await: the browser empties the DataTransfer once this handler returns.
     void addRoms(readDroppedItems(e.dataTransfer.items));
+  }
+
+  /** Browse files on ROM: (a phone): the picked files go the way a drop's do. */
+  function pickRoms(side: Side, files: File[]) {
+    activate(side);
+    void addRoms(Promise.resolve(files.map((file): DroppedItem => ({ path: file.name, kind: 'file', file, sizeBytes: file.size }))));
   }
 
   async function addRoms(reading: Promise<DroppedItem[]>) {
@@ -1185,7 +1232,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
         if (r.job) {
           run.fetches = (run.fetches ?? 0) + 1;
           const romBoard = romBoardOfOp(run.dest, g.sources);
-          if (romBoard) watchRomJobs(romBoard, r.job.id, r.job.files, run.dest);
+          if (romBoard) void watchRomJobs(romBoard, r.job.id, run.dest.startsWith('ROM:') ? 'fetch' : 'add', r.items);
           else watchFetch(r.job, run.dest);
         }
         continue;
@@ -1456,7 +1503,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
       // On the Amiga's own disks (phase 2) the requests are only on their way: the status row follows them.
       if (r.job) {
         const romBoard = romBoardOfOp('', 'sources' in req ? req.sources : []);
-        if (romBoard) watchRomJobs(romBoard, r.job.id, r.job.files, ''); else watchFetch(r.job, '');
+        if (romBoard) void watchRomJobs(romBoard, r.job.id, 'remove', r.items); else watchFetch(r.job, '');
         return;
       }
       void report(r.items, success, target, r.versions);
@@ -1892,6 +1939,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
               onRowOpen={(i, how) => openRow(side, i, how)}
               onDragStartRows={(ix, e) => dragStart(side, ix, e)} onDropRows={(e) => drop(side, e)}
               onAddToLibrary={(i) => addRowToLibrary(side, i)}
+              onRomRetry={(id) => void retryRomJob(id)} onRomDismiss={dismissRomJob}
               strip={disk && strip ? (
                 <DiskStrip key={`${disk.diskId}:${disk.volumeName}`} side={side} disk={disk} data={strip}
                            onChanged={() => stripChanged(disk.diskId)} />
@@ -1899,6 +1947,11 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
               addFiles={p.listing?.disk ? (
                 <AddFilesButton side={side} place={insideDiskPlace(p.listing)!} reason={addFilesReason(side)}
                                 onFiles={(picked) => addPicked(side, picked)} />
+              ) : romPlace(p.listing) === 'rom' ? (
+                // ROM: on a phone (rom boards, Task 10): the phone's own picker, its files added as a drop on ROM: is.
+                <AddFilesButton side={side} label="Browse files" reason={dropBlocked({ busy: busy !== null, dialogOpen: dialog !== null })}
+                                hint="Pick a Kickstart ROM file on this phone, or both halves of a split ROM: it goes into ROM:."
+                                onFiles={(picked) => pickRoms(side, picked)} />
               ) : undefined}
               errorAction={p.gone ? (
                 <Button variant="outline" size="sm" onClick={() => navigate(side, deviceRoot(p.path))} data-testid={`pane-${side}-home`}>

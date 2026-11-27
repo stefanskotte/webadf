@@ -11,6 +11,9 @@ import type { ExistingEntry } from '@/lib/staging';
  * board under WIFIROM: holds); 'romboard': a ROM board under WIFIROM:.
  */
 export type EntryKind = 'title' | 'disk' | 'dir' | 'file' | 'archive' | 'board' | 'collection' | 'volume' | 'rom' | 'romboard';
+/** A ROM row's job state (job-rows.ts). */
+export type RomRowJob = { id: string; state: 'waiting' | 'copying' | 'removing' | 'fetching' | 'failed'; words: string; placeholder: boolean };
+
 export type FsEntry = {
   name: string; kind: EntryKind; path: string;
   size: number | null; date: string | null; protection: string | null; comment: string | null;
@@ -28,7 +31,14 @@ export type FsEntry = {
   /** A 'rom' row: what the image is, and where it is. `known`: matched to a ROM: row (a board's image may be unknown). */
   rom?: { ver: number | null; rev: number | null; bus: 16 | 32; running?: boolean; isDefault?: boolean; onBoards?: string[]; known: boolean;
     /** On a board (WIFIROM:/<board>): its place in the Amiga's ROM menu, 1-based (its 1-9 key); the pane keeps this order. */
-    menu?: number };
+    menu?: number;
+    /** The image's crc32 (with `size`, how a board names it): a job's live row is matched to its listed row by it. */
+    crc?: string };
+  /**
+   * A ROM job this tab started, drawn on its row (job-rows.ts, client side only): its words, whether it failed (Try
+   * again), and whether the row stands in for one not listed yet (nothing to pick, drag or open).
+   */
+  romJob?: RomRowJob;
 };
 export type DiskInfo = {
   diskId: string; gameId: string; title: string; label: string; filesystem: 'OFS' | 'FFS' | null; hd: boolean;

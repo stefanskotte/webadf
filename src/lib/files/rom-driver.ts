@@ -27,7 +27,7 @@ async function list(ctx: FsCtx, p: FsPath): Promise<Listing | null> {
   const [rows, boards] = await Promise.all([listRoms(ctx.orgId), listRomBoards(ctx.orgId)]);
   const entries = rows.map((r): FsEntry => ({
     name: r.name, kind: 'rom', path: romPath(r.id), size: r.size, date: r.createdAt, protection: null, comment: null, marks: [],
-    rom: { ver: r.ver, rev: r.rev, bus: r.bus, known: true,
+    rom: { ver: r.ver, rev: r.rev, bus: r.bus, known: true, crc: r.crc32,
       onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => b.name) },
   }));
   return { path: 'ROM:', crumbs: [ROOT], entries, writable: true, readOnlyReason: null, disk: null, meta: count(rows.length, 'ROM') };

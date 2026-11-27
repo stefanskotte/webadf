@@ -19,3 +19,22 @@ export const JOB_WORDS: Record<RomJobRefusal, string> = {
 export function refusalWords(reason: string): string {
   return (JOB_WORDS as Record<string, string>)[reason] ?? reason.replace(/_/g, ' ');
 }
+
+/** What a ROM row in Files says while its job runs (job-rows.ts), and once it failed. */
+export const ROW_WORDS = {
+  waiting: 'Waiting for the board',
+  copying: 'Copying…',
+  removing: 'Removing…',
+} as const;
+
+/** A board image on its way to ROM: (a fetch job). */
+export const fetchingWords = (board: string) => `Fetching from ${board}…`;
+
+/** Why a job did not work: the 5-minute expiry, the board's own error in words, or that it said so. */
+export function jobFailure(state: 'failed' | 'expired', error: string | null): string {
+  if (state === 'expired') return 'the board did not answer within 5 minutes';
+  return error ? refusalWords(error) : 'the board said it failed';
+}
+
+/** A failed row: "Failed: the board did not answer within 5 minutes". */
+export const failedWords = (why: string) => `Failed: ${why}`;
