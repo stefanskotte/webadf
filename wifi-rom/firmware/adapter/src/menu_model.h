@@ -57,6 +57,8 @@ int menu_chosen(const menu_t *m);
 
 // For the renderer. row is 0..nrows-1 (the list), the visible ones being top..top+MENU_ROWS_VISIBLE-1.
 const char *menu_row_name(const menu_t *m, int row);   // the config's name, else what the banner shows
+// The same for an entry index, a row or not (the running image may be one the menu hides).
+const char *menu_entry_name(const menu_t *m, int idx);
 const char *menu_row_note(const menu_t *m, int row);   // the config's note, else ""
 bool menu_row_is_default(const menu_t *m, int row);
 bool menu_row_is_running(const menu_t *m, int row);

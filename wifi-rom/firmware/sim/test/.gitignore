@@ -1,3 +1,6 @@
 test_*
 !test_*.c
 *.o
+menu_png
+*.ppm
+*.dSYM

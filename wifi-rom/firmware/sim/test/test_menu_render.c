@@ -1,0 +1,283 @@
+// Host tests for the boot menu's renderer (menu_render.c): colours, clipping, markers, the dirty range, the plane layout.
+#include <string.h>
+#include "crc32.h"
+#include "harness.h"
+#include "menu_config.h"
+#include "menu_geometry.h"
+#include "menu_render.h"
+#include "topaz_fixture.h"
+
+static uint16_t pl[MENU_PLANES_WORDS], pl2[MENU_PLANES_WORDS];
+static rom_entry_t ent[32];
+static menu_config_t cfg;
+static menu_t m, m2;
+
+static int px(const uint16_t *p, int x, int y) {
+    uint16_t bit = (uint16_t)(0x8000u >> (x & 15));
+    return ((p[y * 40 + x / 16] & bit) ? 1 : 0) | ((p[MENU_PLANE_WORDS + y * 40 + x / 16] & bit) ? 2 : 0);
+}
+static int count(const uint16_t *p, int x, int y, int w, int h, int col) {
+    int n = 0;
+    for (int yy = y; yy < y + h; yy++)
+        for (int xx = x; xx < x + w; xx++) n += px(p, xx, yy) == col;
+    return n;
+}
+
+static void make(int n, int countdown, int def, int running, int start) {
+    memset(ent, 0, sizeof ent);
+    for (int i = 0; i < n; i++)
+        ent[i] = (rom_entry_t){.offset = 0x100000u + 0x41000u * (uint32_t)i, .size = 256u * 1024u, .crc32 = 0x1000u + (uint32_t)i,
+                               .ver = 40, .rev = (uint16_t)(60 + i), .kick = true};
+    menu_config_defaults(&cfg);
+    cfg.countdown = (uint8_t)countdown;
+    menu_init(&m, ent, n, &cfg, def, running, start);
+}
+static void name_row(int i, const char *name, const char *note) {
+    menu_item_t *it = &cfg.item[cfg.n++];
+    memset(it, 0, sizeof *it);
+    it->crc = ent[i].crc32; it->size = ent[i].size;
+    strcpy(it->name, name); strcpy(it->note, note);
+}
+static int row_y(int r) { return MENU_ROW_Y + r * MENU_ROW_H; }
+
+static uint32_t crc_of(const uint16_t *p) {
+    uint32_t c = 0;
+    for (int i = 0; i < MENU_PLANES_WORDS; i++) {
+        uint8_t b[2] = {(uint8_t)(p[i] >> 8), (uint8_t)p[i]};   // as the Amiga reads it: big-endian, host independent
+        c = crc32_update(c, b, 2);
+    }
+    return c;
+}
+
+static void test_render_fits_and_clips(void) {
+    make(3, 0, 0, 1, 1);
+    const char *w32 = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", *w24 = "WWWWWWWWWWWWWWWWWWWWWWWW";
+    name_row(0, w32, w24); name_row(1, w32, w24); name_row(2, w32, w24);
+    memset(pl, 0xaa, sizeof pl);   // the renderer must not rely on a clear buffer
+    menu_render_full(&m, NULL, NULL, pl);
+    for (int r = 0; r < 3; r++) {
+        int y = row_y(r);
+        // the strip between the row and the box's inner edge, on both sides, is untouched grey
+        CHECK(count(pl, MENU_ROW_X + MENU_ROW_W, y, 2, MENU_ROW_H, 0) == 2 * MENU_ROW_H);
+        CHECK(count(pl, MENU_LIST_X + 2, y, MENU_ROW_X - MENU_LIST_X - 2, MENU_ROW_H, 0) == (MENU_ROW_X - MENU_LIST_X - 2) * MENU_ROW_H);
+        // the text really reaches the end of its column
+        CHECK(count(pl, MENU_ROW_X + MENU_ROW_W - 8, y, 8, MENU_ROW_H, 0) < 8 * MENU_ROW_H);
+        // and the note starts where the name ends: the name column never spills into the note's
+        CHECK(count(pl, MENU_NOTE_X - 8, y, 8, MENU_ROW_H, 0) < 8 * MENU_ROW_H);
+    }
+    // an over-long title stays out of the "Boot ROM menu" text and the title bar's edges
+    menu_render_full(&m, "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT", NULL, pl);
+    CHECK(count(pl, 8 + 32 * 8, 0, 528 - 8 - 32 * 8, MENU_TITLE_H, 3) == (528 - 8 - 32 * 8) * MENU_TITLE_H);
+    CHECK(count(pl, 0, 0, 8, MENU_TITLE_H, 3) == 8 * MENU_TITLE_H);
+    // a control or non-Latin-1 byte in a string is drawn as '?', never read out of the font's range
+    make(1, 0, 0, 0, 0);
+    name_row(0, "a\x01\x7f\x90z", "");
+    menu_render_full(&m, NULL, NULL, pl);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(memcmp(pl, pl2, sizeof pl) == 0);
+}
+
+static void test_highlight_colour(void) {
+    make(4, 0, 0, -1, 2);
+    menu_render_full(&m, NULL, NULL, pl);
+    int y = row_y(2);
+    CHECK(px(pl, MENU_ROW_X, y) == 3 && px(pl, MENU_ROW_X + MENU_ROW_W - 1, y + MENU_ROW_H - 1) == 3);
+    CHECK(px(pl, MENU_ROW_X - 1, y) == 0 && px(pl, MENU_ROW_X + MENU_ROW_W, y) == 0);
+    CHECK(count(pl, MENU_NAME_X, y, 256, MENU_ROW_H, 2) > 20);     // white text on the bar
+    CHECK(count(pl, MENU_NAME_X, y, 256, MENU_ROW_H, 1) == 0);
+    // the other rows: black text, no blue
+    CHECK(count(pl, MENU_ROW_X, row_y(1), MENU_ROW_W, MENU_ROW_H, 3) == 0);
+    CHECK(count(pl, MENU_NAME_X, row_y(1), 256, MENU_ROW_H, 1) > 20);
+    CHECK(count(pl, MENU_NAME_X, row_y(1), 256, MENU_ROW_H, 2) == 0);
+    // the empty rows below stay grey
+    CHECK(count(pl, MENU_ROW_X, row_y(4), MENU_ROW_W, 8 * MENU_ROW_H, 0) == MENU_ROW_W * 8 * MENU_ROW_H);
+}
+
+static void test_bevel_colours(void) {
+    make(2, 5, 0, -1, 0);
+    menu_render_full(&m, NULL, NULL, pl);
+    int mx = MENU_LIST_X + MENU_LIST_W / 2, my = MENU_LIST_Y + MENU_LIST_H / 2;
+    CHECK(px(pl, mx, MENU_LIST_Y) == 2 && px(pl, mx, MENU_LIST_Y + 1) == 2);
+    CHECK(px(pl, mx, MENU_LIST_Y + MENU_LIST_H - 1) == 1 && px(pl, mx, MENU_LIST_Y + MENU_LIST_H - 2) == 1);
+    CHECK(px(pl, MENU_LIST_X, my) == 2 && px(pl, MENU_LIST_X + MENU_LIST_W - 1, my) == 1);
+    int ys[3] = {MENU_BTN_BOOT_Y, MENU_BTN_DEFAULT_Y, MENU_BTN_CANCEL_Y};
+    for (int i = 0; i < 3; i++) {
+        int bx = MENU_BTN_X + 40, by = ys[i] + 3;
+        CHECK(px(pl, bx, ys[i]) == 2 && px(pl, MENU_BTN_X, by) == 2);
+        CHECK(px(pl, bx, ys[i] + MENU_BTN_H - 1) == 1 && px(pl, MENU_BTN_X + MENU_BTN_W - 1, by) == 1);
+        CHECK(count(pl, MENU_BTN_X + 2, ys[i] + 2, MENU_BTN_W - 4, MENU_BTN_H - 4, 1) > 20);   // the label
+        CHECK(px(pl, MENU_BTN_X + 3, ys[i] + 3) == 0);
+    }
+    // the title bar: blue, white text, "Boot ROM menu" on the right
+    CHECK(px(pl, 0, 0) == 3 && px(pl, 639, 15) == 3 && px(pl, 0, 16) == 0);
+    CHECK(count(pl, 8, 0, 100, 16, 2) > 20 && count(pl, 528, 0, 104, 16, 2) > 20);
+}
+
+static void test_planes_layout(void) {
+    make(1, 0, 0, -1, 0);
+    menu_render_full(&m, NULL, NULL, pl);
+    // (8, 20) is the bevel's white top left: colour 2 = plane 1 only. Word 0 of the line, bit 15 - 8.
+    CHECK((pl[20 * 40] & (0x8000 >> 8)) == 0);
+    CHECK((pl[MENU_PLANE_WORDS + 20 * 40] & (0x8000 >> 8)) != 0);
+    // (0, 0) is the title bar's blue: both planes, leftmost pixel in bit 15
+    CHECK((pl[0] & 0x8000) && (pl[MENU_PLANE_WORDS] & 0x8000));
+    // (639, 0): the last word's bit 0
+    CHECK((pl[39] & 1) && (pl[MENU_PLANE_WORDS + 39] & 1));
+}
+
+static void test_dirty_range(void) {
+    make(5, 0, 0, 0, 0);               // no countdown: only the rows move
+    m2 = m;
+    menu_action_t a = menu_key(&m2, 0x4d);   // Down
+    CHECK(a != MA_NONE && m2.hl == 1);
+    menu_lines_t d = menu_render_dirty(&m, &m2);
+    CHECK(d.first == row_y(0) && d.last == row_y(1) + MENU_ROW_H - 1);
+    // what really differs between the two renders lies inside the range
+    menu_render_full(&m, NULL, NULL, pl);
+    menu_render_full(&m2, NULL, NULL, pl2);
+    int lo = 999, hi = -1;
+    for (int y = 0; y < MENU_SCREEN_H; y++)
+        if (memcmp(&pl[y * 40], &pl2[y * 40], 80) || memcmp(&pl[MENU_PLANE_WORDS + y * 40], &pl2[MENU_PLANE_WORDS + y * 40], 80)) {
+            if (y < lo) lo = y;
+            if (y > hi) hi = y;
+        }
+    CHECK(lo >= d.first && hi <= d.last && hi > lo);
+    // nothing changed: empty
+    d = menu_render_dirty(&m, &m);
+    CHECK(d.first > d.last);
+    // a jump of two rows covers the rows between
+    m2 = m; m2.hl = 3;
+    d = menu_render_dirty(&m, &m2);
+    CHECK(d.first == row_y(0) && d.last == row_y(3) + MENU_ROW_H - 1);
+    // the countdown's seconds: only the status line
+    make(5, 10, 0, 0, 0);
+    m.counting = true; m.remaining_ms = 9500;
+    m2 = m; m2.remaining_ms = 8200;     // 10 s -> 9 s
+    d = menu_render_dirty(&m, &m2);
+    CHECK(d.first == MENU_STATUS_Y && d.last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    m2.remaining_ms = 9100;             // still 10 s
+    d = menu_render_dirty(&m, &m2);
+    CHECK(d.first > d.last);
+    // setting the default moves a marker: the two rows
+    make(5, 0, 0, -1, 0);
+    m2 = m; m2.default_idx = 2;
+    d = menu_render_dirty(&m, &m2);
+    CHECK(d.first == row_y(0) && d.last == row_y(2) + MENU_ROW_H - 1);
+    // scrolling: every row
+    make(20, 0, 0, -1, 0);
+    m2 = m; m2.top = 1; m2.hl = 1;
+    d = menu_render_dirty(&m, &m2);
+    CHECK(d.first == row_y(0) && d.last == row_y(MENU_ROWS_VISIBLE - 1) + MENU_ROW_H - 1);
+}
+
+static void test_dirty_covers_every_change(void) {
+    // A range is only right if outside it the two renders are identical; check a few transitions.
+    make(20, 10, 3, 5, 0);
+    m.counting = true; m.remaining_ms = 5000;
+    for (int step = 0; step < 6; step++) {
+        m2 = m;
+        switch (step) {
+        case 0: m2.hl = 1; break;
+        case 1: m2.hl = 15; m2.top = 4; break;
+        case 2: m2.remaining_ms = 2000; break;
+        case 3: m2.counting = false; break;
+        case 4: m2.running_idx = 7; break;
+        case 5: m2.default_idx = 9; m2.hl = 9; m2.top = 0; break;
+        }
+        menu_lines_t d = menu_render_dirty(&m, &m2);
+        menu_render_full(&m, "x", NULL, pl);
+        menu_render_full(&m2, "x", NULL, pl2);
+        for (int y = 0; y < MENU_SCREEN_H; y++) {
+            if (y >= d.first && y <= d.last) continue;
+            CHECK(!memcmp(&pl[y * 40], &pl2[y * 40], 80) && !memcmp(&pl[MENU_PLANE_WORDS + y * 40], &pl2[MENU_PLANE_WORDS + y * 40], 80));
+        }
+    }
+}
+
+static void test_fallback_font_when_no_topaz(void) {
+    make(2, 0, 0, -1, 1);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_NAME_X, row_y(0), 256, MENU_ROW_H, 1) > 20);    // black text on grey
+    CHECK(count(pl, MENU_STATUS_X, MENU_STATUS_Y, 300, MENU_STATUS_H, 1) > 50);
+    CHECK(count(pl, 8, 0, 100, MENU_TITLE_H, 2) > 20);                    // "wifirom": the default title
+}
+
+static void test_topaz_matches_fallback(void) {
+    topaz_t t;
+    CHECK(fx_topaz(&t));
+    make(6, 7, 1, 2, 3);
+    name_row(0, "Kickstart 3.1 \xe9\xdf\xa3\xb7", "A1200 \xbd");
+    m.counting = true; m.remaining_ms = 6200;
+    menu_render_full(&m, "My Amiga \xc4", NULL, pl);
+    menu_render_full(&m, "My Amiga \xc4", &t, pl2);
+    CHECK(memcmp(pl, pl2, sizeof pl) == 0);
+    // a different strike really changes the text
+    fx_rom[FX_DATA + 3 * FX_MOD + ('K' - 0x20)] ^= 0xff;
+    menu_render_full(&m, "My Amiga \xc4", &t, pl2);
+    CHECK(memcmp(pl, pl2, sizeof pl) != 0);
+}
+
+static void test_markers(void) {
+    make(4, 0, 1, 2, 0);   // default 1, running 2
+    menu_render_full(&m, NULL, NULL, pl);
+    int d = count(pl, MENU_MARK_X, row_y(1), 8, MENU_ROW_H, 1), r = count(pl, MENU_MARK_X, row_y(2), 8, MENU_ROW_H, 1);
+    CHECK(d > 10 && r > 10 && d != r);
+    CHECK(count(pl, MENU_MARK_X, row_y(3), 8, MENU_ROW_H, 1) == 0);
+    CHECK(count(pl, MENU_MARK_X, row_y(0), 8, MENU_ROW_H, 1) == 0);   // the highlighted row shows white markers
+    // one row both default and running: the star, same pixels as a plain default
+    make(4, 0, 1, 1, 3);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(count(pl2, MENU_MARK_X, row_y(1), 8, MENU_ROW_H, 1) == d);
+    // markers on the highlighted row are white
+    make(4, 0, 1, 2, 1);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_MARK_X, row_y(1), 8, MENU_ROW_H, 2) == d);
+    // the running image is named even when it is not a row (hidden)
+    make(3, 0, 0, 2, 0);
+    cfg.item[cfg.n++] = (menu_item_t){.crc = ent[2].crc32, .size = ent[2].size, .flags = MENU_FLAG_HIDDEN};
+    menu_init(&m, ent, 3, &cfg, 0, 2, 0);
+    CHECK(m.nrows == 2);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_HINT_X, MENU_HINT_Y, 400, MENU_HINT_H, 1) > 50);
+}
+
+static void test_status_line(void) {
+    make(3, 10, 0, -1, 0);
+    m.counting = true; m.remaining_ms = 7000;
+    menu_render_full(&m, NULL, NULL, pl);
+    m.counting = false;
+    menu_render_full(&m, NULL, NULL, pl2);
+    int differs = 0;
+    for (int y = MENU_STATUS_Y; y < MENU_STATUS_Y + MENU_STATUS_H; y++) differs |= memcmp(&pl[y * 40], &pl2[y * 40], 80) != 0;
+    CHECK(differs);
+    for (int y = 0; y < MENU_STATUS_Y; y++) CHECK(!memcmp(&pl[y * 40], &pl2[y * 40], 80));
+    CHECK(count(pl, MENU_STATUS_X, MENU_STATUS_Y, MENU_STATUS_W, MENU_STATUS_H, 1) > 50);
+}
+
+// The look is pinned by a CRC of one fixed render (fallback font). Change the look on purpose: look at menu.ppm (make
+// menu_png), then update GOLDEN_CRC from the line this prints.
+#define GOLDEN_CRC 0x1602f1feu
+static void test_golden(void) {
+    make(8, 10, 1, 2, 3);
+    name_row(0, "Kickstart 1.3", "A500");
+    name_row(1, "Kickstart 3.1", "A1200 / A4000");
+    name_row(3, "Diag ROM", "WWWWWWWWWWWWWWWWWWWWWWWW");
+    m.counting = true; m.remaining_ms = 6500;
+    menu_render_full(&m, "My Amiga", NULL, pl);
+    uint32_t c = crc_of(pl);
+    if (c != GOLDEN_CRC) printf("    golden CRC is 0x%08x\n", c);
+    CHECK(c == GOLDEN_CRC);
+}
+
+int main(void) {
+    host_reset_flash();   // the role (which sizes are servable) is read from the settings
+    harness_test_t t[] = {
+        {"render_fits_and_clips", test_render_fits_and_clips}, {"highlight_colour", test_highlight_colour},
+        {"bevel_colours", test_bevel_colours},                 {"planes_layout", test_planes_layout},
+        {"dirty_range_for_highlight_move", test_dirty_range},  {"dirty_covers_every_change", test_dirty_covers_every_change},
+        {"fallback_font_when_no_topaz", test_fallback_font_when_no_topaz},
+        {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
+        {"status_line", test_status_line},                     {"golden_crc", test_golden},
+    };
+    return run_tests(t, sizeof t / sizeof t[0]);
+}

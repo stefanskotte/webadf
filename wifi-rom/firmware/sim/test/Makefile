@@ -20,11 +20,19 @@ test_spike: test_spike.c $(COMMON) $(DEPS) $(SRC)/spike.c $(SRC)/spike.h $(SRC)/
 test_menu_model: test_menu_model.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_geometry.h $(SRC)/rom_step.h $(SRC)/rom_listed.h
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c
 
+# The boot menu's renderer, on top of the model; topaz_fixture.h builds a Topaz in memory.
+test_menu_render: test_menu_render.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_render.c $(SRC)/menu_render.h $(SRC)/menu_font8.h $(SRC)/topaz.c $(SRC)/topaz.h topaz_fixture.h $(SRC)/menu_geometry.h $(SRC)/rom_step.h $(SRC)/rom_listed.h
+	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c
+
+# A look at the screen: `make menu_png && ./menu_png menu.ppm` (add `topaz` for the font read from a generated image).
+menu_png: menu_png.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c $(SRC)/menu_font8.h topaz_fixture.h
+	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c
+
 # The main board builds menu_config.c too, without the adapter's flash: it must compile with no SDK headers at all.
 menu_config_pure.o: $(SRC)/menu_config.c $(SRC)/menu_config.h $(SRC)/crc32.h
 	$(CC) -std=c11 -Wall -Wextra -Werror -DMENU_CONFIG_NO_FLASH -I$(SRC) -c -o $@ $<
 
 clean:
-	rm -rf $(TESTS) *.dSYM menu_config_pure.o
+	rm -rf $(TESTS) menu_png *.dSYM menu_config_pure.o
 
 .PHONY: test clean

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "rom_store.h"
 #include "spike.h"
+#include "topaz.h"
 
 /*
  * ROM switching. Rule: the table the Amiga reads never changes while it runs. A new image is only
@@ -86,6 +87,9 @@ bool romswitch_spike(romswitch_t *s, bool fill);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);
+
+// A Topaz 8 for the boot menu: the running image's, else the first stored image that has one. False if none has.
+bool romswitch_font(romswitch_t *s, topaz_t *t);
 
 // True while the banner is in the table (armed, showing or handing over): for the LED.
 bool romswitch_banner_up(const romswitch_t *s);

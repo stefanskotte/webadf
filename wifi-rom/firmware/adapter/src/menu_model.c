@@ -46,8 +46,8 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
 
 int menu_chosen(const menu_t *m) { return m->nrows ? m->row[m->hl] : -1; }
 
-const char *menu_row_name(const menu_t *m, int row) {
-    int idx = m->row[row];
+const char *menu_row_name(const menu_t *m, int row) { return menu_entry_name(m, m->row[row]); }
+const char *menu_entry_name(const menu_t *m, int idx) {
     const menu_item_t *it = item_of(m, idx);
     if (it && it->name[0]) return it->name;
     const rom_entry_t *e = &m->e[idx];
