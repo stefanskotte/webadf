@@ -23,6 +23,12 @@ test('the ROM board card fits a phone: rows, star, running, row menu and Arrange
   await expect(rows.nth(0)).toHaveAttribute('data-default', 'true');
   await expect(rows.nth(0)).toContainText('running');
 
+  // Taps before hydration reach no handler: wait for the card's own React props.
+  await page.waitForFunction((id) => {
+    const el = document.querySelector(`[data-testid="rom-arrange-${id}"]`);
+    return !!el && Object.keys(el).some((k) => k.startsWith('__reactProps$'));
+  }, deviceId);
+
   // No horizontal scroll, and the card sits inside the viewport.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const box = await card.boundingBox();
