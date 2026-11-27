@@ -5,6 +5,7 @@ import { devices } from '@/db/schema/devices';
 import { diskVersions, diskWriteSessions } from '@/db/schema/disk-history';
 import { transfers } from '@/db/schema/transfers';
 import { amigaUploads } from '@/db/schema/amiga-uploads';
+import { roms } from '@/db/schema/roms';
 import { coverStore, diskStore } from '@/lib/storage';
 import { planBlobGc, planCoverGc, withoutReferenced } from '@/lib/blob-gc';
 import { ALWAYS_REFERENCED_BLOBS } from '@/lib/paulanet-disk';
@@ -30,7 +31,7 @@ type Db = ReturnType<typeof getDb>;
 
 /** Every blobs row and every digest some table names (the reference sources of the GC). */
 async function readReferences(db: Db): Promise<{ rows: { sha256: string; createdAt: Date }[]; referenced: Set<string> }> {
-  const [rows, diskRefs, entRefs, histBlob, histImage, devRefs, sessionRefs, derived, sendRefs, uploadRefs] = await Promise.all([
+  const [rows, diskRefs, entRefs, histBlob, histImage, devRefs, sessionRefs, derived, sendRefs, uploadRefs, romRefs] = await Promise.all([
     db.select({ sha256: blobs.sha256, createdAt: blobs.createdAt }).from(blobs),
     db.selectDistinct({ s: disks.sha256 }).from(disks),
     db.selectDistinct({ s: entitlements.sha256 }).from(entitlements),
@@ -45,9 +46,11 @@ async function readReferences(db: Db): Promise<{ rows: { sha256: string; created
     // Files an Amiga sent up (spec 2026-10-18 §4): kept while the row is not deleted; the daily cron drops rows past
     // their 30 days, and the next GC after that collects the bytes.
     db.selectDistinct({ s: amigaUploads.blobSha256 }).from(amigaUploads).where(ne(amigaUploads.status, 'deleted')),
+    // ROM library rows (hard-deleted with the ROM, so every row is live); roms.sha256 has an FK to blobs.
+    db.selectDistinct({ s: roms.sha256 }).from(roms),
   ]);
   const referenced = new Set<string>();
-  for (const list of [diskRefs, entRefs, histBlob, histImage, sessionRefs, derived, sendRefs, uploadRefs]) {
+  for (const list of [diskRefs, entRefs, histBlob, histImage, sessionRefs, derived, sendRefs, uploadRefs, romRefs]) {
     for (const r of list) if (r.s) referenced.add(r.s);
   }
   for (const d of devRefs) for (const s of [d.m, d.d, d.p]) if (s) referenced.add(s);

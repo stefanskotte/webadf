@@ -13,7 +13,10 @@ const { migrate } = await import('drizzle-orm/node-postgres/migrator');
 const { createHash } = await import('node:crypto');
 const { and, eq } = await import('drizzle-orm');
 const { organization } = await import('@/db/schema/auth');
-const { entitlements } = await import('@/db/schema/catalog');
+const { blobs, disks, entitlements, games } = await import('@/db/schema/catalog');
+const { runBlobGc } = await import('@/lib/blob-gc-run');
+const { utimes } = await import('node:fs/promises');
+const { join } = await import('node:path');
 const { roms } = await import('@/db/schema/roms');
 const { diskStore } = await import('@/lib/storage');
 const { registerRom, listRoms, renameRom, deleteRom } = await import('./library');
@@ -77,7 +80,7 @@ describe('ROM library', () => {
     expect((await listRoms('o1')).find((x) => x.id === mine.id)!.name).toBe('My ROM');
   });
 
-  it('delete hides it, drops the entitlement, and a re-upload creates a fresh row', async () => {
+  it('delete removes the row, drops the entitlement, and a re-upload creates a fresh row', async () => {
     const [mine] = await listRoms('o1');
     const s = mine.sha256;
     expect(await deleteRom('o1', mine.id)).toBe(true);
@@ -88,5 +91,44 @@ describe('ROM library', () => {
     expect(again.existed).toBe(false);
     expect(again.rom.id).not.toBe(mine.id);
     expect(await getDb().select().from(entitlements).where(and(eq(entitlements.orgId, 'o1'), eq(entitlements.sha256, s)))).toHaveLength(1);
+  });
+
+  it('keeps the entitlement when a disk of the same org has the same sha', async () => {
+    const r = makeTestRom({ ver: 37, rev: 175, size: 262144 });
+    const s = await store(r);
+    const { rom: row } = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'shared.rom' });
+    await getDb().insert(games).values({ id: 'g-shared', orgId: 'o1', title: 'T', sortTitle: 'T' });
+    await getDb().insert(disks).values({ id: 'd-shared', gameId: 'g-shared', orgId: 'o1', diskNo: 1, sha256: s, sizeBytes: r.length });
+    expect(await deleteRom('o1', row.id)).toBe(true);
+    expect(await getDb().select().from(entitlements).where(and(eq(entitlements.orgId, 'o1'), eq(entitlements.sha256, s)))).toHaveLength(1);
+  });
+
+  it('blob GC after a delete leaves no blobs row without bytes, and a re-upload succeeds', async () => {
+    const r = makeTestRom({ ver: 39, rev: 106, size: 524288 });
+    const s = await store(r);
+    const { rom: row } = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'gc.rom' });
+    const old = new Date('2026-01-01T00:00:00Z');
+    const age = async () => {
+      await getDb().update(blobs).set({ createdAt: old }).where(eq(blobs.sha256, s));
+      await utimes(join(process.env.STORAGE_DIR!, diskStore.storageKey(s)), old, old).catch(() => undefined);
+    };
+    const hasBlob = async () => (await getDb().select().from(blobs).where(eq(blobs.sha256, s))).length === 1;
+    const hasBytes = async () => (await diskStore.stat(s)) !== null;
+
+    // A live ROM row keeps its blob.
+    await age();
+    await runBlobGc({ dryRun: false });
+    expect(await hasBlob()).toBe(true);
+    expect(await hasBytes()).toBe(true);
+
+    await deleteRom('o1', row.id);
+    await age();
+    await runBlobGc({ dryRun: false });
+    expect(await hasBlob()).toBe(await hasBytes());   // never a row over missing bytes
+
+    // The client's /check says "missing" if the row is gone, so it PUTs the bytes again; either way registering works.
+    if (!(await hasBytes())) await diskStore.put(s, r);
+    const again = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'gc.rom' });
+    expect(again.existed).toBe(false);
   });
 });

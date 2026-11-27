@@ -1,8 +1,8 @@
 // Server side of the ROM library: register an uploaded canonical image, list, rename, delete. (Imports @/db: never
 // from a client component.) The bytes live in diskStore with blobs + entitlements rows, exactly as disks do.
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { blobs, entitlements } from '@/db/schema/catalog';
+import { blobs, disks, entitlements } from '@/db/schema/catalog';
 import { roms } from '@/db/schema/roms';
 import { diskStore } from '@/lib/storage';
 import { stableId } from '@/lib/ingest';
@@ -64,7 +64,7 @@ export async function registerRom(
     .values({ orgId, sha256: f.sha256, sourceFilename: f.sourceName })
     .onConflictDoNothing();
 
-  const live = and(eq(roms.orgId, orgId), eq(roms.sha256, f.sha256), isNull(roms.deletedAt));
+  const live = and(eq(roms.orgId, orgId), eq(roms.sha256, f.sha256));
   const [have] = await db.select().from(roms).where(live);
   if (have) return { rom: toRow(have), existed: true };
 
@@ -91,7 +91,7 @@ export async function registerRom(
 
 export async function listRoms(orgId: string): Promise<RomRow[]> {
   const rows = await getDb().select().from(roms)
-    .where(and(eq(roms.orgId, orgId), isNull(roms.deletedAt)))
+    .where(eq(roms.orgId, orgId))
     .orderBy(desc(roms.createdAt));
   return rows.map(toRow);
 }
@@ -100,19 +100,21 @@ export async function renameRom(orgId: string, id: string, name: string): Promis
   const n = name.trim();
   if (n.length < 1 || n.length > 64) return null;
   const [r] = await getDb().update(roms).set({ name: n })
-    .where(and(eq(roms.id, id), eq(roms.orgId, orgId), isNull(roms.deletedAt))).returning();
+    .where(and(eq(roms.id, id), eq(roms.orgId, orgId))).returning();
   return r ? toRow(r) : null;
 }
 
 export async function deleteRom(orgId: string, id: string): Promise<boolean> {
   const db = getDb();
-  const [r] = await db.update(roms).set({ deletedAt: new Date() })
-    .where(and(eq(roms.id, id), eq(roms.orgId, orgId), isNull(roms.deletedAt))).returning();
+  // A hard delete: the blob GC must be able to remove the blobs row (roms.sha256 has an FK to it).
+  const [r] = await db.delete(roms).where(and(eq(roms.id, id), eq(roms.orgId, orgId))).returning();
   if (!r) return false;
-  // The entitlement goes once no live ROM of this org names the sha, so the blob GC can collect it.
-  const [still] = await db.select({ id: roms.id }).from(roms)
-    .where(and(eq(roms.orgId, orgId), eq(roms.sha256, r.sha256), isNull(roms.deletedAt)));
-  if (!still) {
+  // The entitlement goes once nothing else of this org names the sha (another ROM row, or a disk), so the GC can collect it.
+  const [otherRom] = await db.select({ id: roms.id }).from(roms)
+    .where(and(eq(roms.orgId, orgId), eq(roms.sha256, r.sha256))).limit(1);
+  const [disk] = await db.select({ id: disks.id }).from(disks)
+    .where(and(eq(disks.orgId, orgId), eq(disks.sha256, r.sha256))).limit(1);
+  if (!otherRom && !disk) {
     await db.delete(entitlements).where(and(eq(entitlements.orgId, orgId), eq(entitlements.sha256, r.sha256)));
   }
   return true;
