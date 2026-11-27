@@ -17,14 +17,25 @@
 
 typedef struct {
     spi_inst_t *spi;
-    uint8_t miso, ncs, sck, mosi, ready, vsense_adc;
+    uint8_t miso, ncs, sck, mosi, ready, vsense_gpio, vsense_twin;
 } port_pins_t;
 
-// Port A: SPI0 on GP4/6/7, nCS GP5, READY GP3, VSENSE_A GP26. Port B: SPI1 on GP12/14/15, nCS GP13, READY
-// GP11, VSENSE_B GP27 (main-board schematic).
+// Port A: SPI0 on GP4/6/7, nCS GP5, READY GP3. Port B: SPI1 on GP12/14/15, nCS GP13, READY GP11 (main-board
+// schematic, hardware/README.md).
+//
+// VSENSE_A/B are on the module's header pins 31 and 32 (main-board parts.json, A1), the Pico's GP26/ADC0 and
+// GP27/ADC1. The PIM726 is an RP2350B, whose ADC is on GP40-47 (ADC_BASE_PIN 40), not GP26-29: Pimoroni wires
+// GP26 and GP40 to header pin 31, GP27 and GP41 to pin 32 (and GP28/GP42 to pin 34), with 1k between each pair. So
+// the ADC reads VSENSE on GP40/GP41 (channels 0 and 1), and GP26/GP27 are kept Hi-Z with no pulls ("twin"): an RP2350
+// GPIO resets with its pull-down on, which would load the 10k/10k divider through the 1k.
+#define VSENSE_A_GPIO 40
+#define VSENSE_B_GPIO 41
+_Static_assert(ADC_BASE_PIN == 40, "the PIM726 is an RP2350B: its ADC starts at GP40");
+_Static_assert(VSENSE_A_GPIO >= ADC_BASE_PIN && VSENSE_B_GPIO < ADC_BASE_PIN + NUM_ADC_CHANNELS,
+               "VSENSE must be on ADC pins");
 static const port_pins_t PORTS[LINK_PORTS] = {
-    {spi0, 4, 5, 6, 7, 3, 0},
-    {spi1, 12, 13, 14, 15, 11, 1},
+    {spi0, 4, 5, 6, 7, 3, VSENSE_A_GPIO, 26},
+    {spi1, 12, 13, 14, 15, 11, VSENSE_B_GPIO, 27},
 };
 
 #define PIN_RESET_OUT 20   // high = Q1 pulls the Amiga's /RST low
@@ -64,7 +75,10 @@ void link_init(void) {
     adc_init();
     for (int p = 0; p < LINK_PORTS; p++) {
         const port_pins_t *q = &PORTS[p];
-        adc_gpio_init(26 + q->vsense_adc);
+        adc_gpio_init(q->vsense_gpio);   // ADC function, digital input off, no pulls
+        gpio_set_function(q->vsense_twin, GPIO_FUNC_NULL);
+        gpio_disable_pulls(q->vsense_twin);
+        gpio_set_input_enabled(q->vsense_twin, false);
         gpio_init(q->ready);
         gpio_set_dir(q->ready, GPIO_IN);
         gpio_pull_down(q->ready);   // no adapter: not ready
@@ -83,7 +97,7 @@ void link_unlock(void) { recursive_mutex_exit(&s_lock); }
 
 bool link_powered(int port) {
     link_lock(UINT32_MAX);
-    adc_select_input(PORTS[port].vsense_adc);
+    adc_select_input(PORTS[port].vsense_gpio - ADC_BASE_PIN);
     bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
     link_unlock();
     return on;
