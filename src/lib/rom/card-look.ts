@@ -114,6 +114,9 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
   }
 }
 
+/** The newest job a person asked for: the system's own menu re-send after an add does not count (it must not bury the add). */
+const newestAsked = (jobs: RomJobView[]) => [...jobs].filter((j) => !(j.kind === 'menu' && j.auto)).sort((a, b) => b.seq - a.seq)[0];
+
 /** The newest job when it failed or expired within the hour (with what it says, to try again); else null. */
 export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): { job: RomJobView; words: string } | null {
   const newest = [...jobs].sort((a, b) => b.seq - a.seq)[0];
@@ -130,6 +133,7 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
   }[newest.kind];
   const why = jobFailure(s, newest.error);
+  if (newest.kind === 'menu' && newest.auto) return { job: newest, words: `The new ROM's name didn't reach the Amiga's boot menu: ${why}.` };
   return { job: newest, words: `${what} did not work: ${why}.` };
 }
 
@@ -141,7 +145,7 @@ export function restartOffer(
   jobs: RomJobView[], state: RomState, library: RomRow[], now: number,
 ): { job: RomJobView; image: RomImage; name: string } | null {
   if (state.bus === 32) return null;
-  const newest = [...jobs].sort((a, b) => b.seq - a.seq)[0];
+  const newest = newestAsked(jobs);
   if (!newest || newest.kind !== 'add' || newest.state !== 'done') return null;
   if (now - settledAt(newest) > SETTLED_NEWS_MS) return null;
   const ref = jobImage(newest, library);

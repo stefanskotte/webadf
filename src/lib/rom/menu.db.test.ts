@@ -46,7 +46,7 @@ beforeAll(async () => {
     { id: 'mo1', name: 'mo1', slug: 'mo1', createdAt: new Date() }, { id: 'mo2', name: 'mo2', slug: 'mo2', createdAt: new Date() },
   ]);
   await db.insert(devices).values([
-    dev('m1'), dev('m2'), dev('m3'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
+    dev('m1'), dev('m2'), dev('m3'), dev('m4'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
     dev('mfloppy', { kind: 'floppy', romState: null }), dev('mnone', { romState: null }),
   ]);
   await db.insert(blobs).values({ sha256: 'a'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'a' });
@@ -113,6 +113,34 @@ describe('saveRomMenu', () => {
     await saveRomMenu('mo1', 'u1', 'm2', { title: '', countdown: 0, startup: 2, items: {} });
     await saveRomMenu('mo1', 'u1', 'm2', { title: '', countdown: 0, items: {} });
     expect((await getRomMenu('mo1', 'm2'))?.startup).toBe(2);
+  });
+  it('merges the posted items over the stored ones: a name survives its ROM leaving the board, an empty entry clears it', async () => {
+    const gone = 'dddddddd:262144';
+    await saveRomMenu('mo1', 'u1', 'm4', { title: 'T', countdown: 10, items: { [gone]: { name: 'Old' }, 'aaaaaaaa:524288': { note: 'n' } } });
+    // The board has no dddddddd image: it is not sent, but it is kept.
+    await saveRomMenu('mo1', 'u1', 'm4', { title: 'T2', countdown: 10, items: { 'bbbbbbbb:262144': { name: 'B' } } });
+    expect((await getRomMenu('mo1', 'm4'))?.items).toEqual({ [gone]: { name: 'Old' }, 'aaaaaaaa:524288': { note: 'n' }, 'bbbbbbbb:262144': { name: 'B' } });
+    await saveRomMenu('mo1', 'u1', 'm4', { title: 'T2', countdown: 10, items: { [gone]: { name: '' } } });
+    expect((await getRomMenu('mo1', 'm4'))?.items?.[gone]).toBeUndefined();
+    expect((await getRomMenu('mo1', 'm4'))?.items?.['aaaaaaaa:524288']).toEqual({ note: 'n' });
+  });
+  it('writes the settings in the job\'s transaction: a refused job leaves them as they were', async () => {
+    await saveRomMenu('mo1', 'u1', 'm4', { title: 'Kept', countdown: 10, items: {} });
+    await getDb().update(devices).set({ lastSeenAt: new Date(now.getTime() - 3_600_000) }).where(eq(devices.id, 'm4'));
+    expect(await saveRomMenu('mo1', 'u1', 'm4', { title: 'Lost', countdown: 5, items: {} })).toEqual({ ok: false, reason: 'offline' });
+    expect((await getRomMenu('mo1', 'm4'))?.title).toBe('Kept');
+    await getDb().update(devices).set({ lastSeenAt: now }).where(eq(devices.id, 'm4'));
+  });
+  it('the after-add re-send reads the settings under the lock, not the ones it first saw', async () => {
+    const { createRomJob } = await import('./jobs');
+    const stale = (await buildMenuJobArgs('mo1', 'm4'))!;
+    await saveRomMenu('mo1', 'u1', 'm4', { title: 'Fresh', countdown: 10, items: {} });
+    // sendMenuAfterAdd's shape: args built before, rebuilt in the transaction.
+    const r = await createRomJob('mo1', null, 'm4', 'menu', stale, new Date(), {
+      rebuildArgs: async () => (await buildMenuJobArgs('mo1', 'm4'))!,
+    });
+    expect(r.ok && (r.job.args as { t: string }).t).toBe('Fresh');
+    expect(r.ok && r.job.auto).toBe(true);
   });
   it('refuses to hide the default, and stores nothing', async () => {
     const r = await saveRomMenu('mo1', 'u1', 'm3', cfg({ items: { 'aaaaaaaa:524288': { hidden: true } } }));

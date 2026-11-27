@@ -137,3 +137,22 @@ describe('the main board\'s menu errors in words', () => {
       .toBe('Opening the boot menu did not work: nope.');
   });
 });
+
+describe('the menu re-send after an add', () => {
+  const addDone = job(1, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'done', doneAt: new Date(NOW - 5000).toISOString() });
+  const auto = (state: RomJobView['state'], over: Partial<RomJobView> = {}) =>
+    job(2, 'menu', {}, { state, auto: true, doneAt: state === 'pending' ? null : new Date(NOW - 1000).toISOString(), ...over });
+  const st2 = state({ images: [img('aaaaaaaa'), img('dddddddd')] });
+  it.each(['pending', 'done'] as const)('does not hide the restart offer (menu job %s)', (s) => {
+    expect(restartOffer([addDone, auto(s)], st2, LIB, NOW)?.job.id).toBe('j1');
+  });
+  it('a failed re-send gives the restart offer and its own problem', () => {
+    const jobs = [addDone, auto('failed', { error: 'busy: the adapter is busy, try again' })];
+    expect(restartOffer(jobs, st2, LIB, NOW)?.job.id).toBe('j1');
+    expect(jobProblem(jobs, LIB, NOW)?.words)
+      .toBe("The new ROM's name didn't reach the Amiga's boot menu: The adapter is busy: try again in a moment.");
+  });
+  it('a menu job a person asked for still counts as the newest job', () => {
+    expect(restartOffer([addDone, auto('done', { auto: false })], st2, LIB, NOW)).toBeNull();
+  });
+});

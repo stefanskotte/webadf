@@ -18,7 +18,7 @@ import { DisplayEditor } from './display-editor';
 import { WifiNetworksSetting } from './wifi-networks-setting';
 import { RomMenuSetting, type MenuDraft } from './rom-menu-setting';
 import { saveRomMenu } from './rom-board-actions';
-import { DEFAULT_MENU, menuKey } from '@/lib/rom/menu-config';
+import { DEFAULT_MENU } from '@/lib/rom/menu-config';
 import { panelHeight } from '@/lib/display-editor-geometry';
 
 /** The boot menu settings the Board settings draft starts from (defaults for a board that has none saved). */
@@ -131,9 +131,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   }
 
   async function saveMenu(): Promise<boolean> {
-    const keys = (device.romState?.images ?? []).map(menuKey);
-    const stored = device.romMenu ?? DEFAULT_MENU;
-    return (await saveRomMenu(id, { ...stored, ...menu }, keys)) !== null;
+    return (await saveRomMenu(id, menu)) !== null;
   }
 
   async function save() {

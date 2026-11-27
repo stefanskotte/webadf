@@ -27,6 +27,8 @@ export type RomJobView = {
   state: RomJobState;
   error: string | null;
   result: unknown;
+  /** Made by the system, not a person (the menu re-send after an add): createdBy is null. */
+  auto?: boolean;
   createdAt: string;
   doneAt: string | null;
 };

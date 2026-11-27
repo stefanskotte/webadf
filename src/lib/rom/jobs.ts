@@ -25,12 +25,21 @@ function toView(r: typeof romJobs.$inferSelect, now?: Date): RomJobView {
     && now.getTime() - r.createdAt.getTime() > ROM_JOB_EXPIRY_MS;
   return {
     id: r.id, seq: r.seq, kind: r.kind as RomJobKind, args: r.args, state: stale ? 'expired' : r.state as RomJobView['state'],
-    error: r.error, result: r.result, createdAt: r.createdAt.toISOString(), doneAt: r.doneAt?.toISOString() ?? null,
+    error: r.error, result: r.result, auto: r.createdBy === null, createdAt: r.createdAt.toISOString(), doneAt: r.doneAt?.toISOString() ?? null,
   };
 }
 
+/** Run inside the job's transaction, after the device row is locked. */
+export type RomJobHooks = {
+  /** Args built under the lock (a re-send must read the settings as they are now); replaces `args`, validated again. */
+  rebuildArgs?: (tx: Tx) => Promise<unknown>;
+  /** Written in the same transaction as the job insert, so settings and job stand or fall together. */
+  store?: (tx: Tx) => Promise<void>;
+};
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
+
 export async function createRomJob(
-  orgId: string, userId: string | null, deviceId: string, kind: RomJobKind, args: unknown, now: Date = new Date(),
+  orgId: string, userId: string | null, deviceId: string, kind: RomJobKind, args: unknown, now: Date = new Date(), hooks: RomJobHooks = {},
 ): Promise<{ ok: true; job: RomJobView } | { ok: false; reason: RomJobRefusal }> {
   const db = getDb();
   const [dev] = await db.select({
@@ -66,6 +75,13 @@ export async function createRomJob(
     await tx.select({ id: devices.id }).from(devices).where(eq(devices.id, deviceId)).for('update');
     const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${romJobs.seq}), 0) + 1` })
       .from(romJobs).where(eq(romJobs.deviceId, deviceId));
+    let data = parsed.data;
+    if (hooks.rebuildArgs) {
+      const again = romJobArgsSchemas[kind].safeParse(await hooks.rebuildArgs(tx));
+      if (!again.success) throw new Error('rebuilt job args are invalid');
+      data = again.data as typeof data;
+    }
+    await hooks.store?.(tx);
     // A new menu job supersedes one still waiting: the board only needs the latest settings.
     if (kind === 'menu') {
       await tx.update(romJobs).set({ state: 'expired', doneAt: now })
@@ -73,7 +89,7 @@ export async function createRomJob(
     }
     const [row] = await tx.insert(romJobs).values({
       id: stableId('rjob', orgId, deviceId, crypto.randomUUID()),
-      orgId, deviceId, seq: Number(next), kind, args: parsed.data, state: 'pending', createdBy: userId, createdAt: now,
+      orgId, deviceId, seq: Number(next), kind, args: data, state: 'pending', createdBy: userId, createdAt: now,
     }).returning();
     await tx.update(devices).set({ romJobVersion: sql`${devices.romJobVersion} + 1` }).where(eq(devices.id, deviceId));
     return row;

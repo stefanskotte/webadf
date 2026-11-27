@@ -155,13 +155,11 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   const name = (im: RomImage) => romImageName(im, library);
   // The boot menu's per-ROM settings (Board settings holds the title, countdown and start-up trigger).
   const menuCfg = device.romMenu ?? DEFAULT_MENU;
-  const menuKeys = st.images.map(menuKey);
   const itemOf = (im: RomImage): RomMenuItem => menuCfg.items[menuKey(im)] ?? {};
   async function saveItem(im: RomImage, patch: RomMenuItem, done: string) {
     setAsking(true);
     try {
-      const items = { ...menuCfg.items, [menuKey(im)]: { ...itemOf(im), ...patch } };
-      if (await saveRomMenu(id, { ...menuCfg, items }, menuKeys)) { toast.success(done); refresh(); return true; }
+      if (await saveRomMenu(id, menuCfg, { [menuKey(im)]: { ...itemOf(im), ...patch } })) { toast.success(done); refresh(); return true; }
       return false;
     } finally {
       setAsking(false);
@@ -281,7 +279,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                     )}
                     {(itemOf(im).name || itemOf(im).note) && (
                       <span className="block text-[11px]" style={{ color: 'var(--muted)' }} data-testid="rom-row-menu-name">
-                        On the Amiga: {[itemOf(im).name, itemOf(im).note].filter(Boolean).join(' · ')}
+                        Menu name: {[itemOf(im).name, itemOf(im).note].filter(Boolean).join(' · ')}
                       </span>
                     )}
                     <span className="block text-[11px] sm:hidden" style={{ color: 'var(--muted)' }}>{romVersion(im)}</span>
@@ -482,7 +480,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
 
   async function resendMenu() {
     setAsking(true);
-    try { if (await saveRomMenu(id, menuCfg, menuKeys)) refresh(); } finally { setAsking(false); }
+    try { if (await saveRomMenu(id, menuCfg)) refresh(); } finally { setAsking(false); }
   }
 
   function addRom(rom: RomRow) {

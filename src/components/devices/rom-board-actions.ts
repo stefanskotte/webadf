@@ -2,7 +2,7 @@
 
 import { toast } from 'sonner';
 import { refusalWords } from '@/lib/rom/job-words';
-import { DEFAULT_MENU, type RomMenuConfig } from '@/lib/rom/menu-config';
+import { type RomMenuConfig, type RomMenuItem } from '@/lib/rom/menu-config';
 import type { RomJobKind, RomJobView } from '@/lib/rom/types';
 
 /**
@@ -40,22 +40,23 @@ export async function loadRomJobs(deviceId: string, limit?: number): Promise<Rom
 }
 
 /**
- * Save the boot menu settings and send them to the adapter (PUT /api/devices/[id]/rom-menu). Only items for the ROMs
- * on the board (`keys`, "crc:size") go; a refusal is said in words (nothing is saved then). Returns the job or null.
+ * Save the boot menu settings and send them to the adapter (PUT /api/devices/[id]/rom-menu). `items` (keyed "crc:size")
+ * are only the ones changed: the server merges them over what is stored. A refusal is said in words (nothing is saved
+ * then). Returns the job or null.
  */
 export async function saveRomMenu(
-  deviceId: string, cfg: RomMenuConfig | null, keys: string[], failTitle = 'The boot menu was not saved',
+  deviceId: string, cfg: Pick<RomMenuConfig, 'title' | 'countdown' | 'startup'>, items: Record<string, RomMenuItem> = {},
+  failTitle = 'The boot menu was not saved',
 ): Promise<RomJobView | null> {
-  const c = cfg ?? DEFAULT_MENU;
-  const items = keys.filter((k) => c.items[k]).map((k) => {
+  const list = Object.entries(items).map(([k, v]) => {
     const [crc, size] = k.split(':');
-    return { crc, size: Number(size), ...c.items[k] };
+    return { crc, size: Number(size), name: v.name ?? '', note: v.note ?? '', hidden: !!v.hidden };
   });
   let res: Response;
   try {
     res = await fetch(`/api/devices/${deviceId}/rom-menu`, {
       method: 'PUT', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: c.title, countdown: c.countdown, startup: c.startup, items }),
+      body: JSON.stringify({ title: cfg.title, countdown: cfg.countdown, startup: cfg.startup, items: list }),
     });
   } catch {
     toast.error('Could not reach the server', { description: 'Check your connection and try again.' });
