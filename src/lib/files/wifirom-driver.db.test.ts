@@ -161,6 +161,18 @@ describe('copy WIFIROM: -> ROM:', () => {
     expect(out).toMatchObject({ kind: 'refused', refusal: { detail: 'Board is offline' } });
   });
 
+  it('a fetch of a size that is no ROM size, or an image the board does not report, queues nothing', async () => {
+    const before = (await jobs('wb')).length;
+    for (const src of ['WIFIROM:/wb/deadbeef-1024', `WIFIROM:/wb/${key(romC)}`]) {
+      expect(await runOp(ctx, { op: 'copy', sources: [src], dest: 'ROM:', onClash: 'ask' })).toMatchObject({ kind: 'refused', refusal: { code: 'not_found' } });
+    }
+    // The ROM: writer checks too, should a source get past collect.
+    const { romDriver } = await import('./rom-driver');
+    const w = await romDriver.write!({ ...ctx, versions: [] }, P('ROM:'), [{ source: `WIFIROM:/wb/${key(romC)}`, items: [] }], 'ask');
+    expect(w).toMatchObject({ kind: 'done', items: [{ ok: false, refusal: { code: 'not_found' } }] });
+    expect((await jobs('wb')).length).toBe(before);
+  });
+
   it('an image the board does not report is not found', async () => {
     const out = await runOp(ctx, { op: 'copy', sources: [`WIFIROM:/wb/00000000-262144`], dest: 'ROM:', onClash: 'ask' });
     expect(out).toMatchObject({ kind: 'refused', refusal: { code: 'not_found' } });

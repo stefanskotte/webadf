@@ -12,14 +12,13 @@ import {
   refuse, Refused, type FileBytes, type FsCtx, type IncomingItem, type IncomingTop, type OnClash, type OpCtx, type OpItem, type Outcome,
   type VolumeDriver,
 } from './driver';
-import { BOARD_WIDE, boardMarks, findRomBoard, listRomBoards, refuseJob, type RomBoard } from './rom-files';
+import { BOARD_WIDE, boardMarks, findRomBoard, imageOf, listRomBoards, refuseJob, type RomBoard } from './rom-files';
 import type { Crumb, FsEntry, Listing } from './types';
 
 const ROOT: Crumb = { label: 'WIFIROM:', path: 'WIFIROM:' };
 const boardPath = (id: string) => formatPath({ device: 'WIFIROM', segments: [id] });
 const imagePath = (id: string, crc: string, size: number) => formatPath({ device: 'WIFIROM', segments: [id, `${crc}-${size}`] });
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const IMAGE = /^([0-9a-f]{8})-(262144|524288)$/;
 
 async function listBoards(ctx: FsCtx): Promise<Listing> {
   const boards = await listRomBoards(ctx.orgId);
@@ -59,19 +58,9 @@ async function list(ctx: FsCtx, p: FsPath): Promise<Listing | null> {
   return b ? listBoard(ctx, b) : null;
 }
 
-/** The board and image a path names, or null. The image must be one the board reports. */
-async function imageOf(ctx: FsCtx, p: FsPath): Promise<{ board: RomBoard; crc: string; size: number } | null> {
-  if (p.device !== 'WIFIROM' || p.segments.length !== 2) return null;
-  const m = IMAGE.exec(p.segments[1]);
-  const board = await findRomBoard(ctx.orgId, p.segments[0]);
-  if (!m || !board) return null;
-  const size = Number(m[2]);
-  return board.romState?.images.some((i) => i.crc === m[1] && i.size === size) ? { board, crc: m[1], size } : null;
-}
-
 /** A board image has no bytes here: a copy out of it is a fetch job the ROM: driver queues. */
 async function collect(ctx: FsCtx, p: FsPath): Promise<IncomingItem[] | null> {
-  const im = await imageOf(ctx, p);
+  const im = await imageOf(ctx.orgId, p);
   if (!im) return null;
   return [{ rel: [`${im.crc}-${im.size}`], kind: 'file', size: im.size, id: `${im.crc}-${im.size}`, date: null, protection: 0, comment: null }];
 }
@@ -117,7 +106,7 @@ async function remove(ctx: OpCtx, sources: string[]): Promise<Outcome> {
   let jobId: string | undefined; let jobs = 0;
   for (const source of sources) {
     const p = parsePath(source);
-    const im = p ? await imageOf(ctx, p) : null;
+    const im = p ? await imageOf(ctx.orgId, p) : null;
     if (!im) {
       const board = p?.device === 'WIFIROM' && p.segments.length === 1;
       items.push({ source, ok: false, refusal: board ? { code: 'unsupported', detail: 'A board cannot be deleted here' } : { code: 'not_found' } });

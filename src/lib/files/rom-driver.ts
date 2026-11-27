@@ -4,6 +4,7 @@
 // is one sha256), renames and deletes. A copy from WIFIROM:/<board>/<crc>-<size> queues a fetch job instead: the
 // board sends the image back and it arrives in the library later. Per organisation: nothing of another's is found.
 // SERVER ONLY.
+import { createHash } from 'node:crypto';
 import { diskStore } from '@/lib/storage';
 import { deleteRom, listRoms, registerRom, renameRom, RomRegisterError } from '@/lib/rom/library';
 import { normaliseRom, RomLayoutError } from '@/lib/rom/layout';
@@ -14,8 +15,8 @@ import {
   refuse, Refused, type FileBytes, type FsCtx, type IncomingItem, type IncomingTop, type OnClash, type OpCtx, type OpItem,
   type Outcome, type VolumeDriver,
 } from './driver';
-import { BOARD_WIDE, listRomBoards, refuseJob } from './rom-files';
-import type { Crumb, FsEntry, Listing } from './types';
+import { BOARD_WIDE, imageOf, listRomBoards, refuseJob } from './rom-files';
+import type { Crumb, FsEntry, Listing, Refusal } from './types';
 
 const ROOT: Crumb = { label: 'ROM:', path: 'ROM:' };
 const romPath = (id: string) => formatPath({ device: 'ROM', segments: [id] });
@@ -51,11 +52,14 @@ async function collect(ctx: FsCtx, p: FsPath): Promise<IncomingItem[] | null> {
   return [{ rel: [downloadName(r)], kind: 'file', sha256: r.sha256, size: r.size, id: r.id, date: new Date(r.createdAt), protection: 0, comment: null }];
 }
 
-/** What a failed ROM says: a layout nobody recognises, or a library refusal. */
-function refusalOf(e: unknown): never {
-  if (e instanceof RomLayoutError) return refuse('not_a_disk_image', 422, e.message);
-  if (e instanceof RomRegisterError) return refuse('not_a_disk_image', 422, e.code === 'size_not_rom' ? 'Not a Kickstart ROM size (256 KB or 512 KB)' : e.code);
-  throw e;
+/** What a failed ROM says: a layout nobody recognises, or a library refusal; null for anything else (a bug, rethrown). */
+function refusalOf(e: unknown): Refusal | null {
+  if (e instanceof RomLayoutError) return { code: 'not_a_disk_image', detail: e.message };
+  if (e instanceof RomRegisterError) {
+    const words = e.code === 'size_not_rom' ? 'Not a Kickstart ROM size (256 KB or 512 KB)' : 'The ROM could not be stored; try again';
+    return { code: 'not_a_disk_image', detail: words };
+  }
+  return null;
 }
 
 /** One file brought into the library: normalised, stored by its canonical hash, registered. `skipped`: already there. */
@@ -69,30 +73,26 @@ async function addFile(ctx: FsCtx, top: IncomingTop): Promise<OpItem> {
     const bytes = f.bytes ?? await diskStore.read(f.sha256!).catch((): never => refuse('blob_unavailable', 503));
     const name = f.rel[f.rel.length - 1];
     const { image } = normaliseRom([{ name, bytes }]);
-    const sha256 = await sha256Hex(image);
+    const sha256 = sha256Hex(image);
     await diskStore.put(sha256, image);
     const { existed } = await registerRom(ctx.orgId, ctx.userId, { sha256, size: image.length, sourceName: name });
     return existed ? { source: top.source, ok: true, skipped: true } : { source: top.source, ok: true };
   } catch (e) {
     if (e instanceof Refused) return { source: top.source, ok: false, refusal: e.refusal };
-    try { return refusalOf(e); } catch (r) {
-      if (r instanceof Refused) return { source: top.source, ok: false, refusal: r.refusal };
-      throw r;
-    }
+    const refusal = refusalOf(e);
+    if (!refusal) throw e;
+    return { source: top.source, ok: false, refusal };
   }
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const { createHash } = await import('node:crypto');
-  return createHash('sha256').update(bytes).digest('hex');
-}
+const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 /** A copy out of a board image: a fetch job; the image reaches the library when the board sends it. */
 async function fetchFrom(ctx: OpCtx, top: IncomingTop): Promise<{ item: OpItem; jobId?: string }> {
   const p = parsePath(top.source);
-  const m = p && p.segments.length === 2 ? /^([0-9a-f]{8})-(\d+)$/.exec(p.segments[1]) : null;
-  if (!p || !m) return { item: { source: top.source, ok: false, refusal: { code: 'not_found' } } };
-  const r = await createRomJob(ctx.orgId, ctx.userId, p.segments[0], 'fetch', { crc: m[1], size: Number(m[2]) });
+  const im = p ? await imageOf(ctx.orgId, p) : null;
+  if (!im) return { item: { source: top.source, ok: false, refusal: { code: 'not_found' } } };
+  const r = await createRomJob(ctx.orgId, ctx.userId, im.board.id, 'fetch', { crc: im.crc, size: im.size });
   if (r.ok) return { item: { source: top.source, ok: true }, jobId: r.job.id };
   try { return refuseJob(r.reason); } catch (e) {
     if (e instanceof Refused) { if (BOARD_WIDE.has(r.reason)) throw e; return { item: { source: top.source, ok: false, refusal: e.refusal } }; }
@@ -131,8 +131,11 @@ async function rename(ctx: OpCtx, source: string, name: string): Promise<Outcome
   const p = parsePath(source);
   const rom = p ? await romOf(ctx, p) : null;
   if (!rom) refuse('not_found', 404);
-  if (!name.trim() || name.trim().length > 64 || /[\u0000-\u001f\u007f/]/.test(name)) refuse('bad_name', 400, name.trim() ? 'too-long' : 'empty');
-  if (!await renameRom(ctx.orgId, rom.id, name)) refuse('not_found', 404);
+  const n = name.trim();
+  if (!n) refuse('bad_name', 400, 'a name is needed');
+  if (n.length > 64) refuse('bad_name', 400, 'at most 64 characters');
+  if (/[\u0000-\u001f\u007f/]/.test(n)) refuse('bad_name', 400, 'no slashes or control characters');
+  if (!await renameRom(ctx.orgId, rom.id, n)) refuse('not_found', 404);
   return { kind: 'done', items: [{ source, ok: true }] };
 }
 

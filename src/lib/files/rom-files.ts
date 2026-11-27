@@ -8,6 +8,7 @@ import { romBoardOnline } from '@/lib/rom/board';
 import type { RomJobRefusal } from '@/lib/rom/jobs';
 import type { RomState } from '@/lib/rom/state';
 import { refuse } from './driver';
+import type { FsPath } from './path';
 
 export type RomBoard = { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null };
 
@@ -46,4 +47,16 @@ export const BOARD_WIDE: ReadonlySet<RomJobRefusal> = new Set(['offline', 'amiga
 export function refuseJob(reason: RomJobRefusal): never {
   const notFound = reason === 'not_found' || reason === 'not_rom';
   return refuse(reason === 'no_room' ? 'disk_full' : notFound ? 'not_found' : 'unsupported', notFound ? 404 : 409, JOB_WORDS[reason]);
+}
+
+const IMAGE = /^([0-9a-f]{8})-(262144|524288)$/;
+
+/** The board and image a WIFIROM: path names, or null. The image must be one the board reports (and a ROM size). */
+export async function imageOf(orgId: string, p: FsPath): Promise<{ board: RomBoard; crc: string; size: number } | null> {
+  if (p.device !== 'WIFIROM' || p.segments.length !== 2) return null;
+  const m = IMAGE.exec(p.segments[1]);
+  const board = await findRomBoard(orgId, p.segments[0]);
+  if (!m || !board) return null;
+  const size = Number(m[2]);
+  return board.romState?.images.some((i) => i.crc === m[1] && i.size === size) ? { board, crc: m[1], size } : null;
 }
