@@ -19,3 +19,5 @@ fp-info-cache
 firmware/adapter/build/
 firmware/debugprobe/.build/
 firmware/tools/__pycache__/
+
+firmware/mainboard/build/

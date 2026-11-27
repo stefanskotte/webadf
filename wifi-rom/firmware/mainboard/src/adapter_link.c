@@ -1,0 +1,215 @@
+// The main board's end of the adapter link: see adapter_link.h, and firmware/adapter/src/link.c for the frames.
+#include "adapter_link.h"
+
+#include <string.h>
+#include "crc32.h"
+#include "hardware/adc.h"
+#include "hardware/gpio.h"
+#include "hardware/spi.h"
+#include "pico/time.h"
+
+#define LINK_BAUD   1000000
+#define FRAME_MAX   1100          // the largest request: WRITE_DATA, 6 + 1024 bytes
+#define RESP_MAX    1100
+#define UPLOAD_BLOCK 1024
+
+typedef struct {
+    spi_inst_t *spi;
+    uint8_t miso, ncs, sck, mosi, ready, vsense_adc;
+} port_pins_t;
+
+// Port A: SPI0 on GP4/6/7, nCS GP5, READY GP3, VSENSE_A GP26. Port B: SPI1 on GP12/14/15, nCS GP13, READY
+// GP11, VSENSE_B GP27 (main-board schematic).
+static const port_pins_t PORTS[LINK_PORTS] = {
+    {spi0, 4, 5, 6, 7, 3, 0},
+    {spi1, 12, 13, 14, 15, 11, 1},
+};
+
+#define PIN_RESET_OUT 20   // high = Q1 pulls the Amiga's /RST low
+#define PIN_RESET_IN  21   // the Amiga's /RST, through 10k
+
+static bool pins_on[LINK_PORTS];
+static uint8_t resp[RESP_MAX + 2];
+
+const char *link_status_str(link_status_t s) {
+    switch (s) {
+    case LINK_OK: return "ok";
+    case LINK_E_UNKNOWN: return "unknown command";
+    case LINK_E_ARGS: return "bad arguments";
+    case LINK_E_SPACE: return "no space";
+    case LINK_E_CRC: return "CRC mismatch";
+    case LINK_E_ORDER: return "out of order";
+    case LINK_E_FLASH: return "flash write failed";
+    case LINK_E_UNPOWERED: return "adapter not powered";
+    case LINK_E_TIMEOUT: return "no answer from the adapter";
+    case LINK_E_PROTOCOL: return "garbled answer";
+    }
+    return "?";
+}
+
+void link_init(void) {
+    gpio_init(PIN_RESET_OUT);
+    gpio_put(PIN_RESET_OUT, 0);
+    gpio_set_dir(PIN_RESET_OUT, GPIO_OUT);
+    gpio_init(PIN_RESET_IN);
+    gpio_set_dir(PIN_RESET_IN, GPIO_IN);
+    adc_init();
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const port_pins_t *q = &PORTS[p];
+        adc_gpio_init(26 + q->vsense_adc);
+        gpio_init(q->ready);
+        gpio_set_dir(q->ready, GPIO_IN);
+        gpio_pull_down(q->ready);   // no adapter: not ready
+        const uint pins[] = {q->miso, q->sck, q->mosi, q->ncs};
+        for (int i = 0; i < 4; i++) { gpio_init(pins[i]); gpio_disable_pulls(pins[i]); }
+        pins_on[p] = false;
+    }
+}
+
+bool link_powered(int port) {
+    adc_select_input(PORTS[port].vsense_adc);
+    return adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
+}
+
+static void port_pins(int port, bool on) {
+    if (on == pins_on[port]) return;
+    const port_pins_t *q = &PORTS[port];
+    pins_on[port] = on;
+    if (on) {
+        spi_init(q->spi, LINK_BAUD);
+        spi_set_format(q->spi, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
+        gpio_set_function(q->miso, GPIO_FUNC_SPI);
+        gpio_set_function(q->sck, GPIO_FUNC_SPI);
+        gpio_set_function(q->mosi, GPIO_FUNC_SPI);
+        gpio_init(q->ncs);
+        gpio_put(q->ncs, 1);
+        gpio_set_dir(q->ncs, GPIO_OUT);
+    } else {
+        spi_deinit(q->spi);
+        const uint pins[] = {q->miso, q->sck, q->mosi, q->ncs};
+        for (int i = 0; i < 4; i++) { gpio_init(pins[i]); gpio_disable_pulls(pins[i]); }
+    }
+}
+
+static bool wait_ready(const port_pins_t *q, bool level, uint32_t ms) {
+    absolute_time_t end = make_timeout_time_ms(ms);
+    while (gpio_get(q->ready) != level)
+        if (time_reached(end)) return false;
+    return true;
+}
+
+link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    if (got) *got = 0;
+    if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
+    const port_pins_t *q = &PORTS[port];
+    if (!link_powered(port)) { port_pins(port, false); return LINK_E_UNPOWERED; }
+    port_pins(port, true);
+    if (!wait_ready(q, false, 3000)) return LINK_E_TIMEOUT;   // still busy with the last one (a restart)
+    gpio_put(q->ncs, 0);
+    spi_write_blocking(q->spi, req, n);
+    gpio_put(q->ncs, 1);
+    if (!wait_ready(q, true, 20000)) return LINK_E_TIMEOUT;  // erases and CRCs over flash take a while
+    gpio_put(q->ncs, 0);
+    spi_read_blocking(q->spi, 0, resp, 2);
+    uint32_t len = resp[0] | resp[1] << 8;
+    bool fits = len >= 2 && len <= RESP_MAX;
+    if (!fits) len = len > RESP_MAX ? RESP_MAX : len;
+    spi_read_blocking(q->spi, 0, resp + 2, len);
+    gpio_put(q->ncs, 1);
+    wait_ready(q, false, 200);
+    if (!fits || resp[2] != req[0]) return LINK_E_PROTOCOL;
+    if (resp[3]) return (link_status_t)resp[3];
+    size_t pl = len - 2;
+    if (pl > max) pl = max;
+    if (out) memcpy(out, resp + 4, pl);
+    if (got) *got = pl;
+    return LINK_OK;
+}
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+link_status_t link_hello(int port, link_hello_t *h) {
+    uint8_t c = 0x01, b[96];
+    size_t n;
+    link_status_t s = link_call(port, &c, 1, b, sizeof b, &n);
+    if (s) return s;
+    if (n < 22) return LINK_E_PROTOCOL;
+    memset(h, 0, sizeof *h);
+    h->proto = b[0]; h->role = b[1]; h->count = b[2]; h->current = (int8_t)b[3]; h->selected = (int8_t)b[4];
+    h->phase = b[5];
+    h->serving_crc = le32(b + 6); h->reads = le32(b + 10); h->late = le32(b + 14); h->switches = le32(b + 18);
+    size_t fl = n - 22 < sizeof h->fw - 1 ? n - 22 : sizeof h->fw - 1;
+    memcpy(h->fw, b + 22, fl);
+    return LINK_OK;
+}
+
+link_status_t link_list(int port, link_list_t *l) {
+    uint8_t c = 0x02, b[3 + 17 * LINK_MAX_IMAGES];
+    size_t n;
+    link_status_t s = link_call(port, &c, 1, b, sizeof b, &n);
+    if (s) return s;
+    if (n < 3 || n < 3 + 17u * b[0] || b[0] > LINK_MAX_IMAGES) return LINK_E_PROTOCOL;
+    l->count = b[0]; l->selected = (int8_t)b[1]; l->current = (int8_t)b[2];
+    for (int i = 0; i < l->count; i++) {
+        const uint8_t *e = b + 3 + 17 * i;
+        link_image_t *m = &l->img[i];
+        m->offset = le32(e); m->size = le32(e + 4); m->crc32 = le32(e + 8);
+        m->ver = le16(e + 12); m->rev = le16(e + 14);
+        m->kick = e[16] & 1; m->servable = e[16] & 2;
+    }
+    return LINK_OK;
+}
+
+static link_status_t one_arg(int port, uint8_t cmd, int a) {
+    if (a < 0 || a > 255) return LINK_E_ARGS;
+    uint8_t r[2] = {cmd, (uint8_t)a};
+    return link_call(port, r, 2, NULL, 0, NULL);
+}
+link_status_t link_select(int port, int i) { return one_arg(port, 0x03, i); }
+link_status_t link_role(int port, int role) { return one_arg(port, 0x04, role); }
+link_status_t link_delete(int port, int i) { return one_arg(port, 0x05, i); }
+link_status_t link_restart(int port, int i) { return one_arg(port, 0x07, i < 0 ? 0xff : i); }
+
+link_status_t link_log(int port, char *buf, size_t max, size_t *got) {
+    uint8_t c = 0x06;
+    size_t n = 0;
+    link_status_t s = link_call(port, &c, 1, (uint8_t *)buf, max ? max - 1 : 0, &n);
+    if (max) buf[n] = 0;
+    if (got) *got = n;
+    return s;
+}
+
+link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
+                          void (*progress)(uint32_t done, uint32_t total)) {
+    static uint8_t req[6 + UPLOAD_BLOCK];
+    uint8_t b[8];
+    size_t n;
+    req[0] = 0x10;
+    put32(req + 1, size);
+    put32(req + 5, crc32_update(0, img, size));
+    link_status_t s = link_call(port, req, 9, b, sizeof b, &n);
+    if (s) return s;
+    for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
+        uint32_t k = size - pos < UPLOAD_BLOCK ? size - pos : UPLOAD_BLOCK;
+        req[0] = 0x11;
+        put32(req + 1, pos);
+        memcpy(req + 5, img + pos, k);
+        if ((s = link_call(port, req, 5 + k, NULL, 0, NULL))) return s;
+        if (progress) progress(pos + k, size);
+    }
+    req[0] = 0x12;
+    if ((s = link_call(port, req, 1, b, sizeof b, &n))) return s;
+    if (n < 1) return LINK_E_PROTOCOL;
+    if (index) *index = (int8_t)b[0];
+    return LINK_OK;
+}
+
+void link_amiga_reset(uint32_t ms) {
+    gpio_put(PIN_RESET_OUT, 1);
+    sleep_ms(ms);
+    gpio_put(PIN_RESET_OUT, 0);
+}
+
+bool link_amiga_in_reset(void) { return !gpio_get(PIN_RESET_IN); }

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Sends console lines to the wifirom main board's firmware (USB serial) and prints what comes back.
+
+    mb.py "rom status" ["rom list" ...]     each line, then its output (until the board goes quiet)
+    mb.py -f                                follow the console output
+    mb.py --bootsel                         reboot the main board into BOOTSEL (1200-baud touch)
+"""
+import glob
+import os
+import sys
+import termios
+import time
+
+
+def open_port(baud=termios.B115200):
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    if not ports:
+        sys.exit("mb: no main board found (no /dev/cu.usbmodem*)")
+    fd = os.open(ports[0], os.O_RDWR | os.O_NOCTTY)
+    a = termios.tcgetattr(fd)
+    a[0] = a[1] = a[3] = 0
+    a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+    a[4] = a[5] = baud
+    a[6][termios.VMIN] = 0
+    a[6][termios.VTIME] = 1
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+    return fd
+
+
+def drain(fd, quiet=0.6, limit=30.0):
+    out, last, t0 = b"", time.time(), time.time()
+    while time.time() - last < quiet and time.time() - t0 < limit:
+        c = os.read(fd, 4096)
+        if c:
+            out += c
+            last = time.time()
+    return out.decode(errors="replace")
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--bootsel"]:
+        open_port(termios.B1200)
+        print("main board rebooting into BOOTSEL")
+        return
+    fd = open_port()
+    drain(fd, 0.2)
+    if args == ["-f"]:
+        while True:
+            sys.stdout.write(drain(fd, 0.5, 1.0))
+            sys.stdout.flush()
+    for line in args:
+        os.write(fd, line.encode() + b"\r")
+        sys.stdout.write(drain(fd, quiet=1.5 if "restart" in line or "menu" in line else 0.6))
+
+
+if __name__ == "__main__":
+    main()

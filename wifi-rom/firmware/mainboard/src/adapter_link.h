@@ -1,0 +1,75 @@
+#pragma once
+/*
+ * The main board's end of the adapter link (the adapter's end: firmware/adapter/src/link.c, which documents
+ * the frames and commands). One adapter per FFC port: port A on SPI0, port B on SPI1, the main board the SPI
+ * master (mode 3, 1 MHz), with the adapter's READY line and the port's 5 V sense.
+ *
+ * Every link pin stays an input (Hi-Z) until the port's 5 V is seen, as the main board requires: an
+ * unpowered adapter must not be fed through its pins.
+ *
+ * Calls block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
+ * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout.
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define LINK_PORTS 2
+enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
+
+typedef enum {
+    LINK_OK = 0,
+    // the adapter's own status codes (link.c)
+    LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
+    // this end's
+    LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
+    LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
+    LINK_E_PROTOCOL,         // an answer that doesn't fit (wrong command echoed, bad length)
+} link_status_t;
+
+const char *link_status_str(link_status_t s);
+
+typedef struct {
+    uint8_t proto, role, count, phase;
+    int8_t current, selected;
+    uint32_t serving_crc, reads, late, switches;
+    char fw[48];
+} link_hello_t;
+
+typedef struct {
+    uint32_t offset, size, crc32;
+    uint16_t ver, rev;
+    bool kick, servable;
+} link_image_t;
+
+#define LINK_MAX_IMAGES 32
+typedef struct {
+    int count;
+    int8_t selected, current;
+    link_image_t img[LINK_MAX_IMAGES];
+} link_list_t;
+
+void link_init(void);
+// True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on).
+bool link_powered(int port);
+
+// One raw exchange: req[0..n) out, the answer's payload (after cmd and status) into out[0..max), *got bytes.
+link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+
+link_status_t link_hello(int port, link_hello_t *h);
+link_status_t link_list(int port, link_list_t *l);
+link_status_t link_select(int port, int i);
+link_status_t link_role(int port, int role);
+link_status_t link_delete(int port, int i);
+// The adapter's printf output since the last call, NUL-terminated.
+link_status_t link_log(int port, char *buf, size_t max, size_t *got);
+// Restart the running Amiga into image i now (i < 0: into the banner). See romswitch_trap.
+link_status_t link_restart(int port, int i);
+// Adds a whole image (the 68k's view, big-endian) to the adapter's store; *index = where it landed.
+// progress (may be NULL) is called after each block with the bytes sent so far.
+link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
+                          void (*progress)(uint32_t done, uint32_t total));
+
+// Hold the Amiga's /RST for ms (Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
+void link_amiga_reset(uint32_t ms);
+bool link_amiga_in_reset(void);
