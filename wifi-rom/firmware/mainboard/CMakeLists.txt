@@ -34,7 +34,7 @@ set(SHARED_NET
 
 add_executable(wifirom_main
   src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c
-  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c
+  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c
   ${ADAPTER_SRC}/crc32.c ${FLOPPY_SRC}/sha256.c
   ${SHARED_NET}
 )
@@ -48,6 +48,8 @@ target_compile_definitions(wifirom_main PRIVATE
   PORTAL_AP_PASSWORD=\"wifirom-setup\"
   ALTCP_MBEDTLS_AUTHMODE=MBEDTLS_SSL_VERIFY_REQUIRED   # tls_guard.h refuses a build without it
   WF_PNET_L2=0 WF_PNET_LOOP=0
+  WF_JOIN_TRACE=1   # every change of the station's state during a join, in the log (net_radio_cyw43.c; issue #20)
+  PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0   # main.c handles the 1200-baud touch: the Wi-Fi is left before BOOTSEL
   PICO_USE_STACK_GUARDS=1
   PICO_CORE1_STACK_SIZE=0x100   # core1 runs on its own stack (main.c console_stack)
   PICO_STACK_SIZE=0x4000   # core0 runs the network (TLS worst case ~5.5 KB, floppy main.c): 16 KB, see below

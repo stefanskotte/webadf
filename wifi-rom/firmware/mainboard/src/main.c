@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "adapter_link.h"
-#include "hardware/watchdog.h"
 #include "net_main.h"
 #include "net_radio.h"
 #include "portal_http.h"
@@ -19,6 +18,7 @@
 #include "pico/stdio_usb.h"
 #include "rom_console.h"
 #include "serial_cmd.h"
+#include "tusb.h"
 #include "wf_log.h"
 
 static void net_line(void) {
@@ -29,6 +29,15 @@ static void net_line(void) {
     static char ports[160];
     net_ports_line(ports, sizeof ports);
     printf("net: adapters %s\n", ports);
+}
+
+// The 1200-baud touch (tools/mb.py --bootsel): the SDK's own handler is off (PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0,
+// CMakeLists.txt), so BOOTSEL goes through net_request_reboot and the board leaves the Wi-Fi first. Runs in the USB
+// interrupt: the request is two stores; core1's loop bounds it. (picotool's reboot/-f goes through the SDK's reset
+// interface instead, at once, without the leave.)
+void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding) {
+    (void)itf;
+    if (coding->bit_rate == 1200) net_request_reboot(NET_REBOOT_BOOTSEL, "1200-baud touch");
 }
 
 // The floppy's server-override grammar ("wf server ...", "wf reboot"): serial_cmd.c parses, this acts.
@@ -47,26 +56,22 @@ static void wf_action(const sc_cmd_t *c) {
         o.port = c->port;
         o.tls = OVR_TLS_VERIFY;
         printf("wf: %s; rebooting\n", override_store_save(&o) ? "saved" : "NOT saved");
-        sleep_ms(100);
-        watchdog_reboot(0, 0, 10);
+        net_request_reboot(NET_REBOOT_APP, "wf server set");
         break;
     case SC_TLS:
         if (!override_store_load(&o)) { printf("wf: no server override to change\n"); break; }
         o.tls = c->tls;
         printf("wf: %s; rebooting\n", override_store_save(&o) ? "saved" : "NOT saved");
-        sleep_ms(100);
-        watchdog_reboot(0, 0, 10);
+        net_request_reboot(NET_REBOOT_APP, "wf server tls");
         break;
     case SC_CLEAR:
         override_store_erase();
         printf("wf: back to %s; rebooting\n", WEBADF_HOST);
-        sleep_ms(100);
-        watchdog_reboot(0, 0, 10);
+        net_request_reboot(NET_REBOOT_APP, "wf server clear");
         break;
     case SC_REBOOT:
         printf("wf: rebooting\n");
-        sleep_ms(100);
-        watchdog_reboot(0, 0, 10);
+        net_request_reboot(NET_REBOOT_APP, "wf reboot");
         break;
     case SC_ASK:
     case SC_ERROR:
@@ -87,6 +92,13 @@ static void console_main(void) {
     int len = 0;
     while (true) {
         wf_log_drain(4);
+        // A reboot asked for: core0 leaves the network and reboots (net_main.h). If it hasn't by now, this core does.
+        if (net_reboot_overdue()) {
+            printf("reboot: the network side did not leave within %u ms: rebooting without leaving\n",
+                   (unsigned)NET_REBOOT_GRACE_MS);
+            sleep_ms(50);
+            net_reboot_now();
+        }
         int ch = getchar_timeout_us(5000);
         if (ch == PICO_ERROR_TIMEOUT) continue;
         sc_cmd_t cmd;
@@ -94,6 +106,10 @@ static void console_main(void) {
         if (ch == '\r' || ch == '\n') {
             line[len] = 0;
             if (!strcmp(line, "net")) net_line();
+            else if (!strcmp(line, "bootsel")) {
+                printf("bootsel: leaving the network first\n");
+                net_request_reboot(NET_REBOOT_BOOTSEL, "bootsel");
+            }
             else if (len) rom_console_line(line);
             len = 0;
         } else if (len < LINE_MAX) {
@@ -109,7 +125,8 @@ int main(void) {
     wf_log_init();
     link_init();
     flash_safe_execute_core_init();
-    printf("wifirom main board %s (" __DATE__ " " __TIME__ "): \"rom help\", \"net\"\n", WIFIROM_FW_VERSION);
+    printf("wifirom main board %s (" __DATE__ " " __TIME__ "): \"rom help\", \"net\", \"bootsel\", \"wf reboot\"\n",
+           WIFIROM_FW_VERSION);
     multicore_launch_core1_with_stack(console_main, console_stack, sizeof console_stack);
     net_run();
 }

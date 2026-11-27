@@ -22,6 +22,9 @@ test_jobs: test_jobs.c $(COMMON) $(JOBS) $(DEPS) $(SRC)/rom_jobs.h $(SRC)/link_f
 test_console: test_console.c $(SRC)/rom_console.c $(ADAPTER)/crc32.c $(SRC)/rom_console.h $(SRC)/adapter_link.h include/pico/time.h
 	$(CC) $(CFLAGS) -Iinclude -o $@ $< $(SRC)/rom_console.c $(ADAPTER)/crc32.c
 
+test_patience: test_patience.c $(SRC)/join_patience.c $(SRC)/join_patience.h
+	$(CC) $(CFLAGS) -o $@ $< $(SRC)/join_patience.c
+
 test_%: test_%.c $(COMMON) $(DEPS)
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON)
 

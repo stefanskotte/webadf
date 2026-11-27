@@ -4,6 +4,9 @@
     mb.py "rom status" ["rom list" ...]     each line, then its output (until the board goes quiet)
     mb.py -f                                follow the console output
     mb.py --bootsel                         reboot the main board into BOOTSEL (1200-baud touch)
+
+The firmware leaves the Wi-Fi before any reboot it is asked for -- the 1200-baud touch, "bootsel", "wf reboot" --
+and logs "wifi: left the network before ..." (net_main.h); the reboot follows within about 1.5 s, 3 s at most.
 """
 import glob
 import os
@@ -40,7 +43,12 @@ def drain(fd, quiet=0.6, limit=30.0):
 def main():
     args = sys.argv[1:]
     if args == ["--bootsel"]:
-        open_port(termios.B1200)
+        fd = open_port(termios.B1200)   # the firmware leaves the Wi-Fi, then reboots into BOOTSEL
+        time.sleep(3.5)                 # its bound (NET_REBOOT_GRACE_MS), so the message below is true when printed
+        try:
+            os.close(fd)
+        except OSError:
+            pass                        # the port went with the reboot
         print("main board rebooting into BOOTSEL")
         return
     fd = open_port()

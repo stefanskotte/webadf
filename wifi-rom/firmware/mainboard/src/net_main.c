@@ -2,7 +2,8 @@
  * Core0: the network side of the main board, the floppy firmware's provisioning flow trimmed to what a ROM
  * board needs (wifi-floppy/firmware/src/main.c core1_main is the full one):
  *
- *   radio up -> stored Wi-Fi? join it (three failed rounds: the setup page) : the setup page (AP + portal)
+ *   radio up -> stored Wi-Fi? join it (three failed rounds: the setup page; rounds the router let the board on but
+ *   gave no address: retried up to ten minutes first, join_patience.h) : the setup page (AP + portal)
  *   -> SNTP (TLS needs a clock) -> no token? register with the pairing code (refused: the setup page again)
  *   -> poll loop: long-poll with romAck for ROM jobs; report status, with the adapters' `rom` object
  *      (rom_report.c), every 60 s and whenever the adapters' answers change.
@@ -27,6 +28,9 @@
 #include <string.h>
 #include "adapter_link.h"
 #include "config_store.h"
+#include "hardware/watchdog.h"
+#include "join_patience.h"
+#include "pico/bootrom.h"
 #include "hardware/psram.h"
 #include "net_radio.h"
 #include "override_store.h"
@@ -34,6 +38,7 @@
 #include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "portal_net.h"
+#include "portal_http.h"
 #include "provisioning.h"
 #include "rom_client.h"
 #include "rom_jobs.h"
@@ -47,6 +52,7 @@
 transport_t *tls_transport(void);
 bool tls_release_if_unreusable(void);
 void tls_set_noverify(bool on);
+void tls_set_yield(bool (*fn)(void));
 
 volatile net_state_t g_net_state = NET_STARTING;
 volatile uint32_t g_net_version;   // the poll version we have seen (the next poll's since)
@@ -130,6 +136,87 @@ static void mac_string(char *out, size_t cap) {
     snprintf(out, cap, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
+static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+// --- reboots the firmware asks for (net_main.h) ---
+
+static volatile net_reboot_t s_reboot;
+static volatile uint32_t s_reboot_at;
+static const char *volatile s_reboot_why;
+
+void net_request_reboot(net_reboot_t kind, const char *why) {
+    if (s_reboot != NET_REBOOT_NONE) return;   // the first one stands
+    s_reboot_why = why;
+    s_reboot_at = now_ms();
+    s_reboot = kind;
+}
+
+bool net_reboot_pending(void) { return s_reboot != NET_REBOOT_NONE; }
+
+bool net_reboot_overdue(void) {
+    return s_reboot != NET_REBOOT_NONE && now_ms() - s_reboot_at >= NET_REBOOT_GRACE_MS;
+}
+
+void net_reboot_now(void) {
+    if (s_reboot == NET_REBOOT_BOOTSEL) reset_usb_boot(0, 0);
+    watchdog_reboot(0, 0, 10);
+    for (;;) tight_loop_contents();
+}
+
+// Core0 only (the radio's core). Called wherever core0 waits: the loops below, the transport's read hook
+// (reboot_hook/watch_hook: tls_read asks it every millisecond, outside the network lock), and after a join the give-way
+// (net_radio_set_join_abort) cut short. Never returns once a reboot is asked for.
+static void net_reboot_service(void) {
+    if (s_reboot == NET_REBOOT_NONE) return;
+    release_kept_connection();
+    bool left = net_radio_sta_leave(1000);
+    wf_logf(WF_INFO, "wifi: %s before %s (%s, %lu ms after the ask)", left ? "left the network" : "nothing to leave",
+            s_reboot == NET_REBOOT_BOOTSEL ? "BOOTSEL" : "rebooting", s_reboot_why ? s_reboot_why : "?",
+            (unsigned long)(now_ms() - s_reboot_at));
+    sleep_ms(150);   // core1 drains the log meanwhile
+    net_reboot_now();
+}
+
+// The transport's hook outside the poll (registration, status, a job's download): a reboot is served from in here.
+static bool reboot_hook(void *ctx) {
+    (void)ctx;
+    net_reboot_service();
+    return false;
+}
+
+// Sleeps ms in 50 ms steps, serving a reboot.
+static void nap(uint32_t ms) {
+    uint32_t end = now_ms() + ms;
+    while ((int32_t)(end - now_ms()) > 0) {
+        net_reboot_service();
+        sleep_ms(50);
+    }
+}
+
+// A failed join, with how long it took and when the link came up (issue #20: DHCP or the association?).
+static void log_join_failed(const char *where, const char *ssid, net_join_t jr) {
+    uint32_t took;
+    int32_t up;
+    net_radio_last_join(&took, &up);
+    if (up >= 0)
+        wf_logf(WF_WARN, "%sjoin %s failed (%d) after %lu ms; link up at +%ld ms (%ld ms without an address)", where,
+                ssid, (int)jr, (unsigned long)took, (long)up, (long)took - (long)up);
+    else
+        wf_logf(WF_WARN, "%sjoin %s failed (%d) after %lu ms; the link never came up", where, ssid, (int)jr,
+                (unsigned long)took);
+}
+
+// portal_run (portal_net.c), with a reboot served between its steps.
+static portal_run_result_t portal_wait(setup_form_t *out, const char *err, uint32_t idle_ms) {
+    portal_open(err, &s_view, view_forget, NULL, /*keep_sta=*/false);
+    for (;;) {
+        sleep_ms(5);   // unlocked, as portal_run's: the background context must run
+        net_reboot_service();
+        portal_run_result_t r = portal_service(out, idle_ms);
+        if (r == PORTAL_RUN_SUBMITTED || r == PORTAL_RUN_IDLE_TIMEOUT) return r;
+    }
+}
+
 // The portal: blocks until a network is submitted and joined (or, with a saved config, 5 idle minutes).
 static void run_portal(const char *last_error) {
     release_kept_connection();
@@ -138,17 +225,18 @@ static void run_portal(const char *last_error) {
         static setup_form_t submitted;
         view_fill(&s_view);
         uint32_t wait = prov.have_config ? PORTAL_IDLE_TIMEOUT_MS : 0u;
-        portal_run_result_t pr = portal_run(&submitted, last_error, wait, &s_view, view_forget, NULL);
+        portal_run_result_t pr = portal_wait(&submitted, last_error, wait);
         portal_stop();   // gives the STA netif back the default route: before any join
         if (pr == PORTAL_RUN_IDLE_TIMEOUT) { prov_on_portal_idle_timeout(&prov); return; }
         g_net_state = NET_JOINING;
         net_join_t jr = net_radio_sta_connect(submitted.ssid, submitted.pass, 15000);
+        net_reboot_service();
         if (jr != NET_JOIN_OK) {
             s_note.err = PORTAL_ERR_JOIN;
             s_note.join = jr;
             memcpy(s_note.prefill, submitted.ssid, sizeof s_note.prefill);
             last_error = NULL;
-            wf_logf(WF_WARN, "portal: join %s failed (%d)", submitted.ssid, (int)jr);
+            log_join_failed("portal: ", submitted.ssid, jr);
             secure_zero(&submitted, sizeof submitted);
             continue;
         }
@@ -164,8 +252,6 @@ static void run_portal(const char *last_error) {
         if (saved) return;
     }
 }
-
-static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 // HELLO of both ports into s_board, and LIST where the HELLO says the list may have changed (rom_list_needed), or
 // every port when force (after a job). Skipped if the console holds the link (an upload) past lock_ms: next round.
@@ -234,6 +320,7 @@ static bool watch(void) { return watch_ms(0, false); }
 static bool s_hold_end;
 static bool watch_hook(void *ctx) {
     (void)ctx;
+    net_reboot_service();
     if (rc_answer_started()) return false;
     if (s_hold_end) return true;
     if (now_ms() - s_watch_at < WATCH_MS) return false;
@@ -246,6 +333,7 @@ static bool watch_sleep(uint32_t ms) {
     bool changed = false;
     uint32_t end = now_ms() + ms;
     while ((int32_t)(end - now_ms()) > 0) {
+        net_reboot_service();
         if (now_ms() - s_watch_at >= WATCH_MS) changed |= watch();
         sleep_ms(50);
     }
@@ -344,6 +432,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
     static rc_job_t job;
     transport_t *t = tls_transport();
     for (;;) {
+        net_reboot_service();
         uint32_t now = now_ms();
         if (owe_status || now - last_status >= STATUS_MS) {
             rc_result_t sr = report_status(c, token);
@@ -355,7 +444,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
         t->interrupt_ctx = NULL;
         s_hold_end = false;
         rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, &job);
-        t->interrupted = NULL;
+        t->interrupted = reboot_hook;
         owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
@@ -410,6 +499,13 @@ void net_run(void) {
     server_host_header(&server, host_header, sizeof host_header);
     tls_set_noverify(server.tls == OVR_TLS_NOVERIFY);
     wf_logf(WF_INFO, "server: %s", host_header);
+    // A reboot asked for cuts short a join (within 100 ms), a DNS lookup or a connect (tls_set_yield), and any read
+    // (reboot_hook): core0 then serves it (net_reboot_service).
+    net_radio_set_join_abort(net_reboot_pending);
+    tls_set_yield(net_reboot_pending);
+    tls_transport()->interrupted = reboot_hook;
+    tls_transport()->interrupt_ctx = NULL;
+    static join_patience_t patience;
 
     prov_init(&prov);
     const char *last_error = NULL;
@@ -418,6 +514,7 @@ void net_run(void) {
     static char token[TOKEN_STORE_MAX_LEN + 1];
 
     for (;;) {
+        net_reboot_service();
         if (prov.state == PROV_PORTAL) {
             wf_logf(WF_INFO, "setup page: join the board's own Wi-Fi network (wifirom-...)");
             run_portal(last_error);
@@ -428,14 +525,39 @@ void net_run(void) {
         const wifi_net_t *net = &prov.cfg.net[ni < 0 ? 0 : ni];
         g_net_state = NET_JOINING;
         net_join_t jr = net_radio_sta_connect(net->ssid, net->pass, 15000);
+        net_reboot_service();
         prov_on_join_result(&prov, jr);
         if (jr != NET_JOIN_OK) {
-            wf_logf(WF_WARN, "join %s failed (%d)", net->ssid, (int)jr);
+            log_join_failed("", net->ssid, jr);
+            if (prov.round_pos == 0) {   // that attempt ended a round in which every saved network failed
+                bool no_address = false;
+                for (int i = 0; i < prov.cfg.n_nets && i < CONFIG_NETS_MAX; i++)
+                    no_address |= prov.result[i] == NET_JOIN_NO_ADDRESS;
+                jp_verdict_t v = jp_round_failed(&patience, no_address, now_ms());
+                if (v.keep) {
+                    // Associated but no address: the network is there and the password right. Not the setup page
+                    // yet (join_patience.h): the provisioning count starts over, as after an idle setup page.
+                    if (prov.state == PROV_PORTAL) prov_on_portal_idle_timeout(&prov);
+                    wf_logf(WF_WARN, "join: no address from the router: trying again in %lu s (up to %lu s more)",
+                            (unsigned long)v.wait_ms / 1000,
+                            (unsigned long)(JP_WINDOW_MS - (now_ms() - patience.since)) / 1000);
+                    nap(v.wait_ms);
+                    continue;
+                }
+                if (no_address && prov.state == PROV_PORTAL)
+                    wf_logf(WF_WARN, "join: still no address after %lu s: the setup page",
+                            (unsigned long)JP_WINDOW_MS / 1000);
+            }
             if (prov.state == PROV_PORTAL) { memset(&s_note, 0, sizeof s_note); s_note.err = PORTAL_ERR_ROUND; }
             continue;
         }
+        jp_joined(&patience);
         wf_logf(WF_INFO, "joined %s", net->ssid);
-        bool clock = sntp_sync_blocking(30000);
+        bool clock = false;
+        for (uint32_t t0 = now_ms(); !clock && now_ms() - t0 < 30000;) {
+            clock = sntp_sync_blocking(100);
+            net_reboot_service();
+        }
         wf_logf(clock ? WF_INFO : WF_WARN, "sntp: %s", clock ? "clock set" : "NO clock: TLS will fail until it syncs");
 
         mac_string(mac, sizeof mac);
@@ -447,7 +569,7 @@ void net_run(void) {
             while ((r = rc_register(&client, prov.cfg.code, WIFIROM_FW_VERSION, mac)) == RC_RETRY) {
                 wf_logf(WF_WARN, "register: failed (HTTP %lu), retry in %lu s", (unsigned long)client.http_status,
                         (unsigned long)backoff / 1000);
-                sleep_ms(backoff);
+                nap(backoff);
                 backoff = backoff < 60000 ? backoff * 2 : 60000;
             }
             if (r == RC_BAD_CODE) {
