@@ -14,6 +14,9 @@
     link.py read <n> <file>       copy image n's payload back out of the adapter's flash (512 bytes at a time)
     link.py restart <n>           restart the running Amiga into image n now (the default is left alone)
     link.py menu                  restart the running Amiga into the ROM banner (pick with the keys)
+    link.py restart spike         SPIKE (boot menu phase 1): restart into the chip RAM backup test (32 KB at
+                                  $40000 backed up into the adapter, overwritten, restored, verified), then
+                                  back into the running image; prints the adapter's spike lines
       Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
       insert-disk screen); a program that has turned the OS off and never calls the ROM can't be caught.
@@ -198,20 +201,24 @@ def cmd_upload(l, roms):
 
 
 def restart(l, n):
+    """n: image index, None = the banner, "spike" = the chip RAM backup spike (RESTART 0xfe)."""
+    spike = n == "spike"
     try:
-        l.call(0x07, bytes([0xFF if n is None else n]))
+        l.call(0x07, bytes([0xFE if spike else 0xFF if n is None else n]))
     except IOError as e:
         raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the menu, or busy)")
-    # The adapter answers at once and then follows the CPU; its log says how it went.
-    time.sleep(1.0)
-    for _ in range(10):
+    # The adapter answers at once and then follows the CPU; its log says how it went. The spike shows its
+    # pattern for 2 s and its result for 1 s, so give it longer (the link is busy while the adapter follows it).
+    time.sleep(5.0 if spike else 1.0)
+    t = ""
+    for _ in range(20 if spike else 10):
         try:
-            t = l.call(0x06).decode(errors="replace")
-            break
+            t += l.call(0x06).decode(errors="replace")
+            if not spike or "spike: PASS" in t or "spike: FAIL" in t or "restarted" in t or "timed out" in t:
+                break
         except (IOError, TimeoutError):
-            time.sleep(0.5)
-    else:
-        t = ""
+            pass
+        time.sleep(0.5)
     lines = [x for x in t.splitlines() if "switch" in x]
     print("\n".join(lines) if lines else "restart sent (no word back yet: see link.py log)")
 
@@ -258,7 +265,7 @@ def main():
             l.reset(ms)
             print(f"Amiga reset ({ms} ms)")
         elif a.cmd == "restart":
-            restart(l, int(a.args[0]))
+            restart(l, a.args[0] if a.args[0] == "spike" else int(a.args[0]))
         elif a.cmd == "menu":
             restart(l, None)
         elif a.cmd == "role":
