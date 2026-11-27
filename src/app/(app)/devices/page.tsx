@@ -32,7 +32,7 @@ export default async function DevicesPage() {
   // The user's own skip-password preference decides whether Update asks for
   // the password; the route checks the same preference again, so this only
   // shapes the dialog.
-  const [devices, releases, writers, prefs] = await Promise.all([listDevices(orgId), listReleases(orgId), listNextCardWriters(orgId), getUserPrefs(userId)]);
+  const [devices, releases, writers, prefs] = await Promise.all([listDevices(orgId, { withRomBoards: true }), listReleases(orgId), listNextCardWriters(orgId), getUserPrefs(userId)]);
 
   const online = devices.filter((d) => isOnline(d.lastSeenAt, now)).length;
 

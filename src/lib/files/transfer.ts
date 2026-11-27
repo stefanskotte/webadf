@@ -32,7 +32,7 @@ export const DOWNLOAD_URL_MAX = 8000;
  * one .zip named after the pane's folder.
  */
 export function downloadHref(entries: FsEntry[], folderName: string): string {
-  if (entries.length === 1 && (entries[0].kind === 'file' || entries[0].kind === 'archive')) return `/api/files/download?path=${encodeURIComponent(entries[0].path)}`;
+  if (entries.length === 1 && (entries[0].kind === 'file' || entries[0].kind === 'archive' || entries[0].kind === 'rom')) return `/api/files/download?path=${encodeURIComponent(entries[0].path)}`;
   const q = new URLSearchParams();
   for (const e of entries) q.append('paths', e.path);
   q.set('name', folderName);

@@ -5,6 +5,10 @@ import type { ArrangeDraft, RomRef } from './arrange';
 import type { RomImage, RomState } from './state';
 import { ROM_JOB_EXPIRY_MS, type RomJobView, type RomRow } from './types';
 
+/** How long after a job settled its problem strip or restart offer still shows (an old one is history, not news). */
+export const SETTLED_NEWS_MS = 60 * 60_000;
+const settledAt = (j: RomJobView) => Date.parse(j.doneAt ?? j.createdAt);
+
 /** A board counts as online when it polled within this long (board.ts ROM_ONLINE_MS, which imports @/db). */
 const ONLINE_MS = 60_000;
 
@@ -39,14 +43,16 @@ export function romBoardStatus(lastSeenAt: Date | null, state: RomState | null, 
   return { ok: true };
 }
 
-/** "Running Kickstart 3.1 · ★ Kickstart 3.2 · 16-bit · 1 adapter". */
+/** "Running Kickstart 3.1 · ★ Kickstart 3.2 · 16-bit · 1 adapter" ("Running Kickstart 3.1 ★ · …" when it is the default). */
 export function romHeaderLine(state: RomState, library: RomRow[]): string {
   const run = state.images[state.running];
   const def = state.images[state.default];
   const n = state.adapters.length;
+  // Running the default (the usual case): "Running Kickstart 3.1 ★", said once.
+  const same = run && def && state.running === state.default;
   return [
-    run ? `Running ${romImageName(run, library)}` : 'Nothing running',
-    def ? `★ ${romImageName(def, library)}` : null,
+    run ? `Running ${romImageName(run, library)}${same ? ' ★' : ''}` : 'Nothing running',
+    def && !same ? `★ ${romImageName(def, library)}` : null,
     `${state.bus}-bit`,
     `${n} adapter${n === 1 ? '' : 's'}`,
   ].filter((x): x is string => x !== null).join(' · ');
@@ -99,12 +105,15 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
   }
 }
 
-/** The newest job when it failed or expired (with what it says and that it can be tried again); else null. */
+/** The newest job when it failed or expired within the hour (with what it says, to try again); else null. */
 export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): { job: RomJobView; words: string } | null {
   const newest = [...jobs].sort((a, b) => b.seq - a.seq)[0];
   if (!newest) return null;
   const s = jobState(newest, now);
   if (s !== 'failed' && s !== 'expired') return null;
+  // An expired job has no doneAt until the poll writes it: its expiry is createdAt + 5 min.
+  const at = newest.doneAt ? Date.parse(newest.doneAt) : Date.parse(newest.createdAt) + ROM_JOB_EXPIRY_MS;
+  if (now - at > SETTLED_NEWS_MS) return null;
   const a = (newest.args ?? {}) as Record<string, unknown>;
   const what = {
     add: `Adding ${jobName(newest, library)}`, remove: `Removing ${jobName(newest, library)}`,
@@ -116,13 +125,16 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
 }
 
 /**
- * After an add is done: the image to offer a restart into, while it is the newest job, the board still has it and is
- * not already running it, and it is not 32-bit (restart comes later there). Null otherwise.
+ * After an add is done: the image to offer a restart into, while it is the newest job (done within the hour), the board
+ * still has it and is not already running it, and it is not 32-bit (restart comes later there). Null otherwise.
  */
-export function restartOffer(jobs: RomJobView[], state: RomState, library: RomRow[]): { job: RomJobView; image: RomImage; name: string } | null {
+export function restartOffer(
+  jobs: RomJobView[], state: RomState, library: RomRow[], now: number,
+): { job: RomJobView; image: RomImage; name: string } | null {
   if (state.bus === 32) return null;
   const newest = [...jobs].sort((a, b) => b.seq - a.seq)[0];
   if (!newest || newest.kind !== 'add' || newest.state !== 'done') return null;
+  if (now - settledAt(newest) > SETTLED_NEWS_MS) return null;
   const ref = jobImage(newest, library);
   if (!ref) return null;
   const i = state.images.findIndex((im) => key(im) === key(ref));

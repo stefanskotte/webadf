@@ -18,6 +18,8 @@ import { DriveBox } from './drive-box';
 import { TransferBox } from './transfer-box';
 import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
+import { RomBoardCard, RomChipTile } from './rom-board-card';
+import { romHeaderLine } from '@/lib/rom/card-look';
 
 /**
  * The Devices card (spec §2, simplified 2026-11-12 so a new user grasps it at once): the drive tile and the info
@@ -74,6 +76,9 @@ export function DeviceCard(
   // The board reports Network (and can take the setting): its Transfer box sits in the DF1 box's Network panel.
   const inNetwork = device.secondDriveReported === 'net' && device.secondDriveCapable;
   const behind = update !== null || firmware.kind === 'behind';
+  // A ROM board (rom boards spec, "Devices: the ROM board card"): its chip and ROM list in place of the drive pieces;
+  // the alias, Board settings, the online pill and the facts are shared.
+  const rom = device.kind === 'rom';
 
   return (
     <article id={`device-${device.id}`} aria-label={device.name}
@@ -83,7 +88,7 @@ export function DeviceCard(
              data-state={state}>
       {/* TOP ROW: the drive tile and the info column. A column below md. */}
       <div className="flex flex-col gap-5 px-5 pb-6 pt-6 sm:px-7 sm:pt-7 md:flex-row md:items-center md:gap-8">
-        <DriveFront device={device} online={online} />
+        {rom ? <RomChipTile online={online} /> : <DriveFront device={device} online={online} />}
         <div className="flex min-w-0 flex-1 flex-col gap-3.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <div className="min-w-0 max-w-full">
@@ -100,6 +105,11 @@ export function DeviceCard(
               {pill.label}
             </span>
           </div>
+          {rom && device.romState && (
+            <p className="text-[13px]" style={{ color: 'var(--muted)' }} data-testid={`rom-header-${device.id}`}>
+              {romHeaderLine(device.romState, device.romLibrary)}
+            </p>
+          )}
           {/* The facts in words (operator 2026-11-12). Online: Network | Signal, then Firmware across both columns (the
               Online pill says when it was seen). Offline: a 2x2 grid with Last seen. Two columns, not four: four equal
               columns split the version at 1024-1440. */}
@@ -181,7 +191,14 @@ export function DeviceCard(
 
       {/* Offline strip (spec §9.3): the card keeps every control, requests queue. Only offline cards carry
           device-last-seen. */}
-      {!online && (
+      {rom && (
+        <>
+          <RomBoardCard device={device} now={now} />
+          <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />
+        </>
+      )}
+
+      {!rom && !online && (
         <div className="mx-3 mb-3 rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }}
              data-testid={`device-offline-${device.id}`}>
           <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{device.name} is offline</p>
@@ -194,10 +211,11 @@ export function DeviceCard(
         </div>
       )}
 
-      {needsGetStarted(device) && (
+      {!rom && needsGetStarted(device) && (
         <div className="mx-3 mb-3"><GetStarted deviceId={device.id} /></div>
       )}
 
+      {!rom && (<>
       <div className="mx-3 mb-3">
         <DriveBox device={device} state={state} next={next ?? null} preload={preload} />
       </div>
@@ -229,6 +247,7 @@ export function DeviceCard(
                               uploadLine={inNetwork ? uploadLine ?? null : null} />
         )}
       </div>
+      </>)}
     </article>
   );
 }

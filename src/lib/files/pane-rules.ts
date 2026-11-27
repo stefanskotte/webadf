@@ -33,8 +33,34 @@ export function netBoardOf(l: Listing | null): string | null {
  * so holdsFiles stays false there.
  */
 export function acceptsCopies(l: Listing | null): boolean {
-  // A volume a board can write to takes copies too (phase 2, spec 2026-10-31 §4.1).
-  return holdsFiles(l) || netBoardOf(l) !== null || (isNetVolume(l) && l!.writable);
+  // A volume a board can write to takes copies too (phase 2, spec 2026-10-31 §4.1). ROM: takes ROMs, and a ROM board
+  // takes copies from ROM: (each an `add` job; rom boards).
+  const rom = romPlace(l);
+  return holdsFiles(l) || netBoardOf(l) !== null || (isNetVolume(l) && l!.writable) || rom === 'rom' || rom === 'board';
+}
+
+/**
+ * Where a pane is among the ROM devices (rom boards): 'rom' the ROM: library, 'boards' WIFIROM: (the board list), 'board'
+ * one board's images; null anywhere else. Neither holds files: ROMs are copied in and out whole, never into folders.
+ */
+export function romPlace(l: Listing | null): 'rom' | 'boards' | 'board' | null {
+  const p = l ? parsePath(l.path) : null;
+  if (p?.device === 'ROM') return 'rom';
+  if (p?.device === 'WIFIROM') return p.segments.length === 0 ? 'boards' : 'board';
+  return null;
+}
+
+/**
+ * The board a ROM operation's jobs run on (a copy onto a board adds, a copy off one fetches, a delete on one removes):
+ * the board `dest` is, else the board of the first source; null when no board is involved. The pane follows that
+ * board's job list (one job id stands for every job of the op).
+ */
+export function romBoardOfOp(dest: string, sources: string[]): string | null {
+  for (const x of [dest, ...sources]) {
+    const p = parsePath(x);
+    if (p?.device === 'WIFIROM' && p.segments.length >= 1) return p.segments[0];
+  }
+  return null;
 }
 
 /**
@@ -223,7 +249,7 @@ function netDeleteText(entries: FsEntry[]): string {
  * versions (ruling 8), so it says so and counts the items picked (a STASH: folder does not say what it holds); NET:
  * cancels or clears; LIBRARY: above the disks deletes collections, never their titles.
  */
-export type DeleteWhere = { title: string; label: string } | 'STASH:' | 'NET:' | 'LIBRARY:' | 'AMIGA' | null;
+export type DeleteWhere = { title: string; label: string } | 'STASH:' | 'NET:' | 'LIBRARY:' | 'AMIGA' | 'ROM:' | 'WIFIROM:' | null;
 
 /** A delete on a volume (spec 2026-10-31 W3): always confirmed, names what goes, and says it cannot be undone. */
 function amigaDeleteText(entries: FsEntry[]): string {
@@ -242,6 +268,14 @@ export function deleteText(entries: FsEntry[], where: DeleteWhere): string {
   }
   if (where === 'NET:') return netDeleteText(entries);
   if (where === 'AMIGA') return amigaDeleteText(entries);
+  if (where === 'ROM:') {
+    const what = entries.length === 1 ? `“${entries[0].name}”` : `${entries.length} ROMs`;
+    return `Delete ${what} from ROM:? Copies on boards stay. This cannot be undone.`;
+  }
+  if (where === 'WIFIROM:') {
+    const what = entries.length === 1 ? `“${entries[0].name}”` : `${entries.length} ROMs`;
+    return `Remove ${what} from the board? The board does it when it can; ROM: keeps any copy it has.`;
+  }
   if (where === 'STASH:') {
     const what = entries.length === 1 ? `“${entries[0].name}”` : `${entries.length} items`;
     return `Delete ${what} from STASH:? This cannot be undone.`;
@@ -252,6 +286,8 @@ export function deleteText(entries: FsEntry[], where: DeleteWhere): string {
 /** What a delete in the place `l` shows (deleteText's `where` from the listing). */
 export function deleteWhere(l: Listing | null): DeleteWhere {
   if (!l) return null;
+  const rom = romPlace(l);
+  if (rom) return rom === 'rom' ? 'ROM:' : 'WIFIROM:';
   if (isNetVolume(l)) return 'AMIGA';
   if (inNet(l.path)) return 'NET:';
   if (l.library && !l.disk) return 'LIBRARY:';

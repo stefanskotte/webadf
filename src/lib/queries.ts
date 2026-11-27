@@ -561,7 +561,11 @@ export interface DeviceListItem {
  * Both joins are keyed on the disk id rather than (gameId, diskNo): that pair
  * has no unique constraint, and a corrected re-upload creates a second row.
  */
-export async function listDevices(orgId: string): Promise<DeviceListItem[]> {
+/**
+ * `withRomBoards`: ROM boards too (the Devices page). Every other caller lists the boards a disk can be mounted on, which a
+ * ROM board is not, so they are left out by default (rom boards).
+ */
+export async function listDevices(orgId: string, { withRomBoards = false }: { withRomBoards?: boolean } = {}): Promise<DeviceListItem[]> {
   // Only the game titles are needed, and devices already carries
   // desired_game_id / mounted_game_id, so join games directly. Aliasing disks
   // as well would add two joins nothing selects from.
@@ -678,7 +682,7 @@ export async function listDevices(orgId: string): Promise<DeviceListItem[]> {
     .leftJoin(df1Game, and(eq(df1Game.id, df1Disk.gameId), eq(df1Game.orgId, orgId)))
     .leftJoin(lastDisk, and(eq(lastDisk.id, devices.lastDiskId), eq(lastDisk.orgId, orgId)))
     .leftJoin(lastGame, and(eq(lastGame.id, lastDisk.gameId), eq(lastGame.orgId, orgId)))
-    .where(orgFilter(devices, orgId))
+    .where(withRomBoards ? orgFilter(devices, orgId) : and(orgFilter(devices, orgId), eq(devices.kind, 'floppy')))
     .orderBy(devices.name);
   // ROM boards: their recent jobs and the org's ROM: library, read only when there is one.
   const romIds = rows.filter((r) => r.kind === 'rom').map((r) => r.id);

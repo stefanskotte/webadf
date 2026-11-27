@@ -18,7 +18,7 @@ import { formatPath, PANE_DEVICES, parsePath } from '@/lib/files/path';
 import type { OpItem, OpRequest } from '@/lib/files/ops';
 import type { Added } from '@/lib/files/driver';
 import {
-  acceptsCopies, addToLibraryReason, copyOutReason, deleteWhere as deleteWhereOf, failedReason, holdsFiles, netBoardOf, netReadOnly, netVolumeReason, OTHER_PANE_OPENING, PANE_OPENING, unsettled,
+  acceptsCopies, addToLibraryReason, copyOutReason, deleteWhere as deleteWhereOf, failedReason, holdsFiles, netBoardOf, netReadOnly, netVolumeReason, OTHER_PANE_OPENING, PANE_OPENING, romBoardOfOp, romPlace, unsettled,
   offersUndo, exactPlaceOf, placeOf, insideDiskPlace, landedPath,
 } from '@/lib/files/pane-rules';
 import { askUntilAnswered } from '@/lib/files/ask-listing';
@@ -37,6 +37,10 @@ import { diskRelative, identityToConfirm, undoTarget, withAddedIn, type OpVersio
 import { asksBeforeCopy, createClosesDialog, dropBlocked, fetchDownload, navTargets, pickGone, oneAtATime, opTitle, reloadsBoth, skippedItems, skippedWords, stashTitle, stripDiskOf, tallyItems } from '@/lib/files/manager-rules';
 import { addedIn } from '@/lib/disk-history/added-in';
 import { readDroppedItems, type DroppedItem } from '@/lib/drop-reader';
+import { ingestRomFiles } from '@/lib/rom/ingest-client';
+import { RomLayoutError } from '@/lib/rom/layout';
+import { jobProblem } from '@/lib/rom/card-look';
+import { loadRomJobs } from '@/components/devices/rom-board-actions';
 import { isFileDrag } from '@/components/disks/native-drop';
 import { IdentityConfirmDialog, requestUndo } from '@/components/disks/file-actions';
 import { Pane } from './pane';
@@ -171,6 +175,12 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<RefusalCode>([
 ]);
 /** What Rename, Makedir and Protect say in NET:, where the rows are queue rows. */
 const NOT_IN_NET = 'Not in NET:';
+// ROM: and the ROM boards (rom boards): what the commands that do not apply there say.
+const ROM_NAMED_IN_ROM = 'A ROM on a board is named in ROM: — rename it there';
+const ROM_NO_PROTECTION = 'ROMs have no protection bits';
+const ROM_INFO_IN_LIST = 'A ROM’s version and bus are in the list';
+const ROM_DOWNLOAD_FROM_ROM = 'Copy it to ROM: first, then download it from there';
+const ROM_NO_FOLDERS = 'ROM: and the boards hold ROMs only, no folders or disks';
 /** Enter and Space belong to a focused control; the manager must not open or pick a row as well. */
 const CONTROL = 'button, a, [role="button"], [role="checkbox"]';
 
@@ -755,11 +765,15 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
   const volume = isNetVolume(src);
   // NET:/<board> lists its volumes and Queue: places to open, as LIBRARY: lists titles.
   const boardRoot = !!src && netBoardRoot(src.path) !== null;
+  const romSrc = romPlace(src);
   function sourceReason(writable: boolean): string | null {
     if (writable && volumeRO) return volumeRO;
     if (picked.length === 0) return 'Select something first';
     if (volume) return null;
     if (inNet) return board ? null : boardRoot ? NET_OPEN_VOLUME : 'Open a board to see what waits for it';
+    // ROM: and a board's images (rom boards): ROMs, copied whole; a board that cannot take jobs says why.
+    if (romSrc === 'boards') return 'Open a board to see its ROMs';
+    if (romSrc) return writable && !src!.writable ? readOnly(src!) : null;
     if (!holdsFiles(src)) return 'Only files and folders on a disk or in STASH: can be changed here — open one first';
     if (writable && !src!.writable) return readOnly(src!);
     return null;
@@ -796,14 +810,14 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     copy: transferReason('copy'),
     move: transferReason('move'),
     delete: shelf ? shelf.delete : sourceReason(true),
-    rename: shelf ? shelf.rename : volumeRO ?? (inNet ? NOT_IN_NET : one(sourceReason(true), 'rename it')),
+    rename: shelf ? shelf.rename : romSrc === 'board' ? ROM_NAMED_IN_ROM : volumeRO ?? (inNet ? NOT_IN_NET : one(sourceReason(true), 'rename it')),
     // A volume a board can write to makes drawers on the Amiga (phase 2, spec 2026-10-31 §4.1).
     makedir: shelf ? shelf.makedir : makedirReason,
-    protect: volumeRO ?? (inNet ? NOT_IN_NET : sourceReason(true)),
-    info: inNet && !board && !volume ? NOT_IN_NET : one(sourceReason(false), 'see its details'),
+    protect: romSrc ? ROM_NO_PROTECTION : volumeRO ?? (inNet ? NOT_IN_NET : sourceReason(true)),
+    info: romSrc ? ROM_INFO_IN_LIST : inNet && !board && !volume ? NOT_IN_NET : one(sourceReason(false), 'see its details'),
     // One file by path; several, or a folder, as a .zip (spec §3.3).
     // Out of a volume, one file at a time: it is copied into the STASH: root first (plan P8).
-    download: outOfNet ?? sourceReason(false) ?? failedReason(picked)
+    download: (romSrc === 'board' ? ROM_DOWNLOAD_FROM_ROM : null) ?? outOfNet ?? sourceReason(false) ?? failedReason(picked)
       ?? (volume && (picked.length !== 1 || picked[0].kind !== 'file') ? 'Select one file to download' : null)
       ?? (downloadHref(picked, folderName).length > DOWNLOAD_URL_MAX ? 'Too many items to download at once — download their folder instead' : null),
     // The phone's Copy to… / Move to…: the place is picked afterwards, so only the source is checked here.
@@ -816,6 +830,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     // A file: wherever Makedir makes a real folder, so not on a shelf, where Makedir makes a collection.
     createsysconf: shelf ? SYSCONF_ON_SHELF : makedirReason,
   };
+  // Nothing is made in ROM: or on a board: a ROM is dropped or copied in whole.
+  if (romSrc) { reasons.makedir = ROM_NO_FOLDERS; reasons.createadf = ROM_NO_FOLDERS; reasons.createsysconf = ROM_NO_FOLDERS; }
   /** Add to library is offered only while the active pane is in STASH: (R8). */
   const inStash = !!src && deviceOf(src.path) === 'stash';
 
@@ -1010,6 +1026,90 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
   }
 
   /**
+   * The jobs a ROM operation queued on a ROM board (rom boards): an add per ROM copied onto it, a fetch per image copied
+   * off it, a remove per image deleted. The op answers with ONE job id however many it queued, so the board's own job
+   * list is followed from that job's seq on, every 3 s, until none of them waits; then both panes read again and a
+   * job that failed or expired is said. `dest` is where the ROMs land (ROM: for a fetch: they arrive later).
+   */
+  function watchRomJobs(boardId: string, firstJobId: string, count: number, dest: string) {
+    const fetching = dest.startsWith('ROM:');
+    toast(fetching ? `Asked the board for ${count === 1 ? 'the ROM' : `${count} ROMs`}; they arrive in ROM: when it has sent them.`
+      : `Queued ${count === 1 ? '1 job' : `${count} jobs`} for the board; it does them in turn.`);
+    let fromSeq: number | null = null;
+    let tries = 0;
+    const tick = async () => {
+      if (!alive.current) return;
+      const jobs = await loadRomJobs(boardId);
+      if (jobs) {
+        fromSeq ??= jobs.find((j) => j.id === firstJobId)?.seq ?? null;
+        const mine = fromSeq === null ? [] : jobs.filter((j) => j.seq >= fromSeq!);
+        if (fromSeq !== null && !mine.some((j) => j.state === 'pending' || j.state === 'sent')) {
+          reloadBoth();
+          const bad = mine.filter((j) => j.state === 'failed' || j.state === 'expired');
+          if (bad.length) {
+            const words = bad.map((j) => jobProblem([j], [], Date.now())?.words).filter((x): x is string => !!x);
+            toast.error(`${bad.length === 1 ? 'One job' : `${bad.length} jobs`} on the board did not work.`, {
+              description: <ul data-testid="files-rom-failures">{words.map((w, i) => <li key={i}>{w}</li>)}</ul>,
+            });
+          } else toast.success(fetching ? 'The board sent the ROMs to ROM:.' : 'The board is done.');
+          return;
+        }
+      }
+      // A job expires after 5 minutes (read-side): past that the list says so; this stops a little later regardless.
+      if (++tries > 120) return;
+      window.setTimeout(() => void tick(), 3_000);
+    };
+    window.setTimeout(() => void tick(), 3_000);
+  }
+
+  /**
+   * Kickstart files dropped on ROM: (rom boards): one file, or a split pair (two halves, or odd/even), normalised in the
+   * browser to the canonical image, hashed, uploaded and added to the library. Two files are tried as a pair first;
+   * if they are not one, each is tried on its own; three or more go one by one. Never asks which layout.
+   */
+  function dropOnRom(side: Side, e: React.DragEvent) {
+    const blocked = dropBlocked({ busy: busy !== null, dialogOpen: dialog !== null });
+    if (blocked) { toast.error(blocked); return; }
+    activate(side);
+    // Read synchronously, before any await: the browser empties the DataTransfer once this handler returns.
+    void addRoms(readDroppedItems(e.dataTransfer.items));
+  }
+
+  async function addRoms(reading: Promise<DroppedItem[]>) {
+    setBusy('Reading the ROMs…');
+    try {
+      let dropped: DroppedItem[];
+      try { dropped = await reading; } catch { toast.error('The dropped files could not be read.'); return; }
+      const files = dropped.filter((i) => i.kind === 'file' && i.file).map((i) => i.file!);
+      if (!files.length) { toast.error('Drop Kickstart ROM files here'); return; }
+      const added: string[] = []; const had: string[] = []; const failed: string[] = [];
+      const one = async (group: File[]) => {
+        const r = await ingestRomFiles(group, { fetch });
+        (r.existed ? had : added).push(r.rom.name);
+      };
+      const words = (f: File[], err: unknown) => `${f.map((x) => x.name).join(' + ')}: ${err instanceof Error ? err.message : 'could not be added'}`;
+      setBusy(`Adding ${files.length === 1 ? 'the ROM' : 'ROMs'} to ROM:…`);
+      let singles = files;
+      if (files.length === 2) {
+        try { await one(files); singles = []; } catch (err) {
+          if (!(err instanceof RomLayoutError)) { failed.push(words(files, err)); singles = []; }
+        }
+      }
+      for (const f of singles) {
+        try { await one([f]); } catch (err) { failed.push(words([f], err)); }
+      }
+      reloadBoth();
+      const lines = [...added.map((n) => `Added ${n}`), ...had.map((n) => `${n} was in ROM: already`), ...failed];
+      const title = added.length ? `Added ${added.length === 1 ? added[0] : `${added.length} ROMs`} to ROM:.`
+        : had.length && !failed.length ? 'Already in ROM:.' : 'Nothing was added to ROM:.';
+      const description = lines.length > 1 || failed.length ? <ul data-testid="files-rom-report">{lines.map((x, i) => <li key={i}>{x}</li>)}</ul> : undefined;
+      if (failed.length) toast.error(title, { description }); else toast.success(title, { description });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
    * A job the board carries out (a copy out of a volume, §4.5; phase 2's copies onto a volume and its writes): the
    * progress panel shows it (spec 2026-11-01-progress-panel), from the jobs store this tells about it now. Here only
    * what the panes do: a pane at the destination re-reads while files arrive there, both sides read again once it is
@@ -1056,7 +1156,12 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
         if (r.queued !== undefined) run.queued = (run.queued ?? 0) + r.queued;
         if (r.fetching) { run.fetches = (run.fetches ?? 0) + 1; watchFetch(r.fetching, run.dest); }
         // A copy or move onto (or within) the Amiga's disks (phase 2): its progress is the status row's too.
-        if (r.job) { run.fetches = (run.fetches ?? 0) + 1; watchFetch(r.job, run.dest); }
+        if (r.job) {
+          run.fetches = (run.fetches ?? 0) + 1;
+          const romBoard = romBoardOfOp(run.dest, g.sources);
+          if (romBoard) watchRomJobs(romBoard, r.job.id, r.job.files, run.dest);
+          else watchFetch(r.job, run.dest);
+        }
         continue;
       }
       if (r.kind === 'clashes') {
@@ -1322,7 +1427,11 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
       ranOp.current = true;
       setDialog(null);
       // On the Amiga's own disks (phase 2) the requests are only on their way: the status row follows them.
-      if (r.job) { watchFetch(r.job, ''); return; }
+      if (r.job) {
+        const romBoard = romBoardOfOp('', 'sources' in req ? req.sources : []);
+        if (romBoard) watchRomJobs(romBoard, r.job.id, r.job.files, ''); else watchFetch(r.job, '');
+        return;
+      }
       void report(r.items, success, target, r.versions);
     }
     else if (r.kind === 'refused' && r.words !== undefined) inline?.refused(r.words);
@@ -1407,7 +1516,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     const volumeRows = isNetVolume(l);
     // A title's DSK rows drag, to be copied onto a volume (spec 2026-11-02). A pane that takes copies and not disks says
     // so at the drop; a pane that takes no copies does not accept the drag (pane.tsx), so no drop fires there.
-    if ((!holdsFiles(l) && !shelf && !volumeRows && !listsDisks(l)) || paths.length === 0) { e.preventDefault(); return; }
+    const romRows = romPlace(l) === 'rom' || romPlace(l) === 'board';
+    if ((!holdsFiles(l) && !shelf && !volumeRows && !listsDisks(l) && !romRows) || paths.length === 0) { e.preventDefault(); return; }
     activate(side);
     e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ from: side, paths }));
     e.dataTransfer.effectAllowed = volumeRows && !l!.writable ? 'copy' : 'copyMove';
@@ -1430,6 +1540,9 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     // As a drop of rows: on the pane's body while it opens another place, the listing it would land in is the one it left.
     if (l && dropFolder(l, e) === l.path && unsettled(panes[side])) { toast.error(PANE_OPENING); return; }
     if (l && !l.disk && holdsFiles(l)) { dropIntoStash(side, l, e); return; }
+    // Kickstart files onto ROM: (rom boards): normalised and added to the library; onto a board, said where they go.
+    if (romPlace(l) === 'rom') { dropOnRom(side, e); return; }
+    if (romPlace(l)) { toast.error('Drop ROM files on ROM:, then copy them onto the board'); return; }
     // Files from the computer go up to STASH: first; a copy from there puts them on the Amiga (phase 2).
     if (isNetVolume(l)) { toast.error(refusalWords('read_only', NET_DROP_TO_STASH)); return; }
     if (l && netReadOnly(l)) { dropOnBoard(side, l, e); return; }
@@ -1716,7 +1829,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
   const deletedFrom = (n: number) => (deleteWhere === 'LIBRARY:' ? `Deleted ${n === 1 ? '1 collection' : `${n} collections`}.`
     : deleteWhere === 'NET:' ? `Cancelled or cleared ${items(n)} on ${placeOf(dialogListing)}.`
     : deleteWhere === 'AMIGA' ? `Deleted ${items(n)} on ${placeOf(dialogListing)}.`
-    : `Deleted ${items(n)} from ${deleteWhere === 'STASH:' ? deleteWhere : placeName(deleteWhere)}.`);
+    : deleteWhere === 'WIFIROM:' ? `Asked the board to remove ${n === 1 ? '1 ROM' : `${n} ROMs`}.`
+    : `Deleted ${items(n)} from ${deleteWhere === 'STASH:' || deleteWhere === 'ROM:' ? deleteWhere : placeName(deleteWhere)}.`);
   // Makedir and Rename on LIBRARY: name collections (Files 2 §3.2, R3): the Library's rules, clashes among collections.
   const naming = shelfOf(dialogListing) !== null;
   const nameTaken = naming ? dialogListing!.entries.filter((e) => e.kind === 'collection').map((e) => e.name)
@@ -1884,7 +1998,7 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
       )}
       {(dialog?.kind === 'makedir' || dialog?.kind === 'rename') && (
         <NameDialog mode={dialog.kind} initial={dialog.kind === 'rename' ? dialog.entry.name : ''}
-                    rules={naming ? 'collection' : 'amiga'} taken={nameTaken} refused={dialog.refused ?? null} busy={dialogBusy}
+                    rules={naming || romPlace(dialogListing) === 'rom' ? 'collection' : 'amiga'} taken={nameTaken} refused={dialog.refused ?? null} busy={dialogBusy}
                     onCancel={() => setDialog(null)}
                     onSave={(name) => {
                       // A collection name the server finds taken (R3) is said under the field, which keeps the name.

@@ -12,7 +12,7 @@ import { paneRows, paneFoot, viewCounts, type PaneView } from '@/lib/files/view'
 import type { HelpTopicId } from '@/lib/help/topics';
 import { HelpTip } from '@/components/help/help-tip';
 import { Switch } from '@/components/ui/switch';
-import { acceptsCopies, addToLibraryReason, holdsFiles, isDiskCrumb, netBoardOf, upCrumb } from '@/lib/files/pane-rules';
+import { acceptsCopies, addToLibraryReason, holdsFiles, isDiskCrumb, netBoardOf, romPlace, upCrumb } from '@/lib/files/pane-rules';
 import { DiskCrumbGlyph } from './disk-crumb-glyph';
 import { listsDisks, shelfOf } from '@/lib/files/shelf-rules';
 import { isNetVolume, netTitle, readAgo } from '@/lib/files/net-rules';
@@ -64,6 +64,24 @@ const COLUMNS: { key: FilesSortKey; label: string; right?: boolean }[] = [
 
 export { paneSize };
 
+/** A ROM row's version, "40.63", or a dash (rom boards). */
+const romVer = (e: FsEntry) => (e.rom && e.rom.ver !== null && e.rom.rev !== null ? `${e.rom.ver}.${e.rom.rev}` : '—');
+/** The marks a ROM row draws as ★ and a tag rather than as a pill (wifirom-driver.ts listBoard). */
+const ROM_OWN_MARKS = new Set(['running', 'default']);
+/** What a board row's mark says (wifirom-driver.ts boardMarks). */
+const ROM_BOARD_MARK: Record<string, string> = { offline: 'Board is offline', 'amiga-off': 'Amiga is off' };
+
+/**
+ * The marks a row shows as pills: a ROM row's ★ and running are drawn on their own; a ROM: row says which boards hold
+ * it; a board row says why it is greyed.
+ */
+function marksOf(e: FsEntry): string[] {
+  if (e.kind === 'romboard') return e.marks.map((m) => ROM_BOARD_MARK[m] ?? m);
+  if (e.kind !== 'rom') return e.marks;
+  const own = e.marks.filter((m) => !ROM_OWN_MARKS.has(m));
+  return e.rom?.onBoards?.length ? [...own, `on ${e.rom.onBoards.join(', ')}`] : own;
+}
+
 /**
  * The type chip: the Browse glyph for files and folders; a title and a board are folders here. A disk row draws the
  * disk sign instead (DiskRowName).
@@ -77,8 +95,10 @@ function glyphOf(e: FsEntry): { label: string; bg: string; fg: string } {
   if (e.kind === 'board') return { label: 'BRD', bg: 'var(--dir-bg)', fg: 'var(--accent-blue)' };
   // ROM boards (ROM:/WIFIROM:): a board is a folder; a ROM image is a file (its .rom name picks the glyph).
   if (e.kind === 'romboard') return { label: 'BRD', bg: 'var(--dir-bg)', fg: 'var(--accent-blue)' };
+  // A ROM image: its own chip, whatever its name says (a ROM: name is free text, "Kickstart 3.1 (A500)").
+  if (e.kind === 'rom') return { label: 'ROM', bg: 'var(--track)', fg: 'var(--ink)' };
   // An archive is a file to the glyph (its name picks it: LHA, ZIP) and to the row's look (ruling 7); its Open says more.
-  return entryGlyph({ kind: e.kind === 'archive' || e.kind === 'rom' ? 'file' : e.kind, name: e.name });
+  return entryGlyph({ kind: e.kind === 'archive' ? 'file' : e.kind, name: e.name });
 }
 
 /**
@@ -103,11 +123,13 @@ function DiskRowName({ e }: { e: FsEntry }) {
 }
 
 /** A file, or an archive (a file that also opens as a folder): the rows that have a size. */
-const sized = (e: FsEntry) => (e.kind === 'file' || e.kind === 'archive') && e.size !== null;
+const sized = (e: FsEntry) => (e.kind === 'file' || e.kind === 'archive' || e.kind === 'rom') && e.size !== null;
 
 /** Below lg, the line under a row's name: what the Size and Date columns say at lg ("6 B · 2019-08-14", "12 titles"). */
 export function subLine(e: FsEntry): string {
-  return [sized(e) ? paneSize(e.size!) : e.sizeText ?? null, e.date ? e.date.slice(0, 10) : null]
+  // A ROM row: its version and bus too, which are columns at lg (rom boards).
+  const rom = e.rom ? [romVer(e), `${e.rom.bus}-bit`] : [];
+  return [sized(e) ? paneSize(e.size!) : e.sizeText ?? null, ...rom, e.date ? e.date.slice(0, 10) : null]
     .filter((x): x is string => x !== null).join(' · ');
 }
 
@@ -165,14 +187,20 @@ export function Pane({ filterRef, ...p }: PaneProps) {
   // rows, to be copied onto a volume (spec 2026-11-02). Collection rows do not drag.
   const shelf = shelfOf(listing) !== null;
   // A volume's rows drag out as copies (NET: volumes, spec 2026-10-30 §5).
-  const drags = holdsFiles(listing) || shelf || isNetVolume(listing) || listsDisks(listing);
+  // ROMs drag out of ROM: and off a board, to be copied (rom boards).
+  const rom = romPlace(listing);
+  const drags = holdsFiles(listing) || shelf || isNetVolume(listing) || listsDisks(listing) || rom === 'rom' || rom === 'board';
+  // ROM: and a board's images show Version and Bus in place of Protection (rom boards).
+  const romCols = rom === 'rom' || rom === 'board';
+  // A board that is offline or whose Amiga is off: its rows greyed (the read-only line says why).
+  const greyed = rom === 'board' && !!listing && !listing.writable;
   // A STASH: folder's disk images can each go into the library from their row (R8); not inside an archive.
   const addable = (e: FsEntry) => !!listing && !e.marks.includes('in the library') && addToLibraryReason(listing, [e]) === null;
   const rowAct = 'shrink-0 rounded-[4px] text-[11.5px] underline underline-offset-2 max-lg:min-h-11 max-lg:px-1 focus-visible:outline-2 focus-visible:outline-(--ring)';
 
   const cell = 'border-b px-2.5 py-[7px] whitespace-nowrap';
-  // A whole-width row: the checkbox, the four columns and the Comment column when shown.
-  const span = 5 + (p.showComment ? 1 : 0);
+  // A whole-width row: the checkbox, the four columns (five with Version and Bus) and the Comment column when shown.
+  const span = 5 + (romCols ? 1 : 0) + (p.showComment ? 1 : 0);
   const cellStyle = { borderColor: 'var(--hairline)' } as const;
 
   // A double-click on Up one level goes up one level only, whenever its second click lands. The listing may have arrived
@@ -328,9 +356,13 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                     </label>
                   )}
                 </th>
-                {COLUMNS.map((c) => {
+                {COLUMNS.filter((c) => !(romCols && c.key === 'protection')).flatMap((c) => {
                   const on = sort.key === c.key;
-                  return (
+                  const romHeads = romCols && c.key === 'size' ? [
+                    <th key="rom-ver" data-testid={tid('col-version')} style={cellStyle} className={`${cell} text-left text-[12px] font-medium max-lg:hidden`}>Version</th>,
+                    <th key="rom-bus" data-testid={tid('col-bus')} style={cellStyle} className={`${cell} text-left text-[12px] font-medium max-lg:hidden`}>Bus</th>,
+                  ] : [];
+                  return [(
                     <th key={c.key} data-testid={tid(`sort-${c.key}`)} style={cellStyle}
                         aria-sort={on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
                         className={`${cell} text-[12px] font-medium ${c.key === 'name' ? 'w-full' : 'max-lg:hidden'}`}>
@@ -350,7 +382,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                         </button>
                       )}
                     </th>
-                  );
+                  ), ...romHeads];
                 })}
                 {p.showComment && (
                   <th aria-sort="none" data-testid={tid('col-comment')} style={cellStyle}
@@ -391,15 +423,17 @@ export function Pane({ filterRef, ...p }: PaneProps) {
               {rows.map((e, i) => {
                 const sel = selection.picked.has(i);
                 const glyph = e.kind === 'disk' ? null : glyphOf(e);
+                const grey = greyed || (e.kind === 'romboard' && e.marks.length > 0);
                 return (
                   <tr key={e.path} data-testid="pane-row" data-name={e.name} data-kind={e.kind} aria-selected={sel}
+                      data-greyed={grey || undefined}
                       data-cursor={p.active && selection.cursor === i ? 'true' : undefined}
                       draggable={drags && e.kind !== 'collection'}
                       onDragStart={(ev) => p.onDragStartRows(sel ? picked : [i], ev)}
                       onClick={(ev) => p.onRowClick(i, { shift: ev.shiftKey, toggle: ev.metaKey || ev.ctrlKey })}
                       onDoubleClick={() => p.onRowOpen(i, 'dblclick')}
                       className="cursor-default select-none hover:bg-[var(--surface-2)] data-[cursor=true]:outline data-[cursor=true]:outline-1 data-[cursor=true]:-outline-offset-1 data-[cursor=true]:outline-(--line-strong)"
-                      style={sel ? { background: 'var(--warning-bg)' } : undefined}>
+                      style={{ ...(sel ? { background: 'var(--warning-bg)' } : {}), ...(grey ? { opacity: 0.55 } : {}) }}>
                     <td className={`${cell} max-lg:p-0`} style={cellStyle}>
                       {/* Below lg the whole cell is the checkbox's finger-sized target; its click is the checkbox's
                           alone, never the row's. */}
@@ -416,7 +450,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                           <>
                             <span aria-hidden className="shrink-0 rounded-[4px] px-[5px] py-px font-mono text-[10px] font-semibold"
                                   style={{ background: glyph.bg, color: glyph.fg }}>{glyph.label}</span>
-                            <span className={`truncate ${e.kind === 'file' || e.kind === 'archive' ? '' : 'font-semibold'}`} style={{ color: 'var(--ink)' }}>{e.name}</span>
+                            <span className={`truncate ${e.kind === 'file' || e.kind === 'archive' || e.kind === 'rom' ? '' : 'font-semibold'}`} style={{ color: 'var(--ink)' }}>{e.name}</span>
                           </>
                         ) : <DiskRowName e={e} />}
                         {/* "New in vN": the Browse page's mark (file-tree.tsx), from the disk's History. */}
@@ -427,7 +461,17 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                         )}
                         {/* Below lg a long mark (a 200-byte "saved as" path) gives way rather than widening the page:
                             it shrinks to an ellipsis, its whole words in its title. */}
-                        {e.marks.map((m) => (
+                        {/* A ROM row (rom boards): ★ the default, and what the board runs now. */}
+                        {e.rom?.isDefault && (
+                          <span data-testid="pane-rom-default" title="Default: boots at power-on" className="shrink-0" style={{ color: 'var(--accent-amber)' }}>
+                            ★<span className="sr-only"> default</span>
+                          </span>
+                        )}
+                        {e.rom?.running && (
+                          <span data-testid="pane-rom-running" className="shrink-0 rounded-[4px] px-1.5 py-px text-[10px] font-semibold"
+                                style={{ background: 'var(--ink)', color: 'var(--surface)' }}>running</span>
+                        )}
+                        {marksOf(e).map((m) => (
                           <span key={m} title={m} data-testid="pane-mark"
                                 className="shrink-0 rounded-full border px-[7px] text-[11px] max-lg:min-w-0 max-lg:shrink max-lg:truncate"
                                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)', color: 'var(--muted-2)' }}>{m}</span>
@@ -454,10 +498,21 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                     <td className={`${cell} text-right font-mono text-[12px] max-lg:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>
                       {e.kind === 'disk' ? diskRowWords(e).size ?? '—' : sized(e) ? paneSize(e.size!) : e.sizeText ?? '—'}
                     </td>
+                    {romCols ? (
+                      <>
+                        <td data-testid="pane-rom-version" className={`${cell} font-mono text-[12px] max-lg:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>
+                          {e.rom ? romVer(e) : '—'}
+                        </td>
+                        <td data-testid="pane-rom-bus" className={`${cell} font-mono text-[12px] max-lg:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>
+                          {e.rom ? `${e.rom.bus}-bit` : '—'}
+                        </td>
+                      </>
+                    ) : (
                     <td className={`${cell} font-mono text-[11px] font-semibold max-lg:hidden`} style={cellStyle}>
                       {e.protection ? <span className="flex gap-0.5"><ProtectionCells protection={e.protection} /></span>
                         : <span style={{ color: 'var(--muted-2)' }}>—</span>}
                     </td>
+                    )}
                     <td className={`${cell} font-mono text-[12px] max-lg:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>
                       {e.date ? e.date.slice(0, 10) : '—'}
                     </td>

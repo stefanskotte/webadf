@@ -1,0 +1,398 @@
+'use client';
+
+import { useEffect, useState, useTransition } from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Plus } from 'lucide-react';
+import type { DeviceListItem } from '@/lib/queries';
+import type { RomImage, RomState } from '@/lib/rom/state';
+import type { RomJobView, RomRow } from '@/lib/rom/types';
+import { draftFrom, isDirty, makeDefault, moveTo, reconcile, type ArrangeDraft } from '@/lib/rom/arrange';
+import {
+  activeJobs, addable, describeDraft, freeWords, jobDoing, jobImage, jobProblem, libraryRomOf, restartOffer, romBoardStatus,
+  romImageName, romVersion,
+} from '@/lib/rom/card-look';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { MENU_ITEM } from '@/components/ui/menu-item-look';
+import { Modal } from '@/components/ui/modal';
+import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
+import { requestRomJob } from './rom-board-actions';
+
+/** While a job is on its way the card reads the page again this often (the page's own cadence otherwise). */
+const JOB_POLL_MS = 3_000;
+
+const key = (r: { crc: string; size: number }) => `${r.crc}-${r.size}`;
+const MENU_STYLE = {
+  background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--line)', boxShadow: '0 20px 40px -12px rgb(36 33 27 / 0.3)',
+} as const;
+const MENU_BOX = 'w-[248px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0';
+const filesHref = (deviceId: string) => `/files?left=ROM:&right=${encodeURIComponent(`WIFIROM:/${deviceId}`)}&active=right`;
+
+/** The ROM board's tile in place of the drive (the mock-up's chip): a Kickstart chip on the card's ground. */
+export function RomChipTile({ online }: { online: boolean }) {
+  return (
+    <div className="flex w-full min-w-0 shrink-0 md:w-[200px]">
+      <div className="flex h-[110px] w-full items-center justify-center rounded-[16px]" style={{ background: 'var(--ground)' }}
+           aria-hidden="true">
+        <svg width="112" height="64" viewBox="0 0 112 64" style={{ opacity: online ? 1 : 0.55 }}>
+          {Array.from({ length: 10 }, (_, i) => (
+            <g key={i}>
+              <rect x={12 + i * 9.4} y={4} width={4} height={10} rx={1} style={{ fill: 'var(--line-strong)' }} />
+              <rect x={12 + i * 9.4} y={50} width={4} height={10} rx={1} style={{ fill: 'var(--line-strong)' }} />
+            </g>
+          ))}
+          <rect x={6} y={12} width={100} height={40} rx={4} style={{ fill: 'var(--ink)' }} />
+          <circle cx={16} cy={32} r={3.5} style={{ fill: 'var(--muted)' }} />
+          <text x={60} y={36} textAnchor="middle" fontSize={10} fontFamily="ui-monospace, monospace" style={{ fill: 'var(--surface)' }}>
+            KICKSTART
+          </text>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The ROM board card's body (spec "Devices: the ROM board card", layout A): the board's ROMs in menu order with ★ for
+ * the default and a `running` tag, each row's ⋯ menu (Restart into it now, Make default, Move to top, Download, Remove
+ * from board), Arrange mode (drag handles) with the blue bar that saves the order and default as one `arrange` job, +
+ * Add from ROM:, the restart offer after an add, and a failed or expired job with Try again. Simple by default:
+ * reordering only shows in Arrange mode; ★ and Move to top from the ⋯ menu wait in the same bar. Nothing is queued
+ * for a board that is offline or whose Amiga is off: the list greys and every job control is off.
+ */
+export function RomBoardCard({ device, now }: { device: DeviceListItem; now: number }) {
+  const st = device.romState;
+  const status = romBoardStatus(device.lastSeenAt, st, now);
+  return (
+    <div className="mx-3 mb-3 flex flex-col gap-3" data-testid={`rom-card-${device.id}`}>
+      {!status.ok && (
+        <div className="rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }} data-testid={`rom-offline-${device.id}`}>
+          <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{status.words}</p>
+          <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
+            {status.reason === 'offline'
+              ? 'Nothing can be changed on the board until it is back online. Check its power and Wi-Fi.'
+              : 'The board is on but its adapters do not answer. Switch the Amiga on to change its ROMs.'}
+            {st ? ' The list below is what it last reported.' : ''}
+          </p>
+        </div>
+      )}
+      {st ? <RomList device={device} st={st} online={status.ok} now={now} /> : (
+        <p className="rounded-[14px] border px-4 py-3 text-[13px]" style={{ borderColor: 'var(--line)', color: 'var(--muted)' }}
+           data-testid={`rom-waiting-${device.id}`}>
+          Waiting for the board to report its ROMs.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomState; online: boolean; now: number }) {
+  const id = device.id;
+  const router = useRouter();
+  const [, startRefresh] = useTransition();
+  const refresh = () => startRefresh(() => router.refresh());
+  const library = device.romLibrary;
+  const jobs = device.romJobs;
+  const [draftState, setDraft] = useState<ArrangeDraft | null>(null);
+  const [arranging, setArranging] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [removing, setRemoving] = useState<RomImage | null>(null);
+
+  // The draft holds while the board still reports what it was made from; otherwise it is dropped (reconcile).
+  const draft = draftState && reconcile(draftState, st) ? draftState : null;
+  const dirty = draft !== null && isDirty(draft, st);
+  const base = () => draft ?? draftFrom(st);
+
+  const active = activeJobs(jobs, now);
+  const waiting = active.length > 0;
+  // Read the page again every few seconds while a job is on its way (the page's live refresh does the rest).
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => startRefresh(() => router.refresh()), JOB_POLL_MS);
+    return () => clearInterval(t);
+  }, [waiting, router]);
+
+  const doing = new Map<string, string>();
+  for (const j of active) {
+    const im = jobImage(j, library);
+    if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library));
+  }
+  const adding = active.filter((j) => j.kind === 'add');
+  const saving = active.some((j) => j.kind === 'arrange');
+  const offer = restartOffer(jobs, st, library, now);
+  const problem = jobProblem(jobs, library, now);
+  const canAdd = addable(st, library);
+  const off = !online || asking;
+
+  // The rows in the order shown: the draft's while there is one, else the board's.
+  const byKey = new Map(st.images.map((im, i) => [key(im), { im, i }] as const));
+  const rows = (draft ? draft.order : st.images).map((r) => byKey.get(key(r))!).filter(Boolean);
+  const defaultKey = draft ? (draft.default ? key(draft.default) : null) : st.images[st.default] ? key(st.images[st.default]) : null;
+  const runningKey = st.images[st.running] ? key(st.images[st.running]) : null;
+
+  async function job(kind: Parameters<typeof requestRomJob>[1], args: unknown, done?: string): Promise<RomJobView | null> {
+    setAsking(true);
+    try {
+      const j = await requestRomJob(id, kind, args);
+      if (j) { if (done) toast.success(done); refresh(); }
+      return j;
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  const name = (im: RomImage) => romImageName(im, library);
+  const restart = (im: RomImage) => job('restart', { crc: im.crc, size: im.size }, `Restarting the Amiga into ${name(im)}`);
+  async function save() {
+    if (!draft) return;
+    if (await job('arrange', { order: draft.order, default: draft.default }, 'Saving to the adapter')) setArranging(false);
+  }
+  function download(im: RomImage) {
+    const lib = libraryRomOf(im, library);
+    if (lib) {
+      // The file itself (Content-Disposition: attachment): the page stays.
+      const a = document.createElement('a');
+      a.href = `/api/files/download?path=${encodeURIComponent(`ROM:/${lib.id}`)}`;
+      a.click();
+      return;
+    }
+    void job('fetch', { crc: im.crc, size: im.size }, `Copying ${name(im)} to ROM: — download it from there once it arrives`);
+  }
+  function remove(im: RomImage) {
+    // A ROM that is only on the board would be gone: asked first, with Copy to ROM: offered.
+    if (!libraryRomOf(im, library)) { setRemoving(im); return; }
+    void job('remove', { crc: im.crc, size: im.size }, `Removing ${name(im)} from the board`);
+  }
+  function drop(to: number) {
+    if (dragFrom === null) return;
+    setDraft(moveTo(base(), dragFrom, to));
+    setDragFrom(null);
+  }
+
+  const cell = 'border-t px-2 py-2';
+  const cellStyle = { borderColor: 'var(--hairline)' } as const;
+  const is32 = st.bus === 32;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="rounded-[14px] border" style={{ borderColor: 'var(--line)', opacity: online ? 1 : 0.6 }}>
+        <div className="flex items-center gap-2 px-3 pt-2.5">
+          <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>ROMs on the board</span>
+          <span className="flex-1" />
+          {st.images.length > 1 && (
+            <button type="button" data-testid={`rom-arrange-${id}`} aria-pressed={arranging} disabled={!online}
+                    onClick={() => setArranging((a) => !a)}
+                    className="flex h-8 items-center rounded-[9px] border px-2.5 text-[13px] font-medium disabled:opacity-50 max-sm:min-h-11"
+                    style={arranging ? { background: 'var(--ink)', color: 'var(--surface)', borderColor: 'var(--ink)' } : BOX_BTN_STYLE}>
+              {arranging ? 'Done arranging' : 'Arrange'}
+            </button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger data-testid={`rom-board-menu-${id}`} aria-label="More for this board"
+                                 className="flex size-8 items-center justify-center rounded-[9px] hover:bg-[var(--track)] max-sm:size-11"
+                                 style={{ color: 'var(--ink)' }}>
+              <MoreHorizontal size={16} aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className={MENU_BOX} style={MENU_STYLE}>
+              {!is32 && (
+                <DropdownMenuItem className={MENU_ITEM} disabled={off} data-testid={`rom-open-menu-${id}`}
+                                  onClick={() => void job('restart', { menu: true }, 'Opening the ROM menu on the Amiga')}>
+                  Open ROM menu on the Amiga
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem className={MENU_ITEM} onClick={() => router.push(filesHref(id))}>Open in Files</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <table className="mt-1 w-full border-collapse text-[13px]">
+          <thead>
+            <tr className="text-left text-[11px]" style={{ color: 'var(--muted-2)' }}>
+              {arranging && <th className="w-7 px-2 font-medium"><span className="sr-only">Move</span></th>}
+              <th className="w-6 px-2 font-medium">#</th>
+              <th className="px-2 font-medium">ROM</th>
+              <th className="px-2 font-medium max-sm:hidden">Version</th>
+              <th className="px-2"><span className="sr-only">State</span></th>
+              <th className="w-10 px-2"><span className="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ im }, i) => {
+              const k = key(im);
+              const running = k === runningKey;
+              const isDefault = k === defaultKey;
+              const lib = libraryRomOf(im, library);
+              return (
+                <tr key={k} data-testid="rom-row" data-crc={im.crc} data-running={running || undefined} data-default={isDefault || undefined}
+                    draggable={arranging} onDragStart={() => setDragFrom(i)}
+                    onDragOver={(e) => { if (arranging) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); drop(i); }}
+                    style={running ? { background: 'var(--surface-2)' } : undefined}>
+                  {arranging && (
+                    <td className={`${cell} whitespace-nowrap`} style={cellStyle}>
+                      <span className="flex items-center gap-0.5" style={{ color: 'var(--muted-2)' }}>
+                        <GripVertical size={14} aria-hidden className="cursor-grab max-sm:hidden" />
+                        <button type="button" aria-label={`Move ${name(im)} up`} disabled={i === 0}
+                                onClick={() => setDraft(moveTo(base(), i, i - 1))}
+                                className="rounded p-0.5 disabled:opacity-30 max-sm:min-h-11 max-sm:px-1.5"><ArrowUp size={13} aria-hidden /></button>
+                        <button type="button" aria-label={`Move ${name(im)} down`} disabled={i === rows.length - 1}
+                                onClick={() => setDraft(moveTo(base(), i, i + 1))}
+                                className="rounded p-0.5 disabled:opacity-30 max-sm:min-h-11 max-sm:px-1.5"><ArrowDown size={13} aria-hidden /></button>
+                      </span>
+                    </td>
+                  )}
+                  <td className={cell} style={{ ...cellStyle, color: 'var(--muted-2)' }}>{i + 1}</td>
+                  <td className={cell} style={{ ...cellStyle, color: 'var(--ink)' }}>
+                    <span className="font-medium" style={{ overflowWrap: 'anywhere' }}>{name(im)}</span>
+                    {isDefault && <span className="ml-1.5" style={{ color: 'var(--accent-amber)' }} title="Default: boots at power-on">★<span className="sr-only"> default</span></span>}
+                    {!lib && <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }}>not in ROM:</span>}
+                    <span className="block text-[11px] sm:hidden" style={{ color: 'var(--muted)' }}>{romVersion(im)}</span>
+                  </td>
+                  <td className={`${cell} font-mono text-[12px] max-sm:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>{romVersion(im)}</td>
+                  <td className={`${cell} whitespace-nowrap`} style={cellStyle}>
+                    {doing.has(k) ? (
+                      <span className="text-[12px]" style={{ color: 'var(--muted)' }} data-testid="rom-row-doing">{doing.get(k)}</span>
+                    ) : running ? (
+                      <span className="rounded-[4px] px-1.5 py-px text-[10px] font-semibold" style={{ background: 'var(--ink)', color: 'var(--surface)' }}>running</span>
+                    ) : null}
+                  </td>
+                  <td className={`${cell} text-right`} style={cellStyle}>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger data-testid="rom-row-menu" aria-label={`More for ${name(im)}`}
+                                           className="inline-flex size-8 items-center justify-center rounded-[8px] hover:bg-[var(--track)] max-sm:size-11"
+                                           style={{ color: 'var(--ink)' }}>
+                        <MoreHorizontal size={16} aria-hidden />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className={MENU_BOX} style={MENU_STYLE}>
+                        {!is32 && !running && (
+                          <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`} disabled={off}
+                                            data-testid="rom-restart" onClick={() => void restart(im)}>
+                            <span className="font-semibold">Restart into it now</span>
+                            <span className="text-[11.5px]" style={{ color: 'var(--muted)' }}>the Amiga restarts at once</span>
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`} disabled={!online || isDefault}
+                                          data-testid="rom-make-default" onClick={() => setDraft(makeDefault(base(), i))}>
+                          <span>★ Make default</span>
+                          <span className="text-[11.5px]" style={{ color: 'var(--muted)' }}>boots from the next reset or power-on</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem className={MENU_ITEM} disabled={!online || i === 0} data-testid="rom-move-top"
+                                          onClick={() => setDraft(moveTo(base(), i, 0))}>Move to top</DropdownMenuItem>
+                        <DropdownMenuItem className={MENU_ITEM} disabled={!lib && off} data-testid="rom-download"
+                                          onClick={() => download(im)}>{lib ? 'Download' : 'Copy to ROM:'}</DropdownMenuItem>
+                        <DropdownMenuItem className={MENU_ITEM} variant="destructive" disabled={off || running} data-testid="rom-remove"
+                                          title={running ? 'It is running now; restart into another ROM first' : undefined}
+                                          onClick={() => remove(im)}>Remove from board</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </td>
+                </tr>
+              );
+            })}
+            {adding.map((j) => (
+              <tr key={j.id} data-testid="rom-row-adding">
+                {arranging && <td className={cell} style={cellStyle} />}
+                <td className={cell} style={{ ...cellStyle, color: 'var(--muted-2)' }}>·</td>
+                <td colSpan={4} className={cell} style={{ ...cellStyle, color: 'var(--muted)' }}>{jobDoing(j, library)}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && adding.length === 0 && (
+              <tr><td colSpan={arranging ? 6 : 5} className={`${cell} text-center`} style={{ ...cellStyle, color: 'var(--muted)' }}>
+                No ROMs on the board yet.
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {dirty && draft && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] border px-3.5 py-2.5 text-[13px]"
+             style={{ background: 'var(--dir-bg)', borderColor: 'var(--to-amiga-bg)', color: 'var(--ink)' }}
+             data-testid={`rom-pending-${id}`}>
+          <span className="min-w-0 flex-1">{saving ? 'Saving to adapter…' : describeDraft(draft, st, library)}</span>
+          <button type="button" data-testid={`rom-save-${id}`} disabled={off || saving} onClick={() => void save()}
+                  className="min-h-[34px] rounded-[10px] px-3.5 text-[13px] font-semibold disabled:opacity-50 max-sm:min-h-11"
+                  style={{ background: 'var(--ink)', color: 'var(--surface)' }}>
+            Save to adapter
+          </button>
+          <button type="button" data-testid={`rom-undo-${id}`} disabled={saving} onClick={() => setDraft(null)}
+                  className={BOX_BTN} style={BOX_BTN_STYLE}>Undo</button>
+        </div>
+      )}
+
+      {offer && !dismissed.has(offer.job.id) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] px-3.5 py-2.5 text-[13px]"
+             style={{ background: 'var(--warning-bg)', color: 'var(--warning-fg)' }} data-testid={`rom-restart-offer-${id}`}>
+          <span className="min-w-0 flex-1"><strong>{offer.name}</strong> is on the board. Restart the Amiga into it?</span>
+          <button type="button" disabled={off} onClick={() => { setDismissed((s) => new Set(s).add(offer.job.id)); void restart(offer.image); }}
+                  className="min-h-[34px] rounded-[10px] px-3.5 text-[13px] font-semibold disabled:opacity-50 max-sm:min-h-11"
+                  style={{ background: 'var(--ink)', color: 'var(--surface)' }}>Restart now</button>
+          <button type="button" onClick={() => setDismissed((s) => new Set(s).add(offer.job.id))} className={BOX_BTN} style={BOX_BTN_STYLE}>
+            Later
+          </button>
+        </div>
+      )}
+
+      {problem && !dismissed.has(problem.job.id) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] px-3.5 py-2.5 text-[13px]"
+             style={{ background: 'var(--danger-bg)', color: 'var(--ink)' }} data-testid={`rom-problem-${id}`}>
+          <span className="min-w-0 flex-1">{problem.words}</span>
+          <button type="button" data-testid={`rom-try-again-${id}`} disabled={off}
+                  onClick={() => { setDismissed((s) => new Set(s).add(problem.job.id)); void job(problem.job.kind, problem.job.args); }}
+                  className={BOX_BTN} style={BOX_BTN_STYLE}>Try again</button>
+          <button type="button" onClick={() => setDismissed((s) => new Set(s).add(problem.job.id))}
+                  className="text-[13px] underline" style={{ color: 'var(--muted)' }}>Dismiss</button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger data-testid={`rom-add-${id}`} disabled={off} className={BOX_BTN} style={BOX_BTN_STYLE}>
+            <Plus size={14} aria-hidden />Add from ROM:
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className={MENU_BOX} style={MENU_STYLE}>
+            {canAdd.map(({ rom, fits }) => (
+              <DropdownMenuItem key={rom.id} className={MENU_ITEM} disabled={!fits} data-testid="rom-add-pick"
+                                onClick={() => void addRom(rom)}>
+                <span className="min-w-0 flex-1 truncate">{rom.name}</span>
+                {!fits && <span className="text-[11px]" style={{ color: 'var(--muted-2)' }}>no room</span>}
+              </DropdownMenuItem>
+            ))}
+            {canAdd.length === 0 && (
+              <DropdownMenuItem disabled className="h-auto px-2.5 py-1.5 text-[12px] data-disabled:opacity-100" style={{ color: 'var(--muted-2)' }}>
+                No other {st.bus}-bit ROMs in ROM: — drop a Kickstart file on ROM: in Files to add one
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem className={MENU_ITEM} onClick={() => router.push(filesHref(id))}>Open ROM: in Files</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
+          {freeWords(st.free)} on the adapter · adding never disturbs the running Amiga
+        </span>
+      </div>
+
+      <Modal open={removing !== null} onOpenChange={(o) => { if (!o) setRemoving(null); }} width={440} dismissible
+             testId="rom-remove-dialog" closeTestId="rom-remove-close" title="Remove from the board?"
+             subtitle={removing ? `${name(removing)} is not in ROM:, so the board holds the only copy.` : undefined}
+             footer={(
+               <>
+                 <span className="flex-1" />
+                 <button type="button" className={BOX_BTN} style={BOX_BTN_STYLE}
+                         onClick={() => { const im = removing!; setRemoving(null); download(im); }}>Copy to ROM: first</button>
+                 <button type="button" data-testid="rom-remove-confirm"
+                         onClick={() => { const im = removing!; setRemoving(null); void job('remove', { crc: im.crc, size: im.size }, `Removing ${name(im)} from the board`); }}
+                         className="min-h-[38px] rounded-[10px] px-4 text-[13px] font-semibold"
+                         style={{ background: 'var(--danger-strong)', color: 'var(--surface)' }}>Remove</button>
+               </>
+             )}>
+        <p className="px-6 py-4 text-[13px]" style={{ color: 'var(--muted)' }}>
+          Copy it to ROM: first to keep it; once removed it is gone.
+        </p>
+      </Modal>
+    </div>
+  );
+
+  function addRom(rom: RomRow) {
+    return job('add', { sha256: rom.sha256, size: rom.size, bus: rom.bus }, `Adding ${rom.name} to the board`);
+  }
+}

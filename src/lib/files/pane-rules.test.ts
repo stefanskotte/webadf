@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath } from './pane-rules';
+import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath, romPlace, romBoardOfOp } from './pane-rules';
 import { NET_OPEN_VOLUME, NET_READ_ONLY } from './net-rules';
 import type { FsEntry, Listing } from './types';
 
@@ -283,5 +283,33 @@ describe('a title with one disk opens straight into it (ruling 2026-11-16)', () 
     expect(landedPath('LIBRARY:/x', atDisk)).toBe('LIBRARY:/x');
     const multi = L('LIBRARY:/g/d', { crumbs: [root, { label: 'Gods', path: 'LIBRARY:/g' }, diskCrumb] });
     expect(landedPath('LIBRARY:/g', multi)).toBe('LIBRARY:/g');
+  });
+});
+
+describe('ROM: and WIFIROM: (rom boards)', () => {
+  it('romPlace names the library, the board list and a board', () => {
+    expect(romPlace(L('ROM:'))).toBe('rom');
+    expect(romPlace(L('WIFIROM:'))).toBe('boards');
+    expect(romPlace(L('WIFIROM:/b1'))).toBe('board');
+    expect(romPlace(L('STASH:'))).toBeNull();
+    expect(romPlace(null)).toBeNull();
+  });
+  it('ROM: and a board take copies; the board list does not, and neither holds files', () => {
+    expect(acceptsCopies(L('ROM:'))).toBe(true);
+    expect(acceptsCopies(L('WIFIROM:/b1'))).toBe(true);
+    expect(acceptsCopies(L('WIFIROM:'))).toBe(false);
+    expect(holdsFiles(L('ROM:'))).toBe(false);
+  });
+  it('the board a ROM job runs on: the board copied onto, else the board copied from', () => {
+    expect(romBoardOfOp('WIFIROM:/b1', ['ROM:/r1'])).toBe('b1');
+    expect(romBoardOfOp('ROM:', ['WIFIROM:/b2/aaaaaaaa-524288'])).toBe('b2');
+    expect(romBoardOfOp('', ['WIFIROM:/b3/aaaaaaaa-524288'])).toBe('b3');
+    expect(romBoardOfOp('STASH:', ['ROM:/r1'])).toBeNull();
+  });
+  it('the delete confirm', () => {
+    expect(deleteWhere(L('ROM:'))).toBe('ROM:');
+    expect(deleteWhere(L('WIFIROM:/b1'))).toBe('WIFIROM:');
+    expect(deleteText([E('Kick 3.1', 'rom')], 'ROM:')).toBe('Delete “Kick 3.1” from ROM:? Copies on boards stay. This cannot be undone.');
+    expect(deleteText([E('Kick 3.1', 'rom'), E('Kick 1.3', 'rom')], 'WIFIROM:')).toBe('Remove 2 ROMs from the board? The board does it when it can; ROM: keeps any copy it has.');
   });
 });

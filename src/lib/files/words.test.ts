@@ -129,3 +129,11 @@ describe('volumeNameWords (a rename or Create ADF says why before sending, revie
     expect(volumeNameWords('Mouseski Keyboard')).toBeNull();
   });
 });
+
+describe('WIFIROM: read-only words (rom boards)', () => {
+  it('the board list and a board that cannot take jobs', () => {
+    expect(refusalWords('read_only', 'pick a board')).toBe('Open a board to see its ROMs.');
+    expect(refusalWords('read_only', 'Amiga is off')).toBe('Amiga is off — switch it on to change the board’s ROMs.');
+    expect(refusalWords('read_only', 'Board is offline')).toMatch(/^Board is offline/);
+  });
+});

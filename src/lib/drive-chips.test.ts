@@ -165,6 +165,9 @@ describe('shortName', () => {
 });
 
 describe('driveChips', () => {
+  it('a ROM board has no drive chip (rom boards)', () => {
+    expect(driveChips([{ ...loaded, id: 'r', kind: 'rom' }, { ...loaded, id: 'f', kind: 'floppy' }], NOW).map((c) => c.id)).toEqual(['f']);
+  });
   it('orders by name, like /devices, with the id as the tiebreak', () => {
     const rows = [
       { ...loaded, id: 'z', name: 'Bench' },

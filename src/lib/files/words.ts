@@ -28,6 +28,8 @@ export function refusalWords(code: RefusalCode, detail?: string): string {
     case 'read_only':
       if (detail === 'hfe_read_only' || detail === 'no_filesystem') return refusalWords(detail);
       if (detail === 'archive') return 'Archives are read-only — copy files out of them.';
+      // WIFIROM: (rom boards, wifirom-driver.ts): the board list, and a board that cannot take jobs.
+      if (detail && detail in ROM_READ_ONLY) return ROM_READ_ONLY[detail];
       if (detail === NET_PICK_BOARD || detail === NET_READ_ONLY || detail === NET_OPEN_VOLUME) return `${detail}.`;
       if (detail && !isMountedReason(detail)) return 'This disk is read-only.';
       return refusalWords('mounted', detail);
@@ -81,3 +83,10 @@ export function volumeNameWords(name: string): string | null {
   const problem = amigaNameProblem(name.trim());
   return problem ? refusalWords('bad_name', problem) : null;
 }
+
+/** What WIFIROM:'s read-only reasons say (wifirom-driver.ts). */
+const ROM_READ_ONLY: Record<string, string> = {
+  'pick a board': 'Open a board to see its ROMs.',
+  'Board is offline': 'Board is offline — nothing can change on it until it is back.',
+  'Amiga is off': 'Amiga is off — switch it on to change the board’s ROMs.',
+};

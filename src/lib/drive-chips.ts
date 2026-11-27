@@ -156,9 +156,10 @@ export function toDriveChip(r: LiveStateRow, now: number): DriveChip {
   };
 }
 
-/** Ordered like /devices (listDevices orders by name), id as the tiebreak. */
+/** Ordered like /devices (listDevices orders by name), id as the tiebreak. A ROM board has no drive: no chip. */
 export function driveChips(rows: readonly LiveStateRow[], now: number): DriveChip[] {
   return rows
+    .filter((r) => r.kind !== 'rom')
     .map((r) => toDriveChip(r, now))
     .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

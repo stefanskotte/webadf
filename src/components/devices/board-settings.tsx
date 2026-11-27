@@ -65,7 +65,8 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
     get current() { return deleting.current ? cancelRef.current : triggerRef.current; },
   }) as RefObject<HTMLElement | null>, []);
 
-  const attention = needsAttention(device);
+  const rom = device.kind === 'rom';
+  const attention = !rom && needsAttention(device);
   const i2c = describeI2cScan(device.nfcReader, device.i2cAddrs, device.firmwareVersion);
   const bootDirty = draft !== device.bootDisk;
   const baseDirty = base !== device.driveBase;
@@ -214,6 +215,8 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
                </>
              )}>
         <div className="flex flex-col gap-[22px] px-6 py-5">
+          {/* A ROM board has no drive, display or NFC reader: only its Wi-Fi networks and what it is (rom boards). */}
+          {!rom && (<>
           <div className="flex flex-col gap-2">
             <span className="flex items-center gap-1 text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
               Display
@@ -243,7 +246,9 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
           <DriveNumbersSetting device={device} value={base} onChange={setBase} error={baseFailed} busy={busy} />
           <OrigDriveSetting device={device} value={orig} onChange={setOrig} error={origFailed} busy={busy} />
           <BootDiskSetting device={device} value={draft} onChange={setDraft} error={failed} busy={busy} />
+          </>)}
           <WifiNetworksSetting device={device} serverNow={now} busy={busy} />
+          {!rom && (
           <div className="flex flex-col gap-2">
             <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>NFC reader</span>
             <div className="flex items-center gap-3 rounded-[12px] px-3.5 py-3" style={{ background: 'var(--surface-2)' }}>
@@ -271,6 +276,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
               <HelpTip topic="nfc" className="-mt-1" />
             </span>
           </div>
+          )}
           <div className="flex flex-col gap-2">
             <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>This board</span>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-[12px] px-3.5 py-3 text-[13px]"

@@ -6,6 +6,7 @@
 // refuses every job. Nothing is moved between ROM: and WIFIROM:. SERVER ONLY.
 import { listRoms } from '@/lib/rom/library';
 import { createRomJob } from '@/lib/rom/jobs';
+import { romImageName } from '@/lib/rom/card-look';
 import { romBoardOnline } from '@/lib/rom/board';
 import { formatPath, parsePath, type FsPath } from './path';
 import {
@@ -37,7 +38,8 @@ async function listBoard(ctx: FsCtx, b: RomBoard): Promise<Listing> {
     const known = roms.find((r) => r.crc32 === im.crc && r.size === im.size);
     const marks = [...(i === st!.running ? ['running'] : []), ...(i === st!.default ? ['default'] : [])];
     return {
-      name: known?.name ?? `Unknown ROM (${im.crc})`, kind: 'rom', path: imagePath(b.id, im.crc, im.size), size: im.size,
+      // Named as the ROM card names it: ROM:'s name, a known Kickstart, its version, else its crc.
+      name: romImageName(im, roms), kind: 'rom', path: imagePath(b.id, im.crc, im.size), size: im.size,
       date: null, protection: null, comment: null, marks,
       rom: { ver: im.ver, rev: im.rev, bus: st!.bus, running: i === st!.running, isDefault: i === st!.default, known: !!known },
     };

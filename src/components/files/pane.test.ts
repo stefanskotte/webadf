@@ -474,3 +474,46 @@ describe('a title\'s disk rows read as disk images (ruling 2026-11-15)', () => {
     expect(rows(html).map((r) => attr(r, 'data-kind'))).toEqual(['disk', 'disk']);
   });
 });
+
+describe('ROM: and WIFIROM: rows (rom boards)', () => {
+  const rom = (name: string, o: Partial<FsEntry> = {}) => entry(name, 'rom', { path: `ROM:/${name}`, size: 524288, protection: null, ...o });
+  const romListing: Listing = {
+    path: 'ROM:', crumbs: [{ label: 'ROM:', path: 'ROM:' }], writable: true, readOnlyReason: null, disk: null, meta: '1 ROM',
+    entries: [rom('Kick31', { rom: { ver: 40, rev: 63, bus: 16, known: true, onBoards: ['wifirom'] } })],
+  };
+  it('ROM: shows Version and Bus in place of Protection, the size, and which boards hold it', () => {
+    const html = render({ listing: romListing });
+    expect(html).toContain('data-testid="pane-left-col-version"');
+    expect(html).toContain('data-testid="pane-left-col-bus"');
+    expect(html).not.toContain('data-testid="pane-left-sort-protection"');
+    expect(html).toMatch(/data-testid="pane-rom-version"[^>]*>40\.63</);
+    expect(html).toMatch(/data-testid="pane-rom-bus"[^>]*>16-bit</);
+    expect(html).toContain('on wifirom');
+    expect(subLine(romListing.entries[0])).toBe('512 KB · 40.63 · 16-bit · 2019-08-14');
+  });
+  it('a board: ★ the default, running as a tag, greyed rows when the board cannot take jobs', () => {
+    const board: Listing = {
+      path: 'WIFIROM:/b1', crumbs: [], writable: true, readOnlyReason: null, disk: null, meta: '2 ROMs',
+      entries: [
+        rom('A', { path: 'WIFIROM:/b1/aaaaaaaa-524288', marks: ['running', 'default'], rom: { ver: 40, rev: 63, bus: 16, running: true, isDefault: true, known: true } }),
+        rom('B', { path: 'WIFIROM:/b1/bbbbbbbb-524288', rom: { ver: 47, rev: 102, bus: 16, known: false } }),
+      ],
+    };
+    const html = render({ listing: board });
+    expect(html).toContain('data-testid="pane-rom-default"');
+    expect(html).toContain('data-testid="pane-rom-running"');
+    expect(html).not.toMatch(/data-testid="pane-mark"[^>]*>(running|default)</);
+    expect(html).not.toContain('data-greyed');
+    const off = render({ listing: { ...board, writable: false, readOnlyReason: 'Board is offline' } });
+    expect(rows(off).every((r) => r.includes('data-greyed="true"'))).toBe(true);
+  });
+  it('a board row on WIFIROM: says why it is greyed', () => {
+    const boards: Listing = {
+      path: 'WIFIROM:', crumbs: [], writable: false, readOnlyReason: 'pick a board', disk: null, meta: '1 board',
+      entries: [entry('wifirom', 'romboard', { path: 'WIFIROM:/b1', size: null, protection: null, marks: ['amiga-off'] })],
+    };
+    const html = render({ listing: boards });
+    expect(rows(html)[0]).toContain('data-greyed="true"');
+    expect(html).toContain('Amiga is off');
+  });
+});

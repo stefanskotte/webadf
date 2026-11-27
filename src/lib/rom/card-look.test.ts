@@ -33,7 +33,7 @@ describe('names', () => {
   });
   it('the header line', () => {
     expect(romHeaderLine(state({ default: 2 }), LIB)).toBe('Running Lib a · ★ Kickstart 47.102 · 16-bit · 1 adapter');
-    expect(romHeaderLine(state({ bus: 32, adapters: ['ok', 'ok'] }), LIB)).toContain('32-bit · 2 adapters');
+    expect(romHeaderLine(state({ bus: 32, adapters: ['ok', 'ok'] }), LIB)).toBe('Running Lib a ★ · 32-bit · 2 adapters');
   });
   it('free space', () => {
     expect(freeWords(7.1 * 1024 * 1024)).toBe('7.1 MB free');
@@ -71,6 +71,8 @@ describe('jobs', () => {
     expect(jobProblem([failed, expired], LIB, NOW)?.words).toBe('Restarting into Lib a did not work: the board did not answer within 5 minutes.');
     expect(jobProblem([failed, job(4, 'remove', {}, { state: 'done' })], LIB, NOW)).toBeNull();
     expect(jobProblem([], LIB, NOW)).toBeNull();
+    // A failure from yesterday is history.
+    expect(jobProblem([{ ...failed, doneAt: new Date(NOW - 2 * 60 * 60_000).toISOString() }], LIB, NOW)).toBeNull();
   });
 });
 
@@ -78,13 +80,18 @@ describe('restartOffer', () => {
   const added = job(5, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'done' });
   const withD = state({ images: [img('aaaaaaaa'), img('dddddddd')] });
   it('offers the ROM a done add put on the board', () => {
-    expect(restartOffer([added], withD, LIB)?.name).toBe('Lib d');
+    expect(restartOffer([added], withD, LIB, NOW)?.name).toBe('Lib d');
   });
   it('not on 32-bit, not when it runs already, not when it is gone, not when a newer job came', () => {
-    expect(restartOffer([added], { ...withD, bus: 32 }, LIB)).toBeNull();
-    expect(restartOffer([added], { ...withD, running: 1 }, LIB)).toBeNull();
-    expect(restartOffer([added], state(), LIB)).toBeNull();
-    expect(restartOffer([added, job(6, 'restart', { menu: true })], withD, LIB)).toBeNull();
+    expect(restartOffer([added], { ...withD, bus: 32 }, LIB, NOW)).toBeNull();
+    expect(restartOffer([added], { ...withD, running: 1 }, LIB, NOW)).toBeNull();
+    expect(restartOffer([added], state(), LIB, NOW)).toBeNull();
+    expect(restartOffer([added, job(6, 'restart', { menu: true })], withD, LIB, NOW)).toBeNull();
+  });
+  it('an add done more than an hour ago is history', () => {
+    const old = { ...added, doneAt: new Date(NOW - 61 * 60_000).toISOString() };
+    expect(restartOffer([old], withD, LIB, NOW)).toBeNull();
+    expect(restartOffer([{ ...added, doneAt: new Date(NOW - 60_000).toISOString() }], withD, LIB, NOW)?.name).toBe('Lib d');
   });
 });
 
