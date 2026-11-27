@@ -23,6 +23,8 @@ void host_reset_flash(void);   // a blank 16 MB flash, no cut armed
  * HOST_ADD_FAIL if refused or the CRC failed. Flash calls may longjmp (flash_host_cut_after).
  */
 uint32_t host_add_image(const uint8_t *payload, uint32_t size);
+// The write alone, at rom_store_end(), with none of the refusals (what older firmware could leave: a 33rd image).
+uint32_t host_write_image(const uint8_t *payload, uint32_t size);
 
 // Saves flash [0, len) / puts it back (no cut armed, op counter zeroed): a setup reused by a cut sweep. The
 // flash past len must not have been written since the snapshot (it isn't restored).

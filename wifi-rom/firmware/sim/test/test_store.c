@@ -507,6 +507,86 @@ static void test_settle_at_start(void) {
     CHECK(settled > 100);
 }
 
+// The table holds ROM_STORE_MAX images: with that many live, an add is refused (as WRITE_BEGIN answers "no space")
+// and rom_store_free says 0, whatever room the flash has. A delete makes room for one again.
+static void test_full_table_refuses_add(void) {
+    static uint8_t p[4096];
+    host_reset_flash();
+    for (int i = 0; i < ROM_STORE_MAX; i++) {
+        make_payload(p, sizeof p, 40, (uint16_t)i, 500u + (unsigned)i);
+        CHECK(host_add_image(p, sizeof p) != HOST_ADD_FAIL);
+    }
+    CHECK(rom_store_free() == 0);
+    CHECK(!rom_store_fits(sizeof p));
+    make_payload(p, sizeof p, 40, 99, 999);
+    flash_host_cut_after(0, 0);   // zeroes the op counter
+    CHECK(host_add_image(p, sizeof p) == HOST_ADD_FAIL);
+    CHECK(flash_host_ops() == 0);   // nothing written trying
+    rom_entry_t e[ROM_STORE_MAX];
+    CHECK(rom_store_scan(e, ROM_STORE_MAX) == ROM_STORE_MAX);
+    CHECK(rom_store_delete(&e[3]));
+    CHECK(rom_store_free() > 0);
+    CHECK(host_add_image(p, sizeof p) != HOST_ADD_FAIL);
+    CHECK(rom_store_free() == 0);
+}
+
+// A store holding more live images than the table (left by older firmware): compaction must never move or trim
+// over the ones past the table it didn't load. With none removed nothing may happen at all; with gaps among the
+// first ones those still close; every live image survives with its CRC.
+static void test_compaction_with_overfull_table(void) {
+    enum { N = ROM_STORE_MAX + 3, MAXE = ROM_STORE_MAX + 8 };
+    static uint8_t p[8192];
+    static uint32_t crc[N];
+    for (int gaps = 0; gaps <= 1; gaps++) {
+        host_reset_flash();
+        for (int i = 0; i < N; i++) {
+            uint32_t sz = i % 3 == 1 ? 8192 : 4096;   // mixed sizes: some gaps are too small for what follows
+            make_payload(p, sz, 40, (uint16_t)i, 700u + (unsigned)i);
+            crc[i] = crc32_update(0, p, sz);
+            CHECK(host_write_image(p, sz) != HOST_ADD_FAIL);
+        }
+        rom_entry_t e[MAXE];
+        CHECK(rom_store_scan(e, MAXE) == N);
+        int live = N;
+        if (gaps) {   // two removed early, so the first images slide
+            CHECK(rom_store_delete(&e[1]) && rom_store_delete(&e[4]));
+            live -= 2;
+        }
+        uint32_t end0 = rom_store_end();
+        CHECK(rom_store_free() == 0);
+        CHECK(rom_store_compact());
+        CHECK(!rom_store_compacting());
+        CHECK(rom_store_scan(e, MAXE) == live);
+        for (int i = 0; i < N; i++) {
+            int k = 0;
+            for (int j = 0; j < live; j++) k += e[j].crc32 == crc[i] && rom_entry_crc_ok(&e[j]);
+            CHECK(k == (gaps && (i == 1 || i == 4) ? 0 : 1));
+        }
+        if (!gaps) CHECK(rom_store_end() == end0);   // nothing trimmed, nothing moved
+        CHECK(rom_store_end() <= end0);
+    }
+}
+
+// ARRANGE names images by {crc, size}; two copies of one image are both nameable: a repeat resolves to the next
+// copy not yet used in this arrange, and only a third naming of two copies finds nothing.
+static void test_find_skips_used(void) {
+    rom_entry_t e[4] = {
+        {.offset = 0x100000, .size = K256, .crc32 = 1},
+        {.offset = 0x200000, .size = K256, .crc32 = 2},
+        {.offset = 0x300000, .size = K256, .crc32 = 1},
+        {.offset = 0x400000, .size = 2 * K256, .crc32 = 1},
+    };
+    uint32_t used[4];
+    CHECK(rom_entry_find(e, 4, 1, K256, used, 0) == 0);
+    used[0] = 0x100000;
+    CHECK(rom_entry_find(e, 4, 1, K256, used, 1) == 2);       // the second copy
+    used[1] = 0x300000;
+    CHECK(rom_entry_find(e, 4, 1, K256, used, 2) == -1);      // both used
+    CHECK(rom_entry_find(e, 4, 1, 2 * K256, used, 2) == 3);   // same CRC, other size: another image
+    CHECK(rom_entry_find(e, 4, 9, K256, used, 0) == -1);
+    CHECK(rom_entry_find(e, 4, 2, K256, NULL, 0) == 1);
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"scan of 3 added images", test_scan_three},
@@ -525,6 +605,9 @@ int main(void) {
         {"cut during compaction (all ops x tear lengths)", test_cut_during_compaction},
         {"an add finishes a cut compaction first", test_add_after_cut_compaction},
         {"start-up settle closes a cut step (also on a full store)", test_settle_at_start},
+        {"a full table refuses an add; free is 0", test_full_table_refuses_add},
+        {"find by {crc, size} skips copies already used", test_find_skips_used},
+        {"compaction with more live images than the table is safe", test_compaction_with_overfull_table},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }

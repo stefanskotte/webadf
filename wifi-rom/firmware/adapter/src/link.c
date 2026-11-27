@@ -25,9 +25,10 @@
  *                     restart takes a frame or two, and the link is busy until it is done.
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
  *                     (images not named follow in store order) and, if has_default, the default; one
- *                     settings write. Bad arguments if an image isn't in the store, is named twice, or the
- *                     default can't be served in this role. (The default's 8 bytes may be left out when
- *                     has_default is 0.)
+ *                     settings write. Two copies of one image (same crc and size) are named by naming it
+ *                     twice: each naming takes the next copy, in menu order, not named yet. Bad arguments if an
+ *                     image isn't in the store, is named more often than it has copies, or the default can't be
+ *                     served in this role. (The default's 8 bytes may be left out when has_default is 0.)
  *   0x09 READ         crc u32, size u32, pos u32, len u16 (len <= 512) -> payload bytes [pos, pos+len) of the
  *                     live image {crc, size} (never the header), read from flash. Bad arguments if there is no
  *                     such image or the range isn't inside it. For copy-back, a piece at a time.
@@ -35,6 +36,7 @@
  *        If the end lacks room but removed images' space would make it fit, the store is compacted first
  *        (rom_store.c; the Amiga keeps running). That can take a while: after COMPACT_BUDGET_US of it the answer is
  *        status 7 (busy), with the work so far kept: send WRITE_BEGIN again to carry on.
+ *        No space (3) also when ROM_STORE_MAX images are in the store already (HELLO's free is 0 then).
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
  *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
@@ -73,7 +75,12 @@
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
-// WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 20 s for READY). A step is
+// A response is [len u16][cmd][status] + payload in L->tx: the largest payloads must fit.
+#define TX_HEAD 4
+_Static_assert(TX_HEAD + 3 + 17 * ROM_STORE_MAX <= LINK_TX_MAX, "a full LIST answer must fit in LINK_TX_MAX");
+_Static_assert(TX_HEAD + ROM_READ_MAX <= LINK_TX_MAX, "a READ answer of ROM_READ_MAX bytes must fit in LINK_TX_MAX");
+
+// WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 30 s for READY: adapter_link.h LINK_WAIT_WRITE_BEGIN). A step is
 // started only if its estimate fits in what is left: COMPACT_US_PER_64K per 64 KB copied (a block erase ~150 ms and
 // 256 page programs ~130 ms typical, rounded up), plus COMPACT_STEP_US for the settings writes and the filler. A
 // 1 MB image is ~5.6 s by that. The first step always starts, so an image bigger than ~3 MB (not a Kickstart: those
@@ -238,12 +245,8 @@ static void rescan(void) {
     if (old_next >= 0) { int j = refind(&next, old_next); SW->next = j >= 0 ? j : 0; }
 }
 
-// The live entry with this {crc, size}, or -1.
-static int find_image(uint32_t crc, uint32_t size) {
-    for (int i = 0; i < SW->count; i++)
-        if (SW->entries[i].crc32 == crc && SW->entries[i].size == size) return i;
-    return -1;
-}
+// The live entry with this {crc, size}, or -1 (the first, if there are copies).
+static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->entries, SW->count, crc, size, NULL, 0); }
 
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
 static int handle(uint32_t n, uint32_t *plen) {
@@ -319,10 +322,9 @@ static int handle(uint32_t n, uint32_t *plen) {
         uint32_t cnt = a[0];
         if (cnt > ROM_STORE_MAX || (na != 1 + 8 * cnt + 9 && na != 1 + 8 * cnt + 1)) return ST_ARGS;
         uint32_t offs[ROM_STORE_MAX];
-        for (uint32_t j = 0; j < cnt; j++) {
-            int i = find_image(get32(a + 1 + 8 * j), get32(a + 5 + 8 * j));
-            if (i < 0) return ST_ARGS;
-            for (uint32_t k = 0; k < j; k++) if (offs[k] == SW->entries[i].offset) return ST_ARGS;   // a repeat
+        for (uint32_t j = 0; j < cnt; j++) {   // a repeat names the next copy of that image not named yet
+            int i = rom_entry_find(SW->entries, SW->count, get32(a + 1 + 8 * j), get32(a + 5 + 8 * j), offs, (int)j);
+            if (i < 0) return ST_ARGS;   // no such image, or named more often than it has copies
             offs[j] = SW->entries[i].offset;
         }
         const uint8_t *d = a + 1 + 8 * cnt;
@@ -353,6 +355,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         if (size == 0 || (size & 3)) return ST_ARGS;
         L->writing = false;
         if (rom_store_compacting() && !rom_store_settle()) return ST_FLASH;   // a step cut short: closed first
+        if (rom_store_full()) return ST_SPACE;   // ROM_STORE_MAX live: a scan would never list another
         if (!rom_store_fits(size)) {   // compact first, if that would make it fit
             if (rom_store_free() < size) return ST_SPACE;
             printf("link      upload: compacting the store to make room\n");

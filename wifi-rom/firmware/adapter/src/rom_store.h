@@ -40,6 +40,9 @@ int rom_store_order_len(void);   // how many images the settings name (0 = store
 // Saves the menu order (offsets of live images, no repeats, n <= ROM_STORE_MAX) and, if def, the default:
 // one settings write. False, with nothing written, if an offset or def isn't a live image.
 bool rom_store_arrange(const uint32_t *offsets, int n, const rom_entry_t *def);
+// The first of e[0..n) with this {crc, size} whose offset isn't in skip[0..nskip), or -1. ARRANGE resolves each
+// named image with the offsets already named as skip, so two copies of one image can both be named.
+int rom_entry_find(const rom_entry_t *e, int n, uint32_t crc, uint32_t size, const uint32_t *skip, int nskip);
 
 /*
  * Which part of the data bus this adapter drives. A 16-bit machine (A500, A600, A2000) has one adapter
@@ -94,10 +97,15 @@ bool rom_store_delete(const rom_entry_t *e);
  * seconds. Images keep their menu order and the default stays the default; the table being served is never
  * touched.
  */
-// The largest image an add can take now or after a compaction (what rom_store_fits would then accept).
+// The largest image an add can take now or after a compaction (what rom_store_fits would then accept); 0 when the
+// table is full (rom_store_full).
 uint32_t rom_store_free(void);
-// True if an add of `size` payload bytes fits at rom_store_end() now (and no compaction is half done).
+// True if an add of `size` payload bytes fits at rom_store_end() now (and no compaction is half done, and the table
+// isn't full).
 bool rom_store_fits(uint32_t size);
+// True if ROM_STORE_MAX live images are in the store (or more, left by older firmware): an add is refused (WRITE_BEGIN
+// answers "no space"), as a scan would never list it. Compaction never moves or trims past images beyond the table.
+bool rom_store_full(void);
 // True if a compaction step was cut short (a power loss): the next step finishes or undoes it.
 bool rom_store_compacting(void);
 // One step: 1 if it did something (call again), 0 if there is nothing left to do, -1 if it failed (a flash

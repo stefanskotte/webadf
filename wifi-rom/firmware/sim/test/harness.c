@@ -16,11 +16,16 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
     if (size == 0 || (size & 3)) return HOST_ADD_FAIL;
     if (rom_store_compacting() && !rom_store_settle()) return HOST_ADD_FAIL;   // as WRITE_BEGIN: a cut step closed first
+    if (rom_store_full()) return HOST_ADD_FAIL;                                 // as WRITE_BEGIN: the table is full
     if (!rom_store_fits(size)) {   // as WRITE_BEGIN: compact first if removed images' space would make it fit
         if (rom_store_free() < size) return HOST_ADD_FAIL;
         while (!rom_store_fits(size) && rom_store_compact_step() > 0) {}
         if (!rom_store_fits(size)) return HOST_ADD_FAIL;
     }
+    return host_write_image(payload, size);
+}
+
+uint32_t host_write_image(const uint8_t *payload, uint32_t size) {
     uint32_t off = rom_store_end();
     uint32_t crc = crc32_update(0, payload, size);
     uint32_t erased_to = off, end = off + 16 + size;

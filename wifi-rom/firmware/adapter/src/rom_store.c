@@ -48,6 +48,10 @@
  * firmware reads only WST2 and would see the store wrong only in that state.
  *
  * rom_store_free runs the same planner on the offsets alone (no flash writes) to say what compaction reaches.
+ * THE TABLE: a scan lists at most ROM_STORE_MAX images, so an add is refused once that many are live
+ * (rom_store_full; free is 0). A store with more (left by older firmware) is compacted only by SLIDEs of the first
+ * ROM_STORE_MAX into gaps before them: no DETOUR (its end is past images the planner doesn't know) and no TRIM (it
+ * would cut them off).
  * Copies a damaged image (bad CRC) can't make: the step fails, the store is left whole (bridge closed), and it
  * stays where it is.
  */
@@ -303,6 +307,16 @@ bool rom_store_arrange(const uint32_t *offsets, int n, const rom_entry_t *def) {
     return true;
 }
 
+int rom_entry_find(const rom_entry_t *e, int n, uint32_t crc, uint32_t size, const uint32_t *skip, int nskip) {
+    for (int i = 0; i < n; i++) {
+        if (e[i].crc32 != crc || e[i].size != size) continue;
+        bool used = false;
+        for (int k = 0; k < nskip && !used; k++) used = skip[k] == e[i].offset;
+        if (!used) return i;
+    }
+    return -1;
+}
+
 int rom_store_selected(const rom_entry_t *e, int n) {
     settings_t st = settings_now();
     if (st.sel_off != ~0u)
@@ -366,9 +380,18 @@ void rom_store_on_move(void (*fn)(uint32_t from, uint32_t to)) { on_move = fn; }
 
 bool rom_store_compacting(void) { return settings_now().bfrom != NONE; }
 
+// True if ROM_STORE_MAX live images (or more: older firmware didn't stop at the table) are in the store: no add.
+bool rom_store_full(void) {
+    int n = 0;
+    walk_t w;
+    for (walk_begin(&w); n < ROM_STORE_MAX && walk_node(&w); walk_next(&w)) n += w.live;
+    return n >= ROM_STORE_MAX;
+}
+
 bool rom_store_fits(uint32_t size) {
     uint32_t end = rom_store_end();
-    return !rom_store_compacting() && size <= ROM_STORE_END && end + 16 + size + FLASH_SECTOR_SIZE <= ROM_STORE_END;
+    return !rom_store_compacting() && size <= ROM_STORE_END && end + 16 + size + FLASH_SECTOR_SIZE <= ROM_STORE_END &&
+           !rom_store_full();
 }
 
 static void erase_range(uint32_t a, uint32_t len) {
@@ -497,27 +520,37 @@ enum { P_DONE, P_SLIDE, P_DETOUR, P_TRIM };
  * which image (the index; -1 for a trim) and where to (*to). Shared by the steps (on the store as it is) and
  * rom_store_free (on a model it updates itself).
  */
-static int plan_next(const uint32_t *off, const uint32_t *span, int n, uint32_t end, int *which, uint32_t *to) {
+/*
+ * `more`: live images follow the n given (more than the table holds: older firmware didn't stop at
+ * ROM_STORE_MAX). The planner then only slides the ones it has into gaps before them; it never detours (the end it
+ * would go to is past images it doesn't know) and never trims (that would cut them off).
+ */
+static int plan_next(const uint32_t *off, const uint32_t *span, int n, bool more, uint32_t end, int *which,
+                     uint32_t *to) {
     uint32_t prev = ROM_STORE_START;   // where the previous live image ends: a gap starts here
     for (int i = 0; i < n; i++) {
         *which = i;
         if (off[i] > prev) {
             if (span[i] <= off[i] - prev) { *to = prev; return P_SLIDE; }
-            if (end + span[i] <= ROM_STORE_END) { *to = end; return P_DETOUR; }
+            if (!more && end + span[i] <= ROM_STORE_END) { *to = end; return P_DETOUR; }
         }
         prev = off[i] + span[i];   // stuck (or no gap): the next gap after it
     }
     *which = -1;
     *to = prev;
-    return end > prev ? P_TRIM : P_DONE;
+    return !more && end > prev ? P_TRIM : P_DONE;
 }
 
-// The live images (offsets, spans) in store order, and the end.
-static int __attribute__((noinline)) model_load(uint32_t *off, uint32_t *span, uint32_t *end) {
+// The live images (offsets, spans) in store order, at most ROM_STORE_MAX, and the end; *more if live ones follow.
+static int __attribute__((noinline)) model_load(uint32_t *off, uint32_t *span, uint32_t *end, bool *more) {
     int n = 0;
     walk_t w;
-    for (walk_begin(&w); walk_node(&w); walk_next(&w))
-        if (w.live && n < ROM_STORE_MAX) { off[n] = w.off; span[n] = span_of(w.size); n++; }
+    *more = false;
+    for (walk_begin(&w); walk_node(&w); walk_next(&w)) {
+        if (!w.live) continue;
+        if (n < ROM_STORE_MAX) { off[n] = w.off; span[n] = span_of(w.size); n++; }
+        else *more = true;
+    }
     *end = w.off;
     return n;
 }
@@ -526,8 +559,9 @@ static int __attribute__((noinline)) model_load(uint32_t *off, uint32_t *span, u
 
 static int __attribute__((noinline)) plan_store(int *which, uint32_t *src, uint32_t *to) {
     uint32_t off[ROM_STORE_MAX], span[ROM_STORE_MAX], end;
-    int n = model_load(off, span, &end);
-    int k = plan_next(off, span, n, end, which, to);
+    bool more;
+    int n = model_load(off, span, &end, &more);
+    int k = plan_next(off, span, n, more, end, which, to);
     *src = *which >= 0 ? off[*which] : 0;
     return k;
 }
@@ -567,12 +601,14 @@ bool rom_store_compact(void) {
 
 uint32_t rom_store_free(void) {
     uint32_t off[ROM_STORE_MAX], span[ROM_STORE_MAX], end;
-    int n = model_load(off, span, &end);
+    bool more;
+    int n = model_load(off, span, &end, &more);
+    if (more || n >= ROM_STORE_MAX) return 0;   // the table is full: no add, whatever room there is
     uint32_t best = end;   // the lowest end on the way: an add stops compacting as soon as it fits
     for (int s = 0; s < COMPACT_MAX_STEPS; s++) {
         int i;
         uint32_t to;
-        int k = plan_next(off, span, n, end, &i, &to);
+        int k = plan_next(off, span, n, false, end, &i, &to);
         if (k == P_DONE) break;
         if (k == P_SLIDE) off[i] = to;
         else if (k == P_TRIM) end = to;
