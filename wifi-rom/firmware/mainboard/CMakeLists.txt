@@ -34,7 +34,7 @@ set(SHARED_NET
 
 add_executable(wifirom_main
   src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c
-  src/adapter_link.c src/rom_console.c
+  src/adapter_link.c src/rom_console.c src/rom_report.c
   ${ADAPTER_SRC}/crc32.c
   ${SHARED_NET}
 )

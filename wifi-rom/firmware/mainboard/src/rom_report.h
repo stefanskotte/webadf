@@ -1,0 +1,46 @@
+#pragma once
+/*
+ * The `rom` object of a status report (webadf src/lib/rom/state.ts), built from what the adapters on both ports
+ * answered to HELLO and LIST. Pure: no link calls here (net_main.c gathers rom_board_t), so it runs on the host
+ * (test/test_report.c).
+ *
+ * Per port: "unpowered" (no 5 V: the Amiga is off), "absent" (the Amiga is on, the other port is powered, this
+ * one isn't: no adapter fitted where a pair needs one), "error" (powered but no usable answer, an old link
+ * protocol, a wrong role, or a pair whose lists differ), "ok". A 16-bit board reports its one adapter (or one
+ * "unpowered" when the Amiga is off); a 32-bit board (an adapter with a hi/lo role answered, or did last time)
+ * reports both ports. On a pair both adapters hold the same images: one list is reported, `free` is the smaller.
+ *
+ * Images the web can't name (sizes other than 256/512 KB: state.ts would refuse the whole object) are left out,
+ * and the indices follow.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include "adapter_link.h"
+
+typedef struct {
+    bool powered;              // the port's 5 V is there (link_powered)
+    link_status_t hello_st;    // LINK_OK: hello holds the answer
+    link_hello_t hello;
+    link_status_t list_st;     // LINK_OK: list holds the answer
+    link_list_t list;
+} rom_port_t;
+
+typedef struct {
+    rom_port_t port[LINK_PORTS];
+    int last_bus;   // 16 or 32 as last seen from the adapters' roles, 0 unknown: the bus while none answers
+} rom_board_t;
+
+// A finished job's result (the status's `job`). index < 0 reports null.
+typedef struct {
+    uint32_t seq;
+    bool ok;
+    char error[64];   // when !ok; "" reads as null
+    int index;
+} rc_job_result_t;
+
+// 16 or 32, by the roles of the adapters that answered (else last_bus, else 16).
+int rom_board_bus(const rom_board_t *b);
+
+// Writes the `rom` object (JSON, NUL-terminated) to out; res NULL: "job":null. Returns its length, -1 if it
+// doesn't fit in cap.
+int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, const rc_job_result_t *res);

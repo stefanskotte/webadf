@@ -4,10 +4,17 @@
  *
  *   radio up -> stored Wi-Fi? join it (three failed rounds: the setup page) : the setup page (AP + portal)
  *   -> SNTP (TLS needs a clock) -> no token? register with the pairing code (refused: the setup page again)
- *   -> poll loop: long-poll for the desired ROM, report status every 60 s and on each change.
+ *   -> poll loop: long-poll with romAck for ROM jobs; report status, with the adapters' `rom` object
+ *      (rom_report.c), every 60 s and whenever the adapters' answers change.
  *
- * Acting on a desired ROM (fetch, check, send to the adapters, RESTART) is the next stage; for now a new
- * desired is logged and acknowledged in status. Core1 drains the log and runs the USB console.
+ * The adapter watch: HELLO + LIST on both ports every WATCH_MS, also while a poll is held (from the transport's
+ * interrupted() hook, which tls_read asks every millisecond while it waits). A change (a default chosen on the
+ * Amiga's menu, an adapter coming or going) ends the hold and is reported at once. The console on core1 uses the
+ * link too: adapter_link.c's lock keeps the two apart, and the watch skips a round while the console holds it.
+ *
+ * Running a job is the next stage (Task 6). For now a delivered job is logged and left unacked; the server sends
+ * a sent, unacked job again on every poll at once, so after one the next poll waits JOB_PACE_MS.
+ * Core1 drains the log and runs the USB console.
  *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
  * load failed"; bench 2026-11-27, firmware/mainboard/src/radiotest.c), while from core0 it scans at once. The
@@ -17,6 +24,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "adapter_link.h"
 #include "config_store.h"
 #include "net_radio.h"
 #include "override_store.h"
@@ -25,6 +33,7 @@
 #include "portal_net.h"
 #include "provisioning.h"
 #include "rom_client.h"
+#include "rom_report.h"
 #include "secure_zero.h"
 #include "sntp_time.h"
 #include "token_store.h"
@@ -36,9 +45,23 @@ bool tls_release_if_unreusable(void);
 void tls_set_noverify(bool on);
 
 volatile net_state_t g_net_state = NET_STARTING;
-volatile uint32_t g_net_version;   // the desired version we have converged to
+volatile uint32_t g_net_version;   // the poll version we have seen (the next poll's since)
 volatile uint32_t g_net_step;      // how far the network's start-up got (the console's "net" shows it)
-static rc_desired_t s_desired;
+volatile int g_net_job;            // the last job the server delivered (0: none yet)
+
+#define WATCH_MS       5000    // the adapter watch's period
+#define PORT_RETRY_MS  60000   // a port whose adapter didn't answer is asked again after this (a timeout is 20 s)
+#define JOB_PACE_MS    5000    // after a delivered job that isn't run yet: wait before polling again
+#define STATUS_MS      60000
+
+static rom_board_t s_board;
+static bool s_port_wait[LINK_PORTS];
+static uint32_t s_port_retry_at[LINK_PORTS];
+static uint32_t s_watch_at;
+static bool s_scanned;
+static uint32_t s_rom_ack;            // the last job finished: none run yet (Task 6)
+static char s_rom_json[2560];         // the `rom` object as last built (worst case ~2.1 KB, test_report.c)
+static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 
 static provisioning_t prov;
 static portal_view_t s_view;
@@ -128,15 +151,72 @@ static void run_portal(const char *last_error) {
     }
 }
 
-static void report_status(rom_client_t *c, const char *token, const char *error) {
-    static char json[256];
-    snprintf(json, sizeof json,
-             "{\"mountedSha256\":%s%s%s,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld,\"error\":%s%s%s}",
-             s_desired.present ? "\"" : "", s_desired.present ? s_desired.sha256 : "null", s_desired.present ? "\"" : "",
-             (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(),
-             error ? "\"" : "", error ? error : "null", error ? "\"" : "");
+static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+// HELLO + LIST of both ports into s_board. Skipped while the console holds the link (an upload): next round.
+static void board_scan(void) {
+    if (!link_lock(0)) return;
+    for (int p = 0; p < LINK_PORTS; p++) {
+        rom_port_t *q = &s_board.port[p];
+        if (!link_powered(p)) {
+            memset(q, 0, sizeof *q);
+            s_port_wait[p] = false;
+            continue;
+        }
+        if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) continue;
+        q->powered = true;
+        q->hello_st = link_hello(p, &q->hello);
+        q->list_st = q->hello_st ? q->hello_st : link_list(p, &q->list);
+        s_port_wait[p] = q->hello_st == LINK_E_TIMEOUT || q->list_st == LINK_E_TIMEOUT;
+        if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
+    }
+    link_unlock();
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        if (q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK) s_board.last_bus = rom_board_bus(&s_board);
+    }
+    s_scanned = true;
+}
+
+// Scans the adapters and rebuilds the `rom` object. True if it differs from the last one sent.
+static bool watch(void) {
+    s_watch_at = now_ms();
+    board_scan();
+    if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, NULL) < 0) s_rom_json[0] = 0;
+    return strcmp(s_rom_json, s_rom_sent) != 0;
+}
+
+// The poll's interrupted() hook: the watch, when due. True (end the hold) when the adapters changed.
+static bool watch_hook(void *ctx) {
+    (void)ctx;
+    if (now_ms() - s_watch_at < WATCH_MS) return false;
+    return watch();
+}
+
+// Sleeps ms, keeping the watch going. True if the adapters changed meanwhile.
+static bool watch_sleep(uint32_t ms) {
+    bool changed = false;
+    uint32_t end = now_ms() + ms;
+    while ((int32_t)(end - now_ms()) > 0) {
+        if (now_ms() - s_watch_at >= WATCH_MS) changed |= watch();
+        sleep_ms(50);
+    }
+    return changed;
+}
+
+static bool report_status(rom_client_t *c, const char *token) {
+    static char json[RC_STATUS_MAX];
+    if (!s_scanned) watch();
+    int n = snprintf(json, sizeof json,
+                     "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s}",
+                     (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(),
+                     s_rom_json[0] ? ",\"rom\":" : "", s_rom_json);
+    if (n < 0 || n >= (int)sizeof json) { wf_logf(WF_ERR, "status: too long (%d)", n); return false; }
+    // Counted as sent even if it fails: the retry comes after the next poll, not from the watch ending each hold.
+    memcpy(s_rom_sent, s_rom_json, sizeof s_rom_sent);
     rc_result_t r = rc_status(c, token, json);
     if (r != RC_OK) wf_logf(WF_WARN, "status: not sent (%d, HTTP %lu)", (int)r, (unsigned long)c->http_status);
+    return r == RC_OK;
 }
 
 // The poll loop. Returns when the board must pair again (its token was refused).
@@ -145,39 +225,44 @@ static void poll_loop(rom_client_t *c, const char *token) {
     uint32_t since = 0;               // 0 on every cold boot (the device contract)
     uint32_t backoff = 1000, last_status = 0;
     bool owe_status = true;
+    int logged_job = 0;
+    static rc_job_t job;
+    transport_t *t = tls_transport();
     for (;;) {
-        uint32_t now = to_ms_since_boot(get_absolute_time());
-        if (owe_status || now - last_status >= 60000) {
-            report_status(c, token, NULL);
-            owe_status = false;
+        uint32_t now = now_ms();
+        if (owe_status || now - last_status >= STATUS_MS) {
+            owe_status = !report_status(c, token);
             last_status = now;
         }
-        uint32_t version = 0;
-        rc_desired_t d;
-        rc_result_t r = rc_poll(c, token, since, &version, &d);
+        t->interrupted = watch_hook;
+        t->interrupt_ctx = NULL;
+        rc_result_t r = rc_poll(c, token, since, s_rom_ack, &job);
+        t->interrupted = NULL;
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
+        if (r == RC_INTERRUPTED) { owe_status = true; continue; }   // the adapters changed: report it now
         if (r == RC_RETRY) {
             wf_logf(WF_WARN, "poll: failed (HTTP %lu), retry in %lu s", (unsigned long)c->http_status,
                     (unsigned long)backoff / 1000);
             g_net_state = NET_OFFLINE;
-            sleep_ms(backoff);
+            owe_status |= watch_sleep(backoff);
             backoff = backoff < 60000 ? backoff * 2 : 60000;
             continue;
         }
         backoff = 1000;
         g_net_state = NET_ONLINE;
-        if (r == RC_IDLE || version == since) continue;
-        // A new desired. Fetching it and switching the adapters is the next stage; for now: say what it is.
-        if (d.present)
-            wf_logf(WF_INFO, "desired v%lu: %s (%lu KB, %lu-bit) sha256 %.16s...", (unsigned long)version, d.label,
-                    (unsigned long)d.size / 1024, (unsigned long)d.bus, d.sha256);
-        else
-            wf_logf(WF_INFO, "desired v%lu: none (keep serving what is there)", (unsigned long)version);
-        s_desired = d;
-        since = version;
-        g_net_version = version;
-        owe_status = true;
+        if (r != RC_OK) continue;
+        since = c->version;
+        g_net_version = since;
+        if (job.seq == 0) continue;
+        // Running jobs is the next stage. Until then the job stays unacked, and the server hands it back on every
+        // poll at once: so wait before polling again (the watch keeps going).
+        if (job.seq != logged_job) {
+            if (job.seq > 0) wf_logf(WF_INFO, "job %d: %s %s (not run yet: no job runner)", job.seq, job.kind, job.args);
+            logged_job = job.seq;
+        }
+        g_net_job = job.seq;
+        owe_status |= watch_sleep(JOB_PACE_MS);
     }
 }
 
@@ -265,5 +350,3 @@ const char *net_state_name(net_state_t s) {
                                         "radio failed"};
     return s <= NET_FAILED ? names[s] : "?";
 }
-
-void net_desired(rc_desired_t *out) { *out = s_desired; }

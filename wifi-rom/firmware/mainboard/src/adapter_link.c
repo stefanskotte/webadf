@@ -6,6 +6,7 @@
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
+#include "pico/sync.h"
 #include "pico/time.h"
 
 #define LINK_BAUD   1000000
@@ -29,6 +30,9 @@ static const port_pins_t PORTS[LINK_PORTS] = {
 #define PIN_RESET_IN  21   // the Amiga's /RST, through 10k
 
 static bool pins_on[LINK_PORTS];
+// Both cores use the link (core1's console, core0's adapter watch): one exchange, or one whole upload, at a time.
+// Recursive, so a sequence (link_upload, or a caller's link_lock) can hold it across its exchanges.
+static recursive_mutex_t s_lock;
 static uint8_t resp[RESP_MAX + 2];
 
 const char *link_status_str(link_status_t s) {
@@ -41,6 +45,7 @@ const char *link_status_str(link_status_t s) {
     case LINK_E_ORDER: return "out of order";
     case LINK_E_FLASH: return "flash write failed";
     case LINK_E_BUSY: return "busy compacting";
+    case LINK_E_BUSY_LOCAL: return "link in use";
     case LINK_E_UNPOWERED: return "adapter not powered";
     case LINK_E_TIMEOUT: return "no answer from the adapter";
     case LINK_E_PROTOCOL: return "garbled answer";
@@ -49,6 +54,7 @@ const char *link_status_str(link_status_t s) {
 }
 
 void link_init(void) {
+    recursive_mutex_init(&s_lock);
     gpio_init(PIN_RESET_OUT);
     gpio_put(PIN_RESET_OUT, 0);
     gpio_set_dir(PIN_RESET_OUT, GPIO_OUT);
@@ -67,9 +73,19 @@ void link_init(void) {
     }
 }
 
+bool link_lock(uint32_t ms) {
+    if (ms == UINT32_MAX) { recursive_mutex_enter_blocking(&s_lock); return true; }
+    return recursive_mutex_enter_timeout_ms(&s_lock, ms);
+}
+
+void link_unlock(void) { recursive_mutex_exit(&s_lock); }
+
 bool link_powered(int port) {
+    link_lock(UINT32_MAX);
     adc_select_input(PORTS[port].vsense_adc);
-    return adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
+    bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
+    link_unlock();
+    return on;
 }
 
 static void port_pins(int port, bool on) {
@@ -99,9 +115,7 @@ static bool wait_ready(const port_pins_t *q, bool level, uint32_t ms) {
     return true;
 }
 
-link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
-    if (got) *got = 0;
-    if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
+static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     const port_pins_t *q = &PORTS[port];
     if (!link_powered(port)) { port_pins(port, false); return LINK_E_UNPOWERED; }
     port_pins(port, true);
@@ -125,6 +139,15 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
     if (out) memcpy(out, resp + 4, pl);
     if (got) *got = pl;
     return LINK_OK;
+}
+
+link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    if (got) *got = 0;
+    if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
+    link_lock(UINT32_MAX);
+    link_status_t s = call_locked(port, req, n, out, max, got);
+    link_unlock();
+    return s;
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -183,8 +206,34 @@ link_status_t link_log(int port, char *buf, size_t max, size_t *got) {
     return s;
 }
 
-link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
-                          void (*progress)(uint32_t done, uint32_t total)) {
+link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_ref_t *def) {
+    if (n < 0 || n > LINK_MAX_IMAGES) return LINK_E_ARGS;
+    uint8_t r[2 + 8 * LINK_MAX_IMAGES + 9], *p = r;
+    *p++ = 0x08;
+    *p++ = (uint8_t)n;
+    for (int i = 0; i < n; i++) { put32(p, order[i].crc); put32(p + 4, order[i].size); p += 8; }
+    *p++ = def != NULL;
+    if (def) { put32(p, def->crc); put32(p + 4, def->size); p += 8; }
+    return link_call(port, r, (size_t)(p - r), NULL, 0, NULL);
+}
+
+link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len) {
+    if (len == 0 || len > LINK_READ_MAX) return LINK_E_ARGS;
+    uint8_t r[15];
+    r[0] = 0x09;
+    put32(r + 1, img.crc);
+    put32(r + 5, img.size);
+    put32(r + 9, pos);
+    r[13] = (uint8_t)len;
+    r[14] = (uint8_t)(len >> 8);
+    size_t got;
+    link_status_t s = link_call(port, r, sizeof r, buf, len, &got);
+    if (s) return s;
+    return got == len ? LINK_OK : LINK_E_PROTOCOL;
+}
+
+static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, int *index,
+                                   void (*progress)(uint32_t done, uint32_t total)) {
     static uint8_t req[6 + UPLOAD_BLOCK];
     uint8_t b[8];
     size_t n;
@@ -209,6 +258,14 @@ link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *inde
     if (n < 1) return LINK_E_PROTOCOL;
     if (index) *index = (int8_t)b[0];
     return LINK_OK;
+}
+
+link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
+                          void (*progress)(uint32_t done, uint32_t total)) {
+    link_lock(UINT32_MAX);
+    link_status_t s = upload_locked(port, img, size, index, progress);
+    link_unlock();
+    return s;
 }
 
 void link_amiga_reset(uint32_t ms) {
