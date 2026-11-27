@@ -440,6 +440,16 @@ void net_run(void) {
     }
 }
 
+// The console's view of the last adapter scan (per port: powered, HELLO and LIST status, misses in a row).
+void net_ports_line(char *out, int cap) {
+    int o = 0;
+    for (int p = 0; p < LINK_PORTS && o < cap; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        o += snprintf(out + o, cap - o, "%s%c: %s hello %d list %d miss %u", p ? "; " : "", 'A' + p,
+                      q->powered ? "powered" : "off", (int)q->hello_st, (int)q->list_st, s_port_miss[p]);
+    }
+}
+
 const char *net_state_name(net_state_t s) {
     static const char *const names[] = {"starting", "setup page", "joining", "pairing", "online", "offline",
                                         "radio failed"};

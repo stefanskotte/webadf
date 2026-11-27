@@ -26,6 +26,9 @@ static void net_line(void) {
     net_radio_mac(m);
     printf("net: %s; setup network %s%02X%02X; poll version %lu; last job %d\n", net_state_name(g_net_state),
            PORTAL_AP_PREFIX, m[4], m[5], (unsigned long)g_net_version, g_net_job);
+    static char ports[160];
+    net_ports_line(ports, sizeof ports);
+    printf("net: adapters %s\n", ports);
 }
 
 // The floppy's server-override grammar ("wf server ...", "wf reboot"): serial_cmd.c parses, this acts.

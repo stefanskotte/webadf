@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "adapter_link.h"
+#include "pico/time.h"
 
 static const char *ROLE_NAMES[] = {"16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"};
 
@@ -93,6 +94,16 @@ bool rom_console_line(const char *line) {
     int port = port_of(&p);
     int n = 0;
     link_status_t s;
+    if (!strncmp(p, "quick", 5)) {   // bench: the watch's calls (HELLO + LIST with the 500 ms READY wait), timed
+        static link_hello_t h; static link_list_t l;
+        uint64_t t0 = time_us_64();
+        link_status_t a = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+        uint64_t t1 = time_us_64();
+        link_status_t b = link_list_ms(port, &l, LINK_WAIT_QUICK);
+        uint64_t t2 = time_us_64();
+        printf("rom %c: quick hello %d (%lu us), list %d (%lu us)\n", 'A' + port, (int)a, (unsigned long)(t1 - t0),
+               (int)b, (unsigned long)(t2 - t1));
+    } else
     if (!strncmp(p, "status", 6)) cmd_status(port);
     else if (!strncmp(p, "list", 4)) cmd_list(port);
     else if (!strncmp(p, "log", 3)) cmd_log(port);

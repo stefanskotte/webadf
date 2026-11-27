@@ -14,3 +14,4 @@ extern volatile int g_net_job;            // the last ROM job delivered (0: none
 // Runs the network side. Never returns.
 void net_run(void);
 const char *net_state_name(net_state_t s);
+void net_ports_line(char *out, int cap);
