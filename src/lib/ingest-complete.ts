@@ -24,6 +24,7 @@ import { chunk } from '@/lib/chunk';
 import { inspectHfe, type HfeInspection } from '@/lib/hfe/inspect';
 import { isHfeFilename } from '@/lib/disk-format';
 import { MAX_HFE_PER_BATCH } from '@/lib/blob-upload';
+import { ROM_AS_DISK_WORDS, romShasNotOwned } from '@/lib/rom/guard';
 
 /** head() calls in flight at once. Bounded so a 500-file batch cannot fan out 500 requests. */
 const STAT_CONCURRENCY = 12;
@@ -210,7 +211,12 @@ export async function registerUploads(orgId: string, files: CompleteFile[]): Pro
     return Response.json({ error: 'too_many_hfe', max: MAX_HFE_PER_BATCH }, { status: 400 });
   }
   const hfeNamed = new Set(hfeFiles.map((f) => f.sha256));
-  const uniqueShas = [...new Set(files.map((f) => f.sha256))];
+  const requestedShas = [...new Set(files.map((f) => f.sha256))];
+
+  // A Kickstart ROM is never handed out by its hash: a sha a ROM names, that this org has no entitlement for, is
+  // refused here, before anything is verified or granted. (Not released either: a roms row names the bytes.)
+  const romRefused = await romShasNotOwned(orgId, requestedShas);
+  const uniqueShas = requestedShas.filter((s) => !romRefused.has(s));
 
   // Which of these already have a blobs row? Drives whether verification has
   // to read the bytes back, and is a plain indexed PK lookup.
@@ -288,8 +294,8 @@ export async function registerUploads(orgId: string, files: CompleteFile[]): Pro
     throw err;
   }
 
-  const rejected: string[] = [];
-  const rejectedReasons: Record<string, string> = {};
+  const rejected: string[] = [...romRefused];
+  const rejectedReasons: Record<string, string> = Object.fromEntries([...romRefused].map((s) => [s, ROM_AS_DISK_WORDS]));
   for (const s of uniqueShas) {
     const v = verdictFor.get(s)!;
     if (!v.ok) {
@@ -300,7 +306,7 @@ export async function registerUploads(orgId: string, files: CompleteFile[]): Pro
 
   // Every landed file now carries the store's size, not the client's claim.
   const landed = files
-    .filter((f) => verdictFor.get(f.sha256)!.ok)
+    .filter((f) => !romRefused.has(f.sha256) && verdictFor.get(f.sha256)!.ok)
     .map((f) => {
       const v = verdictFor.get(f.sha256) as Extract<Verdict, { ok: true }>;
       return { ...f, sizeBytes: v.sizeBytes };
