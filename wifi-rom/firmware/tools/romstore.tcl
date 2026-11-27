@@ -59,8 +59,9 @@ proc wrom_resume {} {
 #   [6+n] check = ~xor of the words before it
 # v3, only while a compaction step is under way (or was cut short by a power loss): 'WST3', words [0]-[5] as v2,
 #   [6] bridge from [7] bridge to, [8..8+n) order, [8+n] check. The store's walk, arriving at `from`, carries on
-#   at `to` (to = the end of flash: the walk ends at `from`). The adapter closes it at its next compaction step
-#   (the next upload); until then this tool reads and lists the store right but won't change it.
+#   at `to` (to = the end of flash: the walk ends at `from`). The adapter closes it when it next starts (a reset or
+#   power cycle), at the next upload, or at its next compaction step; until then this tool reads and lists the store
+#   right but won't change it.
 # v1 (still read): [0] 'WSET' [1] seq [2] sel offset [3] crc [4] role [5] check, no order.
 
 proc wrom_set_read {off} {
@@ -108,7 +109,7 @@ proc wrom_set_where {r where} { return [list {*}[lrange $r 0 3] $where [lindex $
 # Refuses to change a store with a compaction step left half done (see v3 above).
 proc wrom_check_settled {} {
     if {[llength [lindex [wrom_settings] 6]]} {
-        error "a compaction on the adapter was cut short: let it finish first (upload an image over the link)"
+        error "a compaction on the adapter was cut short: let the adapter settle it first (start it: reset or power the Amiga; or upload an image over the link)"
     }
 }
 
