@@ -381,7 +381,7 @@ static bool job_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
 
 static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", msg); }
 
-// The link retries a command the adapter answers BUSY to while its banner or boot menu is up (up to 5 min, adapter_link.h):
+// The link retries a command the adapter answers BUSY to while its banner or boot menu is up (15 s, 5 min inside an upload: link_retry.h):
 // say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
 static void job_waiting(int port, uint32_t waited_ms) {
     if (waited_ms % 30000 == 0)
