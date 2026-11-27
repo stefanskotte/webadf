@@ -7,6 +7,7 @@
 #include "hardware/sync.h"
 #include "pico/time.h"
 #include "rom_bus.h"
+#include "rom_listed.h"
 #include "rom_step.h"
 #include "menu_config.h"
 #include "spike_layout.h"
@@ -54,31 +55,27 @@ int romswitch_position(const romswitch_t *s, int i) {
     return n;
 }
 
-// Hidden in the boot menu's config (read in place from flash: no RAM for a copy), unless it is the default: that one
-// can't be hidden.
-static bool is_hidden(const romswitch_t *s, int i) {
+// Hidden in the boot menu's config, read in place from flash (no RAM for a copy). The listing rules are rom_listed.h's.
+static bool hidden_cb(void *ctx, const rom_entry_t *e) {
+    (void)ctx;
     uint32_t len;
     const uint8_t *blob = menu_config_blob(&len);
-    if (!blob || !menu_config_blob_hidden(blob, len, s->entries[i].crc32, s->entries[i].size)) return false;
-    return i != rom_store_selected(s->entries, s->count);
+    return blob && menu_config_blob_hidden(blob, len, e->crc32, e->size);
 }
-
-// What the banner counts and numbers: the images it can show, hidden ones left out.
+static bool listed(const romswitch_t *s, int i) {
+    return rom_listed(s->entries, i, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
+}
 static int listed_count(const romswitch_t *s) {
-    int n = 0;
-    for (int i = 0; i < s->count; i++) n += rom_entry_servable(&s->entries[i]) && !is_hidden(s, i);
-    return n;
+    return rom_listed_count(s->entries, s->count, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
 }
 static int listed_position(const romswitch_t *s, int i) {
-    int n = 0;
-    for (int j = 0; j <= i && j < s->count; j++) n += rom_entry_servable(&s->entries[j]) && !is_hidden(s, j);
-    return n ? n : 1;
+    return rom_listed_position(s->entries, s->count, i, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
 }
 
 // The current image stays steppable even if hidden (stepping round to it cancels); the rest must be listed.
 static bool usable(romswitch_t *s, int i) {
     if (!rom_entry_servable(&s->entries[i])) return false;
-    return i == s->current || (info_for(s, i)->crc_ok && !is_hidden(s, i));
+    return i == s->current || (info_for(s, i)->crc_ok && listed(s, i));
 }
 
 // The next (dir 1) or previous (dir -1) usable image after `from`, wrapping round, possibly to `from`.
@@ -374,9 +371,10 @@ static void on_key(romswitch_t *s, uint8_t code) {
     else if (code == 0x45) to = s->current;                                     // Esc: keep the current one
     else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
     else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
-    if (n > 0)   // the n-th image the banner lists (servable, not hidden), in menu order (rom_store_order)
-        for (int i = 0, pos = 0; i < s->count; i++)
-            if (rom_entry_servable(&s->entries[i]) && !is_hidden(s, i) && ++pos == n) { if (usable(s, i)) to = i; break; }
+    if (n > 0) {   // the n-th image the banner lists (servable, not hidden), in menu order (rom_store_order)
+        int i = rom_listed_nth(s->entries, s->count, n, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
+        if (i >= 0 && usable(s, i)) to = i;
+    }
     if (to < 0 || to == s->next) return;
     s->next = to;
     install_banner(s, to);

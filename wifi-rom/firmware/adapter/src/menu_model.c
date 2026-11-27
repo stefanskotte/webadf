@@ -26,10 +26,10 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
     memset(m, 0, sizeof *m);
     m->e = e;
     m->c = c;
+    if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
     m->default_idx = (int8_t)(default_idx >= 0 && default_idx < n ? default_idx : -1);
     m->running_idx = (int8_t)(running_idx >= 0 && running_idx < n ? running_idx : -1);
     m->click_row = -1;
-    if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
     for (int i = 0; i < n; i++)
         if (rom_entry_servable(&e[i]) && !hidden(m, i)) m->row[m->nrows++] = (uint8_t)i;
     int hl = -1, def = -1;
@@ -83,6 +83,11 @@ static menu_action_t go(menu_t *m, int r, bool stopped) {
     return stopped || hl != m->hl || top != m->top ? MA_REDRAW : MA_NONE;
 }
 
+// What a key or click that needs a row does: `act` if there is one; else nothing, or a redraw if it stopped the countdown.
+static menu_action_t need_row(const menu_t *m, menu_action_t act, bool stopped) {
+    return m->nrows ? act : (stopped ? MA_REDRAW : MA_NONE);
+}
+
 menu_action_t menu_key(menu_t *m, uint8_t raw) {
     static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
     if (raw & 0x80) return MA_NONE;   // a key-up
@@ -90,10 +95,10 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     int n = -1;
     switch (raw) {
     case K_ESC: return MA_CANCEL;
-    case K_RETURN: case K_ENTER: return m->nrows ? MA_BOOT : (stopped ? MA_REDRAW : MA_NONE);
-    case K_D: return m->nrows ? MA_SET_DEFAULT : (stopped ? MA_REDRAW : MA_NONE);
-    case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : (stopped ? MA_REDRAW : MA_NONE);
-    case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : (stopped ? MA_REDRAW : MA_NONE);
+    case K_RETURN: case K_ENTER: return need_row(m, MA_BOOT, stopped);
+    case K_D: return need_row(m, MA_SET_DEFAULT, stopped);
+    case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
+    case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
     default:
         if (raw >= 0x01 && raw <= 0x0a) n = raw == 0x0a ? 10 : raw;   // 1-9, 0 = 10
         else for (int d = 0; d < 10; d++) if (pad[d] == raw) n = d ? d : 10;
@@ -104,8 +109,8 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
 
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     bool stopped = stop(m);
-    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return m->nrows ? MA_BOOT : (stopped ? MA_REDRAW : MA_NONE);
-    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return m->nrows ? MA_SET_DEFAULT : (stopped ? MA_REDRAW : MA_NONE);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_BOOT, stopped);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_SET_DEFAULT, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return MA_CANCEL;
     if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H)) {
         int r = m->top + (y - MENU_ROW_Y) / MENU_ROW_H;
