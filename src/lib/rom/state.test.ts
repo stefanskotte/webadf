@@ -1,0 +1,42 @@
+import { describe, it, expect } from 'vitest';
+import { romStateSchema } from './state';
+
+const good = {
+  bus: 16,
+  adapters: ['ok', 'ok'],
+  free: 3,
+  running: 0,
+  default: 0,
+  images: [
+    { size: 524288, crc: 'fc24ae0d', ver: 40, rev: 68 },
+    { size: 262144, crc: '00000000', ver: null, rev: null },
+  ],
+  jobAck: 4,
+  job: { seq: 4, ok: false, error: 'bus', index: null },
+};
+
+describe('romStateSchema', () => {
+  it('parses a full report', () => {
+    expect(romStateSchema.parse(good)).toEqual(good);
+  });
+  it('accepts no job', () => {
+    expect(romStateSchema.parse({ ...good, job: null }).job).toBeNull();
+  });
+  it('rejects more than 32 images', () => {
+    const images = Array.from({ length: 33 }, () => ({ size: 262144, crc: 'abcdef01', ver: null, rev: null }));
+    expect(romStateSchema.safeParse({ ...good, images }).success).toBe(false);
+    expect(romStateSchema.safeParse({ ...good, images: images.slice(0, 32) }).success).toBe(true);
+  });
+  it('lower-cases an upper-case crc', () => {
+    const r = romStateSchema.parse({ ...good, images: [{ size: 262144, crc: 'FC24AE0D', ver: null, rev: null }] });
+    expect(r.images[0].crc).toBe('fc24ae0d');
+  });
+  it('rejects a malformed crc or size', () => {
+    expect(romStateSchema.safeParse({ ...good, images: [{ size: 262144, crc: 'xyz', ver: null, rev: null }] }).success).toBe(false);
+    expect(romStateSchema.safeParse({ ...good, images: [{ size: 1048576, crc: 'fc24ae0d', ver: null, rev: null }] }).success).toBe(false);
+  });
+  it('rejects an unknown adapter word or bus', () => {
+    expect(romStateSchema.safeParse({ ...good, adapters: ['ok', 'bogus'] }).success).toBe(false);
+    expect(romStateSchema.safeParse({ ...good, bus: 8 }).success).toBe(false);
+  });
+});

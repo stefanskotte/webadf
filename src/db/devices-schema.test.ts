@@ -150,3 +150,14 @@ describe('devices.playsHd (HD spec §4.3)', () => {
     expect(devices.playsHd.default).toBe(false);
   });
 });
+
+describe('devices ROM board columns', () => {
+  it('defaults to a floppy board with no ROM report and a zero job cursor', () => {
+    expect(devices.kind.notNull).toBe(true);
+    expect(devices.kind.default).toBe('floppy');
+    expect(devices.romState.notNull).toBe(false);
+    expect(devices.romStateAt.notNull).toBe(false);
+    expect(devices.romJobVersion.notNull).toBe(true);
+    expect(devices.romJobVersion.default).toBe(0);
+  });
+});

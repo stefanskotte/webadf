@@ -13,6 +13,7 @@ import * as firmware from './schema/firmware';
 import * as stepUp from './schema/step-up';
 import * as transfers from './schema/transfers';
 import * as amigaUploads from './schema/amiga-uploads';
+import * as roms from './schema/roms';
 import * as userPrefs from './schema/user-prefs';
 import * as sharing from './schema/sharing';
 import * as remoteRequests from './schema/remote-requests';
@@ -23,7 +24,7 @@ const { authSchema: _authPgSchema, ...authTables } = authModule;
 void _authPgSchema;
 
 const schema = {
-  ...catalog, ...authTables, ...devices, ...tosec, ...openretro, ...collections, ...demozoo, ...diskHistory, ...firmware, ...stepUp, ...transfers, ...amigaUploads, ...userPrefs, ...sharing, ...remoteRequests,
+  ...catalog, ...authTables, ...devices, ...tosec, ...openretro, ...collections, ...demozoo, ...diskHistory, ...firmware, ...stepUp, ...transfers, ...amigaUploads, ...userPrefs, ...sharing, ...remoteRequests, ...roms,
 };
 export type Db = NodePgDatabase<typeof schema>;
 

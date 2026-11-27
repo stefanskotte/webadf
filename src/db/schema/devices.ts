@@ -1,5 +1,6 @@
 import { pgTable, text, timestamp, index, integer, boolean, customType, jsonb } from 'drizzle-orm/pg-core';
 import type { LastBoot } from '@/lib/last-boot';
+import type { RomState } from '@/lib/rom/state';
 import { disks } from './catalog';
 
 // bytea, used by devices.display_layout (a <=132-byte layout blob) and by
@@ -282,6 +283,15 @@ export const devices = pgTable('devices', {
   // fw 1.19.0 (spec 2026-10-18 §6): the board key's first 4 hex digits (status upKey), shown beside Receive's
   // "Trusted board AB12" so the person can compare them. null until a 1.19.0 board reports it.
   upKey: text('up_key'),
+
+  // --- ROM boards (Kickstart ROM adapter, migration 0062; src/lib/rom/) ---
+  /** 'floppy' | 'rom': set once at registration from "kind":"rom". */
+  kind: text('kind').notNull().default('floppy'),
+  /** The board's last ROM report (adapters, images, job ack); null = never reported, or a floppy board. */
+  romState: jsonb('rom_state').$type<RomState>(),
+  romStateAt: timestamp('rom_state_at', { withTimezone: true }),
+  /** Cursor, bumped on every rom_jobs insert; wakes the poll. */
+  romJobVersion: integer('rom_job_version').notNull().default(0),
 
   // --- Wi-Fi networks from the web app (2026-11-15, migration 0060; src/lib/wifi-networks.ts) ---
   /**
