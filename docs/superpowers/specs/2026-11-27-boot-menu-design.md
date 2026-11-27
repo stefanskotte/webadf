@@ -156,6 +156,19 @@ Cancel.
 4. **Main board job** for the config; status hash.
 5. **Web app**: card settings, row menu entries, *Show boot menu*, job wording; db/unit tests.
 
+## Calls made after review (Claude's, the user can correct)
+
+- **Starting highlight and countdown.** Opened from the banner (Help / right button): the highlight starts on the
+  ROM the banner was showing, and the countdown boots it. Opened from the web (*Show boot menu*): the highlight starts
+  on the running ROM, so a countdown nobody watches goes back to it. A countdown boot is a boot-once, like **Boot**
+  (the default only moves with **Set default**). The quick switch keeps its own rule (unchanged).
+- **The card's existing "Open ROM menu on the Amiga"** becomes **Show boot menu** and opens the full menu (the
+  `restart {menu: true}` job keeps its wire format; the adapter decides). An adapter with older firmware shows the
+  banner instead.
+- **Phase 1's hardware gate** is run by Claude on the user's A500+ (bench access: link, PiKVM); the user helps where
+  a hand is needed (a RAD: disk check). If the backup can't be made bit-exact, work stops and the user decides
+  (approach B or not at all) before phases 2-5.
+
 ## Left to the builder
 
 The chip RAM region, the handshake protocol and its timing, the screen layout in pixels, the settings encoding and
