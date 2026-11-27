@@ -88,7 +88,7 @@ describe('WIFIROM: listing', () => {
     expect(l.entries.map((e) => e.path)).toEqual([
       `WIFIROM:/wb/${key(romA)}`, `WIFIROM:/wb/${key(romB)}`, 'WIFIROM:/wb/deadbeef-262144']);
     expect(l.entries[0]).toMatchObject({ kind: 'rom', name: expect.any(String), size: 524288,
-      rom: { ver: 47, rev: 111, running: true, isDefault: false, known: true, bus: 16 } });
+      rom: { ver: 47, rev: 111, running: true, isDefault: false, known: true, bus: 16, menu: 1 } });
     expect(l.entries[1].rom).toMatchObject({ running: false, isDefault: true, known: true });
     expect(l.entries[2]).toMatchObject({ name: 'Unknown ROM (deadbeef)', rom: { known: false } });
     expect(l.writable).toBe(true);

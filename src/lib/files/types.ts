@@ -26,7 +26,9 @@ export type FsEntry = {
   /** A disk row (a title's disk): what its image is, so the row reads "Disk 1 · ADF, 880 KB" (disk-row.ts). */
   imageFormat?: 'adf' | 'hfe';
   /** A 'rom' row: what the image is, and where it is. `known`: matched to a ROM: row (a board's image may be unknown). */
-  rom?: { ver: number | null; rev: number | null; bus: 16 | 32; running?: boolean; isDefault?: boolean; onBoards?: string[]; known: boolean };
+  rom?: { ver: number | null; rev: number | null; bus: 16 | 32; running?: boolean; isDefault?: boolean; onBoards?: string[]; known: boolean;
+    /** On a board (WIFIROM:/<board>): its place in the Amiga's ROM menu, 1-based (its 1-9 key); the pane keeps this order. */
+    menu?: number };
 };
 export type DiskInfo = {
   diskId: string; gameId: string; title: string; label: string; filesystem: 'OFS' | 'FFS' | null; hd: boolean;

@@ -24,11 +24,13 @@ const rank = (e: FsEntry) => (e.kind === 'collection' ? 0 : isFolder(e) ? 1 : 2)
 /**
  * Folders first whatever the key; ties break by name ascending. A new array. The collections at LIBRARY:'s root come
  * before everything, in the order the server gave them (the Library's collection order, ruling D10): the column sort
- * never reorders them (the sort is stable), only what follows them.
+ * never reorders them (the sort is stable), only what follows them. A ROM board's images (WIFIROM:/<board>) keep the
+ * Amiga's menu order (`rom.menu`, the order of its menu and 1-9 keys) whatever the column sort says (rom boards).
  */
 export function sortFsEntries(entries: FsEntry[], sort: FilesSort): FsEntry[] {
   const sign = sort.dir === 'asc' ? 1 : -1;
   return [...entries].sort((a, b) => {
+    if (a.rom?.menu !== undefined && b.rom?.menu !== undefined) return a.rom.menu - b.rom.menu;
     const ra = rank(a), rb = rank(b);
     if (ra !== rb) return ra - rb;
     if (ra === 0) return 0;

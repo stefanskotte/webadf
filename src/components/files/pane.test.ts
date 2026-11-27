@@ -495,11 +495,14 @@ describe('ROM: and WIFIROM: rows (rom boards)', () => {
     const board: Listing = {
       path: 'WIFIROM:/b1', crumbs: [], writable: true, readOnlyReason: null, disk: null, meta: '2 ROMs',
       entries: [
-        rom('A', { path: 'WIFIROM:/b1/aaaaaaaa-524288', marks: ['running', 'default'], rom: { ver: 40, rev: 63, bus: 16, running: true, isDefault: true, known: true } }),
-        rom('B', { path: 'WIFIROM:/b1/bbbbbbbb-524288', rom: { ver: 47, rev: 102, bus: 16, known: false } }),
+        rom('Z', { path: 'WIFIROM:/b1/aaaaaaaa-524288', marks: ['running', 'default'], rom: { ver: 40, rev: 63, bus: 16, running: true, isDefault: true, known: true, menu: 1 } }),
+        rom('B', { path: 'WIFIROM:/b1/bbbbbbbb-524288', rom: { ver: 47, rev: 102, bus: 16, known: false, menu: 2 } }),
       ],
     };
     const html = render({ listing: board });
+    // Menu order, not the Name sort, with the menu place shown.
+    expect(rows(html).map((r) => /data-name="([^"]+)"/.exec(r)![1])).toEqual(['Z', 'B']);
+    expect(html).toMatch(/data-testid="pane-rom-menu"[^>]*>1</);
     expect(html).toContain('data-testid="pane-rom-default"');
     expect(html).toContain('data-testid="pane-rom-running"');
     expect(html).not.toMatch(/data-testid="pane-mark"[^>]*>(running|default)</);

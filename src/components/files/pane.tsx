@@ -446,6 +446,11 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                     </td>
                     <td className={`${cell} max-lg:py-1.5`} style={cellStyle}>
                       <span className="flex min-w-0 items-center gap-[7px]">
+                        {/* A board's image: its place in the Amiga's ROM menu (its 1-9 key), the order the pane keeps. */}
+                        {e.rom?.menu !== undefined && (
+                          <span data-testid="pane-rom-menu" title="Place in the Amiga's ROM menu" className="w-5 shrink-0 text-right font-mono text-[11px]"
+                                style={{ color: 'var(--muted-2)' }}>{e.rom.menu}</span>
+                        )}
                         {glyph ? (
                           <>
                             <span aria-hidden className="shrink-0 rounded-[4px] px-[5px] py-px font-mono text-[10px] font-semibold"

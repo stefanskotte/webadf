@@ -102,6 +102,10 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
 
   // The draft holds while the board still reports what it was made from; otherwise it is dropped (reconcile).
   const draft = draftState && reconcile(draftState, st) ? draftState : null;
+  // ...and cleared once dropped, so a later report that matches its base again cannot bring it back. Set during render
+  // (React's "adjust state when a prop changes"), not in an effect: the cleared value is in place before this render
+  // commits, and react-hooks/set-state-in-effect refuses the effect form.
+  if (draftState && !draft) setDraft(null);
   const dirty = draft !== null && isDirty(draft, st);
   const base = () => draft ?? draftFrom(st);
 
@@ -225,7 +229,9 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
               const lib = libraryRomOf(im, library);
               return (
                 <tr key={k} data-testid="rom-row" data-crc={im.crc} data-running={running || undefined} data-default={isDefault || undefined}
-                    draggable={arranging} onDragStart={() => setDragFrom(i)}
+                    draggable={arranging}
+                    // Firefox starts a drag only when it carries data.
+                    onDragStart={(e) => { e.dataTransfer.setData('text/plain', ''); setDragFrom(i); }}
                     onDragOver={(e) => { if (arranging) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); drop(i); }}
                     style={running ? { background: 'var(--surface-2)' } : undefined}>
                   {arranging && (
@@ -271,12 +277,12 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                             <span className="text-[11.5px]" style={{ color: 'var(--muted)' }}>the Amiga restarts at once</span>
                           </DropdownMenuItem>
                         )}
-                        <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`} disabled={!online || isDefault}
+                        <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`} disabled={off || isDefault}
                                           data-testid="rom-make-default" onClick={() => setDraft(makeDefault(base(), i))}>
                           <span>★ Make default</span>
                           <span className="text-[11.5px]" style={{ color: 'var(--muted)' }}>boots from the next reset or power-on</span>
                         </DropdownMenuItem>
-                        <DropdownMenuItem className={MENU_ITEM} disabled={!online || i === 0} data-testid="rom-move-top"
+                        <DropdownMenuItem className={MENU_ITEM} disabled={off || i === 0} data-testid="rom-move-top"
                                           onClick={() => setDraft(moveTo(base(), i, 0))}>Move to top</DropdownMenuItem>
                         <DropdownMenuItem className={MENU_ITEM} disabled={!lib && off} data-testid="rom-download"
                                           onClick={() => download(im)}>{lib ? 'Download' : 'Copy to ROM:'}</DropdownMenuItem>

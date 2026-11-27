@@ -1039,7 +1039,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     let tries = 0;
     const tick = async () => {
       if (!alive.current) return;
-      const jobs = await loadRomJobs(boardId);
+      // Up to 100: an op that queued many jobs (or others queued since) keeps its first job in the list.
+      const jobs = await loadRomJobs(boardId, 100);
       if (jobs) {
         fromSeq ??= jobs.find((j) => j.id === firstJobId)?.seq ?? null;
         const mine = fromSeq === null ? [] : jobs.filter((j) => j.seq >= fromSeq!);
@@ -1055,8 +1056,14 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
           return;
         }
       }
-      // A job expires after 5 minutes (read-side): past that the list says so; this stops a little later regardless.
-      if (++tries > 120) return;
+      // A job expires after 5 minutes (read-side): past that the list says so; this stops a little later regardless,
+      // or once 10 answers in a row do not hold the first job (it fell out of the list): said, and the panes read again.
+      const lost = jobs !== null && fromSeq === null && tries >= 10;
+      if (++tries > 120 || lost) {
+        reloadBoth();
+        toast("Stopped following the board's jobs — see its card on Devices for how they went.");
+        return;
+      }
       window.setTimeout(() => void tick(), 3_000);
     };
     window.setTimeout(() => void tick(), 3_000);

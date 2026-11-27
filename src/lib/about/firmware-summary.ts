@@ -8,7 +8,7 @@ import { buildRegistry, firmwareState, countBehind, type ReleaseRef } from '@/li
  * cannot disagree (TEST builds only for FIRMWARE_BENCH_ORGS, via listReleases).
  */
 export async function firmwareSummary(orgId: string): Promise<{ latest: ReleaseRef | null; boards: number; behind: number }> {
-  const [releases, devices] = await Promise.all([listReleases(orgId), listDevices(orgId)]);
+  const [releases, devices] = await Promise.all([listReleases(orgId), listDevices(orgId, { withRomBoards: true })]);
   const registry = buildRegistry(releases);
   const states = devices.map((d) => firmwareState(d.firmwareVersion, registry));
   return { latest: registry.latest, boards: devices.length, behind: countBehind(states) };

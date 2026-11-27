@@ -29,10 +29,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   return Response.json({ reason: r.reason }, { status: 409 });
 }
 
-/** The board's recent jobs, newest first. */
-export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
+/** The board's recent jobs, newest first: 20, or `?limit=` up to 100 (Files follows a long op's jobs). */
+export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
   const { orgId } = await requireOrg();
   const { id: deviceId } = await ctx.params;
   if (!(await orgOwnsDevice(orgId, deviceId))) return Response.json({ error: 'not_found' }, { status: 404 });
-  return Response.json({ jobs: await listRomJobs(orgId, deviceId) });
+  const asked = Number(new URL(request.url).searchParams.get('limit'));
+  const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, 100) : 20;
+  return Response.json({ jobs: await listRomJobs(orgId, deviceId, limit) });
 }

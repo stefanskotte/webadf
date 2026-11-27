@@ -27,9 +27,9 @@ export async function requestRomJob(deviceId: string, kind: RomJobKind, args: un
 }
 
 /** The board's recent jobs, newest first (expired read-side), or null when they could not be read. */
-export async function loadRomJobs(deviceId: string): Promise<RomJobView[] | null> {
+export async function loadRomJobs(deviceId: string, limit?: number): Promise<RomJobView[] | null> {
   try {
-    const res = await fetch(`/api/devices/${deviceId}/rom-jobs`, { cache: 'no-store' });
+    const res = await fetch(`/api/devices/${deviceId}/rom-jobs${limit ? `?limit=${limit}` : ''}`, { cache: 'no-store' });
     if (!res.ok) return null;
     const body = await res.json().catch(() => null) as { jobs?: RomJobView[] } | null;
     return body?.jobs ?? null;

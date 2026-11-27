@@ -41,7 +41,7 @@ async function listBoard(ctx: FsCtx, b: RomBoard): Promise<Listing> {
       // Named as the ROM card names it: ROM:'s name, a known Kickstart, its version, else its crc.
       name: romImageName(im, roms), kind: 'rom', path: imagePath(b.id, im.crc, im.size), size: im.size,
       date: null, protection: null, comment: null, marks,
-      rom: { ver: im.ver, rev: im.rev, bus: st!.bus, running: i === st!.running, isDefault: i === st!.default, known: !!known },
+      rom: { ver: im.ver, rev: im.rev, bus: st!.bus, running: i === st!.running, isDefault: i === st!.default, known: !!known, menu: i + 1 },
     };
   });
   const online = romBoardOnline(b);

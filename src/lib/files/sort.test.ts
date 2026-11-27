@@ -17,6 +17,16 @@ const mixed: FsEntry[] = [
 const isFolder = (x: FsEntry) => x.kind !== 'file';
 
 describe('sortFsEntries', () => {
+  it('a ROM board\'s images keep the Amiga menu order whatever the key (rom boards)', () => {
+    const rom = (name: string, menu: number, size: number) => e(name, 'rom', { size, rom: { ver: 1, rev: 1, bus: 16, known: true, menu } });
+    const rows = [rom('Zeta', 1, 524288), rom('Alpha', 2, 262144), rom('Mid', 3, 524288)];
+    for (const sort of [{ key: 'name', dir: 'asc' }, { key: 'name', dir: 'desc' }, { key: 'size', dir: 'asc' }] as FilesSort[]) {
+      expect(sortFsEntries(rows, sort).map((x) => x.name)).toEqual(['Zeta', 'Alpha', 'Mid']);
+    }
+    // ROM: rows (no menu place) sort as usual.
+    const lib = [e('Zeta', 'rom'), e('Alpha', 'rom')];
+    expect(sortFsEntries(lib, { key: 'name', dir: 'asc' }).map((x) => x.name)).toEqual(['Alpha', 'Zeta']);
+  });
   it('collections come first, in the server\'s order whatever the key; only the titles after them sort (Files 2 D10)', () => {
     const rows = [e('Alpha', 'title'), e('Zeta', 'collection'), e('Beta', 'collection'), e('Aardvark', 'title')];
     expect(sortFsEntries(rows, { key: 'name', dir: 'asc' }).map((x) => x.name)).toEqual(['Zeta', 'Beta', 'Aardvark', 'Alpha']);
