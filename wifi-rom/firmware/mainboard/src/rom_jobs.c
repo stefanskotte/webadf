@@ -19,6 +19,8 @@
 #define ERR_NOT_FOUND  "not found"         // no such image on the adapter
 #define ERR_NOT_32     "not on 32-bit"     // restart: a pair is never restarted from here
 #define ERR_UPLOAD     "upload failed"     // fetch: rom-upload didn't take it
+#define ERR_MENU_OLD   "the adapter's firmware is too old for the boot menu"   // it answered "unknown command"
+#define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
 
 #define K256 262144u
 #define K512 524288u
@@ -116,6 +118,127 @@ static bool parse_arrange(const char *args, rom_job_args_t *a) {
     return take_object(d, obj, sizeof obj, &d) && parse_ref(obj, &a->def);
 }
 
+// --- the menu job: {t, c, k, i:[{c, s, n, o, h}]} -> a menu_config_t (the limits are the blob's: menu_config.h) ---
+
+// The value of `key` among the members of the object obj itself (depth 1: the items' own c, n, ... aren't seen from
+// the top), NULL if absent.
+static const char *find_top(const char *obj, const char *key) {
+    size_t kl = strlen(key);
+    int depth = 0;
+    for (const char *p = obj; *p;) {
+        if (*p == '"') {
+            const char *s = ++p;
+            while (*p && *p != '"') p += p[0] == '\\' && p[1] ? 2 : 1;
+            if (!*p) return NULL;
+            const char *e = p++;
+            const char *v = skip_ws(p);
+            if (depth == 1 && *v == ':' && (size_t)(e - s) == kl && !memcmp(s, key, kl)) return skip_ws(v + 1);
+            continue;
+        }
+        if (*p == '{' || *p == '[') depth++;
+        else if (*p == '}' || *p == ']') depth--;
+        p++;
+    }
+    return NULL;
+}
+
+// A JSON string at p into out (a C string of at most cap-1 bytes, Latin-1: the blob's text). Reads the escapes
+// (\uXXXX only up to U+00FF) and UTF-8 (the web sends the characters whole). False for anything else, a control, or
+// one that doesn't fit; *end just past the closing quote.
+static bool read_string(const char *p, char *out, size_t cap, const char **end) {
+    if (*p != '"') return false;
+    size_t n = 0;
+    for (p++; *p != '"'; p++) {
+        uint32_t cp;
+        unsigned char c = (unsigned char)*p;
+        if (!c) return false;
+        if (c == '\\') {
+            c = (unsigned char)*++p;
+            switch (c) {
+            case '"': case '\\': case '/': cp = c; break;
+            case 'u': {
+                cp = 0;
+                for (int i = 0; i < 4; i++) {
+                    int h = hexval(*++p);
+                    if (h < 0) return false;
+                    cp = cp << 4 | (uint32_t)h;
+                }
+                break;
+            }
+            default: return false;   // \n and the like are controls
+            }
+        } else if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0 && ((unsigned char)p[1] & 0xC0) == 0x80) {
+            cp = (uint32_t)(c & 0x1F) << 6 | ((unsigned char)p[1] & 0x3F);
+            p++;
+        } else {
+            return false;   // beyond Latin-1 (or not UTF-8)
+        }
+        if (!((cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF)) || n + 1 >= cap) return false;
+        out[n++] = (char)cp;
+    }
+    out[n] = 0;
+    *end = p + 1;
+    return true;
+}
+
+static bool read_u32(const char *p, uint32_t *v) {
+    if (*p < '0' || *p > '9') return false;
+    uint64_t x = 0;
+    for (; *p >= '0' && *p <= '9'; p++)
+        if ((x = x * 10 + (uint64_t)(*p - '0')) > 0xFFFFFFFFu) return false;
+    p = skip_ws(p);
+    if (*p != ',' && *p != '}' && *p != ']' && *p) return false;   // "7.9", "7e2": not a whole number
+    *v = (uint32_t)x;
+    return true;
+}
+
+static bool parse_menu_item(const char *obj, menu_item_t *it) {
+    const char *p;
+    uint32_t v;
+    char crc[16];
+    if (!(p = find_top(obj, "c")) || !read_string(p, crc, sizeof crc, &p) || strlen(crc) != 8) return false;
+    uint32_t c = 0;
+    for (int i = 0; i < 8; i++) {
+        int h = hexval(crc[i]);
+        if (h < 0) return false;
+        c = c << 4 | (uint32_t)h;
+    }
+    if (!(p = find_top(obj, "s")) || !read_u32(p, &v) || !rom_size(v)) return false;
+    it->crc = c;
+    it->size = v;
+    if (!(p = find_top(obj, "h")) || !read_u32(p, &v) || v > 1) return false;
+    it->flags = v ? MENU_FLAG_HIDDEN : 0;
+    if (!(p = find_top(obj, "n")) || !read_string(p, it->name, MENU_NAME_MAX + 1, &p)) return false;
+    return (p = find_top(obj, "o")) && read_string(p, it->note, MENU_NOTE_MAX + 1, &p);
+}
+
+static bool parse_menu(const char *args, menu_config_t *m) {
+    const char *p;
+    uint32_t v;
+    menu_config_defaults(m);
+    if (!(p = find_top(args, "t")) || !read_string(p, m->title, MENU_TITLE_MAX + 1, &p)) return false;
+    if (!(p = find_top(args, "c")) || !read_u32(p, &v) || v > 255) return false;
+    m->countdown = (uint8_t)v;
+    if (!(p = find_top(args, "k")) || !read_u32(p, &v) || v > MENU_TRIGGER_EITHER) return false;
+    m->trigger = (uint8_t)v;
+    if (!(p = find_top(args, "i")) || *p != '[') return false;
+    char obj[768];   // an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
+    p = skip_ws(p + 1);
+    m->n = 0;
+    if (*p == ']') return true;
+    for (;;) {
+        if (m->n == MENU_ITEMS_MAX) return false;
+        if (!take_object(p, obj, sizeof obj, &p) || !parse_menu_item(obj, &m->item[m->n])) return false;
+        m->n++;
+        p = skip_ws(p);
+        if (*p == ']') return true;
+        if (*p != ',') return false;
+        p = skip_ws(p + 1);
+    }
+}
+
 bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
     memset(a, 0, sizeof *a);
     if (!kind || !args) return false;
@@ -139,6 +262,12 @@ bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
         a->kind = RJ_RESTART;
         if (json_has(args, "menu")) return json_bool(args, "menu", &a->menu) && a->menu;
         return parse_ref(args, &a->ref);
+    }
+    if (!strcmp(kind, "menu")) {
+        a->kind = RJ_MENU;
+        // Built once here as the check (a character the blob can't hold, say), and again by job_menu to write.
+        static uint8_t scratch[MENU_BUF_SIZE];
+        return parse_menu(args, &a->cfg) && menu_config_build(&a->cfg, scratch, sizeof scratch) > 0;
     }
     if (!strcmp(kind, "arrange")) { a->kind = RJ_ARRANGE; return parse_arrange(args, a); }
     return false;
@@ -322,6 +451,23 @@ static const char *job_restart(const rom_job_args_t *a, int bus, int port) {
     return st ? rom_job_link_word(st) : NULL;
 }
 
+// The settings to every adapter of the board (both of a pair: they must answer alike). A pair is written A then B;
+// if B fails A already has the new settings: the job fails and the web asks again (the write is idempotent).
+static const char *job_menu(const rom_job_args_t *a, const rom_job_env_t *env, int n, const int *ports) {
+    static uint8_t blob[MENU_BUF_SIZE];
+    uint32_t len = menu_config_build(&a->cfg, blob, sizeof blob);
+    if (!len) return ERR_MENU_FIT;
+    for (int k = 0; k < n; k++) {
+        link_status_t st = link_menu_set(ports[k], blob, (uint16_t)len);
+        if (!st) continue;
+        if (k > 0 && env->note) env->note(env->ctx, "menu: the second adapter refused: the pair's settings differ");
+        if (st == LINK_E_UNKNOWN) return ERR_MENU_OLD;   // no such command: firmware from before the menu
+        if (st == LINK_E_ARGS) return ERR_MENU_FIT;      // the adapter takes less than that
+        return st == LINK_E_FLASH ? "adapter error" : rom_job_link_word(st);
+    }
+    return NULL;
+}
+
 static const char *job_fetch(const rom_job_args_t *a, const rom_job_env_t *env, int port, int *index) {
     if (!env->buf || env->cap < WROM_HEADER + a->ref.size) return ERR_NO_MEMORY;
     const link_list_t *l = &s_scan.port[port].list;
@@ -371,6 +517,8 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
                 err = job_remove(&a, n, ports);
             } else if (a.kind == RJ_ARRANGE) {
                 err = job_arrange(&a, n, ports);
+            } else if (a.kind == RJ_MENU) {
+                err = job_menu(&a, env, n, ports);
             } else if (a.kind == RJ_RESTART) {
                 err = job_restart(&a, bus, ports[0]);
             } else {

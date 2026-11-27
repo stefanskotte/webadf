@@ -6,6 +6,7 @@
 #include <string.h>
 #include "crc32.h"
 #include "link_frames.h"
+#include "menu_config.h"
 #include "rom_jobs.h"
 #include "sha256.h"
 
@@ -35,6 +36,10 @@ typedef struct {
     bool arr_has_def;
     link_ref_t arr_def;
     uint16_t max_read;
+    link_status_t fail_menu_set;
+    int menu_sets;
+    uint8_t menu[LINK_MENU_BLOB_MAX];
+    uint16_t menu_len;
 } fake_port_t;
 
 static fake_port_t F[LINK_PORTS];
@@ -120,6 +125,16 @@ link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *inde
     p->bytes[i] = malloc(size);
     memcpy(p->bytes[i], img, size);
     if (index) *index = i;
+    return LINK_OK;
+}
+
+link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
+    fake_port_t *p = &F[port];
+    p->menu_sets++;
+    if (p->fail_menu_set) return p->fail_menu_set;
+    if (len > sizeof p->menu) return LINK_E_ARGS;
+    memcpy(p->menu, blob, len);
+    p->menu_len = len;
     return LINK_OK;
 }
 
@@ -702,6 +717,210 @@ static void test_frames(void) {
     CHECK(n == sizeof want_read && memcmp(r, want_read, n) == 0);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// The menu job
+
+static char margs[3584];   // rc_job_t's args
+
+// {t, c, k, i:[...]} with n items: item i named "Name i" (up to the limit's 32 characters), noted likewise.
+static void menu_args(int n, const char *title, int countdown, int trigger) {
+    int o = snprintf(margs, sizeof margs, "{\"t\":\"%s\",\"c\":%d,\"k\":%d,\"i\":[", title, countdown, trigger);
+    for (int i = 0; i < n; i++)
+        o += snprintf(margs + o, sizeof margs - (size_t)o,
+                      "%s{\"c\":\"%08x\",\"s\":%d,\"n\":\"%.32s\",\"o\":\"%.24s\",\"h\":%d}", i ? "," : "", 0xA0000000u + (unsigned)i,
+                      i & 1 ? 524288 : 262144, "Kickstart 3.2.2 for the A1200 with a long name", "A note of twenty-four ch", i % 3 == 0);
+    snprintf(margs + o, sizeof margs - (size_t)o, "]}");
+}
+
+static void test_menu_parse(void) {
+    rom_job_args_t a;
+    CHECK(rom_job_parse("menu", "{\"t\":\"\",\"c\":10,\"k\":1,\"i\":[]}", &a));
+    CHECK(a.kind == RJ_MENU && a.cfg.n == 0 && a.cfg.countdown == 10 && a.cfg.trigger == 1 && !a.cfg.title[0]);
+    // 32 items at the limits: name 32, note 24, the wire's own key order mixed up
+    menu_args(32, "A title of thirty-two characters!", 60, 3);   // 33 chars: over
+    CHECK(!rom_job_parse("menu", margs, &a));
+    menu_args(32, "A title of thirty-two characters", 60, 3);
+    CHECK(strlen(margs) < 3584);
+    CHECK(rom_job_parse("menu", margs, &a));
+    CHECK(a.cfg.n == 32 && a.cfg.countdown == 60 && a.cfg.trigger == 3);
+    CHECK(strlen(a.cfg.title) == 32);
+    CHECK(strlen(a.cfg.item[5].name) == 32 && strlen(a.cfg.item[5].note) == 24);
+    CHECK(a.cfg.item[0].crc == 0xA0000000u && a.cfg.item[0].size == K256 && (a.cfg.item[0].flags & MENU_FLAG_HIDDEN));
+    CHECK(a.cfg.item[1].crc == 0xA0000001u && a.cfg.item[1].size == K512 && !a.cfg.item[1].flags);
+    CHECK(a.cfg.item[31].crc == 0xA000001Fu);
+    CHECK(strlen(margs) < 3584 && strlen(margs) > 3000);   // the job's args must fit rc_job_t's 3584
+    // key order and spacing don't matter; an item's c/n keys are not the top-level c
+    CHECK(rom_job_parse("menu",
+                        "{ \"i\": [ {\"h\":1,\"o\":\"n\",\"n\":\"c\",\"s\":524288,\"c\":\"DEADBEEF\"} ], \"k\":0, \"c\":0, \"t\":\"t\" }", &a));
+    CHECK(a.cfg.n == 1 && a.cfg.countdown == 0 && a.cfg.trigger == 0 && a.cfg.item[0].crc == 0xdeadbeef);
+    CHECK_STR(a.cfg.item[0].name, "c");
+    CHECK_STR(a.cfg.item[0].note, "n");
+    CHECK_STR(a.cfg.title, "t");
+    // escapes and UTF-8 (the web sends the characters): quote, backslash, solidus, \u00e9, a raw e-acute and a no-break space
+    CHECK(rom_job_parse("menu", "{\"t\":\"a\\\"b\\\\c\\/d\\u00e9\",\"c\":3,\"k\":2,\"i\":[{\"c\":\"00000001\",\"s\":262144,"
+                                "\"n\":\"caf\xc3\xa9\xc2\xa0x\",\"o\":\"\",\"h\":0}]}", &a));
+    CHECK_STR(a.cfg.title, "a\"b\\c/d\xe9");
+    CHECK_STR(a.cfg.item[0].name, "caf\xe9\xa0x");
+}
+
+static void test_menu_job_rejects_bad_json(void) {
+    rom_job_args_t a;
+    static const char *const bad[] = {
+        "{}", "{\"t\":\"x\",\"c\":10,\"k\":1}",                                  // no items
+        "{\"t\":\"x\",\"c\":10,\"i\":[]}",                                        // no trigger
+        "{\"c\":10,\"k\":1,\"i\":[]}",                                              // no title
+        "{\"t\":\"x\",\"c\":2,\"k\":1,\"i\":[]}",                                   // countdown 1..2
+        "{\"t\":\"x\",\"c\":61,\"k\":1,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":4294967306,\"k\":1,\"i\":[]}",                          // wraps to 10
+        "{\"t\":\"x\",\"c\":10.5,\"k\":1,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":4,\"i\":[]}",                                  // trigger 4
+        "{\"t\":\"x\",\"c\":10,\"k\":-1,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":{}}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[1]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"0000000g\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0}]}",   // crc not hex
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"0000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0}]}",    // short crc
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":1048576,\"n\":\"a\",\"o\":\"\",\"h\":0}]}",  // size
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":2}]}",   // hidden 2
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"h\":0}]}",             // no note
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0},]}",   // trailing comma
+        "{\"t\":\"x\\ny\",\"c\":10,\"k\":1,\"i\":[]}",                                 // a control (\n)
+        "{\"t\":\"x\\u0007\",\"c\":10,\"k\":1,\"i\":[]}",
+        "{\"t\":\"\\u20ac\",\"c\":10,\"k\":1,\"i\":[]}",                                // beyond Latin-1
+        "{\"t\":\"\xe2\x82\xac\",\"c\":10,\"k\":1,\"i\":[]}",
+        "{\"t\":\"x\\u007f\",\"c\":10,\"k\":1,\"i\":[]}",                                // DEL
+        "{\"t\":\"x\\u0090\",\"c\":10,\"k\":1,\"i\":[]}",                                // C1
+        "{\"t\":\"0123456789012345678901234567890123\",\"c\":10,\"k\":1,\"i\":[]}",       // 34
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"012345678901234567890123456789012\",\"o\":\"\",\"h\":0}]}",  // name 33
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"0123456789012345678901234\",\"h\":0}]}",   // note 25
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a",                                     // cut short
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        if (rom_job_parse("menu", bad[i], &a)) { printf("  FAIL accepted: %s\n", bad[i]); failures++; }
+    }
+    // 33 items
+    menu_args(33, "x", 10, 1);
+    CHECK(strlen(margs) < 3584);
+    CHECK(!rom_job_parse("menu", margs, &a));
+    // through the runner: "bad job", nothing written
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    rc_job_result_t r = run(60, "menu", "{\"t\":\"x\",\"c\":2,\"k\":1,\"i\":[]}");
+    CHECK(!r.ok && r.seq == 60);
+    CHECK_STR(r.error, "bad job");
+    CHECK(F[0].menu_sets == 0);
+}
+
+// The blob the main board encodes is the one the adapter's own parser reads back, field for field.
+static void test_menu_blob_matches_adapter_parser(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    menu_args(32, "My Amiga", 20, 2);
+    rc_job_result_t r = run(61, "menu", margs);
+    CHECK(r.ok && r.index < 0 && !r.error[0]);
+    CHECK(F[0].menu_sets == 1 && F[0].menu_len > 0);
+    static menu_config_t m;
+    CHECK(menu_config_parse(F[0].menu, F[0].menu_len, &m));
+    CHECK(m.countdown == 20 && m.trigger == 2 && m.n == 32);
+    CHECK_STR(m.title, "My Amiga");
+    for (int i = 0; i < 32; i++) {
+        CHECK(m.item[i].crc == 0xA0000000u + (unsigned)i);
+        CHECK(m.item[i].size == (i & 1 ? K512 : K256));
+        CHECK(!!(m.item[i].flags & MENU_FLAG_HIDDEN) == (i % 3 == 0));
+        CHECK(!strncmp(m.item[i].name, "Kickstart 3.2.2 for the A1200 wi", 32) && strlen(m.item[i].name) == 32);
+        CHECK_STR(m.item[i].note, "A note of twenty-four ch");
+    }
+    // and the bytes: 'WMN2', the whole length, countdown, trigger
+    CHECK(F[0].menu[0] == 'W' && F[0].menu[1] == 'M' && F[0].menu[2] == 'N' && F[0].menu[3] == '2');
+    CHECK((F[0].menu[4] | F[0].menu[5] << 8) == F[0].menu_len && F[0].menu[6] == 20 && F[0].menu[7] == 2);
+    CHECK(F[0].menu_len <= MENU_BLOB_MAX);
+}
+
+static void test_menu_job_targets(void) {
+    // a single adapter, either port
+    reset_all();
+    adapter(LINK_PORT_B, 0, 1u << 20);
+    menu_args(1, "x", 0, 0);
+    CHECK(run(62, "menu", margs).ok);
+    CHECK(F[1].menu_sets == 1 && F[0].menu_sets == 0);
+    // a pair gets the same blob on both
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    menu_args(3, "pair", 15, 1);
+    CHECK(run(63, "menu", margs).ok);
+    CHECK(F[0].menu_sets == 1 && F[1].menu_sets == 1);
+    CHECK(F[0].menu_len == F[1].menu_len && memcmp(F[0].menu, F[1].menu, F[0].menu_len) == 0);
+    // the Amiga is off
+    reset_all();
+    menu_args(1, "x", 10, 1);
+    rc_job_result_t r = run(64, "menu", margs);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "amiga off");
+    // an old link protocol: the targets refuse it before any command
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    F[0].hello.proto = 1;
+    r = run(65, "menu", margs);
+    CHECK(!r.ok && F[0].menu_sets == 0);
+    CHECK_STR(r.error, "adapter error");
+}
+
+static void test_menu_job_errors(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    menu_args(2, "x", 10, 1);
+    // firmware from before the boot menu answers "unknown command"
+    F[0].fail_menu_set = LINK_E_UNKNOWN;
+    rc_job_result_t r = run(70, "menu", margs);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "the adapter's firmware is too old for the boot menu");
+    // the adapter takes less than the blob
+    F[0].fail_menu_set = LINK_E_ARGS;
+    r = run(71, "menu", margs);
+    CHECK_STR(r.error, "the menu settings don't fit");
+    // a bad blob (status 6), a flash fault, a garbled answer: "adapter error"
+    F[0].fail_menu_set = LINK_E_FLASH;
+    r = run(72, "menu", margs);
+    CHECK_STR(r.error, "adapter error");
+    F[0].fail_menu_set = LINK_E_PROTOCOL;
+    r = run(73, "menu", margs);
+    CHECK_STR(r.error, "adapter error");
+    // the usual words for the link's own trouble
+    F[0].fail_menu_set = LINK_E_TIMEOUT;
+    CHECK_STR(run(74, "menu", margs).error, "no answer");
+    F[0].fail_menu_set = LINK_E_BUSY;   // the menu stayed open for the whole wait
+    CHECK_STR(run(75, "menu", margs).error, "busy");
+    // a pair whose second adapter is the old one: A has the settings, the job fails and says so in the log
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    F[1].fail_menu_set = LINK_E_UNKNOWN;
+    r = run(76, "menu", margs);
+    CHECK(!r.ok && F[0].menu_sets == 1 && F[1].menu_sets == 1 && F[0].menu_len > 0);
+    CHECK_STR(r.error, "the adapter's firmware is too old for the boot menu");
+    CHECK(s_notes == 1 && strstr(s_note, "differ"));
+    // the first adapter's failure stops the job before the second is touched
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    F[0].fail_menu_set = LINK_E_UNKNOWN;
+    CHECK(!run(77, "menu", margs).ok && F[1].menu_sets == 0);
+}
+
+// MENU_SET/MENU_GET as link.c parses them: offset u16, total u16, data; offset u16.
+static void test_menu_frames(void) {
+    uint8_t f[LINK_MENU_SET_FRAME], d[LINK_MENU_PIECE];
+    for (int i = 0; i < LINK_MENU_PIECE; i++) d[i] = (uint8_t)i;
+    size_t n = link_frame_menu_set(f, 0x0200, 0x08fe, d, 3);
+    static const uint8_t want[] = {0x0A, 0x00, 0x02, 0xfe, 0x08, 0, 1, 2};
+    CHECK(n == sizeof want && memcmp(f, want, n) == 0);
+    CHECK(link_frame_menu_set(f, 0, 2190, d, LINK_MENU_PIECE) == 5 + LINK_MENU_PIECE && f[5 + 511] == (uint8_t)511);
+    CHECK(link_frame_menu_set(f, 0, 2190, d, LINK_MENU_PIECE + 1) == 0);
+    uint8_t g[LINK_MENU_GET_FRAME];
+    CHECK(link_frame_menu_get(g, 0x0400) == 3 && g[0] == 0x0B && g[1] == 0x00 && g[2] == 0x04);
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -716,6 +935,12 @@ int main(void) {
     test_fetch();
     test_bad_job();
     test_frames();
+    test_menu_parse();
+    test_menu_job_rejects_bad_json();
+    test_menu_blob_matches_adapter_parser();
+    test_menu_job_targets();
+    test_menu_job_errors();
+    test_menu_frames();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

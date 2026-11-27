@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include "adapter_link.h"
 #include "crc32.h"
+#include "menu_config.h"
 #include "rom_console.h"
 
 static int failures;
@@ -61,7 +62,23 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
     return LINK_E_ARGS;
 }
 
+static uint8_t menu_blob[LINK_MENU_BLOB_MAX];
+static uint16_t menu_len;
+static link_status_t menu_status;
+link_status_t link_menu_set(int port, const uint8_t *b, uint16_t len) { (void)port; (void)b; (void)len; return LINK_OK; }
+link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len) {
+    (void)port;
+    *len = 0;
+    if (menu_status) return menu_status;
+    if (menu_len > cap) return LINK_E_PROTOCOL;
+    memcpy(buf, menu_blob, menu_len);
+    *len = menu_len;
+    return LINK_OK;
+}
+
 static void setup(void) {
+    menu_len = 0;
+    menu_status = LINK_OK;
     memset(L, 0, sizeof L);
     arranges = arr_n = reads = 0;
     arr_has_def = false;
@@ -149,9 +166,41 @@ static void test_read(void) {
     CHECK_HAS(out, "no image 3");
 }
 
+static void test_menu_get(void) {
+    setup();
+    run("rom menu-get");
+    CHECK_HAS(out, "no menu settings stored");
+
+    menu_config_t m;
+    menu_config_defaults(&m);
+    snprintf(m.title, sizeof m.title, "My Amiga");
+    m.countdown = 20;
+    m.trigger = MENU_TRIGGER_EITHER;
+    m.n = 1;
+    m.item[0] = (menu_item_t){.crc = 0xdeadbeef, .size = 524288, .flags = MENU_FLAG_HIDDEN};
+    snprintf(m.item[0].name, sizeof m.item[0].name, "Kickstart 3.2");
+    snprintf(m.item[0].note, sizeof m.item[0].note, "A1200");
+    menu_len = (uint16_t)menu_config_build(&m, menu_blob, sizeof menu_blob);
+    CHECK(menu_len > 0);
+    run("rom b menu-get");
+    CHECK_HAS(out, "rom B: menu settings");
+    CHECK_HAS(out, "title \"My Amiga\", countdown on, start-up trigger either, 1 item(s)");
+    CHECK_HAS(out, "countdown 20 s");
+    CHECK_HAS(out, "crc32 deadbeef  512 KB  hidden  \"Kickstart 3.2\"  \"A1200\"");
+
+    menu_blob[10] ^= 0xff;   // damaged
+    run("rom menu-get");
+    CHECK_HAS(out, "don't parse");
+
+    menu_status = LINK_E_UNKNOWN;
+    run("rom menu-get");
+    CHECK_HAS(out, "rom A: error");
+}
+
 int main(void) {
     test_arrange();
     test_read();
+    test_menu_get();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

@@ -1,0 +1,19 @@
+// See link_retry.h.
+#include "link_retry.h"
+
+link_status_t link_retry_busy(const link_retry_t *r) {
+    uint32_t waited = 0;
+    int plain = 0;
+    for (;;) {
+        link_status_t s = r->attempt(r->ctx);
+        if (s != LINK_E_BUSY) return s;
+        if (r->held_by_menu(r->ctx)) {
+            if (waited >= LINK_BUSY_MENU_MS) return LINK_E_BUSY;
+            if (r->waiting) r->waiting(r->ctx, waited);
+            r->sleep_ms(r->ctx, LINK_BUSY_POLL_MS);
+            waited += LINK_BUSY_POLL_MS;
+        } else if (++plain >= LINK_BUSY_TRIES) {
+            return LINK_E_BUSY;
+        }
+    }
+}

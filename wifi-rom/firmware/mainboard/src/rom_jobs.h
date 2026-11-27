@@ -11,6 +11,9 @@
  *   arrange {order[], default}   ARRANGE on each adapter.
  *   restart {crc, size}|{menu}   RESTART on the one adapter of a 16-bit board (a pair is refused).
  *   fetch   {crc, size}          READ the image from the first adapter, POST it as a WROM container (rom-upload).
+ *   menu    {t, c, k, i:[{c,s,n,o,h}]}  the boot menu's settings (title, countdown, start-up trigger, per image crc,
+ *                                size, name, note, hidden): encoded into menu_config.h's blob (the adapter's own
+ *                                encoder, built in here) and written to each adapter (both of a pair; MENU_SET).
  *
  * The network goes through rom_job_env_t, so this runs on the host against a fake link and fake transfers
  * (test/test_jobs.c). Errors are short words for the web: see the ERR_ list in rom_jobs.c.
@@ -18,6 +21,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "adapter_link.h"
+#include "menu_config.h"
 #include "rom_client.h"
 #include "rom_report.h"
 
@@ -40,7 +44,7 @@ typedef struct {
 } rom_job_env_t;
 
 // --- the parsed arguments (exposed for the host tests) ---
-typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH } rom_job_kind_t;
+typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU } rom_job_kind_t;
 typedef struct {
     rom_job_kind_t kind;
     char sha256[65];             // add
@@ -52,6 +56,7 @@ typedef struct {
     int n_order;
     bool has_default;
     link_ref_t def;
+    menu_config_t cfg;           // menu (~2.3 KB)
 } rom_job_args_t;
 
 // Parses kind + args (the raw JSON object). False if either doesn't fit the wire contract.

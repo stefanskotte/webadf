@@ -16,3 +16,12 @@
 size_t link_frame_arrange(uint8_t out[LINK_ARRANGE_FRAME_MAX], const link_ref_t *order, int n, const link_ref_t *def);
 // READ: 0x09, crc, size, pos, len u16. Returns its length (LINK_READ_FRAME).
 size_t link_frame_read(uint8_t out[LINK_READ_FRAME], link_ref_t img, uint32_t pos, uint16_t len);
+
+// MENU_SET: 0x0A, offset u16, total u16, data (len <= LINK_MENU_PIECE). Returns its length, 0 if len is out of range.
+#define LINK_MENU_PIECE      512
+#define LINK_MENU_SET_FRAME  (5 + LINK_MENU_PIECE)
+size_t link_frame_menu_set(uint8_t out[LINK_MENU_SET_FRAME], uint16_t offset, uint16_t total, const uint8_t *data,
+                           size_t len);
+// MENU_GET: 0x0B, offset u16. Returns its length (3).
+#define LINK_MENU_GET_FRAME  3
+size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);

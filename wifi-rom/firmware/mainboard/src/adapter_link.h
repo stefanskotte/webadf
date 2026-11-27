@@ -22,7 +22,7 @@ typedef enum {
     LINK_OK = 0,
     // the adapter's own status codes (link.c)
     LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
-    LINK_E_BUSY,             // compacting the store to make room for an upload: ask again (link_upload does)
+    LINK_E_BUSY,             // compacting the store, or the banner/menu is up: ask again (every call here does: link_retry.h)
     // this end's
     LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
     LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
@@ -100,6 +100,20 @@ link_status_t link_restart(int port, int i);
 // progress (may be NULL) is called after each block with the bytes sent so far.
 link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
                           void (*progress)(uint32_t done, uint32_t total));
+
+// The boot menu's settings (menu_config.h's blob, little-endian, <= LINK_MENU_BLOB_MAX bytes) to the adapter, in
+// pieces of LINK_MENU_PIECE; the adapter commits on the last piece when the blob checks (LINK_E_FLASH if it doesn't).
+// LINK_E_UNKNOWN: an adapter whose firmware has no boot menu. link_menu_get reads the stored blob back into
+// buf[0..cap): *len its length, 0 if none is stored (the menu uses its defaults); LINK_E_PROTOCOL if it doesn't fit.
+#define LINK_MENU_BLOB_MAX 2304   // menu_config.h's MENU_BUF_SIZE: the most the adapter takes
+link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len);
+link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len);
+
+// Every command that can answer BUSY is asked again (link_retry.h) while the adapter's banner, start-up check or boot
+// menu holds it, for up to LINK_BUSY_MENU_MS. This hook (may be NULL) is told once a second how long it has waited,
+// for the log.
+typedef void (*link_wait_note_t)(int port, uint32_t waited_ms);
+void link_set_wait_note(link_wait_note_t f);
 
 // Hold the Amiga's /RST for ms (Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
 void link_amiga_reset(uint32_t ms);

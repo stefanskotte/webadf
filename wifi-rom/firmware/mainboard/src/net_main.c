@@ -381,6 +381,14 @@ static bool job_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
 
 static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", msg); }
 
+// The link retries a command the adapter answers BUSY to while its banner or boot menu is up (up to 5 min, adapter_link.h):
+// say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
+static void job_waiting(int port, uint32_t waited_ms) {
+    if (waited_ms % 30000 == 0)
+        wf_logf(WF_INFO, "job: adapter %c is showing the boot menu: waiting for it (%lu s so far)", 'A' + port,
+                (unsigned long)(waited_ms / 1000));
+}
+
 // The image buffer, if PSRAM is there (NULL: add and fetch answer "no memory").
 static uint8_t *image_buffer(void) {
     static int ok = -1;
@@ -399,8 +407,10 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     net.c = c;
     net.token = token;
     rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img};
+    link_set_wait_note(job_waiting);
     uint32_t t0 = now_ms();
     s_job_res = rom_job_run(job, &env);
+    link_set_wait_note(NULL);
     s_have_res = true;
     s_rom_ack = (uint32_t)job->seq;
     wf_logf(s_job_res.ok ? WF_INFO : WF_WARN, "job %d: %s%s (index %d, %lu ms)", job->seq,

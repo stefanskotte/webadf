@@ -6,6 +6,7 @@
 #include <string.h>
 #include "adapter_link.h"
 #include "crc32.h"
+#include "menu_config.h"
 #include "pico/time.h"
 
 static const char *ROLE_NAMES[] = {"16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"};
@@ -143,11 +144,31 @@ static void cmd_read(int port, int n) {
            crc == r.crc ? "matches" : "MISMATCH: not", (unsigned long)r.crc);
 }
 
+// rom menu-get: the boot menu's settings the adapter holds, read back and decoded.
+static void cmd_menu_get(int port) {
+    static uint8_t blob[LINK_MENU_BLOB_MAX];
+    static menu_config_t m;
+    uint16_t len;
+    link_status_t s = link_menu_get(port, blob, sizeof blob, &len);
+    if (s) { report(port, s); return; }
+    if (!len) { printf("rom %c: no menu settings stored (the menu uses its defaults)\n", 'A' + port); return; }
+    if (!menu_config_parse(blob, len, &m)) { printf("rom %c: the stored settings (%u bytes) don't parse\n", 'A' + port, len); return; }
+    static const char *const TRIG[] = {"off", "right mouse button", "Help", "either"};
+    printf("rom %c: menu settings (%u bytes): title \"%s\", countdown %s, start-up trigger %s, %d item(s)\n", 'A' + port,
+           len, m.title[0] ? m.title : MENU_TITLE_DEF, m.countdown ? "on" : "off", TRIG[m.trigger & 3], m.n);
+    if (m.countdown) printf("rom %c: countdown %u s\n", 'A' + port, m.countdown);
+    for (int i = 0; i < m.n; i++)
+        printf("rom %c: crc32 %08lx %4lu KB%s  \"%s\"  \"%s\"\n", 'A' + port, (unsigned long)m.item[i].crc,
+               (unsigned long)(m.item[i].size / 1024), m.item[i].flags & MENU_FLAG_HIDDEN ? "  hidden" : "", m.item[i].name,
+               m.item[i].note);
+}
+
 static const char HELP[] =
     "rom [a|b] status            the adapter: firmware, role, what it serves\n"
     "rom [a|b] list              its images (* selected, > serving)\n"
     "rom [a|b] restart <n>       restart the running Amiga into image n now (it becomes the default)\n"
     "rom [a|b] menu              restart the running Amiga into the ROM menu\n"
+    "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
     "rom [a|b] role 16|hi|lo     this adapter's half of a 32-bit pair (from the next reset)\n"
     "rom [a|b] delete <n>        remove image n\n"
@@ -199,6 +220,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "status", 6)) cmd_status(port);
     else if (!strncmp(p, "list", 4)) cmd_list(port);
     else if (!strncmp(p, "log", 3)) cmd_log(port);
+    else if (!strncmp(p, "menu-get", 8) && (p[8] == ' ' || p[8] == 0)) cmd_menu_get(port);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

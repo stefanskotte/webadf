@@ -4,6 +4,7 @@
 #include <string.h>
 #include "crc32.h"
 #include "link_frames.h"
+#include "link_retry.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
@@ -186,6 +187,42 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
     return call_ms(port, req, n, out, max, got, LINK_WAIT_LONG);
 }
 
+// The BUSY retry (link_retry.h) around one exchange: the commands that change the store, the table or the settings
+// answer BUSY while the banner, the start-up check or the boot menu is up (adapter link.c), and WRITE_BEGIN while it
+// compacts. HELLO tells which (its phase); the wait for a menu is bounded (LINK_BUSY_MENU_MS).
+static link_wait_note_t s_wait_note;
+void link_set_wait_note(link_wait_note_t f) { s_wait_note = f; }
+
+typedef struct {
+    int port;
+    const uint8_t *req;
+    size_t n;
+    uint8_t *out;
+    size_t max, *got;
+    uint32_t ready_ms;
+} busy_call_t;
+
+static link_status_t busy_attempt(void *ctx) {
+    busy_call_t *c = ctx;
+    return call_ms(c->port, c->req, c->n, c->out, c->max, c->got, c->ready_ms);
+}
+static bool busy_held(void *ctx) {
+    busy_call_t *c = ctx;
+    link_hello_t h;
+    return link_hello_ms(c->port, &h, LINK_WAIT_QUICK) == LINK_OK && h.phase != 0;
+}
+static void busy_sleep(void *ctx, uint32_t ms) { (void)ctx; sleep_ms(ms); }
+static void busy_waiting(void *ctx, uint32_t waited_ms) {
+    if (s_wait_note) s_wait_note(((busy_call_t *)ctx)->port, waited_ms);
+}
+
+static link_status_t call_busy(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                               uint32_t ready_ms) {
+    busy_call_t c = {port, req, n, out, max, got, ready_ms};
+    link_retry_t r = {busy_attempt, busy_held, busy_sleep, busy_waiting, &c};
+    return link_retry_busy(&r);
+}
+
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
@@ -229,7 +266,7 @@ link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms) {
 static link_status_t one_arg(int port, uint8_t cmd, int a) {
     if (a < 0 || a > 255) return LINK_E_ARGS;
     uint8_t r[2] = {cmd, (uint8_t)a};
-    return link_call(port, r, 2, NULL, 0, NULL);
+    return call_busy(port, r, 2, NULL, 0, NULL, LINK_WAIT_LONG);
 }
 link_status_t link_select(int port, int i) { return one_arg(port, 0x03, i); }
 link_status_t link_role(int port, int role) { return one_arg(port, 0x04, role); }
@@ -249,7 +286,7 @@ link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_
     uint8_t r[LINK_ARRANGE_FRAME_MAX];
     size_t k = link_frame_arrange(r, order, n, def);
     if (!k) return LINK_E_ARGS;
-    return link_call(port, r, k, NULL, 0, NULL);
+    return call_busy(port, r, k, NULL, 0, NULL, LINK_WAIT_LONG);
 }
 
 link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len) {
@@ -272,24 +309,59 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
     // The adapter may first compact its store to make room: it answers "busy" once a step would take it past its 15 s
     // budget (adapter link.c COMPACT_BUDGET_US), keeping the work done, until there is room; each try waits up to
     // LINK_WAIT_WRITE_BEGIN for READY, as the step it is in always finishes. A 15 MB store compacts in well under 30
-    // tries.
-    link_status_t s;
-    for (int tries = 0;
-         (s = call_ms(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN)) == LINK_E_BUSY && tries < 30; tries++) {}
+    // tries. Or the menu is open: wait for it (call_busy), as for every command below.
+    link_status_t s = call_busy(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN);
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
         uint32_t k = size - pos < UPLOAD_BLOCK ? size - pos : UPLOAD_BLOCK;
         req[0] = 0x11;
         put32(req + 1, pos);
         memcpy(req + 5, img + pos, k);
-        if ((s = link_call(port, req, 5 + k, NULL, 0, NULL))) return s;
+        if ((s = call_busy(port, req, 5 + k, NULL, 0, NULL, LINK_WAIT_LONG))) return s;
         if (progress) progress(pos + k, size);
     }
     req[0] = 0x12;
-    if ((s = link_call(port, req, 1, b, sizeof b, &n))) return s;
+    if ((s = call_busy(port, req, 1, b, sizeof b, &n, LINK_WAIT_LONG))) return s;
     if (n < 1) return LINK_E_PROTOCOL;
     if (index) *index = (int8_t)b[0];
     return LINK_OK;
+}
+
+link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
+    static uint8_t req[LINK_MENU_SET_FRAME];
+    if (len == 0 || len > LINK_MENU_BLOB_MAX) return LINK_E_ARGS;
+    link_lock(UINT32_MAX);
+    link_status_t s = LINK_OK;
+    for (uint32_t pos = 0; pos < len && !s; pos += LINK_MENU_PIECE) {
+        uint32_t k = len - pos < LINK_MENU_PIECE ? len - pos : LINK_MENU_PIECE;
+        size_t n = link_frame_menu_set(req, (uint16_t)pos, len, blob + pos, k);
+        s = call_busy(port, req, n, NULL, 0, NULL, LINK_WAIT_LONG);   // the last piece commits: a flash write
+    }
+    link_unlock();
+    return s;
+}
+
+link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len) {
+    uint8_t req[LINK_MENU_GET_FRAME], b[2 + LINK_MENU_PIECE];
+    *len = 0;
+    link_lock(UINT32_MAX);
+    link_status_t s = LINK_OK;
+    uint32_t total = 0;
+    for (uint32_t pos = 0;; ) {
+        size_t n = link_frame_menu_get(req, (uint16_t)pos), got = 0;
+        if ((s = link_call(port, req, n, b, sizeof b, &got))) break;
+        if (got < 2) { s = LINK_E_PROTOCOL; break; }
+        uint32_t t = le16(b), k = got - 2;
+        if (pos == 0) total = t;
+        if (t != total || t > cap || k > total - pos) { s = LINK_E_PROTOCOL; break; }   // changed meanwhile, or no room
+        memcpy(buf + pos, b + 2, k);
+        pos += k;
+        if (pos >= total) break;
+        if (k == 0) { s = LINK_E_PROTOCOL; break; }
+    }
+    if (!s) *len = (uint16_t)total;
+    link_unlock();
+    return s;
 }
 
 link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,

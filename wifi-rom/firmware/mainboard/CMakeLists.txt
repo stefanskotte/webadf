@@ -34,13 +34,14 @@ set(SHARED_NET
 
 add_executable(wifirom_main
   src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c
-  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c
-  ${ADAPTER_SRC}/crc32.c ${FLOPPY_SRC}/sha256.c
+  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c
+  ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
   ${SHARED_NET}
 )
 # src first: the floppy's directory is searched after this board's own headers.
 target_include_directories(wifirom_main PRIVATE src ${ADAPTER_SRC} ${FLOPPY_SRC} ${FLOPPY_FW})
 target_compile_definitions(wifirom_main PRIVATE
+  MENU_CONFIG_NO_FLASH   # the adapter's menu_config.c without its flash: the one encoder of the boot menu's blob
   WIFIROM_FW_VERSION=\"${WIFIROM_FW_VERSION}\"
   WEBADF_HOST=\"webadf.vercel.app\"
   PORTAL_TITLE=\"wifirom\ Setup\"
