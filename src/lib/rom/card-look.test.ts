@@ -47,7 +47,7 @@ describe('romBoardStatus', () => {
     expect(romBoardStatus(new Date(NOW - 61_000), state(), NOW)).toMatchObject({ ok: false, words: 'Board is offline' });
     expect(romBoardStatus(null, null, NOW)).toMatchObject({ ok: false, reason: 'offline' });
     expect(romBoardStatus(new Date(NOW), state({ adapters: ['ok', 'unpowered'] }), NOW)).toMatchObject({ ok: false, words: 'Amiga is off' });
-    expect(romBoardStatus(new Date(NOW), null, NOW)).toMatchObject({ reason: 'amiga_off' });
+    expect(romBoardStatus(new Date(NOW), null, NOW)).toMatchObject({ ok: false, reason: 'no_report', words: "The board hasn't reported its ROMs yet" });
   });
 });
 

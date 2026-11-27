@@ -17,6 +17,7 @@ async function admin(stmt: string) {
 const { getDb, closeDb } = await import('@/db');
 const { migrate } = await import('drizzle-orm/node-postgres/migrator');
 const { eq } = await import('drizzle-orm');
+const { JOB_WORDS } = await import('./job-words');
 const { organization } = await import('@/db/schema/auth');
 const { devices } = await import('@/db/schema/devices');
 const { blobs } = await import('@/db/schema/catalog');
@@ -49,6 +50,7 @@ beforeAll(async () => {
   await db.insert(devices).values([
     dev('b16'), dev('b32', { romState: state({ bus: 32 }) }),
     dev('boff', { lastSeenAt: new Date(NOW.getTime() - 120_000) }),
+    dev('bnoreport', { romState: null, romStateAt: null }),
     dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
     dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'),
@@ -81,6 +83,10 @@ describe('createRomJob refusals', () => {
   it('offline and amiga_off', async () => {
     expect(await create('boff', 'add', add16)).toEqual({ ok: false, reason: 'offline' });
     expect(await create('bamiga', 'add', add16)).toEqual({ ok: false, reason: 'amiga_off' });
+  });
+  it('no_report: online but nothing reported yet', async () => {
+    expect(await create('bnoreport', 'add', add16)).toEqual({ ok: false, reason: 'no_report' });
+    expect(JOB_WORDS.no_report).toBe("The board hasn't reported its ROMs yet");
   });
   it('bad args', async () => {
     expect(await create('b16', 'add', { sha256: 'x' })).toEqual({ ok: false, reason: 'bad_args' });

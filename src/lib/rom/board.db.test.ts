@@ -165,7 +165,7 @@ describe('romBoardOnline', () => {
     expect(romBoardOnline({ lastSeenAt: new Date(now.getTime() - 61_000), romState: st(['ok']) }, now)).toEqual({ ok: false, reason: 'offline' });
     expect(romBoardOnline({ lastSeenAt: null, romState: null }, now)).toEqual({ ok: false, reason: 'offline' });
   });
-  it('is amiga_off when the board has not reported rom state yet', () => {
-    expect(romBoardOnline({ lastSeenAt: now, romState: null }, now)).toEqual({ ok: false, reason: 'amiga_off' });
+  it('is no_report when the board has not reported rom state yet', () => {
+    expect(romBoardOnline({ lastSeenAt: now, romState: null }, now)).toEqual({ ok: false, reason: 'no_report' });
   });
 });

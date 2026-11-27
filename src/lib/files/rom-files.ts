@@ -27,13 +27,13 @@ export async function findRomBoard(orgId: string, id: string): Promise<RomBoard 
 /** A board's mark: none when it can take jobs. */
 export function boardMarks(b: RomBoard, now = new Date()): string[] {
   const o = romBoardOnline(b, now);
-  return o.ok ? [] : [o.reason === 'offline' ? 'offline' : 'amiga-off'];
+  return o.ok ? [] : [o.reason === 'offline' ? 'offline' : o.reason === 'no_report' ? 'no-report' : 'amiga-off'];
 }
 
 export { JOB_WORDS } from '@/lib/rom/job-words';
 
 /** The reasons that hold for the whole board, not one ROM: they refuse the op whatever it brings. */
-export const BOARD_WIDE: ReadonlySet<RomJobRefusal> = new Set(['offline', 'amiga_off', 'not_found', 'not_rom']);
+export const BOARD_WIDE: ReadonlySet<RomJobRefusal> = new Set(['offline', 'no_report', 'amiga_off', 'not_found', 'not_rom']);
 
 export function refuseJob(reason: RomJobRefusal): never {
   const notFound = reason === 'not_found' || reason === 'not_rom';
