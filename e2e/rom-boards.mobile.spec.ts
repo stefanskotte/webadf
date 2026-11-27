@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { signUpFresh } from './helpers';
 import { cleanupSeeded } from './device-helpers';
 import { pairRomBoard, reportRom, rom, romReport } from './rom-board';
+import { swap16 } from '@/lib/rom/test-rom';
 
 /** The ROM board card at 390 x 844 with touch: the list, its marks and the controls fit the width and stay reachable. */
 
@@ -48,5 +49,26 @@ test('the ROM board card fits a phone: rows, star, running, row menu and Arrange
   expect((await up.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await up.tap();
   await expect(page.getByTestId(`rom-pending-${deviceId}`)).toContainText('moved to 1');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('ROM: on a phone: Browse files adds a Kickstart from the phone, in any layout', async ({ page }) => {
+  await signUpFresh(page);
+  await page.goto(`/files?${new URLSearchParams({ left: 'ROM:', right: 'STASH:', active: 'left' })}`);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="pane-left-add-files"]');
+    return !!el && Object.keys(el).some((k) => k.startsWith('__reactProps$'));
+  });
+  const browse = page.getByTestId('pane-left-add-files');
+  await expect(browse).toHaveText('Browse files');
+  await expect(page.getByTestId('pane-left-add-files-hint')).toContainText('both halves of a split ROM');
+  const box = await browse.boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+
+  // A byte-swapped dump, picked on the phone: normalised in the browser like a drop, listed once.
+  await page.getByTestId('pane-left-add-files-input').setInputFiles({ name: 'kick.rom', mimeType: 'application/octet-stream', buffer: Buffer.from(swap16(A.bytes)) });
+  const row = page.getByTestId('pane-left').locator('[data-testid="pane-row"][data-name="kick"]');
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await expect(row.getByTestId('pane-row-sub')).toContainText('40.63');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
