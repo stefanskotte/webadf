@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import { eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { romJobs } from '@/db/schema/roms';
-import { swap16 } from '@/lib/rom/test-rom';
+import { splitWords, swap16 } from '@/lib/rom/test-rom';
 import { createHash } from 'node:crypto';
 import { signUpFresh } from './helpers';
 import { cleanupSeeded } from './device-helpers';
@@ -76,6 +76,30 @@ test('ROM: takes a Kickstart dropped from the computer in any layout, once', asy
   const list = await (await page.request.get('/api/roms')).json() as { roms: Array<{ sha256: string; size: number }> };
   expect(list.roms).toHaveLength(1);
   expect(list.roms[0].sha256).toBe(sha(A.bytes));
+
+  // A ROM is only ever added with its bytes: the old claim by hash is refused by the route.
+  const claim = await page.request.post('/api/roms', { data: { sha256: sha(B.bytes), size: B.size, sourceName: 'x.rom' } });
+  expect(claim.status()).toBe(415);
+
+  // No ROM board in this org: the WIFIROM: device is not offered.
+  await expect(page.getByTestId('files-dev-ROM')).toBeVisible();
+  await expect(page.getByTestId('files-dev-WIFIROM')).toHaveCount(0);
+});
+
+test('ROM: joins two dropped halves into one ROM, and refuses a lone half with the reason', async ({ page }) => {
+  await signUpFresh(page);
+  await openFiles(page, 'ROM:', 'STASH:');
+  const [hi, lo] = splitWords(B.bytes);
+  // One half alone is no Kickstart: refused, said why, nothing listed.
+  await dropRomFiles(page, [{ name: 'kick-hi.bin', bytes: hi }]);
+  await expect(page.getByText('Nothing was added to ROM:.')).toBeVisible(LIVE);
+  await expect(page.getByText(/kick-hi\.bin: .*copy both halves together/)).toBeVisible();
+  await expect(rowsOf(page, 'left')).toHaveCount(0);
+  // Both halves together (either order): one ROM, the canonical image.
+  await dropRomFiles(page, [{ name: 'kick-lo.bin', bytes: lo }, { name: 'kick-hi.bin', bytes: hi }]);
+  await expect(rowsOf(page, 'left')).toHaveCount(1, LIVE);
+  const list = await (await page.request.get('/api/roms')).json() as { roms: Array<{ sha256: string }> };
+  expect(list.roms.map((r) => r.sha256)).toEqual([sha(B.bytes)]);
 });
 
 test('a ROM board shows its card: images in menu order, the default starred, the running one tagged', async ({ page, request }) => {
@@ -102,6 +126,7 @@ test('a ROM board shows its card: images in menu order, the default starred, the
 test('copy ROM: -> board is an add job; the board fetches the WROM, reports it, the card offers a restart', async ({ page, request }) => {
   const { deviceId, token } = await world(page, request);
   await openFiles(page, 'ROM:', `WIFIROM:/${deviceId}`);
+  await expect(page.getByTestId('files-dev-WIFIROM')).toBeVisible();
   await expect(rowsOf(page, 'right')).toHaveCount(3, LIVE);
   // The board volume lists its images with their place in the Amiga's menu.
   await expect(page.getByTestId('pane-right').getByTestId('pane-rom-menu')).toHaveText(['1', '2', '3']);

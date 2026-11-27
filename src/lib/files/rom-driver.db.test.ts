@@ -19,7 +19,7 @@ const { devices } = await import('@/db/schema/devices');
 const { diskStore } = await import('@/lib/storage');
 const { insertStash } = await import('@/lib/stash');
 const { registerRom, listRoms } = await import('@/lib/rom/library');
-const { makeTestRom, swap16 } = await import('@/lib/rom/test-rom');
+const { makeTestRom, swap16, splitWords, pseudoRandom } = await import('@/lib/rom/test-rom');
 const { crc32 } = await import('@/lib/rom/recognise');
 const { listSendTargets } = await import('@/lib/send-targets');
 const { hashDeviceToken } = await import('@/lib/device-token');
@@ -39,8 +39,7 @@ async function stash(path: string, bytes: Uint8Array) {
   if (!r.ok) throw new Error(r.code);
 }
 async function addRom(orgId: string, bytes: Uint8Array, sourceName: string) {
-  const s = await put(bytes);
-  return (await registerRom(orgId, 'u1', { sha256: s, size: bytes.length, sourceName })).rom;
+  return (await registerRom(orgId, 'u1', { files: [{ name: sourceName, bytes }], sourceName })).rom;
 }
 const romA = makeTestRom({ ver: 47, rev: 111, size: 524288 });
 const romB = makeTestRom({ ver: 37, rev: 175, size: 262144 });
@@ -117,6 +116,53 @@ describe('ROM: write', () => {
     await stash('junk.bin', new Uint8Array(1000).fill(7));
     const out = await runOp(ctx, { op: 'copy', sources: ['STASH:/junk.bin'], dest: 'ROM:', onClash: 'ask' });
     expect(out.kind === 'refused' || (out.kind === 'done' && !out.items[0].ok)).toBe(true);
+  });
+
+  it('joins the two halves of a split ROM copied together from STASH:, as one ROM', async () => {
+    const whole = makeTestRom({ ver: 40, rev: 71, size: 524288 });
+    const [hi, lo] = splitWords(whole);
+    await stash('pair/k-hi.bin', hi); await stash('pair/k-lo.bin', lo);
+    const before = (await listRoms('r1')).length;
+    const out = await runOp(ctx, { op: 'copy', sources: ['STASH:/pair/k-lo.bin', 'STASH:/pair/k-hi.bin'], dest: 'ROM:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'done', items: [{ ok: true }, { ok: true }] });
+    expect((await listRoms('r1')).length).toBe(before + 1);
+    expect((await listRoms('r1')).some((r) => r.sha256 === sha(whole))).toBe(true);
+  });
+
+  it('refuses a lone half (no Kickstart on its own) with the reason, and adds no junk ROM', async () => {
+    const [hi] = splitWords(makeTestRom({ ver: 40, rev: 72, size: 524288 }));
+    await stash('lone-hi.bin', hi);
+    const before = (await listRoms('r1')).length;
+    const out = await runOp(ctx, { op: 'copy', sources: ['STASH:/lone-hi.bin'], dest: 'ROM:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'done', items: [{ ok: false, refusal: { detail: expect.stringMatching(/^lone-hi\.bin: not a Kickstart image on its own/) } }] });
+    expect((await listRoms('r1')).length).toBe(before);
+  });
+
+  it('two files that are no pair are each tried alone', async () => {
+    const good = makeTestRom({ ver: 40, rev: 73, size: 262144 });
+    await stash('two/good.rom', good); await stash('two/junk.bin', pseudoRandom(262144, 11));
+    const out = await runOp(ctx, { op: 'copy', sources: ['STASH:/two/good.rom', 'STASH:/two/junk.bin'], dest: 'ROM:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'done', items: [{ ok: true }, { ok: false, refusal: { detail: expect.stringMatching(/not a Kickstart image on its own/) } }] });
+  });
+
+  it("says the normaliser's warnings on the item", async () => {
+    const bad = makeTestRom({ ver: 40, rev: 74, size: 262144 }); bad[100] ^= 0xff;
+    await stash('badsum.rom', bad);
+    const out = await runOp(ctx, { op: 'copy', sources: ['STASH:/badsum.rom'], dest: 'ROM:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'done', items: [{ ok: true, note: expect.stringMatching(/checksum does not add up/) }] });
+  });
+
+  it('a board image ROM: already has is skipped as "already in ROM:", with no fetch queued', async () => {
+    const src = `WIFIROM:/rb1/${crc32(romA)}-524288`;
+    const out = await runOp(ctx, { op: 'copy', sources: [src], dest: 'ROM:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'done', items: [{ ok: true, skipped: true, note: 'already in ROM:' }] });
+    expect(out.kind === 'done' && 'job' in out && out.job).toBeFalsy();
+  });
+
+  it('refuses a board image copied anywhere but ROM:, up front', async () => {
+    const src = `WIFIROM:/rb1/${crc32(romA)}-524288`;
+    const out = await runOp(ctx, { op: 'copy', sources: [src], dest: 'STASH:', onClash: 'ask' });
+    expect(out).toMatchObject({ kind: 'refused', refusal: { code: 'unsupported', detail: 'Copy it to ROM: first' } });
   });
 
   it('refuses a move from ROM: into WIFIROM: and into a folder of ROM:', async () => {

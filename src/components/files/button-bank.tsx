@@ -15,14 +15,14 @@ import { PANE_DEVICES, type Device } from '@/lib/files/path';
  * phone bar do this. 24 px rows (WCAG 2.2's target size, the mock-up's height), so the bank takes little from the panes.
  */
 export function ButtonBank(p: {
-  device: Device | null; reasons: Record<BankCommand, string | null>; busy: boolean; showInfo: boolean; primaryCopy: boolean;
+  device: Device | null; devices?: readonly Device[]; reasons: Record<BankCommand, string | null>; busy: boolean; showInfo: boolean; primaryCopy: boolean;
   onDevice(d: Device): void; onCommand(c: BankCommand): void;
 }) {
   return (
     <div data-testid="files-bank" data-transfers-anchor="" className="grid grid-cols-[120px_minmax(0,1fr)] border-t max-lg:hidden"
          style={{ borderColor: 'var(--line)', background: 'var(--surface-2)' }}>
       <div role="group" aria-label="Devices" data-testid="files-devices" className="flex flex-col gap-1 border-r p-1.5" style={{ borderColor: 'var(--line)' }}>
-        {PANE_DEVICES.map((d) => (
+        {(p.devices ?? PANE_DEVICES).map((d) => (
           <button key={d} type="button" aria-pressed={p.device === d} data-testid={`files-dev-${d}`} onClick={() => p.onDevice(d)}
                   className="min-h-6 rounded-[7px] border px-2 py-0.5 text-left font-mono text-[12px] focus-visible:outline-2 focus-visible:outline-(--ring)"
                   style={p.device === d ? { background: 'var(--ink)', color: 'var(--surface)', borderColor: 'var(--ink)' }

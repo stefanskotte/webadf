@@ -4,7 +4,6 @@
 // is one sha256), renames and deletes. A copy from WIFIROM:/<board>/<crc>-<size> queues a fetch job instead: the
 // board sends the image back and it arrives in the library later. Per organisation: nothing of another's is found.
 // SERVER ONLY.
-import { createHash } from 'node:crypto';
 import { diskStore } from '@/lib/storage';
 import { deleteRom, listRoms, registerRom, renameRom, RomRegisterError } from '@/lib/rom/library';
 import { normaliseRom, RomLayoutError } from '@/lib/rom/layout';
@@ -62,36 +61,79 @@ function refusalOf(e: unknown): Refusal | null {
   return null;
 }
 
-/** One file brought into the library: normalised, stored by its canonical hash, registered. `skipped`: already there. */
-async function addFile(ctx: FsCtx, top: IncomingTop): Promise<OpItem> {
+type RomFile = { name: string; bytes: Uint8Array };
+
+/** One incoming top as a single file with its bytes, or the item that refuses it. */
+async function fileOf(top: IncomingTop): Promise<RomFile | OpItem> {
   const files = top.items.filter((i) => i.kind === 'file');
   if (top.items.some((i) => i.kind === 'dir') || files.length !== 1) {
-    return { source: top.source, ok: false, refusal: { code: 'unsupported', detail: 'One ROM file at a time; drop a pair of halves in the ROM: pane' } };
+    return { source: top.source, ok: false, refusal: { code: 'unsupported', detail: 'One ROM file at a time, or the two halves of a split ROM' } };
   }
   const f = files[0];
   try {
     const bytes = f.bytes ?? await diskStore.read(f.sha256!).catch((): never => refuse('blob_unavailable', 503));
-    const name = f.rel[f.rel.length - 1];
-    const { image } = normaliseRom([{ name, bytes }]);
-    const sha256 = sha256Hex(image);
-    await diskStore.put(sha256, image);
-    const { existed } = await registerRom(ctx.orgId, ctx.userId, { sha256, size: image.length, sourceName: name });
-    return existed ? { source: top.source, ok: true, skipped: true } : { source: top.source, ok: true };
+    return { name: f.rel[f.rel.length - 1], bytes };
   } catch (e) {
     if (e instanceof Refused) return { source: top.source, ok: false, refusal: e.refusal };
-    const refusal = refusalOf(e);
-    if (!refusal) throw e;
-    return { source: top.source, ok: false, refusal };
+    throw e;
   }
 }
 
-const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+/** What an added ROM's item says: skipped when ROM: had it already, the normaliser's warnings as its note. */
+function added(source: string, existed: boolean, warnings: string[]): OpItem {
+  const note = [...(existed ? ['already in ROM:'] : []), ...warnings].join('; ');
+  return { source, ok: true, ...(existed ? { skipped: true as const } : {}), ...(note ? { note } : {}) };
+}
 
-/** A copy out of a board image: a fetch job; the image reaches the library when the board sends it. */
-async function fetchFrom(ctx: OpCtx, top: IncomingTop): Promise<{ item: OpItem; jobId?: string }> {
+/** Files brought into the library: normalised here (registerRom), stored by the canonical hash, registered. */
+async function addFiles(ctx: FsCtx, sources: string[], files: RomFile[]): Promise<OpItem[]> {
+  try {
+    const { existed, warnings } = await registerRom(ctx.orgId, ctx.userId, { files, sourceName: files.map((f) => f.name).join(' + ') });
+    return sources.map((s) => added(s, existed, warnings));
+  } catch (e) {
+    if (e instanceof Refused) return sources.map((source) => ({ source, ok: false, refusal: e.refusal }));
+    const refusal = refusalOf(e);
+    if (!refusal) throw e;
+    return sources.map((source) => ({ source, ok: false, refusal }));
+  }
+}
+
+/**
+ * The incoming files (not board images): two single files of the same size are tried as a split pair first (each
+ * half alone is no Kickstart); if they are not one, each goes on its own, as any other count does. A single file that
+ * is no Kickstart in any layout is refused with the reason (normaliseRom strict), never kept as a junk ROM.
+ */
+async function addAll(ctx: FsCtx, tops: IncomingTop[]): Promise<Map<string, OpItem>> {
+  const out = new Map<string, OpItem>();
+  const got = await Promise.all(tops.map(fileOf));
+  const ready: Array<{ source: string; file: RomFile }> = [];
+  got.forEach((g, i) => { if ('bytes' in g) ready.push({ source: tops[i].source, file: g }); else out.set(tops[i].source, g); });
+  if (tops.length === 2 && ready.length === 2 && ready[0].file.bytes.length === ready[1].file.bytes.length) {
+    try {
+      // A pair the normaliser cannot join throws before anything is stored: then each is tried alone below.
+      normaliseRom(ready.map((r) => r.file), { strict: true });
+      const items = await addFiles(ctx, ready.map((r) => r.source), ready.map((r) => r.file));
+      items.forEach((it) => out.set(it.source, it));
+      return out;
+    } catch (e) {
+      if (!(e instanceof RomLayoutError)) throw e;
+    }
+  }
+  for (const r of ready) out.set(r.source, (await addFiles(ctx, [r.source], [r.file]))[0]);
+  return out;
+}
+
+/**
+ * A copy out of a board image: a fetch job; the image reaches the library when the board sends it. One ROM: has
+ * already (same crc and size) is skipped, said as "already in ROM:" -- no pointless fetch.
+ */
+async function fetchFrom(ctx: OpCtx, top: IncomingTop, library: RomRow[]): Promise<{ item: OpItem; jobId?: string }> {
   const p = parsePath(top.source);
   const im = p ? await imageOf(ctx.orgId, p) : null;
   if (!im) return { item: { source: top.source, ok: false, refusal: { code: 'not_found' } } };
+  if (library.some((r) => r.crc32 === im.crc && r.size === im.size)) {
+    return { item: { source: top.source, ok: true, skipped: true, note: 'already in ROM:' } };
+  }
   const r = await createRomJob(ctx.orgId, ctx.userId, im.board.id, 'fetch', { crc: im.crc, size: im.size });
   if (r.ok) return { item: { source: top.source, ok: true }, jobId: r.job.id };
   try { return refuseJob(r.reason); } catch (e) {
@@ -103,14 +145,17 @@ async function fetchFrom(ctx: OpCtx, top: IncomingTop): Promise<{ item: OpItem; 
 async function write(ctx: OpCtx, dir: FsPath, tops: IncomingTop[], _onClash: OnClash, opts: { move?: boolean } = {}): Promise<Outcome> {
   if (dir.segments.length) refuse('not_found', 404);
   if (opts.move) refuse('unsupported', 400, 'ROMs are copied, not moved');
+  const fromBoard = (t: IncomingTop) => parsePath(t.source)?.device === 'WIFIROM';
+  const byFile = await addAll(ctx, tops.filter((t) => !fromBoard(t)));
+  const library = tops.some(fromBoard) ? await listRoms(ctx.orgId) : [];
   const items: OpItem[] = [];
   let jobId: string | undefined; let jobs = 0;
   for (const top of tops) {
-    if (parsePath(top.source)?.device === 'WIFIROM') {
-      const r = await fetchFrom(ctx, top);
+    if (fromBoard(top)) {
+      const r = await fetchFrom(ctx, top, library);
       items.push(r.item);
       if (r.jobId) { jobId ??= r.jobId; jobs++; }
-    } else items.push(await addFile(ctx, top));
+    } else items.push(byFile.get(top.source)!);
   }
   const written = items.filter((i) => i.ok && !('skipped' in i && i.skipped)).map((i) => i.source);
   return { kind: 'done', items, written, ...(jobId ? { job: { id: jobId, files: jobs, writes: 0 } } : {}) };

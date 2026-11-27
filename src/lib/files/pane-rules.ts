@@ -50,6 +50,14 @@ export function romPlace(l: Listing | null): 'rom' | 'boards' | 'board' | null {
   return null;
 }
 
+/** A ROM board's image has no bytes here: only ROM: takes a copy of it (a fetch job); anywhere else says this. */
+export const ROM_COPY_TO_ROM_FIRST = 'Copy it to ROM: first';
+
+/** Why a copy of a board's images (`src` a board) may not land in `dst`: only ROM: takes them. */
+export function romCopyReason(src: Listing | null, dst: Listing | null): string | null {
+  return romPlace(src) === 'board' && romPlace(dst) !== 'rom' ? ROM_COPY_TO_ROM_FIRST : null;
+}
+
 /**
  * The board a ROM operation's jobs run on (a copy onto a board adds, a copy off one fetches, a delete on one removes):
  * the board `dest` is, else the board of the first source; null when no board is involved. The pane follows that

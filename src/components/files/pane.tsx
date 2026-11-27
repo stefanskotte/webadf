@@ -7,7 +7,7 @@ import { headerCheck, type Selection } from '@/lib/files/selection';
 import { refusalWords } from '@/lib/files/words';
 import { entryGlyph } from '@/lib/disk-files-look';
 import { ProtectionCells } from '@/components/disks/protection-cells';
-import { PANE_DEVICES } from '@/lib/files/path';
+import { PANE_DEVICES, type Device } from '@/lib/files/path';
 import { paneRows, paneFoot, viewCounts, type PaneView } from '@/lib/files/view';
 import type { HelpTopicId } from '@/lib/help/topics';
 import { HelpTip } from '@/components/help/help-tip';
@@ -26,6 +26,8 @@ import { diskRowWords, paneSize } from '@/lib/files/disk-row';
  * draws the same rows (paneRows) to map an index back to its entry.
  */
 export type PaneProps = {
+  /** The device chips to offer (paneDevices); every pane device when not given. */
+  devices?: readonly Device[];
   side: 'left' | 'right'; active: boolean; listing: Listing | null; loading: boolean; error: string | null;
   /** The label of a NET: listing the Amiga is being asked for ("Reading Work:Programs from A500…"), else null. */
   pending?: string | null;
@@ -53,8 +55,8 @@ export type PaneProps = {
   fallbackCrumbs?: { label: string; path: string }[];
 };
 
-/** The device chips below lg (increment 2, R1; Files 2 §2.1): STASH:, LIBRARY:, NET:. */
-const DEVICES = PANE_DEVICES.map((d) => `${d}:`);
+/** The device chips below lg (increment 2, R1; Files 2 §2.1): STASH:, LIBRARY:, NET:, ROM: (WIFIROM: with a ROM board). */
+const chipsOf = (devices: readonly Device[]) => devices.map((d) => `${d}:`);
 
 /** Below lg only Name is a column: the size and date go on a second line under the name (no sideways scroll). */
 const COLUMNS: { key: FilesSortKey; label: string; right?: boolean }[] = [
@@ -283,7 +285,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
         {/* Below lg the device column is these three chips at the top of the shown pane (§2.1); from lg the bank's
             device column replaces them. */}
         <div className="mb-2 flex items-center gap-1.5 lg:hidden">
-          {DEVICES.map((d) => (
+          {chipsOf(p.devices ?? PANE_DEVICES).map((d) => (
             <button key={d} type="button" aria-pressed={device === d} data-testid={tid(`dev-${d.slice(0, -1)}`)}
                     onClick={() => p.onNavigate(d)}
                     className="rounded-[7px] px-2 py-1 font-mono text-[12px] max-lg:min-h-11 max-lg:px-3 focus-visible:outline-2 focus-visible:outline-(--ring) lg:hidden"

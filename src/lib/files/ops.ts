@@ -11,6 +11,7 @@ import {
   type Added, type CopyMove, type FsCtx, type IncomingTop, type OnClash, type OpCtx, type OpItem, type Outcome, type VolumeDriver,
 } from './driver';
 import { NET_MOVE_IN } from './net-rules';
+import { ROM_COPY_TO_ROM_FIRST } from './pane-rules';
 import { isKeptWords } from '@/lib/remote-browse';
 import { isNetVolumeDir, isNetVolumePath } from './net-write';
 import { startFetch, volumeToVolume } from './net-fetch';
@@ -84,6 +85,11 @@ async function dispatch(ctx: OpCtx, req: OpRequest): Promise<Outcome> {
         return to && isNetVolumeDir(to) ? volumeToVolume(ctx, req as CopyMove) : startFetch(ctx, req as CopyMove);
       }
       const dest = pathOf(req.dest);
+      // A ROM board's image has no bytes here (rom boards): only ROM: takes it, by asking the board for it (a fetch).
+      // Anywhere else is refused up front, rather than failing in the writer for want of bytes.
+      if (dest.device !== 'ROM' && req.sources.some((s) => { const p = parsePath(s); return p?.device === 'WIFIROM' && p.segments.length === 2; })) {
+        refuse('unsupported', 400, ROM_COPY_TO_ROM_FIRST);
+      }
       // LIBRARY: above the disks (the root, a collection, a title's disk list): filing, not a write (Files 2 §3.2).
       const shelf = await shelfDest(ctx, dest);
       if (shelf) return fileOnShelf(ctx, req as CopyMove, shelf);

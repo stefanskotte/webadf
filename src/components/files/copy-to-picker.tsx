@@ -8,7 +8,7 @@ import { refusalWords } from '@/lib/files/words';
 import { acceptsCopies, isDiskCrumb, landedPath, netBoardOf } from '@/lib/files/pane-rules';
 import { DiskCrumbGlyph } from './disk-crumb-glyph';
 import { isNetVolume, NET_MOVE_IN, NET_PICK_BOARD, NET_READ_ONLY } from '@/lib/files/net-rules';
-import { PANE_DEVICES } from '@/lib/files/path';
+import { PANE_DEVICES, type Device } from '@/lib/files/path';
 import { managerReturnsFocus } from './dialogs';
 import { diskRowWords } from '@/lib/files/disk-row';
 
@@ -23,6 +23,8 @@ export type ListResult = { listing: Listing } | { gone: true } | { error: string
 
 export type CopyToPickerProps = {
   op: 'copy' | 'move'; count: number; start: string; busy: boolean;
+  /** The device choices (paneDevices); every pane device when not given. */
+  devices?: readonly Device[];
   list(path: string): Promise<ListResult>;
   onPick(listing: Listing): void; onCancel(): void;
   /**
@@ -83,7 +85,7 @@ function DiskPlace({ e }: { e: FsEntry }) {
   );
 }
 
-export function CopyToPicker({ op, count, start, busy, list, onPick, onCancel, filing }: CopyToPickerProps) {
+export function CopyToPicker({ op, count, start, busy, list, onPick, onCancel, filing, devices = PANE_DEVICES }: CopyToPickerProps) {
   const [path, setPath] = useState(start);
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +123,7 @@ export function CopyToPicker({ op, count, start, busy, list, onPick, onCancel, f
            )}>
       <div className="flex flex-col gap-3 px-6 py-5 text-[14px]" style={{ color: 'var(--ink)' }}>
         <div className="flex gap-1.5" role="group" aria-label="Device">
-          {PANE_DEVICES.map((d) => {
+          {devices.map((d) => {
             const on = (listing?.path ?? path).startsWith(`${d}:`);
             return (
               <button key={d} type="button" aria-pressed={on} data-testid={`files-copy-to-dev-${d}`} onClick={() => setPath(`${d}:`)}

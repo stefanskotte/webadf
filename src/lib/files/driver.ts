@@ -14,7 +14,8 @@ export type OnClash = 'ask' | 'replace' | 'skip' | 'keep-both';
  * `skipped`: a clash answered Skip left the item as it was (nothing written, a move's source kept). `name`: what to call
  * a failed item when its source's last segment is no name (a library disk's path ends in its id).
  */
-export type OpItem = { source: string; ok: true; skipped?: true } | { source: string; ok: false; refusal: Refusal; name?: string };
+/** `note`: what a done or skipped item adds for the person (a ROM's normaliser warnings, "already in ROM:"). */
+export type OpItem = { source: string; ok: true; skipped?: true; note?: string } | { source: string; ok: false; refusal: Refusal; name?: string };
 export type Clash = { source: string; name: string; dest: string };
 /** A disk image Add to library placed (Task 5). */
 export type Added = { source: string; gameId: string; diskId: string };

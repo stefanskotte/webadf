@@ -3,7 +3,8 @@ import { getDb } from '@/db';
 import { nowMs } from '@/lib/clock';
 import { listSendTargets } from '@/lib/send-targets';
 import { getUserPrefs } from '@/lib/user-prefs';
-import { formatPath, PANE_DEVICES, parsePath } from '@/lib/files/path';
+import { formatPath, PANE_DEVICES, paneDevices, parsePath } from '@/lib/files/path';
+import { listRomBoards } from '@/lib/files/rom-files';
 import { paneDefaults } from '@/lib/files/view';
 import { driverFor } from '@/lib/files/drivers';
 import { firstFromThrown, type First } from '@/lib/files/first-listing';
@@ -57,8 +58,8 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
   const active = sp.active === 'right' ? 'right' : 'left';
   const ctx = { orgId, userId };
   const now = nowMs();
-  const [left, right, targets] = await Promise.all([
-    firstListing(ctx, leftPath), firstListing(ctx, rightPath), listSendTargets(getDb(), orgId, now),
+  const [left, right, targets, romBoards] = await Promise.all([
+    firstListing(ctx, leftPath), firstListing(ctx, rightPath), listSendTargets(getDb(), orgId, now), listRomBoards(orgId),
   ]);
   // A pane at NET:/<board> names the board the Send zone starts on.
   const netBoard = [leftPath, rightPath].map((p) => parsePath(p)).find((p) => p?.device === 'NET' && p.segments.length >= 1)?.segments[0] ?? null;
@@ -78,6 +79,7 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
             leftErrorDisk: left.errorDisk, rightErrorDisk: right.errorDisk, leftPending: left.pending, rightPending: right.pending, strips }}
           prefs={{ files: prefs.files, hideInfo: prefs.browse.hideInfo }}
           send={{ targets, initialBoard: netBoard, serverNow: now }}
+          devices={paneDevices(romBoards.length > 0, [leftPath, rightPath])}
         />
       </div>
     </>

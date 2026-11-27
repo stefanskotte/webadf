@@ -14,11 +14,11 @@ import type { BankCommand } from '@/lib/files/bank';
 import { commandFor, type FilesCommand } from '@/lib/files/keys';
 import { refusalWords } from '@/lib/files/words';
 import { deleteAsks, paneDefaults, paneHelpTopic, paneRows, remapSelection, showsComment, type PaneView } from '@/lib/files/view';
-import { formatPath, PANE_DEVICES, parsePath } from '@/lib/files/path';
+import { formatPath, PANE_DEVICES, parsePath, type Device } from '@/lib/files/path';
 import type { OpItem, OpRequest } from '@/lib/files/ops';
 import type { Added } from '@/lib/files/driver';
 import {
-  acceptsCopies, addToLibraryReason, copyOutReason, deleteWhere as deleteWhereOf, failedReason, holdsFiles, netBoardOf, netReadOnly, netVolumeReason, OTHER_PANE_OPENING, PANE_OPENING, romBoardOfOp, romPlace, unsettled,
+  acceptsCopies, addToLibraryReason, copyOutReason, deleteWhere as deleteWhereOf, failedReason, holdsFiles, netBoardOf, netReadOnly, netVolumeReason, OTHER_PANE_OPENING, PANE_OPENING, romBoardOfOp, romCopyReason, romPlace, unsettled,
   offersUndo, exactPlaceOf, placeOf, insideDiskPlace, landedPath,
 } from '@/lib/files/pane-rules';
 import { askUntilAnswered } from '@/lib/files/ask-listing';
@@ -121,6 +121,8 @@ export type FilesManagerProps = {
   prefs: { files: UserPrefs['files']; hideInfo: boolean };
   /** The Send files to the Amiga zone: the boards that can receive, the one a link named, and the server's clock. */
   send: { targets: SendTarget[]; initialBoard: string | null; serverNow: number };
+  /** The device choices (paneDevices: WIFIROM: only for an org with a ROM board); every pane device when not given. */
+  devices?: readonly Device[];
 };
 
 type Dialog =
@@ -181,6 +183,13 @@ const ROM_NO_PROTECTION = 'ROMs have no protection bits';
 const ROM_INFO_IN_LIST = 'A ROM’s version and bus are in the list';
 const ROM_DOWNLOAD_FROM_ROM = 'Copy it to ROM: first, then download it from there';
 const ROM_NO_FOLDERS = 'ROM: and the boards hold ROMs only, no folders or disks';
+
+/** What done or skipped items add (a ROM's normaliser warnings, "already in ROM:"), as a toast's list; null for none. */
+function notesOf(items: OpItem[]) {
+  const noted = items.filter((i): i is Extract<OpItem, { ok: true }> => i.ok && !!i.note);
+  if (!noted.length) return null;
+  return <ul data-testid="files-notes">{noted.map((n) => <li key={n.source}>{baseName(n.source)}: {n.note}</li>)}</ul>;
+}
 /** Enter and Space belong to a focused control; the manager must not open or pick a row as well. */
 const CONTROL = 'button, a, [role="button"], [role="checkbox"]';
 
@@ -338,7 +347,7 @@ function PhoneButton({ id, label, reason, busy, onClick, primary = false }: {
   );
 }
 
-export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
+export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: FilesManagerProps) {
   const router = useRouter();
   const [panes, setPanes] = useState<Record<Side, PaneState>>(() => ({
     left: firstState(initial.leftPath, initial.left, initial.leftError, initial.leftErrorDisk, initial.leftPending),
@@ -786,6 +795,9 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     if (unsettled(panes[otherSide(active)])) return OTHER_PANE_OPENING;
     // DSK or TTL rows onto a volume (a drawer per disk, spec 2026-11-02, never a move); titles, or disk images from
     // STASH:, onto LIBRARY: or a collection (Files 2 §3.2): those rules decide, as they do for the phone's picker.
+    // A ROM board's images go to ROM: only (a fetch); a copy anywhere else would come without bytes.
+    const romCopy = romCopyReason(src, dst);
+    if (romCopy && picked.length) return romCopy;
     const placed = placeReason(op, src, picked, dst);
     if (placed !== undefined) return placed;
     // A STASH: file that failed to arrive holds no bytes: a copy would skip it and still say done.
@@ -929,14 +941,18 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     const head = target && ok > 0 ? await refreshStrip(target) : null;
     const seq = versions.filter((v) => v.diskId === target).at(-1)?.seq ?? head;
     const said = (n: number) => (seq === null ? success(n) : `${success(n).replace(/\.$/, '')} — saved as version ${seq}.`);
-    if (failed.length === 0) toast.success(opTitle(tally, said, count), ok > 0 ? offer() : {});
+    const notes = notesOf(done);
+    if (failed.length === 0) toast.success(opTitle(tally, said, count), { ...(ok > 0 ? offer() : {}), ...(notes ? { description: notes } : {}) });
     else {
       toast.error(opTitle(tally, said, count), {
         ...(ok > 0 ? offer() : {}),
         description: (
-          <ul data-testid="files-failures">
-            {failed.map((f) => <li key={f.source}>{f.name ?? baseName(f.source)}: {refusalWords(f.refusal.code, f.refusal.detail)}</li>)}
-          </ul>
+          <>
+            <ul data-testid="files-failures">
+              {failed.map((f) => <li key={f.source}>{f.name ?? baseName(f.source)}: {refusalWords(f.refusal.code, f.refusal.detail)}</li>)}
+            </ul>
+            {notes}
+          </>
         ),
       });
     }
@@ -1089,12 +1105,13 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
       try { dropped = await reading; } catch { toast.error('The dropped files could not be read.'); return; }
       const files = dropped.filter((i) => i.kind === 'file' && i.file).map((i) => i.file!);
       if (!files.length) { toast.error('Drop Kickstart ROM files here'); return; }
-      const added: string[] = []; const had: string[] = []; const failed: string[] = [];
+      const added: string[] = []; const had: string[] = []; const failed: string[] = []; const warned: string[] = [];
       const one = async (group: File[]) => {
         // An arrow, not the bare `fetch`: ingestRomFiles calls it as `io.fetch(...)`, and a window method called on another
         // object is "Illegal invocation" in the browser.
         const r = await ingestRomFiles(group, { fetch: (input, init) => fetch(input, init) });
         (r.existed ? had : added).push(r.rom.name);
+        for (const w of r.warnings) warned.push(`${r.rom.name}: ${w}`);
       };
       const words = (f: File[], err: unknown) => `${f.map((x) => x.name).join(' + ')}: ${err instanceof Error ? err.message : 'could not be added'}`;
       setBusy(`Adding ${files.length === 1 ? 'the ROM' : 'ROMs'} to ROM:…`);
@@ -1108,10 +1125,10 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
         try { await one([f]); } catch (err) { failed.push(words([f], err)); }
       }
       reloadBoth();
-      const lines = [...added.map((n) => `Added ${n}`), ...had.map((n) => `${n} was in ROM: already`), ...failed];
+      const lines = [...added.map((n) => `Added ${n}`), ...had.map((n) => `${n} was in ROM: already`), ...failed, ...warned];
       const title = added.length ? `Added ${added.length === 1 ? added[0] : `${added.length} ROMs`} to ROM:.`
         : had.length && !failed.length ? 'Already in ROM:.' : 'Nothing was added to ROM:.';
-      const description = lines.length > 1 || failed.length ? <ul data-testid="files-rom-report">{lines.map((x, i) => <li key={i}>{x}</li>)}</ul> : undefined;
+      const description = lines.length > 1 || failed.length || warned.length ? <ul data-testid="files-rom-report">{lines.map((x, i) => <li key={i}>{x}</li>)}</ul> : undefined;
       if (failed.length) toast.error(title, { description }); else toast.success(title, { description });
     } finally {
       setBusy(null);
@@ -1190,7 +1207,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     if (run.fetches) {
       const failed = done.filter((i): i is Extract<OpItem, { ok: false }> => !i.ok);
       const skipped = done.filter((i) => i.ok && i.skipped).length;
-      if (skipped) toast(skippedWords(skipped));
+      const notes = notesOf(done);
+      if (skipped || notes) toast(skipped ? skippedWords(skipped) : 'Noted while copying', notes ? { description: notes } : {});
       if (failed.length) {
         toast.error(`${items(failed.length)} could not be copied.`, {
           description: <ul data-testid="files-failures">{failed.map((f) => <li key={f.source}>{f.name ?? baseName(f.source)}: {refusalWords(f.refusal.code, f.refusal.detail)}</li>)}</ul>,
@@ -1860,7 +1878,7 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
     return (
       // Below lg only the active side is drawn, as tall as its rows: the page scrolls, not a box inside it.
       <div className={`grid min-h-0 min-w-0 lg:grid-rows-[minmax(0,1fr)] ${active === side ? '' : 'max-lg:hidden'}`}>
-        <Pane side={side} active={active === side} listing={side === 'left' ? shownLeft : shownRight} loading={p.loading} error={p.error} pending={p.pending}
+        <Pane devices={devices} side={side} active={active === side} listing={side === 'left' ? shownLeft : shownRight} loading={p.loading} error={p.error} pending={p.pending}
               // A NET: pane with no listing yet (pending, or refused) still shows where it is (phase 2, §4.4 minor 3).
               fallbackCrumbs={p.listing ? undefined : netCrumbs(p.path, boardNameFor(p.path, null, send.targets))}
               // The Comment column: STASH: only by default (ruling 9), or always, or never (R3).
@@ -1944,7 +1962,7 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
           <div aria-hidden data-testid="files-divider" className="max-lg:hidden" style={{ background: 'var(--line)' }} />
           {pane('right')}
         </div>
-        <ButtonBank device={parsePath(src?.path ?? panes[active].path)?.device ?? null}
+        <ButtonBank device={parsePath(src?.path ?? panes[active].path)?.device ?? null} devices={devices}
                     reasons={bankReasons} busy={busy !== null} showInfo={!hideInfo} primaryCopy={picked.length > 0}
                     onDevice={(d) => navigate(active, `${d}:`)} onCommand={bank} />
         {/* Below lg the phone bar and the status row stick to the bottom together; from lg the wrapper is not a box
@@ -2051,8 +2069,8 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
                     }} />
       )}
       {dialog?.kind === 'pick' && (
-        <CopyToPicker op={dialog.op} count={dialog.sources.length} start={dialog.start} busy={dialogBusy} list={settledListing}
-                      filing={(l) => placeReason(dialog.op, src, picked, l)}
+        <CopyToPicker devices={devices} op={dialog.op} count={dialog.sources.length} start={dialog.start} busy={dialogBusy} list={settledListing}
+                      filing={(l) => romCopyReason(src, l) ?? placeReason(dialog.op, src, picked, l)}
                       onCancel={() => setDialog(null)} onPick={(l) => placePicked(dialog, l)} />
       )}
       {dialog?.kind === 'identity' && dialog.disk.tosecName && (

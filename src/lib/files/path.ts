@@ -37,6 +37,15 @@ export function formatPath(p: FsPath): string {
 
 /** The devices the panes show, in the device column's order (Files 2 R12): STASH:, LIBRARY:, NET:, ROM:, WIFIROM:. */
 export const PANE_DEVICES: readonly Device[] = ['STASH', 'LIBRARY', 'NET', 'ROM', 'WIFIROM'];
+
+/**
+ * The device choices to offer (rom boards): WIFIROM: only for an org with a ROM board, or while a pane is there (it
+ * stays reachable by its address, listing no boards).
+ */
+export function paneDevices(hasRomBoard: boolean, at: readonly string[] = []): readonly Device[] {
+  const there = at.some((x) => parsePath(x)?.device === 'WIFIROM');
+  return hasRomBoard || there ? PANE_DEVICES : PANE_DEVICES.filter((d) => d !== 'WIFIROM');
+}
 /** Where the panes start when the URL names no place (increment 2, R1). */
 export const DEFAULT_LEFT = 'STASH:';
 export const DEFAULT_RIGHT = 'LIBRARY:';
