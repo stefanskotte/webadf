@@ -12,12 +12,13 @@
 #include "transport.h"
 
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
-// images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.2 KB (32 x ~100 bytes: crc, size, a name of up to 32
-// and a note of up to 24 characters), hence 3584. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
+// images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.4 KB, and up to ~5.3 KB when every
+// character of the title (32), names (32) and notes (24) is a 2-byte UTF-8 Latin-1 one, hence 5376. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
 typedef struct {
     int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
     char kind[8];         // add | remove | arrange | restart | fetch | menu; "" when kind or args didn't parse
-    char args[3584];
+    char args[5376];
+    bool args_too_big;    // a menu job whose args didn't fit args[]: refused as "the menu settings don't fit"
 } rc_job_t;
 
 typedef enum {

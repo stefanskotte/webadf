@@ -19,6 +19,7 @@
 #define ERR_NOT_FOUND  "not found"         // no such image on the adapter
 #define ERR_NOT_32     "not on 32-bit"     // restart: a pair is never restarted from here
 #define ERR_UPLOAD     "upload failed"     // fetch: rom-upload didn't take it
+#define ERR_BUSY       "busy: the boot menu is open on the Amiga"
 #define ERR_MENU_OLD   "the adapter's firmware is too old for the boot menu"   // it answered "unknown command"
 #define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
 
@@ -169,7 +170,7 @@ static bool read_string(const char *p, char *out, size_t cap, const char **end) 
             }
         } else if (c < 0x80) {
             cp = c;
-        } else if ((c & 0xE0) == 0xC0 && ((unsigned char)p[1] & 0xC0) == 0x80) {
+        } else if ((c & 0xE0) == 0xC0 && c >= 0xC2 && ((unsigned char)p[1] & 0xC0) == 0x80) {
             cp = (uint32_t)(c & 0x1F) << 6 | ((unsigned char)p[1] & 0x3F);
             p++;
         } else {
@@ -224,7 +225,7 @@ static bool parse_menu(const char *args, menu_config_t *m) {
     if (!(p = find_top(args, "k")) || !read_u32(p, &v) || v > MENU_TRIGGER_EITHER) return false;
     m->trigger = (uint8_t)v;
     if (!(p = find_top(args, "i")) || *p != '[') return false;
-    char obj[768];   // an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
+    static char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
     p = skip_ws(p + 1);
     m->n = 0;
     if (*p == ']') return true;
@@ -312,7 +313,7 @@ const char *rom_job_link_word(link_status_t s) {
     case LINK_E_UNPOWERED: return "amiga off";
     case LINK_E_TIMEOUT: return "no answer";
     case LINK_E_ARGS: return "refused";
-    case LINK_E_BUSY:
+    case LINK_E_BUSY: return ERR_BUSY;   // the wait for the banner or menu ran out (link_retry.h)
     case LINK_E_BUSY_LOCAL: return "busy";
     default: return "adapter error";
     }
@@ -500,7 +501,9 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
     r.index = -1;
     const char *err = NULL;
     int index = -1;
-    if (!j->kind[0] || !rom_job_parse(j->kind, j->args, &a)) {
+    if (j->args_too_big && !strcmp(j->kind, "menu")) {
+        err = ERR_MENU_FIT;   // rc_poll couldn't take the args whole: more than a valid menu can be
+    } else if (!j->kind[0] || !rom_job_parse(j->kind, j->args, &a)) {
         err = ERR_BAD_JOB;
     } else {
         // A job holds the link while it works on the adapters (the console waits; the watch doesn't run while a job

@@ -156,8 +156,13 @@ rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t
                    !json_object(obj, "args", job->args, sizeof job->args, false)) {
             // Its seq is known: the runner refuses it ("bad job") and it is acked like any other.
             wf_logf(WF_WARN, "poll: romJob %lu doesn't parse (or doesn't fit)", (unsigned long)seq);
+            // A menu job's args that can't be taken whole are too big for a valid menu (the web sends well-formed JSON):
+            // say so, rather than "bad job".
+            bool big = json_str(obj, "kind", job->kind, sizeof job->kind) && !strcmp(job->kind, "menu") &&
+                       json_has(obj, "args");
             memset(job, 0, sizeof *job);
             job->seq = (int)seq;
+            if (big) { memcpy(job->kind, "menu", 5); job->args_too_big = true; }
         } else {
             job->seq = (int)seq;
         }

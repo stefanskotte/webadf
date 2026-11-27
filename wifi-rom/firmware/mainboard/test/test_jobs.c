@@ -369,7 +369,7 @@ static void test_words(void) {
     CHECK_STR(rom_job_link_word(LINK_E_ARGS), "refused");
     CHECK_STR(rom_job_link_word(LINK_E_FLASH), "adapter error");
     CHECK_STR(rom_job_link_word(LINK_E_PROTOCOL), "adapter error");
-    CHECK_STR(rom_job_link_word(LINK_E_BUSY), "busy");
+    CHECK_STR(rom_job_link_word(LINK_E_BUSY), "busy: the boot menu is open on the Amiga");
     CHECK_STR(rom_job_link_word(LINK_E_BUSY_LOCAL), "busy");
 }
 
@@ -721,7 +721,7 @@ static void test_frames(void) {
 // ---------------------------------------------------------------------------------------------------------------
 // The menu job
 
-static char margs[3584];   // rc_job_t's args
+static char margs[5376];   // rc_job_t's args
 
 // {t, c, k, i:[...]} with n items: item i named "Name i" (up to the limit's 32 characters), noted likewise.
 static void menu_args(int n, const char *title, int countdown, int trigger) {
@@ -741,7 +741,7 @@ static void test_menu_parse(void) {
     menu_args(32, "A title of thirty-two characters!", 60, 3);   // 33 chars: over
     CHECK(!rom_job_parse("menu", margs, &a));
     menu_args(32, "A title of thirty-two characters", 60, 3);
-    CHECK(strlen(margs) < 3584);
+    CHECK(strlen(margs) < sizeof margs);
     CHECK(rom_job_parse("menu", margs, &a));
     CHECK(a.cfg.n == 32 && a.cfg.countdown == 60 && a.cfg.trigger == 3);
     CHECK(strlen(a.cfg.title) == 32);
@@ -749,7 +749,7 @@ static void test_menu_parse(void) {
     CHECK(a.cfg.item[0].crc == 0xA0000000u && a.cfg.item[0].size == K256 && (a.cfg.item[0].flags & MENU_FLAG_HIDDEN));
     CHECK(a.cfg.item[1].crc == 0xA0000001u && a.cfg.item[1].size == K512 && !a.cfg.item[1].flags);
     CHECK(a.cfg.item[31].crc == 0xA000001Fu);
-    CHECK(strlen(margs) < 3584 && strlen(margs) > 3000);   // the job's args must fit rc_job_t's 3584
+    CHECK(strlen(margs) < 5376 && strlen(margs) > 3000);   // the job's args must fit rc_job_t's 5376
     // key order and spacing don't matter; an item's c/n keys are not the top-level c
     CHECK(rom_job_parse("menu",
                         "{ \"i\": [ {\"h\":1,\"o\":\"n\",\"n\":\"c\",\"s\":524288,\"c\":\"DEADBEEF\"} ], \"k\":0, \"c\":0, \"t\":\"t\" }", &a));
@@ -800,7 +800,7 @@ static void test_menu_job_rejects_bad_json(void) {
     }
     // 33 items
     menu_args(33, "x", 10, 1);
-    CHECK(strlen(margs) < 3584);
+    CHECK(strlen(margs) < sizeof margs);
     CHECK(!rom_job_parse("menu", margs, &a));
     // through the runner: "bad job", nothing written
     reset_all();
@@ -890,7 +890,7 @@ static void test_menu_job_errors(void) {
     F[0].fail_menu_set = LINK_E_TIMEOUT;
     CHECK_STR(run(74, "menu", margs).error, "no answer");
     F[0].fail_menu_set = LINK_E_BUSY;   // the menu stayed open for the whole wait
-    CHECK_STR(run(75, "menu", margs).error, "busy");
+    CHECK_STR(run(75, "menu", margs).error, "busy: the boot menu is open on the Amiga");
     // a pair whose second adapter is the old one: A has the settings, the job fails and says so in the log
     reset_all();
     adapter(LINK_PORT_A, 1, 1u << 20);
@@ -921,6 +921,57 @@ static void test_menu_frames(void) {
     CHECK(link_frame_menu_get(g, 0x0400) == 3 && g[0] == 0x0B && g[1] == 0x00 && g[2] == 0x04);
 }
 
+// The worst case on the wire: a 32-character title and 32 items, names of 32 and notes of 24 characters, every one a
+// 2-byte UTF-8 Latin-1 one (U+00C0..U+00FF). It must fit rc_job_t's args and parse to the characters themselves.
+static void test_menu_worst_case(void) {
+    static char w[5376 + 512];
+    int o = 0;
+    char title[100] = "", name[100] = "", note[100] = "";
+    for (int i = 0; i < 32; i++) strcat(title, "\xc3\xa9");
+    for (int i = 0; i < 32; i++) strcat(name, "\xc3\xbf");
+    for (int i = 0; i < 24; i++) strcat(note, "\xc2\xa0");
+    o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":3,\"i\":[", title);
+    for (int i = 0; i < 32; i++)
+        o += snprintf(w + o, sizeof w - (size_t)o, "%s{\"c\":\"ffffff%02x\",\"s\":524288,\"n\":\"%s\",\"o\":\"%s\",\"h\":1}",
+                      i ? "," : "", i, name, note);
+    snprintf(w + o, sizeof w - (size_t)o, "]}");
+    printf("  worst-case menu args: %zu bytes\n", strlen(w));
+    CHECK(strlen(w) < 5376);   // rc_job_t's args (with its NUL)
+    static rom_job_args_t a;
+    CHECK(rom_job_parse("menu", w, &a));
+    CHECK(a.cfg.n == 32 && strlen(a.cfg.title) == 32 && (unsigned char)a.cfg.title[31] == 0xe9);
+    CHECK(strlen(a.cfg.item[31].name) == 32 && (unsigned char)a.cfg.item[31].name[0] == 0xff);
+    CHECK(strlen(a.cfg.item[31].note) == 24 && (unsigned char)a.cfg.item[31].note[23] == 0xa0);
+    // and the whole job writes the largest blob there is
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    static rc_job_t j;
+    memset(&j, 0, sizeof j);
+    j.seq = 80;
+    snprintf(j.kind, sizeof j.kind, "menu");
+    CHECK(strlen(w) < sizeof j.args);
+    memcpy(j.args, w, strlen(w) + 1);
+    rc_job_result_t r = rom_job_run(&j, &env);
+    CHECK(r.ok && F[0].menu_len == MENU_BLOB_MAX);
+    // overlong UTF-8 lead bytes (C0, C1) are refused
+    CHECK(!rom_job_parse("menu", "{\"t\":\"\xc1\xa1\",\"c\":10,\"k\":1,\"i\":[]}", &a));
+    CHECK(!rom_job_parse("menu", "{\"t\":\"\xc0\xa0\",\"c\":10,\"k\":1,\"i\":[]}", &a));
+    // an args object that rc_poll couldn't take whole: "don't fit", not "bad job"; nothing written
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    memset(&j, 0, sizeof j);
+    j.seq = 81;
+    snprintf(j.kind, sizeof j.kind, "menu");
+    j.args_too_big = true;
+    r = rom_job_run(&j, &env);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "the menu settings don't fit");
+    CHECK(F[0].menu_sets == 0);
+    // the flag means nothing for another kind
+    j.kind[0] = 0;
+    CHECK_STR(rom_job_run(&j, &env).error, "bad job");
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -941,6 +992,7 @@ int main(void) {
     test_menu_job_targets();
     test_menu_job_errors();
     test_menu_frames();
+    test_menu_worst_case();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

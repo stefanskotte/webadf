@@ -6,8 +6,10 @@
  * The adapter is BUSY for two reasons (adapter link.c): it is compacting its store to make room for an upload (ask
  * again at once; a step can take seconds, the answer's own wait covers it), or the banner, the start-up check or the
  * boot menu is in the table (HELLO's phase is not 0) and nothing may change the store or the table under it. The
- * menu can stay open for as long as the person likes (its countdown can be off): wait for it, one second at a time,
- * up to LINK_BUSY_MENU_MS, then give up with BUSY.
+ * menu can stay open for as long as the person likes (its countdown can be off), and the job runs on core0 (no poll,
+ * no status, no reboot service meanwhile): a command waits for it, one second at a time, only LINK_BUSY_WAIT_MS, then
+ * gives up with BUSY. A piece in the middle of an upload (WRITE_DATA, WRITE_END) waits LINK_BUSY_UPLOAD_MS: giving
+ * up there throws away the upload's work.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,13 +17,15 @@
 
 #define LINK_BUSY_TRIES   30        // BUSY answers in a row with the adapter at phase 0 (compacting), as WRITE_BEGIN always had
 #define LINK_BUSY_POLL_MS 1000      // between tries while the menu or banner holds the adapter
-#define LINK_BUSY_MENU_MS 300000u   // the longest wait for it (5 min)
+#define LINK_BUSY_WAIT_MS   15000u   // the longest wait for the banner or menu, a command that starts something
+#define LINK_BUSY_UPLOAD_MS 300000u  // ... for the piece of an upload already under way (5 min)
 
 typedef struct {
     link_status_t (*attempt)(void *ctx);          // one try of the command
     bool (*held_by_menu)(void *ctx);              // HELLO says phase != 0 now (false if HELLO fails)
     void (*sleep_ms)(void *ctx, uint32_t ms);
     void (*waiting)(void *ctx, uint32_t waited_ms);   // may be NULL: told before each sleep, how long so far
+    uint32_t max_wait_ms;                         // LINK_BUSY_WAIT_MS or LINK_BUSY_UPLOAD_MS
     void *ctx;
 } link_retry_t;
 

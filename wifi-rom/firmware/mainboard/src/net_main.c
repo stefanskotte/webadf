@@ -385,7 +385,7 @@ static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", m
 // say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
 static void job_waiting(int port, uint32_t waited_ms) {
     if (waited_ms % 30000 == 0)
-        wf_logf(WF_INFO, "job: adapter %c is showing the boot menu: waiting for it (%lu s so far)", 'A' + port,
+        wf_logf(WF_INFO, "job: adapter %c is showing the banner or boot menu: waiting for it (%lu s so far)", 'A' + port,
                 (unsigned long)(waited_ms / 1000));
 }
 

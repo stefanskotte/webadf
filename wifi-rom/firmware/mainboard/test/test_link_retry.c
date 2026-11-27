@@ -32,8 +32,9 @@ static bool held(void *ctx) {
 static void nap(void *ctx, uint32_t ms) { ((fake_t *)ctx)->slept += ms; }
 static void waiting(void *ctx, uint32_t waited_ms) { fake_t *f = ctx; f->notes++; f->last_note = waited_ms; }
 
+static uint32_t s_max = LINK_BUSY_WAIT_MS;
 static link_status_t run(fake_t *f) {
-    link_retry_t r = {attempt, held, nap, waiting, f};
+    link_retry_t r = {attempt, held, nap, waiting, s_max, f};
     return link_retry_busy(&r);
 }
 
@@ -69,12 +70,29 @@ int main(void) {
     f.then = LINK_OK;
     CHECK(run(&f) == LINK_E_BUSY && f.tries == LINK_BUSY_TRIES && f.slept == 0);
 
-    // a menu that never closes: gives up after LINK_BUSY_MENU_MS with BUSY
+    // a menu that never closes: a command gives up after LINK_BUSY_WAIT_MS (15 s) with BUSY
     memset(&f, 0, sizeof f);
     f.menu_for_ms = UINT32_MAX;
     f.then = LINK_OK;
     CHECK(run(&f) == LINK_E_BUSY);
-    CHECK(f.slept == LINK_BUSY_MENU_MS && f.tries == (int)(LINK_BUSY_MENU_MS / LINK_BUSY_POLL_MS) + 1);
+    CHECK(f.slept == LINK_BUSY_WAIT_MS && LINK_BUSY_WAIT_MS == 15000 && f.tries == (int)(LINK_BUSY_WAIT_MS / LINK_BUSY_POLL_MS) + 1);
+    // a menu open 12 s is waited out by a command, one open 20 s is not
+    memset(&f, 0, sizeof f);
+    f.menu_for_ms = 12000;
+    CHECK(run(&f) == LINK_OK);
+    memset(&f, 0, sizeof f);
+    f.menu_for_ms = 20000;
+    CHECK(run(&f) == LINK_E_BUSY && f.slept == 15000);
+    // the piece of an upload under way waits LINK_BUSY_UPLOAD_MS (5 min)
+    s_max = LINK_BUSY_UPLOAD_MS;
+    memset(&f, 0, sizeof f);
+    f.menu_for_ms = 20000;
+    CHECK(run(&f) == LINK_OK && f.slept == 20000);
+    memset(&f, 0, sizeof f);
+    f.menu_for_ms = UINT32_MAX;
+    CHECK(run(&f) == LINK_E_BUSY);
+    CHECK(f.slept == LINK_BUSY_UPLOAD_MS && LINK_BUSY_UPLOAD_MS == 300000 && f.tries == (int)(LINK_BUSY_UPLOAD_MS / LINK_BUSY_POLL_MS) + 1);
+    s_max = LINK_BUSY_WAIT_MS;
 
     // HELLO unanswered while BUSY: treated as not the menu (bounded by the plain tries)
     memset(&f, 0, sizeof f);
@@ -87,7 +105,7 @@ int main(void) {
     memset(&f, 0, sizeof f);
     f.menu_for_ms = 2000;
     f.then = LINK_OK;
-    link_retry_t r = {attempt, held, nap, NULL, &f};
+    link_retry_t r = {attempt, held, nap, NULL, s_max, &f};
     CHECK(link_retry_busy(&r) == LINK_OK && f.slept == 2000);
 
     // a menu that closes and then the adapter keeps answering BUSY at phase 0: the plain tries bound it

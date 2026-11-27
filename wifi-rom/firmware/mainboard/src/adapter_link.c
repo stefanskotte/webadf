@@ -216,11 +216,16 @@ static void busy_waiting(void *ctx, uint32_t waited_ms) {
     if (s_wait_note) s_wait_note(((busy_call_t *)ctx)->port, waited_ms);
 }
 
+static link_status_t call_busy_for(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                                   uint32_t ready_ms, uint32_t max_wait_ms) {
+    busy_call_t c = {port, req, n, out, max, got, ready_ms};
+    link_retry_t r = {busy_attempt, busy_held, busy_sleep, busy_waiting, max_wait_ms, &c};
+    return link_retry_busy(&r);
+}
+
 static link_status_t call_busy(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
                                uint32_t ready_ms) {
-    busy_call_t c = {port, req, n, out, max, got, ready_ms};
-    link_retry_t r = {busy_attempt, busy_held, busy_sleep, busy_waiting, &c};
-    return link_retry_busy(&r);
+    return call_busy_for(port, req, n, out, max, got, ready_ms, LINK_BUSY_WAIT_MS);
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -309,7 +314,7 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
     // The adapter may first compact its store to make room: it answers "busy" once a step would take it past its 15 s
     // budget (adapter link.c COMPACT_BUDGET_US), keeping the work done, until there is room; each try waits up to
     // LINK_WAIT_WRITE_BEGIN for READY, as the step it is in always finishes. A 15 MB store compacts in well under 30
-    // tries. Or the menu is open: wait for it (call_busy), as for every command below.
+    // tries. Or the menu is open: WRITE_BEGIN waits LINK_BUSY_WAIT_MS for it (call_busy) and fails, nothing is lost yet; the pieces below wait up to LINK_BUSY_UPLOAD_MS, the upload being under way.
     link_status_t s = call_busy(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN);
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
@@ -317,11 +322,11 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
         req[0] = 0x11;
         put32(req + 1, pos);
         memcpy(req + 5, img + pos, k);
-        if ((s = call_busy(port, req, 5 + k, NULL, 0, NULL, LINK_WAIT_LONG))) return s;
+        if ((s = call_busy_for(port, req, 5 + k, NULL, 0, NULL, LINK_WAIT_LONG, LINK_BUSY_UPLOAD_MS))) return s;
         if (progress) progress(pos + k, size);
     }
     req[0] = 0x12;
-    if ((s = call_busy(port, req, 1, b, sizeof b, &n, LINK_WAIT_LONG))) return s;
+    if ((s = call_busy_for(port, req, 1, b, sizeof b, &n, LINK_WAIT_LONG, LINK_BUSY_UPLOAD_MS))) return s;
     if (n < 1) return LINK_E_PROTOCOL;
     if (index) *index = (int8_t)b[0];
     return LINK_OK;

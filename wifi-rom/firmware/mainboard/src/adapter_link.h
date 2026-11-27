@@ -110,7 +110,7 @@ link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len);
 link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len);
 
 // Every command that can answer BUSY is asked again (link_retry.h) while the adapter's banner, start-up check or boot
-// menu holds it, for up to LINK_BUSY_MENU_MS. This hook (may be NULL) is told once a second how long it has waited,
+// menu holds it, for up to LINK_BUSY_WAIT_MS (LINK_BUSY_UPLOAD_MS between the pieces of an upload). This hook (may be NULL) is told once a second how long it has waited,
 // for the log.
 typedef void (*link_wait_note_t)(int port, uint32_t waited_ms);
 void link_set_wait_note(link_wait_note_t f);
