@@ -16,7 +16,16 @@ import type { DriveBase } from '@/lib/drive-numbers';
 import { DeleteDeviceConfirm } from './delete-device-dialog';
 import { DisplayEditor } from './display-editor';
 import { WifiNetworksSetting } from './wifi-networks-setting';
+import { RomMenuSetting, type MenuDraft } from './rom-menu-setting';
+import { saveRomMenu } from './rom-board-actions';
+import { DEFAULT_MENU, menuKey } from '@/lib/rom/menu-config';
 import { panelHeight } from '@/lib/display-editor-geometry';
+
+/** The boot menu settings the Board settings draft starts from (defaults for a board that has none saved). */
+function pickMenu(device: DeviceListItem): MenuDraft {
+  const m = device.romMenu ?? DEFAULT_MENU;
+  return { title: m.title, countdown: m.countdown, startup: m.startup };
+}
 
 /** The NFC line is known to be wrong: the attention dot's rule (spec §8.3). A board that sends no scan is unknown,
  *  not wrong, so it gets no dot. */
@@ -54,6 +63,8 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   const [base, setBase] = useState<DriveBase>(device.driveBase);
   const [baseFailed, setBaseFailed] = useState<string | null>(null);
   const [orig, setOrig] = useState<OrigDriveMode>(device.origDrive);
+  const menuNow: MenuDraft = pickMenu(device);
+  const [menu, setMenu] = useState<MenuDraft>(menuNow);
   const [origFailed, setOrigFailed] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -71,12 +82,14 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   const bootDirty = draft !== device.bootDisk;
   const baseDirty = base !== device.driveBase;
   const origDirty = device.origDriveCapable && orig !== device.origDrive;
-  const dirty = bootDirty || baseDirty || origDirty;
+  const menuDirty = rom && (menu.title !== menuNow.title || menu.countdown !== menuNow.countdown || menu.startup !== menuNow.startup);
+  const dirty = bootDirty || baseDirty || origDirty || menuDirty;
 
   function show() {
     setDraft(device.bootDisk);
     setBase(device.driveBase);
     setOrig(device.origDrive);
+    setMenu(pickMenu(device));
     setFailed(null);
     setBaseFailed(null);
     setOrigFailed(null);
@@ -117,6 +130,12 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
     return false;
   }
 
+  async function saveMenu(): Promise<boolean> {
+    const keys = (device.romState?.images ?? []).map(menuKey);
+    const stored = device.romMenu ?? DEFAULT_MENU;
+    return (await saveRomMenu(id, { ...stored, ...menu }, keys)) !== null;
+  }
+
   async function save() {
     setBusy(true);
     setFailed(null);
@@ -126,9 +145,12 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
       const baseOk = !baseDirty || await patch('drive-base', { base }, setBaseFailed);
       const origOk = !origDirty || await patch('orig-drive', { mode: orig }, setOrigFailed);
       const bootOk = !bootDirty || await patch('boot-disk', { mode: draft }, setFailed);
+      // A ROM board's boot menu: stored and sent to the adapter as one `menu` job (a refusal is toasted, nothing saved).
+      const menuOk = !menuDirty || await saveMenu();
       startRefresh(() => router.refresh());
-      if (!baseOk || !origOk || !bootOk) return;
+      if (!baseOk || !origOk || !bootOk || !menuOk) return;
       setOpen(false);
+      if (menuDirty && !bootDirty && !baseDirty && !origDirty) { toast.success('Saving the boot menu to the adapter'); return; }
       toast.success(bootDirty && !baseDirty && !origDirty ? 'Disk at startup saved. The board uses it at its next start.'
         : bootDirty ? 'Board settings saved. Disk at startup applies at the board\'s next start.'
         : origDirty ? 'Board settings saved. Original drive applies the next time the Amiga is switched on.'
@@ -247,6 +269,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
           <OrigDriveSetting device={device} value={orig} onChange={setOrig} error={origFailed} busy={busy} />
           <BootDiskSetting device={device} value={draft} onChange={setDraft} error={failed} busy={busy} />
           </>)}
+          {rom && <RomMenuSetting device={device} value={menu} onChange={setMenu} busy={busy} />}
           <WifiNetworksSetting device={device} serverNow={now} busy={busy} />
           {!rom && (
           <div className="flex flex-col gap-2">

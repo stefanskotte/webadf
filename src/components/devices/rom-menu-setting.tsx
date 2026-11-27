@@ -1,0 +1,53 @@
+'use client';
+import type { DeviceListItem } from '@/lib/queries';
+import {
+  MENU_COUNTDOWN_CHOICES, MENU_DEFAULT_TITLE, MENU_STARTUP_CHOICES, MENU_TITLE_MAX, type MenuStartup,
+} from '@/lib/rom/menu-config';
+
+export type MenuDraft = { title: string; countdown: number; startup: MenuStartup };
+
+/** The card's choices, plus a stored value set some other way (so the select never shows the wrong one). */
+const countdownChoices = (v: number): number[] => (MENU_COUNTDOWN_CHOICES as readonly number[]).includes(v)
+  ? [...MENU_COUNTDOWN_CHOICES] : [...MENU_COUNTDOWN_CHOICES, v].sort((a, b) => a - b);
+
+const FIELD = 'min-h-[38px] w-full rounded-[10px] border px-3 text-[13px] disabled:opacity-50 sm:max-w-[320px]';
+const FIELD_STYLE = { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' } as const;
+
+/**
+ * Board settings, ROM boards: "Boot menu" -- the menu's title, the countdown before the default boots, and what opens
+ * it at start-up. A controlled section of the Board settings modal (a draft the modal's Save sends as a `menu` job);
+ * the per-ROM names and hiding live in each ROM row's menu on the card.
+ */
+export function RomMenuSetting({ device, value, onChange, busy = false }: {
+  device: DeviceListItem; value: MenuDraft; onChange: (v: MenuDraft) => void; busy?: boolean;
+}) {
+  const id = device.id;
+  return (
+    <div className="flex flex-col gap-2" data-testid={`rom-menu-setting-${id}`}>
+      <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>Boot menu</span>
+      <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+        Title
+        <input type="text" value={value.title} maxLength={MENU_TITLE_MAX} disabled={busy}
+               data-testid={`rom-menu-title-${id}`} placeholder={MENU_DEFAULT_TITLE}
+               onChange={(e) => onChange({ ...value, title: e.target.value })} className={FIELD} style={FIELD_STYLE} />
+      </label>
+      <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+        Countdown before the default boots
+        <select value={value.countdown} disabled={busy} data-testid={`rom-menu-countdown-${id}`}
+                onChange={(e) => onChange({ ...value, countdown: Number(e.target.value) })} className={FIELD} style={FIELD_STYLE}>
+          {countdownChoices(value.countdown).map((c) => <option key={c} value={c}>{c === 0 ? 'Off (wait for a key)' : `${c} s`}</option>)}
+        </select>
+      </label>
+      <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+        Open the menu at start-up when…
+        <select value={value.startup} disabled={busy} data-testid={`rom-menu-startup-${id}`}
+                onChange={(e) => onChange({ ...value, startup: Number(e.target.value) as MenuStartup })} className={FIELD} style={FIELD_STYLE}>
+          {MENU_STARTUP_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+      </label>
+      <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
+        What the Amiga&apos;s boot menu shows. Names and hiding are set per ROM, from its ⋯ menu on the card.
+      </span>
+    </div>
+  );
+}

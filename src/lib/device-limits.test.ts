@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DC_TITLE_MAX, DC_LABEL_MAX } from './device-limits';
 import { FIRMWARE_VERSION_MAX } from './firmware-version';
 import { buildXfer, buildReq } from './xfer-wire';
-import { buildRomJob } from './rom/job-wire';
+import { buildRomJob, romJobArgsSchemas } from './rom/job-wire';
 
 const header = readFileSync('wifi-floppy/firmware/src/device_client.h', 'utf8');
 const define = (name: string): number => {
@@ -139,5 +139,23 @@ describe('the firmware bounds the server respects', () => {
       romJob: buildRomJob({ seq: 4294967295, kind: 'arrange', args: { order: Array.from({ length: 32 }, () => img), default: img } }),
     });
     expect(Buffer.byteLength(body, 'utf8')).toBeLessThan(4096);
+  });
+
+  // The boot menu job: the main board takes args up to 5376 bytes and a poll body up to 6144 (rom_client.c). Worst case:
+  // a 32-character title and 32 items whose names and notes are all 2-byte UTF-8 (Latin-1) characters.
+  it('fits the worst boot menu job (32 items of 2-byte characters) in the main board\'s args and poll budgets', () => {
+    const args = {
+      t: 'é'.repeat(32), c: 60, k: 3,
+      i: Array.from({ length: 32 }, (_, n) => ({ c: (0x10000000 + n).toString(16), s: 524288, n: 'é'.repeat(32), o: 'ÿ'.repeat(24), h: 1 })),
+    };
+    expect(romJobArgsSchemas.menu.safeParse(args).success).toBe(true);
+    const argBytes = Buffer.byteLength(JSON.stringify(args), 'utf8');
+    const body = JSON.stringify({
+      version: 4294967295, desired: null, instructionVersion: 4294967295,
+      romJob: buildRomJob({ seq: 4294967295, kind: 'menu', args }),
+    });
+    expect(argBytes).toBeGreaterThan(5000);   // it is the worst case, not a small one
+    expect(argBytes).toBeLessThanOrEqual(5376);
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(6144);
   });
 });

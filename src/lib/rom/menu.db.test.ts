@@ -1,0 +1,157 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Client } from 'pg';
+
+// A database of its own (the shared one is the live one).
+const base = process.env.TEST_DATABASE_URL!;
+const DB = 'webadf_rom_menu_test';
+const url = new URL(base);
+url.pathname = `/${DB}`;
+process.env.DATABASE_URL = url.toString();
+
+async function admin(stmt: string) {
+  const c = new Client({ connectionString: base });
+  await c.connect();
+  try { await c.query(stmt); } finally { await c.end(); }
+}
+
+const { getDb, closeDb } = await import('@/db');
+const { migrate } = await import('drizzle-orm/node-postgres/migrator');
+const { eq, and } = await import('drizzle-orm');
+const { organization } = await import('@/db/schema/auth');
+const { devices } = await import('@/db/schema/devices');
+const { blobs } = await import('@/db/schema/catalog');
+const { roms, romJobs } = await import('@/db/schema/roms');
+const { hashDeviceToken } = await import('@/lib/device-token');
+const { recordRomState } = await import('./board');
+const { romStateSchema } = await import('./state');
+const { buildMenuJobArgs, saveRomMenu, getRomMenu, sendMenuAfterAdd } = await import('./menu');
+
+const now = new Date();
+const state = (over: Record<string, unknown> = {}) => romStateSchema.parse({
+  bus: 16, adapters: ['ok'], free: 600000, running: 0, default: 0,
+  images: [{ size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 262144, crc: 'bbbbbbbb', ver: 34, rev: 5 }],
+  jobAck: 0, job: null, ...over,
+});
+const dev = (id: string, over: Record<string, unknown> = {}) => ({
+  id, orgId: 'mo1', name: id, tokenHash: hashDeviceToken(`tok-${id}`), kind: 'rom', lastSeenAt: now, romState: state(), romStateAt: now, ...over,
+}) as typeof devices.$inferInsert;
+const jobsOf = async (id: string) => (await getDb().select().from(romJobs).where(eq(romJobs.deviceId, id))).sort((a, b) => a.seq - b.seq);
+
+beforeAll(async () => {
+  await admin(`drop database if exists ${DB} with (force)`);
+  await admin(`create database ${DB}`);
+  await migrate(getDb(), { migrationsFolder: 'drizzle' });
+  const db = getDb();
+  await db.insert(organization).values([
+    { id: 'mo1', name: 'mo1', slug: 'mo1', createdAt: new Date() }, { id: 'mo2', name: 'mo2', slug: 'mo2', createdAt: new Date() },
+  ]);
+  await db.insert(devices).values([
+    dev('m1'), dev('m2'), dev('m3'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
+    dev('mfloppy', { kind: 'floppy', romState: null }), dev('mnone', { romState: null }),
+  ]);
+  await db.insert(blobs).values({ sha256: 'a'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'a' });
+  await db.insert(roms).values({
+    id: 'rom-a', orgId: 'mo1', sha256: 'a'.repeat(64), name: 'Library name', kind: 'kickstart', ver: 47, rev: 111, size: 524288, bus: 16, crc32: 'aaaaaaaa',
+  });
+});
+afterAll(async () => {
+  await closeDb();
+  await admin(`drop database if exists ${DB} with (force)`);
+});
+
+describe('the migration', () => {
+  it('adds a nullable rom_menu column', async () => {
+    const [d] = await getDb().select({ m: devices.romMenu }).from(devices).where(eq(devices.id, 'm1'));
+    expect(d.m).toBeNull();
+  });
+});
+
+describe('buildMenuJobArgs', () => {
+  it('names every ROM on the board as the card does (library name, else the version) and defaults the rest', async () => {
+    const a = await buildMenuJobArgs('mo1', 'm1');
+    expect(a).toEqual({
+      t: 'wifirom', c: 10, k: 1,
+      i: [{ c: 'aaaaaaaa', s: 524288, n: 'Library name', o: '', h: 0 }, { c: 'bbbbbbbb', s: 262144, n: 'Kickstart 34.5', o: '', h: 0 }],
+    });
+  });
+  it('is null without a report, for a floppy board or another org', async () => {
+    expect(await buildMenuJobArgs('mo1', 'mnone')).toBeNull();
+    expect(await buildMenuJobArgs('mo1', 'mfloppy')).toBeNull();
+    expect(await buildMenuJobArgs('mo2', 'm1')).toBeNull();
+  });
+});
+
+describe('saveRomMenu', () => {
+  const cfg = (over: Record<string, unknown> = {}) => ({
+    title: 'Größe ✓', countdown: 5, startup: 3 as const,
+    items: { 'bbbbbbbb:262144': { name: 'Workbench ✓', note: 'A500', hidden: true } }, ...over,
+  });
+  it('stores the settings (Latin-1) and creates a menu job with the short keys', async () => {
+    const r = await saveRomMenu('mo1', 'u1', 'm1', cfg());
+    expect(r.ok).toBe(true);
+    const [row] = await jobsOf('m1');
+    expect(row).toMatchObject({ kind: 'menu', state: 'pending' });
+    expect(row.args).toEqual({
+      t: 'Größe ?', c: 5, k: 3,
+      i: [{ c: 'aaaaaaaa', s: 524288, n: 'Library name', o: '', h: 0 }, { c: 'bbbbbbbb', s: 262144, n: 'Workbench ?', o: 'A500', h: 1 }],
+    });
+    expect(await getRomMenu('mo1', 'm1')).toEqual({
+      title: 'Größe ?', countdown: 5, startup: 3, items: { 'bbbbbbbb:262144': { name: 'Workbench ?', note: 'A500', hidden: true } },
+    });
+  });
+  it('a second save supersedes the pending job (older pending -> expired)', async () => {
+    expect((await saveRomMenu('mo1', 'u1', 'm2', cfg())).ok).toBe(true);
+    expect((await saveRomMenu('mo1', 'u1', 'm2', cfg({ title: 'Second' }))).ok).toBe(true);
+    const js = await jobsOf('m2');
+    expect(js.map((j) => j.state)).toEqual(['expired', 'pending']);
+    expect(js[0].doneAt).not.toBeNull();
+    expect((js[1].args as { t: string }).t).toBe('Second');
+  });
+  it('keeps the stored start-up when none is given', async () => {
+    await saveRomMenu('mo1', 'u1', 'm2', { title: '', countdown: 0, items: {} });
+    expect((await getRomMenu('mo1', 'm2'))?.startup).toBe(3);   // from the save above
+    await saveRomMenu('mo1', 'u1', 'm2', { title: '', countdown: 0, startup: 2, items: {} });
+    await saveRomMenu('mo1', 'u1', 'm2', { title: '', countdown: 0, items: {} });
+    expect((await getRomMenu('mo1', 'm2'))?.startup).toBe(2);
+  });
+  it('refuses to hide the default, and stores nothing', async () => {
+    const r = await saveRomMenu('mo1', 'u1', 'm3', cfg({ items: { 'aaaaaaaa:524288': { hidden: true } } }));
+    expect(r).toEqual({ ok: false, reason: 'default_hidden' });
+    expect(await jobsOf('m3')).toHaveLength(0);
+    expect(await getRomMenu('mo1', 'm3')).toBeNull();
+  });
+  it('refusals (offline, no report, floppy, other org) store nothing', async () => {
+    expect(await saveRomMenu('mo1', 'u1', 'moff', cfg())).toEqual({ ok: false, reason: 'offline' });
+    expect(await saveRomMenu('mo1', 'u1', 'mnone', cfg())).toEqual({ ok: false, reason: 'no_report' });
+    expect(await saveRomMenu('mo1', 'u1', 'mfloppy', cfg())).toEqual({ ok: false, reason: 'not_found' });
+    expect(await saveRomMenu('mo2', 'u1', 'm3', cfg())).toEqual({ ok: false, reason: 'not_found' });
+    expect(await getRomMenu('mo1', 'moff')).toBeNull();
+  });
+});
+
+describe('an add job done', () => {
+  const addJob = (id: string, deviceId: string, seq: number) => getDb().insert(romJobs).values({
+    id, orgId: 'mo1', deviceId, seq, kind: 'add', args: {}, state: 'sent', createdAt: new Date(),
+  });
+  it('is reported by recordRomState, only once, only when it worked', async () => {
+    await addJob('add-ok', 'm3', 1);
+    const done = { seq: 1, ok: true, error: null, index: 1 };
+    expect(await recordRomState('m3', state({ job: done }))).toEqual({ addDone: true });
+    expect(await recordRomState('m3', state({ job: done }))).toEqual({ addDone: false });   // the board repeats its last job
+    await addJob('add-bad', 'm3', 2);
+    expect(await recordRomState('m3', state({ job: { seq: 2, ok: false, error: 'no space', index: null } }))).toEqual({ addDone: false });
+  });
+  it('sendMenuAfterAdd sends the stored settings with the new ROM\'s name', async () => {
+    const before = (await jobsOf('m3')).length;
+    const j = await sendMenuAfterAdd('m3');
+    expect(j).toMatchObject({ kind: 'menu', state: 'pending' });
+    expect((await jobsOf('m3')).length).toBe(before + 1);
+    expect((j!.args as { i: unknown[] }).i).toHaveLength(2);
+  });
+  it('sendMenuAfterAdd does nothing for an offline board, and supersedes a waiting menu job', async () => {
+    expect(await sendMenuAfterAdd('moff')).toBeNull();
+    await sendMenuAfterAdd('m3');
+    const pending = (await getDb().select().from(romJobs).where(and(eq(romJobs.deviceId, 'm3'), eq(romJobs.kind, 'menu'), eq(romJobs.state, 'pending'))));
+    expect(pending).toHaveLength(1);
+  });
+});

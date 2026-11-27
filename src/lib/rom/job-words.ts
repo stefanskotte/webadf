@@ -1,7 +1,7 @@
 // What a refused or failed ROM job says, in words. Client-safe: no @/db (the ROM card and Files use it as the server does).
 
 export type RomJobRefusal =
-  | 'not_found' | 'not_rom' | 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' | 'bus_mismatch' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running';
+  | 'not_found' | 'not_rom' | 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' | 'bus_mismatch' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running' | 'default_hidden';
 
 export const JOB_WORDS: Record<RomJobRefusal, string> = {
   not_found: 'Board not found',
@@ -15,11 +15,20 @@ export const JOB_WORDS: Record<RomJobRefusal, string> = {
   restart_32_later: 'Restart on 32-bit boards comes later',
   bad_args: 'The board cannot take that',
   running: 'That ROM is running now; restart into another one first',
+  default_hidden: "The default ROM can't be hidden from the menu",
+};
+
+/** What the main board says when a job fails (its exact error strings), in words. */
+export const BOARD_ERROR_WORDS: Record<string, string> = {
+  'busy: the boot menu is open on the Amiga': 'Close the boot menu on the Amiga and try again',
+  'busy: the adapter is busy, try again': 'The adapter is busy: try again in a moment',
+  "the adapter's firmware is too old for the boot menu": "The adapter's firmware is too old for the boot menu",
+  "the menu settings don't fit": "The menu settings don't fit on the adapter",
 };
 
 /** A refusal code from the jobs route in words; anything unknown as itself. */
 export function refusalWords(reason: string): string {
-  return (JOB_WORDS as Record<string, string>)[reason] ?? reason.replace(/_/g, ' ');
+  return (JOB_WORDS as Record<string, string>)[reason] ?? BOARD_ERROR_WORDS[reason] ?? reason.replace(/_/g, ' ');
 }
 
 /** What a ROM row in Files says while its job runs (job-rows.ts), and once it failed. */

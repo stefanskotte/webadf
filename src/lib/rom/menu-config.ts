@@ -1,0 +1,94 @@
+// The boot menu's settings and what the main board is sent (the `menu` job). Client-safe: no @/db.
+import type { RomState } from './state';
+import { romImageName } from './card-look';
+import type { RomRow } from './types';
+
+export const MENU_TITLE_MAX = 32;
+export const MENU_NAME_MAX = 32;
+export const MENU_NOTE_MAX = 24;
+export const MENU_ITEMS_MAX = 32;
+export const MENU_DEFAULT_TITLE = 'wifirom';
+export const MENU_DEFAULT_COUNTDOWN = 10;
+/** The card's choices (0 = off, wait for a key); the server takes 0 and 3..60. */
+export const MENU_COUNTDOWN_CHOICES = [0, 5, 10, 15, 30, 60] as const;
+/** Start-up trigger: 0 off, 1 right mouse button held, 2 Help key held, 3 either. */
+export type MenuStartup = 0 | 1 | 2 | 3;
+export const MENU_DEFAULT_STARTUP: MenuStartup = 1;
+export const MENU_STARTUP_CHOICES: { value: MenuStartup; label: string }[] = [
+  { value: 1, label: 'Right mouse button held (default)' },
+  { value: 2, label: 'Help key held' },
+  { value: 3, label: 'Either' },
+  { value: 0, label: 'Off' },
+];
+
+export type RomMenuItem = { name?: string; note?: string; hidden?: boolean };
+/** devices.rom_menu: items keyed "crc:size". */
+export type RomMenuConfig = { title: string; countdown: number; startup: MenuStartup; items: Record<string, RomMenuItem> };
+
+export const DEFAULT_MENU: RomMenuConfig = {
+  title: '', countdown: MENU_DEFAULT_COUNTDOWN, startup: MENU_DEFAULT_STARTUP, items: {},
+};
+
+export const menuKey = (r: { crc: string; size: number }) => `${r.crc}:${r.size}`;
+export const validCountdown = (n: unknown): n is number => Number.isInteger(n) && (n === 0 || ((n as number) >= 3 && (n as number) <= 60));
+
+/** Characters the Amiga's menu can draw are 0x20-0x7E and 0xA0-0xFF (Latin-1); anything else becomes '?' (one per character). */
+export function transliterate(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    out += (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) ? ch : '?';
+  }
+  return out;
+}
+
+/** Transliterated, cut to `max` characters. */
+export const clampText = (s: string, max: number) => [...transliterate(s)].slice(0, max).join('');
+
+/** What the web keeps of a draft: text transliterated and clamped, empty fields and false flags dropped. */
+export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; items?: Record<string, RomMenuItem> }): RomMenuConfig {
+  const items: Record<string, RomMenuItem> = {};
+  for (const [k, v] of Object.entries(c.items ?? {})) {
+    const name = clampText((v.name ?? '').trim(), MENU_NAME_MAX);
+    const note = clampText((v.note ?? '').trim(), MENU_NOTE_MAX);
+    const o: RomMenuItem = { ...(name ? { name } : {}), ...(note ? { note } : {}), ...(v.hidden ? { hidden: true } : {}) };
+    if (Object.keys(o).length) items[k] = o;
+  }
+  return {
+    title: clampText((c.title ?? '').trim(), MENU_TITLE_MAX),
+    countdown: c.countdown ?? MENU_DEFAULT_COUNTDOWN,
+    startup: c.startup ?? MENU_DEFAULT_STARTUP,
+    items,
+  };
+}
+
+/** The wire form of the `menu` job (poll romJob.args), short keys. */
+export type MenuJobArgs = { t: string; c: number; k: MenuStartup; i: { c: string; s: number; n: string; o: string; h: 0 | 1 }[] };
+
+/** Is this image the board's default (the one the Amiga boots with no choice; it cannot be hidden)? */
+export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { crc: string; size: number }) => {
+  const d = st.images[st.default];
+  return !!d && d.crc === im.crc && d.size === im.size;
+};
+
+/**
+ * The menu job's args for a board: one item per image on it, in the board's order. Name = the custom name, else the
+ * name the card shows for the ROM (romImageName), so the Amiga matches the card. The default is never hidden.
+ */
+export function buildMenuArgs(st: Pick<RomState, 'images' | 'default'>, library: RomRow[], cfg: RomMenuConfig | null): MenuJobArgs {
+  const c = cfg ?? DEFAULT_MENU;
+  return {
+    t: clampText(c.title.trim(), MENU_TITLE_MAX) || MENU_DEFAULT_TITLE,
+    c: c.countdown,
+    k: c.startup,
+    i: st.images.slice(0, MENU_ITEMS_MAX).map((im) => {
+      const it = c.items[menuKey(im)] ?? {};
+      return {
+        c: im.crc, s: im.size,
+        n: clampText(it.name?.trim() || romImageName(im, library), MENU_NAME_MAX),
+        o: clampText(it.note?.trim() ?? '', MENU_NOTE_MAX),
+        h: it.hidden && !isDefaultImage(st, im) ? 1 : 0,
+      };
+    }),
+  };
+}

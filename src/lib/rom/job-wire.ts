@@ -14,9 +14,17 @@ export const romJobArgsSchemas = {
   arrange: z.object({ order: z.array(romImageRef).max(32), default: romImageRef.nullable() }),
   restart: z.union([romImageRef, z.object({ menu: z.literal(true) })]),
   fetch: romImageRef,
+  // The boot menu's settings (menu-config.ts buildMenuArgs); short keys keep the poll body small. Strings are already
+  // Latin-1 and clamped: a longer one is refused rather than cut.
+  menu: z.object({
+    t: z.string().max(32),
+    c: z.number().int().refine((n) => n === 0 || (n >= 3 && n <= 60)),
+    k: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+    i: z.array(z.object({ c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]) })).max(32),
+  }),
 } as const;
 
-/** What the poll body carries: `romJob` (4 KB budget on the board, device-limits.test.ts). */
+/** What the poll body carries: `romJob` (the board's poll budget, device-limits.test.ts). */
 export function buildRomJob(j: { seq: number; kind: RomJobKind; args: unknown }): { seq: number; kind: RomJobKind; args: object } {
   return { seq: j.seq, kind: j.kind, args: j.args as object };
 }

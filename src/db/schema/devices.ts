@@ -1,6 +1,7 @@
 import { pgTable, text, timestamp, index, integer, boolean, customType, jsonb } from 'drizzle-orm/pg-core';
 import type { LastBoot } from '@/lib/last-boot';
 import type { RomState } from '@/lib/rom/state';
+import type { RomMenuConfig } from '@/lib/rom/menu-config';
 import { disks } from './catalog';
 
 // bytea, used by devices.display_layout (a <=132-byte layout blob) and by
@@ -292,6 +293,8 @@ export const devices = pgTable('devices', {
   romStateAt: timestamp('rom_state_at', { withTimezone: true }),
   /** Cursor, bumped on every rom_jobs insert; wakes the poll. */
   romJobVersion: integer('rom_job_version').notNull().default(0),
+  /** The boot menu's settings (migration 0063, src/lib/rom/menu-config.ts); null = defaults. */
+  romMenu: jsonb('rom_menu').$type<RomMenuConfig>(),
 
   // --- Wi-Fi networks from the web app (2026-11-15, migration 0060; src/lib/wifi-networks.ts) ---
   /**

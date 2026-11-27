@@ -22,6 +22,7 @@ import { asDriveBase, type DriveBase } from '@/lib/drive-numbers';
 import { listRecentRomJobs } from '@/lib/rom/jobs';
 import { listRoms } from '@/lib/rom/library';
 import type { RomState } from '@/lib/rom/state';
+import type { RomMenuConfig } from '@/lib/rom/menu-config';
 import type { RomJobView, RomRow } from '@/lib/rom/types';
 import {
   NFC_ELEMENT_FIRMWARE, ROTATION_FIRMWARE, STATUS_ICON_FIRMWARE, stripHeadRecords,
@@ -543,6 +544,7 @@ export interface DeviceListItem {
   kind: 'floppy' | 'rom';
   /** A ROM board's last report and when it came; null for a floppy board or before the first report. */
   romState: RomState | null;
+  romMenu: RomMenuConfig | null;
   romStateAt: Date | null;
   /** A ROM board's recent jobs, newest first (expired read-side); [] for a floppy board. */
   romJobs: RomJobView[];
@@ -666,6 +668,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       lastDiskNo: lastDisk.diskNo,
       kind: devices.kind,
       romState: devices.romState,
+      romMenu: devices.romMenu,
       romStateAt: devices.romStateAt,
     })
     .from(devices)
@@ -695,6 +698,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
     ...r,
     kind: r.kind === 'rom' ? 'rom' as const : 'floppy' as const,
     romState: r.kind === 'rom' ? r.romState ?? null : null,
+    romMenu: r.kind === 'rom' ? r.romMenu ?? null : null,
     romJobs: romJobsById[r.id] ?? [],
     romLibrary: r.kind === 'rom' ? romLibrary : [],
     displayPanel: r.displayPanel === '128x64' ? '128x64' : '128x32',

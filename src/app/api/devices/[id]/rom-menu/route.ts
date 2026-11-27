@@ -1,0 +1,50 @@
+import { z } from 'zod';
+import { requireOrg } from '@/lib/session';
+import { getRomMenu, saveRomMenu } from '@/lib/rom/menu';
+import { MENU_ITEMS_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '@/lib/rom/menu-config';
+
+// Same session-cookie CSRF stance as the rom-jobs route. Text is cut and made Latin-1 on the way in (menu-config.ts).
+const body = z.object({
+  title: z.string().max(200),
+  countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60'),
+  startup: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  items: z.array(z.object({
+    crc: z.string().regex(/^[0-9a-fA-F]{8}$/),
+    size: z.union([z.literal(262144), z.literal(524288)]),
+    name: z.string().max(200).optional(),
+    note: z.string().max(200).optional(),
+    hidden: z.boolean().optional(),
+  })).max(MENU_ITEMS_MAX),
+});
+
+/** The stored boot menu settings (defaults when none): 200 {menu}, 404 not_found. */
+export async function GET(_request: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { orgId } = await requireOrg();
+  const { id: deviceId } = await ctx.params;
+  const menu = await getRomMenu(orgId, deviceId);
+  if (menu === undefined) return Response.json({ error: 'not_found' }, { status: 404 });
+  return Response.json({ menu: menu ?? DEFAULT_MENU });
+}
+
+/** Save the settings and send them to the adapter: 200 {ok, job}, 400 invalid, 404 not_found, 409 {reason} (nothing saved). */
+export async function PUT(request: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { orgId, userId } = await requireOrg();
+  const { id: deviceId } = await ctx.params;
+
+  let raw: unknown;
+  try { raw = await request.json(); } catch {
+    return Response.json({ error: 'invalid_json' }, { status: 400 });
+  }
+  const parsed = body.safeParse(raw);
+  if (!parsed.success) {
+    return Response.json({ error: 'invalid_body', detail: z.flattenError(parsed.error) }, { status: 400 });
+  }
+  const { title, countdown, startup, items } = parsed.data;
+  const keyed: Record<string, RomMenuItem> = {};
+  for (const it of items) keyed[`${it.crc.toLowerCase()}:${it.size}`] = { name: it.name, note: it.note, hidden: it.hidden };
+
+  const r = await saveRomMenu(orgId, userId ?? null, deviceId, { title, countdown, startup, items: keyed });
+  if (r.ok) return Response.json({ ok: true, job: r.job, menu: r.config });
+  if (r.reason === 'not_found') return Response.json({ error: 'not_found' }, { status: 404 });
+  return Response.json({ reason: r.reason }, { status: 409 });
+}

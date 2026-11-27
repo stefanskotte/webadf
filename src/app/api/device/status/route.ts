@@ -8,6 +8,7 @@ import { lastBootSchema } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import { romStateSchema } from '@/lib/rom/state';
 import { recordRomState } from '@/lib/rom/board';
+import { sendMenuAfterAdd } from '@/lib/rom/menu';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { eq } from 'drizzle-orm';
@@ -211,7 +212,11 @@ export async function POST(request: Request) {
   if (parsed.data.rom) {
     // A floppy board's rom field is ignored: only a board registered as 'rom' has ROM state.
     const [d] = await getDb().select({ kind: devices.kind }).from(devices).where(eq(devices.id, device.deviceId)).limit(1);
-    if (d?.kind === 'rom') await recordRomState(device.deviceId, parsed.data.rom);
+    if (d?.kind === 'rom') {
+      const { addDone } = await recordRomState(device.deviceId, parsed.data.rom);
+      // An add is done: send the boot menu again so the new ROM's name reaches the Amiga (best effort).
+      if (addDone) await sendMenuAfterAdd(device.deviceId).catch(() => undefined);
+    }
   }
 
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });

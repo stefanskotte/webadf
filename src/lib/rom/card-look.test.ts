@@ -4,7 +4,7 @@ import {
   restartOffer,
 } from './card-look';
 import { draftFrom, makeDefault, moveTo } from './arrange';
-import { JOB_WORDS } from './job-words';
+import { JOB_WORDS, refusalWords } from './job-words';
 import type { RomState } from './state';
 import type { RomJobView, RomRow } from './types';
 
@@ -73,7 +73,8 @@ describe('jobs', () => {
   it('what a job in flight says', () => {
     expect(jobDoing(job(1, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }), LIB)).toBe('Adding Lib d…');
     expect(jobDoing(job(1, 'remove', { crc: 'aaaaaaaa', size: 524288 }), LIB)).toBe('Removing…');
-    expect(jobDoing(job(1, 'restart', { menu: true }), LIB)).toBe('Opening the ROM menu…');
+    expect(jobDoing(job(1, 'restart', { menu: true }), LIB)).toBe('Opening the boot menu on the Amiga…');
+    expect(jobDoing(job(1, 'menu', { t: 'x', c: 10, k: 1, i: [] }), LIB)).toBe('Saving the boot menu to the adapter…');
   });
   it('the newest job failed or expired is the problem; a newer good job clears it', () => {
     const failed = job(2, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'failed', error: 'flash write failed' });
@@ -117,5 +118,22 @@ describe('describeDraft and addable', () => {
   it('lists the ROM: entries of the board bus that are not on it, and whether they fit', () => {
     expect(addable(state(), LIB).map((x) => x.rom.id)).toEqual(['d']);
     expect(addable(state({ free: 1000 }), LIB)[0].fits).toBe(false);
+  });
+});
+
+describe('the main board\'s menu errors in words', () => {
+  const failed = (error: string) => jobProblem([job(3, 'menu', {}, { state: 'failed', error, doneAt: new Date(NOW - 1000).toISOString() })], LIB, NOW)!.words;
+  it.each([
+    ['busy: the boot menu is open on the Amiga', 'Close the boot menu on the Amiga and try again'],
+    ['busy: the adapter is busy, try again', 'The adapter is busy: try again in a moment'],
+    ["the adapter's firmware is too old for the boot menu", "The adapter's firmware is too old for the boot menu"],
+    ["the menu settings don't fit", "The menu settings don't fit on the adapter"],
+  ])('%s', (error, words) => {
+    expect(failed(error)).toBe(`Saving the boot menu did not work: ${words}.`);
+    expect(refusalWords(error)).toBe(words);
+  });
+  it('an unknown error is kept as it is', () => {
+    expect(jobProblem([job(3, 'restart', { menu: true }, { state: 'failed', error: 'nope', doneAt: new Date(NOW - 1000).toISOString() })], LIB, NOW)!.words)
+      .toBe('Opening the boot menu did not work: nope.');
   });
 });

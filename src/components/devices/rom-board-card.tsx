@@ -16,7 +16,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { MENU_ITEM } from '@/components/ui/menu-item-look';
 import { Modal } from '@/components/ui/modal';
 import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
-import { requestRomJob } from './rom-board-actions';
+import { requestRomJob, saveRomMenu } from './rom-board-actions';
+import { DEFAULT_MENU, MENU_NAME_MAX, MENU_NOTE_MAX, isDefaultImage, menuKey, type RomMenuItem } from '@/lib/rom/menu-config';
 
 /** While a job is on its way the card reads the page again this often (the page's own cadence otherwise). */
 const JOB_POLL_MS = 3_000;
@@ -101,6 +102,8 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<RomImage | null>(null);
+  const [naming, setNaming] = useState<RomImage | null>(null);
+  const [nameDraft, setNameDraft] = useState({ name: '', note: '' });
 
   // The draft holds while the board still reports what it was made from; otherwise it is dropped (reconcile).
   const draft = draftState && reconcile(draftState, st) ? draftState : null;
@@ -150,6 +153,25 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   }
 
   const name = (im: RomImage) => romImageName(im, library);
+  // The boot menu's per-ROM settings (Board settings holds the title, countdown and start-up trigger).
+  const menuCfg = device.romMenu ?? DEFAULT_MENU;
+  const menuKeys = st.images.map(menuKey);
+  const itemOf = (im: RomImage): RomMenuItem => menuCfg.items[menuKey(im)] ?? {};
+  async function saveItem(im: RomImage, patch: RomMenuItem, done: string) {
+    setAsking(true);
+    try {
+      const items = { ...menuCfg.items, [menuKey(im)]: { ...itemOf(im), ...patch } };
+      if (await saveRomMenu(id, { ...menuCfg, items }, menuKeys)) { toast.success(done); refresh(); return true; }
+      return false;
+    } finally {
+      setAsking(false);
+    }
+  }
+  function startNaming(im: RomImage) {
+    const it = itemOf(im);
+    setNameDraft({ name: it.name ?? '', note: it.note ?? '' });
+    setNaming(im);
+  }
   const restart = (im: RomImage) => job('restart', { crc: im.crc, size: im.size }, `Restarting the Amiga into ${name(im)}`);
   async function save() {
     if (!draft) return;
@@ -204,8 +226,8 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
             <DropdownMenuContent align="end" className={MENU_BOX} style={MENU_STYLE}>
               {!is32 && (
                 <DropdownMenuItem className={MENU_ITEM} disabled={off} data-testid={`rom-open-menu-${id}`}
-                                  onClick={() => void job('restart', { menu: true }, 'Opening the ROM menu on the Amiga')}>
-                  Open ROM menu on the Amiga
+                                  onClick={() => void job('restart', { menu: true }, 'Opening the boot menu on the Amiga')}>
+                  Show boot menu
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem className={MENU_ITEM} onClick={() => router.push(filesHref(id))}>Open in Files</DropdownMenuItem>
@@ -254,6 +276,14 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                     <span className="font-medium" style={{ overflowWrap: 'anywhere' }}>{name(im)}</span>
                     {isDefault && <span className="ml-1.5" style={{ color: 'var(--accent-amber)' }} title="Default: boots at power-on">★<span className="sr-only"> default</span></span>}
                     {!lib && <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }}>not in ROM:</span>}
+                    {itemOf(im).hidden && !isDefaultImage(st, im) && (
+                      <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-row-hidden">hidden in menu</span>
+                    )}
+                    {(itemOf(im).name || itemOf(im).note) && (
+                      <span className="block text-[11px]" style={{ color: 'var(--muted)' }} data-testid="rom-row-menu-name">
+                        On the Amiga: {[itemOf(im).name, itemOf(im).note].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
                     <span className="block text-[11px] sm:hidden" style={{ color: 'var(--muted)' }}>{romVersion(im)}</span>
                   </td>
                   <td className={`${cell} font-mono text-[12px] max-sm:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>{romVersion(im)}</td>
@@ -286,6 +316,17 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                         </DropdownMenuItem>
                         <DropdownMenuItem className={MENU_ITEM} disabled={off || i === 0} data-testid="rom-move-top"
                                           onClick={() => setDraft(moveTo(base(), i, 0))}>Move to top</DropdownMenuItem>
+                        <DropdownMenuItem className={MENU_ITEM} disabled={off} data-testid="rom-menu-name"
+                                          onClick={() => startNaming(im)}>Name on the Amiga…</DropdownMenuItem>
+                        <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`}
+                                          disabled={off || isDefaultImage(st, im)} data-testid="rom-menu-hide"
+                                          onClick={() => void saveItem(im, { hidden: !itemOf(im).hidden },
+                                            itemOf(im).hidden ? `${name(im)} is shown in the Amiga's menu` : `${name(im)} is hidden from the Amiga's menu`)}>
+                          <span>{itemOf(im).hidden ? "Show in the Amiga's menu" : "Hide from the Amiga's menu"}</span>
+                          {isDefaultImage(st, im) && (
+                            <span className="text-[11.5px]" style={{ color: 'var(--muted)' }}>the default always shows: it boots when nothing is chosen</span>
+                          )}
+                        </DropdownMenuItem>
                         <DropdownMenuItem className={MENU_ITEM} disabled={!lib && off} data-testid="rom-download"
                                           onClick={() => download(im)}>{lib ? 'Download' : 'Copy to ROM:'}</DropdownMenuItem>
                         <DropdownMenuItem className={MENU_ITEM} variant="destructive" disabled={off || running} data-testid="rom-remove"
@@ -346,7 +387,12 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
              style={{ background: 'var(--danger-bg)', color: 'var(--ink)' }} data-testid={`rom-problem-${id}`}>
           <span className="min-w-0 flex-1">{problem.words}</span>
           <button type="button" data-testid={`rom-try-again-${id}`} disabled={off}
-                  onClick={() => { setDismissed((s) => new Set(s).add(problem.job.id)); void job(problem.job.kind, problem.job.args); }}
+                  onClick={() => {
+                    setDismissed((s) => new Set(s).add(problem.job.id));
+                    // The menu is sent from what is saved now (never the old job's args).
+                    if (problem.job.kind === 'menu') void resendMenu();
+                    else void job(problem.job.kind, problem.job.args);
+                  }}
                   className={BOX_BTN} style={BOX_BTN_STYLE}>Try again</button>
           <button type="button" onClick={() => setDismissed((s) => new Set(s).add(problem.job.id))}
                   className="text-[13px] underline" style={{ color: 'var(--muted)' }}>Dismiss</button>
@@ -379,6 +425,40 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
         </span>
       </div>
 
+      <Modal open={naming !== null} onOpenChange={(o) => { if (!o) setNaming(null); }} width={440} dismissible={!asking}
+             testId="rom-menu-name-dialog" closeTestId="rom-menu-name-close" title="Name on the Amiga"
+             subtitle={naming ? `${name(naming)} as the boot menu lists it. Leave the name empty to use ${name(naming)}.` : undefined}
+             footer={(
+               <>
+                 <span className="flex-1" />
+                 <button type="button" className={BOX_BTN} style={BOX_BTN_STYLE} disabled={asking} onClick={() => setNaming(null)}>Cancel</button>
+                 <button type="button" data-testid="rom-menu-name-save" disabled={asking}
+                         onClick={() => { const im = naming!; void saveItem(im, { name: nameDraft.name, note: nameDraft.note }, 'Saving the boot menu to the adapter').then((ok) => { if (ok) setNaming(null); }); }}
+                         className="min-h-[38px] rounded-[10px] px-4 text-[13px] font-semibold disabled:opacity-50"
+                         style={{ background: 'var(--ink)', color: 'var(--surface)' }}>Save</button>
+               </>
+             )}>
+        <div className="flex flex-col gap-3 px-6 py-4">
+          <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+            Name
+            <input type="text" value={nameDraft.name} maxLength={MENU_NAME_MAX} data-testid="rom-menu-name-input"
+                   placeholder={naming ? name(naming) : undefined} onChange={(e) => setNameDraft((d) => ({ ...d, name: e.target.value }))}
+                   className="min-h-[38px] rounded-[10px] border px-3 text-[13px]"
+                   style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
+          </label>
+          <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+            Note (shown beside the name)
+            <input type="text" value={nameDraft.note} maxLength={MENU_NOTE_MAX} data-testid="rom-menu-note-input"
+                   onChange={(e) => setNameDraft((d) => ({ ...d, note: e.target.value }))}
+                   className="min-h-[38px] rounded-[10px] border px-3 text-[13px]"
+                   style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
+          </label>
+          <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
+            The Amiga draws plain Latin-1 text: other characters show as ?.
+          </span>
+        </div>
+      </Modal>
+
       <Modal open={removing !== null} onOpenChange={(o) => { if (!o) setRemoving(null); }} width={440} dismissible
              testId="rom-remove-dialog" closeTestId="rom-remove-close" title="Remove from the board?"
              subtitle={removing ? `${name(removing)} is not in ROM:, so the board holds the only copy.` : undefined}
@@ -399,6 +479,11 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
       </Modal>
     </div>
   );
+
+  async function resendMenu() {
+    setAsking(true);
+    try { if (await saveRomMenu(id, menuCfg, menuKeys)) refresh(); } finally { setAsking(false); }
+  }
 
   function addRom(rom: RomRow) {
     return job('add', { sha256: rom.sha256, size: rom.size, bus: rom.bus }, `Adding ${rom.name} to the board`);

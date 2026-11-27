@@ -1,0 +1,69 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('@/lib/session', () => ({
+  requireOrg: () => Promise.resolve({ orgId: 'org-1', userId: 'user-1', email: 'a@b.test' }),
+}));
+const saveRomMenu = vi.fn();
+const getRomMenu = vi.fn();
+vi.mock('@/lib/rom/menu', () => ({
+  saveRomMenu: (...a: unknown[]) => saveRomMenu(...a),
+  getRomMenu: (...a: unknown[]) => getRomMenu(...a),
+}));
+
+const put = (body: unknown) => new Request('http://test/api/devices/dev-1/rom-menu', {
+  method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+const ctx = { params: Promise.resolve({ id: 'dev-1' }) };
+const ok = { title: 'My Amiga', countdown: 10, items: [{ crc: 'ABCDEF01', size: 524288, name: 'KS 3.2', note: 'A1200', hidden: true }] };
+
+beforeEach(() => { vi.clearAllMocks(); });
+
+describe('PUT /api/devices/[id]/rom-menu', () => {
+  it('stores and sends: items keyed crc:size (lower case), answers {ok, job}', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValue({ ok: true, job: { id: 'j1', seq: 3 }, config: { title: 'My Amiga' } });
+    const res = await PUT(put({ ...ok, startup: 2 }), ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, job: { id: 'j1', seq: 3 } });
+    expect(saveRomMenu).toHaveBeenCalledWith('org-1', 'user-1', 'dev-1', {
+      title: 'My Amiga', countdown: 10, startup: 2,
+      items: { 'abcdef01:524288': { name: 'KS 3.2', note: 'A1200', hidden: true } },
+    });
+  });
+  it('takes countdown 0 and 3..60 only', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValue({ ok: true, job: {}, config: {} });
+    for (const c of [0, 3, 60]) expect((await PUT(put({ ...ok, countdown: c }), ctx)).status).toBe(200);
+    for (const c of [1, 2, 61, 10.5, -3, '10']) expect((await PUT(put({ ...ok, countdown: c }), ctx)).status).toBe(400);
+  });
+  it('refuses bad items, start-up values, too many items and bad JSON', async () => {
+    const { PUT } = await import('./route');
+    expect((await PUT(put({ ...ok, startup: 4 }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, items: [{ crc: 'xyz', size: 524288 }] }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, items: [{ crc: 'abcdef01', size: 1000 }] }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, items: Array.from({ length: 33 }, () => ({ crc: 'abcdef01', size: 524288 })) }), ctx)).status).toBe(400);
+    expect((await PUT(new Request('http://test/x', { method: 'PUT', body: '{' }), ctx)).status).toBe(400);
+    expect(saveRomMenu).not.toHaveBeenCalled();
+  });
+  it('answers a refusal as 409 {reason} (default hidden, offline) and an unknown board as 404', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValueOnce({ ok: false, reason: 'default_hidden' });
+    const r = await PUT(put(ok), ctx);
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ reason: 'default_hidden' });
+    saveRomMenu.mockResolvedValueOnce({ ok: false, reason: 'not_found' });
+    expect((await PUT(put(ok), ctx)).status).toBe(404);
+  });
+});
+
+describe('GET /api/devices/[id]/rom-menu', () => {
+  it('answers the stored settings, defaults when none, 404 for an unknown board', async () => {
+    const { GET } = await import('./route');
+    getRomMenu.mockResolvedValueOnce({ title: 'X', countdown: 5, startup: 0, items: {} });
+    expect(await (await GET(new Request('http://t/x'), ctx)).json()).toEqual({ menu: { title: 'X', countdown: 5, startup: 0, items: {} } });
+    getRomMenu.mockResolvedValueOnce(null);
+    expect(await (await GET(new Request('http://t/x'), ctx)).json()).toEqual({ menu: { title: '', countdown: 10, startup: 1, items: {} } });
+    getRomMenu.mockResolvedValueOnce(undefined);
+    expect((await GET(new Request('http://t/x'), ctx)).status).toBe(404);
+  });
+});

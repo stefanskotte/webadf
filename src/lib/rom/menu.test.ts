@@ -1,0 +1,87 @@
+import { describe, it, expect } from 'vitest';
+import {
+  buildMenuArgs, clampText, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
+} from './menu-config';
+import { romJobArgsSchemas } from './job-wire';
+import type { RomState } from './state';
+import type { RomRow } from './types';
+
+const img = (crc: string, size: 262144 | 524288 = 524288, ver: number | null = 40, rev: number | null = 63) => ({ crc, size, ver, rev });
+const st = (over: Partial<RomState> = {}): RomState => ({
+  bus: 16, adapters: ['ok'], free: 1e6, running: 0, default: 0,
+  images: [img('aaaaaaaa'), img('bbbbbbbb', 262144, 37, 175), img('cccccccc', 524288, null, null)], jobAck: 0, job: null, ...over,
+});
+const lib: RomRow[] = [{
+  id: 'a', name: 'My Kickstart', detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: 'aaaaaaaa',
+  sha256: 'a'.repeat(64), createdAt: '2026-11-01T00:00:00Z',
+}];
+
+describe('transliterate', () => {
+  it('keeps ASCII and Latin-1, replaces the rest with ? (one per character)', () => {
+    expect(transliterate('Größe ✓')).toBe('Größe ?');
+    expect(transliterate('a\tb\u0080c\u009fd e')).toBe('a?b?c?d e');
+    expect(transliterate('😀x')).toBe('?x');
+    expect(transliterate('ÿ~ ')).toBe('ÿ~ ');
+  });
+  it('clamps after transliterating, by character', () => {
+    expect(clampText('é'.repeat(40), 32)).toBe('é'.repeat(32));
+    expect(clampText('😀'.repeat(40), 24)).toBe('?'.repeat(24));
+  });
+});
+
+describe('buildMenuArgs', () => {
+  it('sends a name for every ROM on the board: the custom name, else the name the card shows', () => {
+    const cfg: RomMenuConfig = { ...DEFAULT_MENU, items: { [menuKey(img('bbbbbbbb', 262144)) ]: { name: 'Workbench 1.3', note: 'A500' } } };
+    const a = buildMenuArgs(st(), lib, cfg);
+    expect(a.i.map((x) => x.n)).toEqual(['My Kickstart', 'Workbench 1.3', 'Unknown ROM (cccccccc)']);
+    expect(a.i[1]).toEqual({ c: 'bbbbbbbb', s: 262144, n: 'Workbench 1.3', o: 'A500', h: 0 });
+    expect(a.i[0]).toEqual({ c: 'aaaaaaaa', s: 524288, n: 'My Kickstart', o: '', h: 0 });
+  });
+  it('defaults: title wifirom, countdown 10, start-up the right mouse button', () => {
+    expect(buildMenuArgs(st(), lib, null)).toMatchObject({ t: 'wifirom', c: 10, k: 1 });
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, title: '   ' }).t).toBe('wifirom');
+  });
+  it('transliterates and clamps title, names and notes', () => {
+    const cfg = { ...DEFAULT_MENU, title: 'T'.repeat(40),
+      items: { [menuKey(img('aaaaaaaa'))]: { name: 'Größe ✓' + 'x'.repeat(40), note: 'n'.repeat(40) } } };
+    const a = buildMenuArgs(st(), lib, cfg);
+    expect(a.t).toBe('T'.repeat(32));
+    expect(a.i[0].n).toBe(('Größe ?' + 'x'.repeat(40)).slice(0, 32));
+    expect(a.i[0].o).toBe('n'.repeat(24));
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, items: { [menuKey(img('aaaaaaaa'))]: { name: 'Größe ✓' } } }).i[0].n).toBe('Größe ?');
+  });
+  it('never hides the default; hides another', () => {
+    const items = { [menuKey(img('aaaaaaaa'))]: { hidden: true }, [menuKey(img('bbbbbbbb', 262144))]: { hidden: true } };
+    const a = buildMenuArgs(st(), lib, { ...DEFAULT_MENU, items });
+    expect(a.i.map((x) => x.h)).toEqual([0, 1, 0]);
+  });
+  it('ignores settings for ROMs that are not on the board', () => {
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, items: { 'dddddddd:262144': { name: 'gone' } } }).i).toHaveLength(3);
+  });
+  it('produces what the job schema takes', () => {
+    expect(romJobArgsSchemas.menu.safeParse(buildMenuArgs(st(), lib, null)).success).toBe(true);
+  });
+});
+
+describe('normaliseMenu / validCountdown', () => {
+  it('drops empty items and false flags, makes text Latin-1', () => {
+    const n = normaliseMenu({ title: ' Hi ✓ ', countdown: 5, items: { 'aaaaaaaa:524288': { name: ' ', hidden: false }, 'bbbbbbbb:262144': { note: 'ok', hidden: true } } });
+    expect(n).toEqual({ title: 'Hi ?', countdown: 5, startup: 1, items: { 'bbbbbbbb:262144': { note: 'ok', hidden: true } } });
+  });
+  it('countdown is 0 or 3..60', () => {
+    expect([0, 3, 10, 60].every(validCountdown)).toBe(true);
+    expect([1, 2, 61, -1, 2.5, '10', null].some(validCountdown)).toBe(false);
+  });
+});
+
+describe('the job schema', () => {
+  const ok = { t: 'x', c: 10, k: 1, i: [{ c: 'ABCDEF01', s: 262144, n: 'n', o: '', h: 0 }] };
+  it('lower-cases the crc and refuses bad values', () => {
+    expect(romJobArgsSchemas.menu.parse(ok).i[0].c).toBe('abcdef01');
+    for (const bad of [{ ...ok, c: 2 }, { ...ok, c: 61 }, { ...ok, k: 4 }, { ...ok, t: 'x'.repeat(33) },
+      { ...ok, i: Array.from({ length: 33 }, () => ok.i[0]) }, { ...ok, i: [{ ...ok.i[0], n: 'x'.repeat(33) }] },
+      { ...ok, i: [{ ...ok.i[0], o: 'x'.repeat(25) }] }, { ...ok, i: [{ ...ok.i[0], h: 2 }] }]) {
+      expect(romJobArgsSchemas.menu.safeParse(bad).success).toBe(false);
+    }
+  });
+});

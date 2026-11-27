@@ -66,6 +66,11 @@ export async function createRomJob(
     await tx.select({ id: devices.id }).from(devices).where(eq(devices.id, deviceId)).for('update');
     const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${romJobs.seq}), 0) + 1` })
       .from(romJobs).where(eq(romJobs.deviceId, deviceId));
+    // A new menu job supersedes one still waiting: the board only needs the latest settings.
+    if (kind === 'menu') {
+      await tx.update(romJobs).set({ state: 'expired', doneAt: now })
+        .where(and(eq(romJobs.deviceId, deviceId), eq(romJobs.kind, 'menu'), eq(romJobs.state, 'pending')));
+    }
     const [row] = await tx.insert(romJobs).values({
       id: stableId('rjob', orgId, deviceId, crypto.randomUUID()),
       orgId, deviceId, seq: Number(next), kind, args: parsed.data, state: 'pending', createdBy: userId, createdAt: now,

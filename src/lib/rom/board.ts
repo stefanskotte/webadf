@@ -10,26 +10,32 @@ import { ROM_JOB_EXPIRY_MS } from './types';
 /** A board counts as online when it polled within this long. */
 export const ROM_ONLINE_MS = 60_000;
 
-export async function recordRomState(deviceId: string, state: RomState, now: Date = new Date()): Promise<void> {
+/**
+ * Stores the report and settles the job it answered. Says whether an `add` job was settled done by this report: the
+ * caller then sends the boot menu again (menu.ts sendMenuAfterAdd) so the new ROM's name reaches the Amiga.
+ */
+export async function recordRomState(deviceId: string, state: RomState, now: Date = new Date()): Promise<{ addDone: boolean }> {
   const db = getDb();
   await db.update(devices).set({ romState: state, romStateAt: now }).where(eq(devices.id, deviceId));
 
   const j = state.job;
-  if (!j) return;
+  if (!j) return { addDone: false };
   // Only a job still waiting on the board; an expired or already settled one stays as it is. One older than the expiry
   // is expired now rather than settled (no poll may have run since it ran out), as listRomJobs already shows it.
   const cutoff = new Date(now.getTime() - ROM_JOB_EXPIRY_MS);
   const waiting = and(eq(romJobs.deviceId, deviceId), eq(romJobs.seq, j.seq), inArray(romJobs.state, ['sent', 'pending']));
   await db.update(romJobs).set({ state: 'expired', doneAt: now }).where(and(waiting, lt(romJobs.createdAt, cutoff)));
   // The result is merged, never replaced: a fetch job may already carry {romId} from the copy-back upload.
-  await db.update(romJobs)
+  const settled = await db.update(romJobs)
     .set({
       state: j.ok ? 'done' : 'failed',
       error: j.ok ? null : (j.error ?? 'failed'),
       result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || ${JSON.stringify({ index: j.index })}::jsonb`,
       doneAt: now,
     })
-    .where(and(waiting, gte(romJobs.createdAt, cutoff)));
+    .where(and(waiting, gte(romJobs.createdAt, cutoff)))
+    .returning({ kind: romJobs.kind });
+  return { addDone: j.ok && settled.some((r) => r.kind === 'add') };
 }
 
 export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' };

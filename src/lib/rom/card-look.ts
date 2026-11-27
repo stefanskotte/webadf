@@ -4,7 +4,7 @@ import { KNOWN_ROMS } from './known-roms';
 import type { ArrangeDraft, RomRef } from './arrange';
 import type { RomImage, RomState } from './state';
 import { ROM_JOB_EXPIRY_MS, type RomJobView, type RomRow } from './types';
-import { JOB_WORDS } from './job-words';
+import { JOB_WORDS, jobFailure } from './job-words';
 
 /** How long after a job settled its problem strip or restart offer still shows (an old one is history, not news). */
 export const SETTLED_NEWS_MS = 60 * 60_000;
@@ -107,9 +107,10 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
   switch (j.kind) {
     case 'add': return `Adding ${jobName(j, library)}…`;
     case 'remove': return 'Removing…';
-    case 'restart': return a.menu ? 'Opening the ROM menu…' : 'Restarting…';
+    case 'restart': return a.menu ? 'Opening the boot menu on the Amiga…' : 'Restarting…';
     case 'arrange': return 'Saving to adapter…';
     case 'fetch': return 'Copying to ROM:…';
+    case 'menu': return 'Saving the boot menu to the adapter…';
   }
 }
 
@@ -125,10 +126,10 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
   const a = (newest.args ?? {}) as Record<string, unknown>;
   const what = {
     add: `Adding ${jobName(newest, library)}`, remove: `Removing ${jobName(newest, library)}`,
-    restart: a.menu ? 'Opening the ROM menu' : `Restarting into ${jobName(newest, library)}`,
-    arrange: 'Saving the order', fetch: `Copying ${jobName(newest, library)} to ROM:`,
+    restart: a.menu ? 'Opening the boot menu' : `Restarting into ${jobName(newest, library)}`,
+    arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
   }[newest.kind];
-  const why = s === 'expired' ? 'the board did not answer within 5 minutes' : newest.error ?? 'the board said it failed';
+  const why = jobFailure(s, newest.error);
   return { job: newest, words: `${what} did not work: ${why}.` };
 }
 
