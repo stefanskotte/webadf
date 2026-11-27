@@ -1,5 +1,4 @@
 import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
-import { sql } from 'drizzle-orm';
 import { blobs } from './catalog';
 import { devices } from './devices';
 
@@ -24,9 +23,9 @@ export const roms = pgTable('roms', {
   sourceName: text('source_name'),
   createdBy: text('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, (t) => [
-  uniqueIndex('roms_org_sha_live_uniq').on(t.orgId, t.sha256).where(sql`${t.deletedAt} is null`),
+  // A delete is a hard delete (the blob GC must be able to drop the blobs row), so one ROM per sha per org, plainly.
+  uniqueIndex('roms_org_sha_uniq').on(t.orgId, t.sha256),
   index('roms_org_idx').on(t.orgId),
 ]);
 

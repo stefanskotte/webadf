@@ -1,5 +1,5 @@
 {
-  "id": "90f6a5a9-43ce-4dd1-990a-1b0ad9aafc6c",
+  "id": "7e915fd7-34d7-4f93-90df-9d56655cbbd7",
   "prevId": "59805e4a-4f39-48b9-b529-493803206f55",
   "version": "7",
   "dialect": "postgresql",
@@ -4422,17 +4422,11 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "deleted_at": {
-          "name": "deleted_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
-        "roms_org_sha_live_uniq": {
-          "name": "roms_org_sha_live_uniq",
+        "roms_org_sha_uniq": {
+          "name": "roms_org_sha_uniq",
           "columns": [
             {
               "expression": "org_id",
@@ -4448,7 +4442,6 @@
             }
           ],
           "isUnique": true,
-          "where": "\"roms\".\"deleted_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}

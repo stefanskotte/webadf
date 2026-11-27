@@ -28,8 +28,7 @@ CREATE TABLE "roms" (
 	"crc32" text NOT NULL,
 	"source_name" text,
 	"created_by" text,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"deleted_at" timestamp with time zone
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "devices" ADD COLUMN "kind" text DEFAULT 'floppy' NOT NULL;--> statement-breakpoint
@@ -40,5 +39,5 @@ ALTER TABLE "rom_jobs" ADD CONSTRAINT "rom_jobs_device_id_devices_id_fk" FOREIGN
 ALTER TABLE "roms" ADD CONSTRAINT "roms_sha256_blobs_sha256_fk" FOREIGN KEY ("sha256") REFERENCES "public"."blobs"("sha256") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "rom_jobs_device_seq_uniq" ON "rom_jobs" USING btree ("device_id","seq");--> statement-breakpoint
 CREATE INDEX "rom_jobs_org_idx" ON "rom_jobs" USING btree ("org_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "roms_org_sha_live_uniq" ON "roms" USING btree ("org_id","sha256") WHERE "roms"."deleted_at" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "roms_org_sha_uniq" ON "roms" USING btree ("org_id","sha256");--> statement-breakpoint
 CREATE INDEX "roms_org_idx" ON "roms" USING btree ("org_id");
