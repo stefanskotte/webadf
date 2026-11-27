@@ -1,0 +1,102 @@
+import { describe, it, expect } from 'vitest';
+import {
+  activeJobs, addable, describeDraft, freeWords, jobDoing, jobProblem, jobState, romBoardStatus, romHeaderLine, romImageName,
+  restartOffer,
+} from './card-look';
+import { draftFrom, makeDefault, moveTo } from './arrange';
+import type { RomState } from './state';
+import type { RomJobView, RomRow } from './types';
+
+const NOW = Date.parse('2026-11-27T10:00:00Z');
+const img = (crc: string, ver: number | null = 40, rev: number | null = 63, size: 262144 | 524288 = 524288) => ({ crc, size, ver, rev });
+const state = (over: Partial<RomState> = {}): RomState => ({
+  bus: 16, adapters: ['ok'], free: 1_000_000, running: 0, default: 0,
+  images: [img('aaaaaaaa'), img('fc24ae0d'), img('cccccccc', 47, 102)],
+  jobAck: 0, job: null, ...over,
+});
+const rom = (id: string, crc: string, over: Partial<RomRow> = {}): RomRow => ({
+  id, name: `Lib ${id}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: crc,
+  sha256: id.repeat(64).slice(0, 64), createdAt: '2026-11-01T00:00:00Z', ...over,
+});
+const LIB = [rom('a', 'aaaaaaaa'), rom('d', 'dddddddd'), rom('e', 'eeeeeeee', { bus: 32 })];
+const job = (seq: number, kind: RomJobView['kind'], args: unknown, over: Partial<RomJobView> = {}): RomJobView => ({
+  id: `j${seq}`, seq, kind, args, state: 'pending', error: null, result: null,
+  createdAt: new Date(NOW - 10_000).toISOString(), doneAt: null, ...over,
+});
+
+describe('names', () => {
+  it('ROM: name first, then a known Kickstart, then the version, then the crc', () => {
+    expect(romImageName(img('aaaaaaaa'), LIB)).toBe('Lib a');
+    expect(romImageName(img('fc24ae0d'), LIB)).toBe('Kickstart 3.1 (A500/A600/A2000)');
+    expect(romImageName(img('cccccccc', 47, 102), LIB)).toBe('Kickstart 47.102');
+    expect(romImageName(img('cccccccc', null, null), LIB)).toBe('Unknown ROM (cccccccc)');
+  });
+  it('the header line', () => {
+    expect(romHeaderLine(state({ default: 2 }), LIB)).toBe('Running Lib a · ★ Kickstart 47.102 · 16-bit · 1 adapter');
+    expect(romHeaderLine(state({ bus: 32, adapters: ['ok', 'ok'] }), LIB)).toContain('32-bit · 2 adapters');
+  });
+  it('free space', () => {
+    expect(freeWords(7.1 * 1024 * 1024)).toBe('7.1 MB free');
+    expect(freeWords(300 * 1024)).toBe('300 KB free');
+  });
+});
+
+describe('romBoardStatus', () => {
+  it('online, offline, Amiga off', () => {
+    expect(romBoardStatus(new Date(NOW - 5_000), state(), NOW)).toEqual({ ok: true });
+    expect(romBoardStatus(new Date(NOW - 61_000), state(), NOW)).toMatchObject({ ok: false, words: 'Board is offline' });
+    expect(romBoardStatus(null, null, NOW)).toMatchObject({ ok: false, reason: 'offline' });
+    expect(romBoardStatus(new Date(NOW), state({ adapters: ['ok', 'unpowered'] }), NOW)).toMatchObject({ ok: false, words: 'Amiga is off' });
+    expect(romBoardStatus(new Date(NOW), null, NOW)).toMatchObject({ reason: 'amiga_off' });
+  });
+});
+
+describe('jobs', () => {
+  it('a waiting job past five minutes reads as expired', () => {
+    const old = job(1, 'remove', { crc: 'aaaaaaaa', size: 524288 }, { state: 'sent', createdAt: new Date(NOW - 6 * 60_000).toISOString() });
+    expect(jobState(old, NOW)).toBe('expired');
+    expect(jobState(job(2, 'remove', {}), NOW)).toBe('pending');
+    expect(activeJobs([old, job(3, 'add', {}), job(2, 'remove', {})], NOW).map((j) => j.seq)).toEqual([2, 3]);
+  });
+  it('what a job in flight says', () => {
+    expect(jobDoing(job(1, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }), LIB)).toBe('Adding Lib d…');
+    expect(jobDoing(job(1, 'remove', { crc: 'aaaaaaaa', size: 524288 }), LIB)).toBe('Removing…');
+    expect(jobDoing(job(1, 'restart', { menu: true }), LIB)).toBe('Opening the ROM menu…');
+  });
+  it('the newest job failed or expired is the problem; a newer good job clears it', () => {
+    const failed = job(2, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'failed', error: 'flash write failed' });
+    expect(jobProblem([job(1, 'remove', {}, { state: 'done' }), failed], LIB, NOW)?.words)
+      .toBe('Adding Lib d did not work: flash write failed.');
+    const expired = job(3, 'restart', { crc: 'aaaaaaaa', size: 524288 }, { createdAt: new Date(NOW - 6 * 60_000).toISOString() });
+    expect(jobProblem([failed, expired], LIB, NOW)?.words).toBe('Restarting into Lib a did not work: the board did not answer within 5 minutes.');
+    expect(jobProblem([failed, job(4, 'remove', {}, { state: 'done' })], LIB, NOW)).toBeNull();
+    expect(jobProblem([], LIB, NOW)).toBeNull();
+  });
+});
+
+describe('restartOffer', () => {
+  const added = job(5, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'done' });
+  const withD = state({ images: [img('aaaaaaaa'), img('dddddddd')] });
+  it('offers the ROM a done add put on the board', () => {
+    expect(restartOffer([added], withD, LIB)?.name).toBe('Lib d');
+  });
+  it('not on 32-bit, not when it runs already, not when it is gone, not when a newer job came', () => {
+    expect(restartOffer([added], { ...withD, bus: 32 }, LIB)).toBeNull();
+    expect(restartOffer([added], { ...withD, running: 1 }, LIB)).toBeNull();
+    expect(restartOffer([added], state(), LIB)).toBeNull();
+    expect(restartOffer([added, job(6, 'restart', { menu: true })], withD, LIB)).toBeNull();
+  });
+});
+
+describe('describeDraft and addable', () => {
+  it('names the moved ROM and a new default', () => {
+    const d = draftFrom(state());
+    expect(describeDraft(moveTo(d, 2, 1), state(), LIB)).toBe('Kickstart 47.102 moved to 2');
+    expect(describeDraft(makeDefault(d, 1), state(), LIB)).toBe('★ Kickstart 3.1 (A500/A600/A2000) becomes the default');
+    expect(describeDraft(makeDefault(moveTo(d, 2, 0), 0), state(), LIB)).toBe('Kickstart 47.102 moved to 1 · ★ Kickstart 47.102 becomes the default');
+  });
+  it('lists the ROM: entries of the board bus that are not on it, and whether they fit', () => {
+    expect(addable(state(), LIB).map((x) => x.rom.id)).toEqual(['d']);
+    expect(addable(state({ free: 1000 }), LIB)[0].fits).toBe(false);
+  });
+});

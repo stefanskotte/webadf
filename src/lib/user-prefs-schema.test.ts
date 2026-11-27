@@ -304,6 +304,11 @@ describe('Files settings (increment 4)', () => {
     expect(p.files.comments).toBe('always');
     expect(p.files.panes).toEqual({ left: 'NET', right: 'LIBRARY' });
   });
+  it('ROM: and WIFIROM: can be a pane\'s start, and stored prefs from before them still parse', () => {
+    expect(parsePrefs({ files: { panes: { left: 'ROM', right: 'WIFIROM' } } }).files.panes).toEqual({ left: 'ROM', right: 'WIFIROM' });
+    expect(parsePrefsPatch({ files: { panes: { right: 'WIFIROM' } } }).ok).toBe(true);
+    expect(parsePrefs({ files: { panes: { left: 'NET', right: 'LIBRARY' } } }).files.panes).toEqual({ left: 'NET', right: 'LIBRARY' });
+  });
   it('a patch is strict', () => {
     expect(parsePrefsPatch({ files: { onClash: 'replace' } }).ok).toBe(true);
     expect(parsePrefsPatch({ files: { panes: { left: 'NET' } } }).ok).toBe(true);

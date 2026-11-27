@@ -22,7 +22,7 @@ const { devices } = await import('@/db/schema/devices');
 const { blobs } = await import('@/db/schema/catalog');
 const { roms, romJobs } = await import('@/db/schema/roms');
 const { hashDeviceToken } = await import('@/lib/device-token');
-const { createRomJob, nextRomJob, listRomJobs } = await import('./jobs');
+const { createRomJob, nextRomJob, listRomJobs, ROM_JOB_EXPIRY_MS } = await import('./jobs');
 
 const NOW = new Date('2026-11-27T10:00:00Z');
 const state = (over: Record<string, unknown> = {}) => ({
@@ -51,7 +51,7 @@ beforeAll(async () => {
     dev('boff', { lastSeenAt: new Date(NOW.getTime() - 120_000) }),
     dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
-    dev('bseq'), dev('bq'), dev('bexp'),
+    dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'),
     { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
   ]);
   await db.insert(blobs).values([
@@ -157,5 +157,26 @@ describe('nextRomJob', () => {
     expect(row.state).toBe('expired');
     const views = await listRomJobs('jo1', 'bexp');
     expect(views[0].state).toBe('expired');
+  });
+});
+
+describe('listRomJobs: expired read-side', () => {
+  it('a pending or sent job older than the expiry reads as expired, without being changed in the table', async () => {
+    const a = await create('bexp2', 'restart', { menu: true });
+    const b = await create('bexp2', 'remove', { crc: 'bbbbbbbb', size: 262144 });
+    if (!a.ok || !b.ok) throw new Error('not created');
+    await getDb().update(romJobs).set({ state: 'sent' }).where(eq(romJobs.id, b.job.id));
+    const later = new Date(NOW.getTime() + ROM_JOB_EXPIRY_MS + 1000);
+    const views = await listRomJobs('jo1', 'bexp2', 20, later);
+    expect(views.map((v) => v.state)).toEqual(['expired', 'expired']);
+    // Before the expiry they read as they are.
+    expect((await listRomJobs('jo1', 'bexp2', 20, NOW)).map((v) => v.state)).toEqual(['sent', 'pending']);
+    const rows = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bexp2'));
+    expect(rows.map((r) => r.state).sort()).toEqual(['pending', 'sent']);
+  });
+  it('a done or failed job stays as it is however old', async () => {
+    await getDb().update(romJobs).set({ state: 'done' }).where(eq(romJobs.deviceId, 'bexp2'));
+    const later = new Date(NOW.getTime() + 60 * 60_000);
+    expect((await listRomJobs('jo1', 'bexp2', 20, later)).map((v) => v.state)).toEqual(['done', 'done']);
   });
 });

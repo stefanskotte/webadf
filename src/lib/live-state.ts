@@ -9,6 +9,7 @@ import { driverBucket } from '@/lib/network-checklist';
 import { receiverRunning, type Rx } from '@/lib/send-ui';
 import { readNextForDevices, nextInfo, type NextInfo } from '@/lib/next-disk';
 import { deviceTitle, linkableGameId } from '@/lib/remote-hidden';
+import type { RomState } from '@/lib/rom/state';
 
 /**
  * What every open browser watches to know when to re-render (spec
@@ -21,6 +22,8 @@ export interface LiveStateRow {
   desiredDiskId: string | null; desiredSha256: string | null; desiredVersion: number;
   mountedDiskId: string | null; mountedSha256: string | null; mountedVersion: number | null;
   lastSeenAt: Date | null;
+  /** A ROM board's last report (rom boards): the ROM card renders it, so a change refreshes the page. */
+  romState?: RomState | null;
   // Board server override (fw 1.13.0): page inputs (the device-server line), so in the fingerprint.
   serverCustom: boolean | null; serverTls: string | null;
   diskSha256: string | null; diskWriteProtected: boolean | null;
@@ -179,6 +182,8 @@ export function liveFingerprint(
         r.origDriveCapable ? '1' : '0', r.origDrivePresent ? '1' : '0', r.origDriveActive ? '1' : '0',
         receiverRunning({ rx: r.sendRx as Rx | null, rxAt: r.sendRxAt?.getTime() ?? null }, false, now) ? 'fresh' : 'stale',
         isOnline(r.lastSeenAt, now) ? '1' : '0',
+        // The ROM card's list, running, default and the answered job; null for a floppy board.
+        r.romState ? JSON.stringify(r.romState) : '',
         // Every offline card, not just 'stale' -- see the doc comment above.
         isOnline(r.lastSeenAt, now) ? '' : relative(r.lastSeenAt, now),
       ].join('|');
@@ -269,6 +274,7 @@ export async function liveStateRows(db: ReturnType<typeof getDb>, orgId: string)
       origDriveAppliedVersion: devices.origDriveAppliedVersion, origDriveReported: devices.origDriveReported,
       origDriveCapable: devices.origDriveCapable, origDrivePresent: devices.origDrivePresent,
       origDriveActive: devices.origDriveActive,
+      romState: devices.romState,
     })
     .from(devices)
     // Org-scoped on both sides of both joins: without `disks.orgId`, a

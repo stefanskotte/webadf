@@ -7,21 +7,24 @@ import { romJobs, roms } from '@/db/schema/roms';
 import { stableId } from '@/lib/ingest';
 import { romBoardOnline } from './board';
 import { romJobArgsSchemas } from './job-wire';
-import type { RomJobKind, RomJobView } from './types';
+import type { RomJobRefusal } from './job-words';
+import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
 
 export type { RomJobKind, RomJobView } from './types';
-
-/** A job not done this long after it was created becomes 'expired'. */
-export const ROM_JOB_EXPIRY_MS = 5 * 60_000;
-
-export type RomJobRefusal =
-  | 'not_found' | 'not_rom' | 'offline' | 'amiga_off' | 'bus_mismatch' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running';
+export type { RomJobRefusal } from './job-words';
+export { ROM_JOB_EXPIRY_MS } from './types';
 
 const KINDS = Object.keys(romJobArgsSchemas) as RomJobKind[];
 
-function toView(r: typeof romJobs.$inferSelect): RomJobView {
+/**
+ * `now` given: a job still 'pending' or 'sent' past ROM_JOB_EXPIRY_MS reads as 'expired' (the poll only writes that
+ * when the board polls again, so a board that went offline mid-job would otherwise show it waiting forever).
+ */
+function toView(r: typeof romJobs.$inferSelect, now?: Date): RomJobView {
+  const stale = now !== undefined && (r.state === 'pending' || r.state === 'sent')
+    && now.getTime() - r.createdAt.getTime() > ROM_JOB_EXPIRY_MS;
   return {
-    id: r.id, seq: r.seq, kind: r.kind as RomJobKind, args: r.args, state: r.state as RomJobView['state'],
+    id: r.id, seq: r.seq, kind: r.kind as RomJobKind, args: r.args, state: stale ? 'expired' : r.state as RomJobView['state'],
     error: r.error, result: r.result, createdAt: r.createdAt.toISOString(), doneAt: r.doneAt?.toISOString() ?? null,
   };
 }
@@ -97,9 +100,18 @@ export async function nextRomJob(
   return { seq: row.seq, kind: row.kind as RomJobKind, args: row.args as object };
 }
 
-export async function listRomJobs(orgId: string, deviceId: string, limit = 20): Promise<RomJobView[]> {
+/** The board's recent jobs, newest first; one past the expiry reads as 'expired' (toView). */
+export async function listRomJobs(orgId: string, deviceId: string, limit = 20, now: Date = new Date()): Promise<RomJobView[]> {
   const rows = await getDb().select().from(romJobs)
     .where(and(eq(romJobs.orgId, orgId), eq(romJobs.deviceId, deviceId)))
     .orderBy(desc(romJobs.seq)).limit(limit);
-  return rows.map(toView);
+  return rows.map((r) => toView(r, now));
+}
+
+/** listRomJobs for several boards at once (the Devices page): the newest `perBoard` of each. */
+export async function listRecentRomJobs(
+  orgId: string, deviceIds: string[], perBoard = 10, now: Date = new Date(),
+): Promise<Record<string, RomJobView[]>> {
+  const lists = await Promise.all(deviceIds.map((id) => listRomJobs(orgId, id, perBoard, now)));
+  return Object.fromEntries(deviceIds.map((id, i) => [id, lists[i]]));
 }

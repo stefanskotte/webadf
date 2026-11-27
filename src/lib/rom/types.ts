@@ -13,6 +13,9 @@ export type RomRow = {
   createdAt: string;
 };
 
+/** A job not done this long after it was created becomes 'expired'. */
+export const ROM_JOB_EXPIRY_MS = 5 * 60_000;
+
 export type RomJobKind = 'add' | 'remove' | 'arrange' | 'restart' | 'fetch';
 export type RomJobState = 'pending' | 'sent' | 'done' | 'failed' | 'expired';
 

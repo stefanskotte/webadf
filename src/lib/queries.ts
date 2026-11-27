@@ -19,6 +19,10 @@ import { isHdAdfSql } from '@/lib/disk-format-sql';
 import { firmwareAtLeast } from '@/lib/firmware-version';
 import { asBootDisk, BOOT_DISK_FW, type BootDisk } from '@/lib/boot-disk';
 import { asDriveBase, type DriveBase } from '@/lib/drive-numbers';
+import { listRecentRomJobs } from '@/lib/rom/jobs';
+import { listRoms } from '@/lib/rom/library';
+import type { RomState } from '@/lib/rom/state';
+import type { RomJobView, RomRow } from '@/lib/rom/types';
 import {
   NFC_ELEMENT_FIRMWARE, ROTATION_FIRMWARE, STATUS_ICON_FIRMWARE, stripHeadRecords,
 } from '@/lib/display-layout';
@@ -535,6 +539,15 @@ export interface DeviceListItem {
   lastDiskId: string | null;
   lastDiskTitle: string | null;
   lastDiskNo: number | null;
+  /** 'floppy' | 'rom' (rom boards): a ROM board's card is the ROM card (rom-board-card.tsx). */
+  kind: 'floppy' | 'rom';
+  /** A ROM board's last report and when it came; null for a floppy board or before the first report. */
+  romState: RomState | null;
+  romStateAt: Date | null;
+  /** A ROM board's recent jobs, newest first (expired read-side); [] for a floppy board. */
+  romJobs: RomJobView[];
+  /** The org's ROM: library, for a ROM board's names and its "+ Add from ROM:" picker; [] for a floppy board. */
+  romLibrary: RomRow[];
 }
 
 /**
@@ -647,6 +660,9 @@ export async function listDevices(orgId: string): Promise<DeviceListItem[]> {
       lastDiskId: lastDisk.id,
       lastDiskTitle: deviceTitle(lastGame),
       lastDiskNo: lastDisk.diskNo,
+      kind: devices.kind,
+      romState: devices.romState,
+      romStateAt: devices.romStateAt,
     })
     .from(devices)
     // Every join here is org-scoped in the ON clause itself, not just
@@ -664,10 +680,19 @@ export async function listDevices(orgId: string): Promise<DeviceListItem[]> {
     .leftJoin(lastGame, and(eq(lastGame.id, lastDisk.gameId), eq(lastGame.orgId, orgId)))
     .where(orgFilter(devices, orgId))
     .orderBy(devices.name);
+  // ROM boards: their recent jobs and the org's ROM: library, read only when there is one.
+  const romIds = rows.filter((r) => r.kind === 'rom').map((r) => r.id);
+  const [romJobsById, romLibrary] = romIds.length
+    ? await Promise.all([listRecentRomJobs(orgId, romIds), listRoms(orgId)])
+    : [{} as Record<string, RomJobView[]>, [] as RomRow[]];
   // The layout crosses to the client component as base64 (a Uint8Array does
   // not survive the server -> client props boundary as bytes).
   return rows.map((r) => ({
     ...r,
+    kind: r.kind === 'rom' ? 'rom' as const : 'floppy' as const,
+    romState: r.kind === 'rom' ? r.romState ?? null : null,
+    romJobs: romJobsById[r.id] ?? [],
+    romLibrary: r.kind === 'rom' ? romLibrary : [],
     displayPanel: r.displayPanel === '128x64' ? '128x64' : '128x32',
     displayLayouts: r.displayLayouts === true,
     displayNfcElement: r.displayLayouts === true && firmwareAtLeast(r.firmwareVersion, NFC_ELEMENT_FIRMWARE),

@@ -104,7 +104,7 @@ export type UserPrefs = {
   };
 };
 
-export const FILES_PANE_DEVICES = ['STASH', 'NET', 'LIBRARY'] as const;
+export const FILES_PANE_DEVICES = ['STASH', 'NET', 'LIBRARY', 'ROM', 'WIFIROM'] as const;
 export type FilesPaneDevice = (typeof FILES_PANE_DEVICES)[number];
 export const FILES_COMMENT_MODES = ['auto', 'always', 'never'] as const;
 export type FilesCommentMode = (typeof FILES_COMMENT_MODES)[number];
