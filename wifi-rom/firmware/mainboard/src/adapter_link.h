@@ -80,6 +80,9 @@ link_status_t link_list(int port, link_list_t *l);
 #define LINK_WAIT_LONG  20000
 #define LINK_WAIT_QUICK 500
 #define LINK_WAIT_LIST  3000   // LIST walks the store: hundreds of ms on real flash (bench 2026-11-27)
+// WRITE_BEGIN may compact first: the adapter stops after a 15 s budget (link.c COMPACT_BUDGET_US) but always finishes
+// the step it is in, and one 512 KB step at datasheet maximums (block erases ~2 s, page programs ~3 ms) runs past 20 s.
+#define LINK_WAIT_WRITE_BEGIN 30000
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms);
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms);
 link_status_t link_select(int port, int i);

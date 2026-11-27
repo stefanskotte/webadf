@@ -46,6 +46,9 @@ rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *f
 // job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
 // A hook installed on the transport (t->interrupted) can end the hold: RC_INTERRUPTED, the connection dropped.
 rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, rc_job_t *job);
+// True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
+// server may already have marked a job in it as sent, and a restart is delivered once).
+bool rc_answer_started(void);
 
 // GET /api/device/rom/<sha256>: the WROM container streamed into buf (up to cap bytes; more is refused). RC_OK
 // with *len on a whole 200.

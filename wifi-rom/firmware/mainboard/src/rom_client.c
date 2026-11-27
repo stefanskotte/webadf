@@ -17,6 +17,7 @@ typedef struct {
     int len;
     bool truncated;
     bool interrupted;   // the transport's interrupted() hook ended the read
+    bool answered;      // a byte of the response has been read (rc_answer_started)
 } body_t;
 
 static body_t s_body;
@@ -60,6 +61,7 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         s_body.len = 0;
         s_body.truncated = false;
         s_body.interrupted = false;
+        s_body.answered = false;
         s_body.buf[0] = 0;
         if (restart) restart(ctx);
         http_resp_init(&s_resp);
@@ -70,6 +72,7 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         while (ok && !s_resp.body_complete) {
             int n = t->read(t, chunk, sizeof chunk, timeout_ms);
             if (n <= 0) { ok = false; s_body.interrupted = n == TRANSPORT_INTERRUPTED; break; }
+            s_body.answered = true;
             if (!http_resp_feed(&s_resp, chunk, n, sink ? sink : body_sink, sink ? ctx : &s_body)) { ok = false; break; }
         }
         bool keep = ok && s_resp.has_explicit_framing && !s_resp.connection_close && !s_resp.extra_after_complete;
@@ -81,6 +84,8 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
     }
     return false;
 }
+
+bool rc_answer_started(void) { return s_body.answered; }
 
 static bool exchange(rom_client_t *c, int req_len, int timeout_ms) {
     return exchange_to(c, req_len, NULL, 0, timeout_ms, NULL, NULL, NULL);

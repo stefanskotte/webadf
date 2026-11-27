@@ -255,10 +255,13 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
     req[0] = 0x10;
     put32(req + 1, size);
     put32(req + 5, crc32_update(0, img, size));
-    // The adapter may first compact its store to make room: it answers "busy" after ~8 s of that, keeping the
-    // work done, until there is room. A 15 MB store compacts in well under 30 tries.
+    // The adapter may first compact its store to make room: it answers "busy" once a step would take it past its 15 s
+    // budget (adapter link.c COMPACT_BUDGET_US), keeping the work done, until there is room; each try waits up to
+    // LINK_WAIT_WRITE_BEGIN for READY, as the step it is in always finishes. A 15 MB store compacts in well under 30
+    // tries.
     link_status_t s;
-    for (int tries = 0; (s = link_call(port, req, 9, b, sizeof b, &n)) == LINK_E_BUSY && tries < 30; tries++) {}
+    for (int tries = 0;
+         (s = call_ms(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN)) == LINK_E_BUSY && tries < 30; tries++) {}
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
         uint32_t k = size - pos < UPLOAD_BLOCK ? size - pos : UPLOAD_BLOCK;

@@ -217,11 +217,25 @@ static bool watch_ms(uint32_t lock_ms, bool force) {
 
 static bool watch(void) { return watch_ms(0, false); }
 
-// The poll's interrupted() hook: the watch, when due. True (end the hold) when the adapters changed.
+/*
+ * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
+ * answer has started to arrive: the server marks a job sent as it answers, and a restart is never delivered again,
+ * so an answer abandoned half-read can lose one. Two parts close that window:
+ *   - once any byte of the answer has been read (rc_answer_started), the hook never ends the poll;
+ *   - a change the watch finds doesn't end the poll in the same call: s_hold_end is set and the NEXT call ends it.
+ *     The transport asks the hook only while nothing is buffered (tls_read hands over what has arrived first), so
+ *     an answer that came in during the watch's own link calls (up to seconds) is read, not dropped.
+ * What remains is an answer still on the wire when the hold ends (network latency, not the watch's time). The poll
+ * loop reports the change after the poll however it ended (s_hold_end).
+ */
+static bool s_hold_end;
 static bool watch_hook(void *ctx) {
     (void)ctx;
+    if (rc_answer_started()) return false;
+    if (s_hold_end) return true;
     if (now_ms() - s_watch_at < WATCH_MS) return false;
-    return watch();
+    s_hold_end = watch();
+    return false;
 }
 
 // Sleeps ms, keeping the watch going. True if the adapters changed meanwhile.
@@ -336,8 +350,10 @@ static void poll_loop(rom_client_t *c, const char *token) {
         }
         t->interrupted = watch_hook;
         t->interrupt_ctx = NULL;
+        s_hold_end = false;
         rc_result_t r = rc_poll(c, token, since, s_rom_ack, &job);
         t->interrupted = NULL;
+        owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
         if (r == RC_INTERRUPTED) { owe_status = true; continue; }   // the adapters changed: report it now
@@ -449,13 +465,19 @@ void net_run(void) {
 }
 
 // The console's view of the last adapter scan (per port: powered, HELLO and LIST status, misses in a row).
+// The console's (core1) view of the watch's ports. s_board and s_port_miss are written by core0's board_scan under
+// the link lock: read under it too, so a line never mixes two scans.
 void net_ports_line(char *out, int cap) {
+    if (cap <= 0) return;
+    out[0] = 0;
+    if (!link_lock(1000)) { snprintf(out, (size_t)cap, "(the link is busy: ask again)"); return; }
     int o = 0;
     for (int p = 0; p < LINK_PORTS && o < cap; p++) {
         const rom_port_t *q = &s_board.port[p];
         o += snprintf(out + o, cap - o, "%s%c: %s hello %d list %d miss %u", p ? "; " : "", 'A' + p,
                       q->powered ? "powered" : "off", (int)q->hello_st, (int)q->list_st, s_port_miss[p]);
     }
+    link_unlock();
 }
 
 const char *net_state_name(net_state_t s) {
