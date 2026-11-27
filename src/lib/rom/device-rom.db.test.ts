@@ -1,0 +1,120 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Client } from 'pg';
+
+const base = process.env.TEST_DATABASE_URL!;
+const DB = 'webadf_rom_device_test';
+const url = new URL(base); url.pathname = `/${DB}`; process.env.DATABASE_URL = url.toString();
+process.env.STORAGE_DIR ??= (await import('node:fs')).mkdtempSync('/tmp/webadf-rom-dev-');
+process.env.BLOB_READ_WRITE_TOKEN = '';
+async function admin(stmt: string) { const c = new Client({ connectionString: base }); await c.connect(); try { await c.query(stmt); } finally { await c.end(); } }
+
+const { getDb, closeDb } = await import('@/db');
+const { migrate } = await import('drizzle-orm/node-postgres/migrator');
+const { createHash } = await import('node:crypto');
+const { eq } = await import('drizzle-orm');
+const { organization } = await import('@/db/schema/auth');
+const { devices } = await import('@/db/schema/devices');
+const { romJobs } = await import('@/db/schema/roms');
+const { hashDeviceToken } = await import('@/lib/device-token');
+const { diskStore } = await import('@/lib/storage');
+const { registerRom, listRoms, deleteRom } = await import('./library');
+const { makeTestRom } = await import('./test-rom');
+const { encodeWrom, decodeWrom } = await import('./wrom');
+const { GET } = await import('@/app/api/device/rom/[sha256]/route');
+const { POST } = await import('@/app/api/device/rom-upload/route');
+
+const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+const get = (tok: string | null, s: string) => GET(
+  new Request(`http://x/api/device/rom/${s}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ sha256: s }) });
+const up = (tok: string, body: Uint8Array) => POST(new Request('http://x/api/device/rom-upload', {
+  method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: body as unknown as BodyInit }));
+
+const rom = makeTestRom({ ver: 47, rev: 111, size: 524288 });
+const s = sha(rom);
+
+beforeAll(async () => {
+  await admin(`drop database if exists ${DB} with (force)`);
+  await admin(`create database ${DB}`);
+  await migrate(getDb(), { migrationsFolder: 'drizzle' });
+  const db = getDb();
+  await db.insert(organization).values(['d1', 'd2'].map((id) => ({ id, name: id, slug: id, createdAt: new Date() })));
+  await db.insert(devices).values([
+    { id: 'b1', orgId: 'd1', name: 'Board One', tokenHash: hashDeviceToken('t-b1'), kind: 'rom' },
+    { id: 'b2', orgId: 'd2', name: 'Other', tokenHash: hashDeviceToken('t-b2'), kind: 'rom' },
+    { id: 'f1', orgId: 'd1', name: 'Floppy', tokenHash: hashDeviceToken('t-f1') },
+  ]);
+  await diskStore.put(s, rom);
+  await registerRom('d1', null, { sha256: s, size: rom.length, sourceName: 'k.rom' });
+});
+afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
+
+describe('GET /api/device/rom/[sha256]', () => {
+  it('serves header + payload to the owning ROM board', async () => {
+    const r = await get('t-b1', s);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('application/octet-stream');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    const body = new Uint8Array(await r.arrayBuffer());
+    expect(r.headers.get('content-length')).toBe(String(body.length));
+    expect(body.length).toBe(16 + rom.length);
+    expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('401 without a token, 400 on a bad digest', async () => {
+    expect((await get(null, s)).status).toBe(401);
+    expect((await get('t-b1', 'zz')).status).toBe(400);
+  });
+  it("404 for another org's board", async () => { expect((await get('t-b2', s)).status).toBe(404); });
+  it('404 for a floppy board', async () => { expect((await get('t-f1', s)).status).toBe(404); });
+  it('404 for an unknown sha', async () => { expect((await get('t-b1', 'a'.repeat(64))).status).toBe(404); });
+  it('404 once the ROM is deleted', async () => {
+    const r2 = makeTestRom({ ver: 40, rev: 68, size: 262144 });
+    const s2 = sha(r2); await diskStore.put(s2, r2);
+    const { rom: row } = await registerRom('d1', null, { sha256: s2, size: r2.length, sourceName: 'x.rom' });
+    expect((await get('t-b1', s2)).status).toBe(200);
+    await deleteRom('d1', row.id);
+    expect((await get('t-b1', s2)).status).toBe(404);
+  });
+});
+
+describe('POST /api/device/rom-upload', () => {
+  const r3 = makeTestRom({ ver: 39, rev: 106, size: 524288 });
+  const s3 = sha(r3);
+  it('registers the ROM from the board and is idempotent', async () => {
+    const a = await up('t-b1', encodeWrom(r3));
+    expect(a.status).toBe(200);
+    const aj = await a.json();
+    expect(aj.existed).toBe(false);
+    const b = await (await up('t-b1', encodeWrom(r3))).json();
+    expect(b).toEqual({ romId: aj.romId, existed: true });
+    const rows = (await listRoms('d1')).filter((x) => x.sha256 === s3);
+    expect(rows.length).toBe(1);
+    expect(rows[0].id).toBe(aj.romId);
+    expect((await diskStore.stat(s3))?.sizeBytes).toBe(r3.length);
+  });
+  it('records the source as the board name', async () => {
+    const { roms } = await import('@/db/schema/roms');
+    const [r] = await getDb().select().from(roms).where(eq(roms.sha256, s3));
+    expect(r.sourceName).toBe('From Board One');
+  });
+  it('refuses a bad container, a floppy board, a wrong size', async () => {
+    const c = encodeWrom(makeTestRom({ ver: 38, rev: 1, size: 262144 })); c[50] ^= 1;
+    expect((await up('t-b1', c)).status).toBe(400);
+    expect((await up('t-f1', encodeWrom(r3))).status).toBe(404);
+    expect((await up('t-b1', encodeWrom(new Uint8Array(1000)))).status).toBe(400);
+    expect((await up('t-b1', new Uint8Array(700 * 1024))).status).toBe(413);
+  });
+  it('puts romId into a sent fetch job result, merging', async () => {
+    const r4 = makeTestRom({ ver: 37, rev: 175, size: 524288 });
+    await getDb().insert(romJobs).values([
+      { id: 'j-old', orgId: 'd1', deviceId: 'b1', seq: 1, kind: 'fetch', args: {}, state: 'done' },
+      { id: 'j1', orgId: 'd1', deviceId: 'b1', seq: 2, kind: 'fetch', args: { index: 1 }, state: 'sent', result: { keep: 1 } },
+    ]);
+    const res = await (await up('t-b1', encodeWrom(r4))).json();
+    const [j] = await getDb().select().from(romJobs).where(eq(romJobs.id, 'j1'));
+    expect(j.result).toEqual({ keep: 1, romId: res.romId });
+    expect(j.state).toBe('sent');
+    const [o] = await getDb().select().from(romJobs).where(eq(romJobs.id, 'j-old'));
+    expect(o.result).toBeNull();
+  });
+});
