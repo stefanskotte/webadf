@@ -108,14 +108,17 @@ static void arm_tx(uint32_t n) {
 }
 
 // Starts over between exchanges: SPI reset (empties both FIFOs), receiver armed, READY low.
+// READY drops LAST: the main board sends its next request as soon as it sees READY low, so the SPI must be restarted
+// and the receive DMA armed by then (else the request's bytes are lost and it never gets an answer), and
+// `responding` cleared, so that request is handled as a request.
 static void idle(void) {
-    gpio_put(WIFIROM_LINK_READY_PIN, 0);
     dma_channel_abort(tx_dma);
     dma_channel_abort(rx_dma);
     spi_deinit(LINK_SPI);
     spi_start();
     arm_rx();
     responding = false;
+    gpio_put(WIFIROM_LINK_READY_PIN, 0);
 }
 
 // The store compacted an image from one offset to another: what is served and listed follows it.
