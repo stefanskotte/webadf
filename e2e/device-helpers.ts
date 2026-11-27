@@ -7,6 +7,7 @@ import { devices, pairingCodes } from '@/db/schema/devices';
 import { diskVersions } from '@/db/schema/disk-history';
 import { firmwareReleases } from '@/db/schema/firmware';
 import { collections } from '@/db/schema/collections';
+import { roms } from '@/db/schema/roms';
 import { organization, member, user } from '@/db/schema/auth';
 import { diskStore, firmwareStore } from '@/lib/storage';
 import { stableId } from '@/lib/ingest';
@@ -29,7 +30,7 @@ const seeded = {
 };
 
 /** Pair a device against the signed-in page's org and return its bearer token. */
-export async function pairDevice(page: Page, request: APIRequestContext, name?: string) {
+export async function pairDevice(page: Page, request: APIRequestContext, name?: string, kind?: 'floppy' | 'rom') {
   const pair = await page.request.post('/api/devices/pair', { data: name === undefined ? {} : { name } });
   if (pair.status() !== 200) throw new Error(`pair failed: ${pair.status()}`);
   const { code } = await pair.json();
@@ -39,7 +40,7 @@ export async function pairDevice(page: Page, request: APIRequestContext, name?: 
   const mac = Array.from({ length: 6 }, () =>
     Math.floor(Math.random() * 256).toString(16).padStart(2, '0').toUpperCase()).join(':');
   const reg = await request.post('/api/device/register', {
-    data: { pairingCode: code, firmwareVersion: '3.0.0', macAddress: mac },
+    data: { pairingCode: code, firmwareVersion: '3.0.0', macAddress: mac, ...(kind ? { kind } : {}) },
   });
   if (reg.status() !== 200) throw new Error(`register failed: ${reg.status()}`);
   const { token, deviceId } = await reg.json();
@@ -299,6 +300,8 @@ async function purgeSignedUpOrgs(): Promise<void> {
   for (const r of await db.select({ sha256: entitlements.sha256 }).from(entitlements).where(inArray(entitlements.orgId, purgeable))) {
     shas.add(r.sha256);
   }
+  // ROM: library rows name a blob too (roms.sha256 is a foreign key): they go before the blobs below.
+  await db.delete(roms).where(inArray(roms.orgId, purgeable));
 
   // Delta blobs, before the disks delete below cascades their disk_versions
   // rows away and takes with it the only record of where they live.
@@ -324,6 +327,7 @@ async function purgeSignedUpOrgs(): Promise<void> {
     // a surviving disk still needs to rebuild.
     ...(await db.select({ sha256: diskVersions.blobSha256 }).from(diskVersions).where(inArray(diskVersions.blobSha256, all))).map((r) => r.sha256),
     ...(await db.select({ sha256: diskVersions.imageSha256 }).from(diskVersions).where(inArray(diskVersions.imageSha256, all))).map((r) => r.sha256),
+    ...(await db.select({ sha256: roms.sha256 }).from(roms).where(inArray(roms.sha256, all))).map((r) => r.sha256),
   ]);
   const orphaned = all.filter((sha) => !stillUsed.has(sha));
   if (orphaned.length === 0) return;

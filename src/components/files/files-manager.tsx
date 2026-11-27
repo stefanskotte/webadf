@@ -1091,7 +1091,9 @@ export function FilesManager({ initial, prefs, send }: FilesManagerProps) {
       if (!files.length) { toast.error('Drop Kickstart ROM files here'); return; }
       const added: string[] = []; const had: string[] = []; const failed: string[] = [];
       const one = async (group: File[]) => {
-        const r = await ingestRomFiles(group, { fetch });
+        // An arrow, not the bare `fetch`: ingestRomFiles calls it as `io.fetch(...)`, and a window method called on another
+        // object is "Illegal invocation" in the browser.
+        const r = await ingestRomFiles(group, { fetch: (input, init) => fetch(input, init) });
         (r.existed ? had : added).push(r.rom.name);
       };
       const words = (f: File[], err: unknown) => `${f.map((x) => x.name).join(' + ')}: ${err instanceof Error ? err.message : 'could not be added'}`;
