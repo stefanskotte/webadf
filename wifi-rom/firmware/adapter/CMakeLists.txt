@@ -51,6 +51,9 @@ wifirom_rom_target(romserve src/romserve.c)
 target_sources(romserve PRIVATE src/led.c src/link.c)
 # link.c works on frames in the USB RAM (device memory): an unaligned access there faults (see link.c's top).
 set_source_files_properties(src/link.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# The same for the switch state (romswitch_t, with the spike's state, lives in the USB RAM too): the first spike
+# hardware run hard-faulted on a merged, unaligned ldr in spike_log.
+set_source_files_properties(src/romswitch.c src/spike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 target_link_libraries(romserve hardware_pwm hardware_spi)
 # BENCH ONLY: drives the socket's /OE and address pins. Never in an Amiga.
 wifirom_rom_target(benchtest src/benchtest.c)

@@ -18,6 +18,8 @@ void wifirom_sim_spike_event(int ev);   // 0: the spike starts, 1: it hands back
 #define wifirom_sim_spike_event(ev) ((void)0)
 #endif
 
+#define SPIKE_IDLE_US 15000000u   // SW_SPIKE: leave after this long with no byte accepted
+
 #define BLOCK_IDX   (BANNER_BLOCK / 2)
 #define BLOCK_WORDS (BANNER_BLOCK_SIZE / 2)
 #define FINAL_IDX   (BANNER_FINAL / 2)
@@ -486,7 +488,9 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         s->phase = SW_SPIKE;
         s->phase_since = now_ms();
         s->spike.runs = 1;
+        s->spike.t_last = fine_us();
         s->spike_in_reset = false;
+        printf("switch    spike: running (entry seen at word %05lx)\n", (unsigned long)idx);
         return;
     }
     if (s->trap_banner && idx == BLOCK_IDX) {           // at the banner's entry: it runs from here
@@ -611,20 +615,24 @@ static void poll_core(romswitch_t *s) {
         if (moved) {
             s->last_reads = reads;
             s->quiet_since = t;
-            if (s->spike_in_reset) { s->spike_in_reset = false; s->spike.runs++; }
+            if (s->spike_in_reset) { s->spike_in_reset = false; s->spike.runs++; s->spike.t_last = fine_us(); }
         } else if (!s->spike_in_reset && quiet >= ROMSWITCH_ARM_MS) {
             s->spike_in_reset = true;   // a reset while it runs: it starts again from the spike's own vectors
             spike_reset(&s->spike);
             printf("switch    spike: reset while it ran: %s\n", s->spike.status == SPIKE_ST_CONFIRMED
                    ? "backup confirmed, it will restore from the adapter's copy" : "not confirmed, it backs up again");
         }
-        if (t - s->phase_since > 60000) {   // never handed back: put the image back (the CPU is lost anyway)
+        // No byte for SPIKE_IDLE_US: the 68000 is in its FINAL loop and its MAGIC read went unseen, or it is lost.
+        // Its sends all time out (well under this), so it never stays away longer while it runs, and once the
+        // backup is confirmed it restores RAM whatever the channel does. Hand over as at MAGIC: the image goes in
+        // around the FINAL loop, which the 68000 then leaves through RESET + JMP $F80002.
+        if (!s->spike_in_reset && fine_us() - s->spike.t_last > SPIKE_IDLE_US) {
+            printf("switch    spike: no progress for %u s at byte %lu (status %u): handing over anyway\n",
+                   SPIKE_IDLE_US / 1000000u, (unsigned long)s->spike.n, s->spike.status);
             spike_log(&s->spike);
-            romswitch_load(s, s->current);
-            s->phase = SW_IDLE;
-            s->restarting = false;
+            s->shown_ms = t - s->phase_since;
             s->aborts++;
-            printf("switch    spike: timed out, image %d back in the table\n", s->current);
+            hand_over(s);
         }
         return;
     }

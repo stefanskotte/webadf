@@ -4,8 +4,14 @@
  * hand back to the running image the way the banner does (FINAL loop, MAGIC, RESET + JMP $F80002).
  * Protocol and layout: ../adapter/src/spike_layout.h. No stack, no RAM except the region (once confirmed).
  *
- * Colours: blue = backing up; the pattern on green = RAM overwritten (2 s); yellow = restoring;
- * then 1 s of green (PASS) or red (FAIL); magenta = the backup wasn't confirmed, RAM untouched.
+ * Colours (COLOR00), one per phase, so a hang shows where it stopped:
+ *   blue $008      backing up (streaming to the adapter)
+ *   green $0A0     confirmed, RAM overwritten: the pattern shows for 2 s
+ *   yellow $CC0    restore asked ('R') and copying back from the adapter's copy
+ *   orange $F60    verifying
+ *   purple $80F    sending the report
+ *   then, held 1 s and on through the FINAL loop until the adapter hands over:
+ *   white $FFF     PASS        red $F00   FAIL        magenta $F0F   not confirmed, RAM untouched
  *
  * Registers: a6 custom, a5 params (ACK...), a4 channel, a3 pointer, a2 return address of send,
  * a1 where send goes on a timeout (0: carry on), a0/d0-d2 send; d3 temp, d4 retries, d5 bytes sent,
@@ -133,7 +139,7 @@ backup:
     move.w  #0x0200,0x100(%a6)
 
 show_done:
-    move.w  #0x0cc0,0x180(%a6)      | yellow: restoring
+    move.w  #0x0cc0,0x180(%a6)      | yellow: restore asked, copying back
     moveq   #'R',%d0
     SEND
     lea     R(SPIKE_BUF),%a0
@@ -143,6 +149,7 @@ show_done:
     dbf     %d7,5b
 
     | Verify against the checksum taken during the backup, and word by word against the adapter's copy.
+    move.w  #0x0f60,0x180(%a6)      | orange: verifying
     lea     R(SPIKE_BUF),%a0
     lea     SPIKE_REGION,%a3
     moveq   #0,%d3
@@ -157,7 +164,8 @@ show_done:
     add.l   %d0,%d3
     dbf     %d7,6b
     move.l  %d2,%a3                 | mismatched words
-    move.w  #0x00f0,%d7             | PASS: green
+    move.w  #0x080f,0x180(%a6)      | purple: sending the report
+    move.w  #0x0fff,%d7             | PASS: white
     moveq   #'P',%d0
     cmp.l   %d6,%d3
     bne.s   8f
@@ -165,7 +173,7 @@ show_done:
     beq.s   9f
 8:  move.w  #0x0f00,%d7             | FAIL: red
     moveq   #'F',%d0
-9:  move.w  %d7,0x180(%a6)
+9:  move.w  %d7,%d6                 | the result's colour (the checksum isn't needed any more)
     SEND                            | the result
     move.l  %d4,%d3                 | retries so far
     moveq   #3,%d7
@@ -179,13 +187,14 @@ show_done:
     SEND
     move.w  %d3,%d0
     SEND
+    move.w  %d6,0x180(%a6)          | the result: white PASS / red FAIL, until the hand-over
     move.w  #50-1,%d7               | 1 s of the result colour
 11: WAITFRAME
     dbf     %d7,11b
     bra.s   leave
 
 handback:
-    move.w  #0x0f0f,0x180(%a6)      | magenta: not confirmed, RAM untouched
+    move.w  #0x0f0f,0x180(%a6)      | magenta: not confirmed, RAM untouched (until the hand-over)
 leave:
     move.w  #0x7fff,0x96(%a6)
     lea     0xf80002,%a0            | the image's own reboot entry
