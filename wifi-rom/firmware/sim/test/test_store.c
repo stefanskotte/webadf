@@ -15,8 +15,9 @@ static void add3(uint32_t offs[3]) {
 }
 
 // Tear lengths swept by the cut tests: inside a header (4, 8), exactly it (16), into the settings words
-// (20, 24 = a whole settings record), and well into a page (128, 255).
-static const size_t tears[] = {4, 8, 16, 20, 24, 128, 255};
+// (20, 24 = all but the check of a v2 record with no order, 28 = the whole of it), and well into a page
+// (128, 255).
+static const size_t tears[] = {4, 8, 16, 20, 24, 28, 128, 255};
 #define NTEARS (sizeof tears / sizeof *tears)
 
 static void test_scan_three(void) {
@@ -124,7 +125,7 @@ static void test_cut_during_add(void) {
                 uint32_t o = host_add_image(extra, SZ);   // after any cut the store still takes an image
                 CHECK(o != HOST_ADD_FAIL);
                 int m = rom_store_scan(e, ROM_STORE_MAX);
-                CHECK(m == n + 1 || m == n);   // m == n only if the cut image was already whole and this one is it
+                CHECK(m == n + 1);   // a cut image, whole or not, never takes the new one's place
                 CHECK(m >= 4 && rom_entry_crc_ok(&e[m - 1]));
             }
         }
@@ -135,7 +136,7 @@ static void test_cut_during_add(void) {
 
 // Select A, select B (the other sector), then select C, which writes the OLDER sector (still holding the valid
 // A record): cut that write at each of its ops with each tear. The newer record B must keep winning, unless
-// the program was torn only after the whole 24-byte record landed, when C is just complete. An uncut select C wins.
+// the program was torn only after the whole 28-byte record (v2, no order) landed, when C is just complete. An uncut select C wins.
 static void test_cut_during_select(void) {
     for (int uncut = 0; uncut < 1 + (int)(2 * NTEARS); uncut++) {
         int k = uncut == 0 ? 0 : 1 + (uncut - 1) % 2;
@@ -156,7 +157,7 @@ static void test_cut_during_select(void) {
         int s = rom_store_selected(e, n);
         CHECK(n == 3);
         if (!k) CHECK(s == 2);                          // uncut: C wins
-        else if (k == 2 && tear >= 24) CHECK(s == 2);   // the whole record landed before the "cut"
+        else if (k == 2 && tear >= 28) CHECK(s == 2);   // the whole record landed before the "cut"
         else CHECK(s == 1);                             // B keeps winning over the torn older sector
     }
 }

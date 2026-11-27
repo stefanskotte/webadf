@@ -80,6 +80,7 @@ void romswitch_request(romswitch_t *s, int i);
 // True while the banner is in the table (armed, showing or handing over): for the LED.
 bool romswitch_banner_up(const romswitch_t *s);
 
+// entries[] is in menu order (rom_store_order), so stepping, the 1-9 keys and these follow it.
 // Number of images this adapter can serve, and the 1-based position of entry i among them.
 int romswitch_servable_count(const romswitch_t *s);
 int romswitch_position(const romswitch_t *s, int i);

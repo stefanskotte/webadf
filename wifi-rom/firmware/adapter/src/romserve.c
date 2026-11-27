@@ -82,7 +82,10 @@ int main(void) {
                (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
         if (qe_set) printf("flash     QE was 0 and has been set\n");
         printf("role      %s\n", rom_role_name(rom_role()));
-        printf("store     %d image%s, %d servable\n", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
+        int named = rom_store_order_len();
+        printf("store     %d image%s, %d servable, in menu order", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
+        if (named) printf(" (%d named, the rest in store order)\n", named);
+        else printf(" (store order: none arranged)\n");
         for (int i = 0; i < sw.count; i++) {
             const rom_entry_t *e = &sw.entries[i];
             const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;

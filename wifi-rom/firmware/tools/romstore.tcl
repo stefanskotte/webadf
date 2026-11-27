@@ -54,49 +54,67 @@ proc wrom_resume {} {
     targets rp2350.cm0
 }
 
-# ---- settings (rom_store.c): [0] 'WSET' [1] seq [2] selected offset (~0 none) [3] its crc [4] role [5] check
+# ---- settings (rom_store.c). v2, what is written:
+#   [0] 'WST2' [1] seq [2] selected offset (~0 none) [3] its crc [4] role [5] n [6..6+n) menu order (offsets)
+#   [6+n] check = ~xor of the words before it
+# v1 (still read): [0] 'WSET' [1] seq [2] sel offset [3] crc [4] role [5] check, no order.
 
 proc wrom_set_read {off} {
     set w [read_memory [expr {0x14000000 + $off}] 32 6]
-    lassign $w m seq so sc role chk
-    if {$m != 0x54455357 || $role > 2} { return {} }
-    if {$chk != (~($m ^ $seq ^ $so ^ $sc ^ $role) & 0xffffffff)} { return {} }
-    return [list $seq $so $sc $role]
+    lassign $w m seq so sc role n
+    if {$role > 2} { return {} }
+    if {$m == 0x54455357} {
+        if {$n != (~($m ^ $seq ^ $so ^ $sc ^ $role) & 0xffffffff)} { return {} }
+        return [list $seq $so $sc $role {}]
+    }
+    if {$m != 0x32545357 || $n > 32} { return {} }
+    set all [read_memory [expr {0x14000000 + $off}] 32 [expr {7 + $n}]]
+    set x 0
+    foreach v [lrange $all 0 [expr {5 + $n}]] { set x [expr {$x ^ $v}] }
+    if {[lindex $all [expr {6 + $n}]] != (~$x & 0xffffffff)} { return {} }
+    set order {}
+    if {$n > 0} { set order [lrange $all 6 [expr {5 + $n}]] }
+    return [list $seq $so $sc $role $order]
 }
 
-# The settings in force: {seq sel_off sel_crc role where} (where: A, B, or - for none / the old format).
+# The settings in force: {seq sel_off sel_crc role where order} (where: A, B, or - for none / the old
+# format; order: the menu order's offsets, empty = store order).
 proc wrom_settings {} {
     global SET_A SET_B
     set a [wrom_set_read $SET_A]
     set b [wrom_set_read $SET_B]
     if {[llength $a] && [llength $b]} {
-        if {(([lindex $a 0] - [lindex $b 0]) & 0xffffffff) < 0x80000000} { return [concat $a A] }
-        return [concat $b B]
+        if {(([lindex $a 0] - [lindex $b 0]) & 0xffffffff) < 0x80000000} { return [wrom_set_where $a A] }
+        return [wrom_set_where $b B]
     }
-    if {[llength $a]} { return [concat $a A] }
-    if {[llength $b]} { return [concat $b B] }
+    if {[llength $a]} { return [wrom_set_where $a A] }
+    if {[llength $b]} { return [wrom_set_where $b B] }
     # the older single-sector format in B: 'WSEL' off crc ~off 'ROLE' role ~role
     set w [read_memory [expr {0x14000000 + $SET_B}] 32 7]
     set so 0xffffffff; set sc 0; set role 0
     if {[lindex $w 0] == 0x4c455357 && [lindex $w 3] == (~[lindex $w 1] & 0xffffffff)} { set so [lindex $w 1]; set sc [lindex $w 2] }
     if {[lindex $w 4] == 0x454c4f52 && [lindex $w 6] == (~[lindex $w 5] & 0xffffffff) && [lindex $w 5] <= 2} { set role [lindex $w 5] }
-    return [list 0 $so $sc $role -]
+    return [list 0 $so $sc $role - {}]
 }
+proc wrom_set_where {r where} { return [list {*}[lrange $r 0 3] $where [lindex $r 4]] }
 
 proc wrom_role_name {r} {
     return [lindex {"16-bit (one adapter, whole images)" "32-bit pair, high half (D31-D16)" "32-bit pair, low half (D15-D0)"} $r]
 }
 
-# Writes new settings into the sector not in use (inside wrom_guarded).
+# Writes new settings (v2) into the sector not in use (inside wrom_guarded), keeping the menu order.
 proc wrom_settings_write {so sc role tmp} {
     global SET_A SET_B
     set cur [wrom_settings]
     set off [expr {[lindex $cur 4] eq "A" ? $SET_B : $SET_A}]
     set seq [expr {([lindex $cur 0] + 1) & 0xffffffff}]
-    set m 0x54455357
-    set chk [expr {~($m ^ $seq ^ $so ^ $sc ^ $role) & 0xffffffff}]
+    set order [lindex $cur 5]
+    set w [list 0x32545357 $seq $so $sc $role [llength $order] {*}$order]
+    set x 0
+    foreach v $w { set x [expr {$x ^ $v}] }
+    lappend w [expr {~$x & 0xffffffff}]
     set fp [open $tmp wb]
-    puts -nonewline $fp [binary format i6 [list $m $seq $so $sc $role $chk]]
+    puts -nonewline $fp [binary format i[llength $w] $w]
     close $fp
     flash write_image erase $tmp [expr {0x10000000 + $off}] bin
 }

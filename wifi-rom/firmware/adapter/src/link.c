@@ -12,8 +12,9 @@
  * Commands (payloads little-endian):
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
  *                        serving crc u32, reads u32, late u32, switches u32, fw string
- *   0x02 LIST         -> count u8, selected i8, current i8, then per image: offset u32, size u32,
- *                        crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable in this role)
+ *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
+ *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
+ *                        in this role). Every index on the link is a position in this list.
  *   0x03 SELECT i     boot image i from the Amiga's next reset
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
@@ -21,6 +22,11 @@
  *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
  *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
  *                     restart takes a frame or two, and the link is busy until it is done.
+ *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
+ *                     (images not named follow in store order) and, if has_default, the default; one
+ *                     settings write. Bad arguments if an image isn't in the store, is named twice, or the
+ *                     default can't be served in this role. (The default's 8 bytes may be left out when
+ *                     has_default is 0.)
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
@@ -47,7 +53,7 @@
 #include "rom_store.h"
 
 #define LINK_SPI spi1
-#define PROTO 1
+#define PROTO 2
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH };
 
@@ -169,12 +175,35 @@ static int find_selected(void) {
     return rom_store_selected(SW->entries, SW->count);
 }
 
-// Reads the store again after a change made over the link; the table being served is not touched.
+// Where entry `old` (an index into the list before a rescan) is now, by offset + CRC; -1 if gone.
+static int refind(const rom_entry_t *was, int old) {
+    if (old < 0) return -1;
+    for (int i = 0; i < SW->count; i++)
+        if (SW->entries[i].offset == was->offset && SW->entries[i].crc32 == was->crc32) return i;
+    return -1;
+}
+
+// Reads the store again after a change made over the link, in menu order; the table being served is not
+// touched. Indices romswitch holds (pending, next) follow their images, as the list may have been reordered.
 static void rescan(void) {
-    SW->count = rom_store_scan(SW->entries, ROM_STORE_MAX);
+    rom_entry_t pend = {0}, next = {0};
+    int old_pending = SW->pending >= 0 && SW->pending < SW->count ? SW->pending : -1;
+    int old_next = SW->next >= 0 && SW->next < SW->count ? SW->next : -1;
+    if (old_pending >= 0) pend = SW->entries[old_pending];
+    if (old_next >= 0) next = SW->entries[old_next];
+    SW->count = rom_store_order(SW->entries, rom_store_scan(SW->entries, ROM_STORE_MAX));
     SW->current = -1;
     for (int i = 0; i < SW->count; i++)
         if (SW->entries[i].offset == SW->serving_offset && SW->entries[i].crc32 == SW->serving_crc) SW->current = i;
+    SW->pending = refind(&pend, old_pending);
+    if (old_next >= 0) { int j = refind(&next, old_next); SW->next = j >= 0 ? j : 0; }
+}
+
+// The live entry with this {crc, size}, or -1.
+static int find_image(uint32_t crc, uint32_t size) {
+    for (int i = 0; i < SW->count; i++)
+        if (SW->entries[i].crc32 == crc && SW->entries[i].size == size) return i;
+    return -1;
 }
 
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
@@ -244,6 +273,31 @@ static int handle(uint32_t n, uint32_t *plen) {
         if (na != 1) return ST_ARGS;
         if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
         break;
+    case 0x08: {   // ARRANGE n {crc size}*n has_default {crc size}
+        rescan();
+        if (na < 1) return ST_ARGS;
+        uint32_t cnt = a[0];
+        if (cnt > ROM_STORE_MAX || (na != 1 + 8 * cnt + 9 && na != 1 + 8 * cnt + 1)) return ST_ARGS;
+        uint32_t offs[ROM_STORE_MAX];
+        for (uint32_t j = 0; j < cnt; j++) {
+            int i = find_image(get32(a + 1 + 8 * j), get32(a + 5 + 8 * j));
+            if (i < 0) return ST_ARGS;
+            for (uint32_t k = 0; k < j; k++) if (offs[k] == SW->entries[i].offset) return ST_ARGS;   // a repeat
+            offs[j] = SW->entries[i].offset;
+        }
+        const uint8_t *d = a + 1 + 8 * cnt;
+        const rom_entry_t *def = NULL;
+        if (d[0]) {
+            if (na != 1 + 8 * cnt + 9) return ST_ARGS;
+            int i = find_image(get32(d + 1), get32(d + 5));
+            if (i < 0 || !rom_entry_servable(&SW->entries[i])) return ST_ARGS;
+            def = &SW->entries[i];
+        }
+        if (!rom_store_arrange(offs, (int)cnt, def)) return ST_FLASH;
+        rescan();
+        printf("link      arrange: %lu named%s\n", (unsigned long)cnt, def ? ", new default" : "");
+        break;
+    }
     case 0x10: {   // WRITE_BEGIN size crc
         if (na != 8) return ST_ARGS;
         uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();

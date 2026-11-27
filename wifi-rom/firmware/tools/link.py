@@ -6,6 +6,9 @@
     link.py select <n>            boot image n from the Amiga's next reset
     link.py role 16|hi|lo         from the Amiga's next reset
     link.py delete <n>
+    link.py arrange <i> <j> ...   menu order (indices from list; the rest follow in store order)
+    link.py arrange --default <i> [<j> ...]   the same, and image i becomes the default
+                                  (with no order given, the current one is kept)
     link.py upload <rom> [<rom2>] any Kickstart dump (see romslot.py); added to the store
     link.py log [-f]              the adapter's log (-f: keep following)
     link.py restart <n>           restart the running Amiga into image n now (it becomes the default)
@@ -114,7 +117,30 @@ def cmd_list(l):
         mark = ("*" if i == sel else " ") + (">" if i == cur else " ")
         note = "" if flags & 2 else "  [wrong size for this role]"
         print(f"{mark} {i:2d}  @0x{off:07x}  {size // 1024:4d} KB  crc32 {crc:08x}  {what}{note}")
-    print("   (* = selected for the next reset, > = being served now)")
+    print("   (menu order; * = selected for the next reset, > = being served now)")
+
+
+def list_images(l):
+    b = l.call(0x02)
+    count = b[0]
+    return [struct.unpack_from("<3I", b, 3 + 17 * i) for i in range(count)]   # (offset, size, crc)
+
+
+def cmd_arrange(l, idx, default):
+    imgs = list_images(l)
+    for i in idx + ([default] if default is not None else []):
+        if not 0 <= i < len(imgs):
+            raise IOError(f"no image {i} (list has {len(imgs)})")
+    if len(set(idx)) != len(idx):
+        raise IOError("an image is named twice")
+    order = idx if idx else list(range(len(imgs)))   # --default alone: keep the current order
+    p = bytes([len(order)]) + b"".join(struct.pack("<II", imgs[i][2], imgs[i][1]) for i in order)
+    if default is None:
+        p += bytes([0]) + struct.pack("<II", 0, 0)
+    else:
+        p += bytes([1]) + struct.pack("<II", imgs[default][2], imgs[default][1])
+    l.call(0x08, p)
+    cmd_list(l)
 
 
 def cmd_upload(l, roms):
@@ -155,10 +181,12 @@ def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
     ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
+                                    "arrange",
                                     "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--restart", action="store_true", help="with select: restart the Amiga into it")
     ap.add_argument("-f", "--follow", action="store_true", help="with log: keep following")
+    ap.add_argument("--default", type=int, help="with arrange: this image (index from list) becomes the default")
     a = ap.parse_args()
     port = a.port or find_port()
     if a.cmd == "bootsel":
@@ -202,6 +230,10 @@ def main():
             print(f"deleted {a.args[0]}")
         elif a.cmd == "upload":
             cmd_upload(l, a.args)
+        elif a.cmd == "arrange":
+            if not a.args and a.default is None:
+                sys.exit("arrange: give the order (indices from list) and/or --default <i>")
+            cmd_arrange(l, [int(x) for x in a.args], a.default)
     except (IOError, TimeoutError) as e:
         sys.exit(f"link: {e}")
 

@@ -7,9 +7,9 @@
  * (INTEGRATION.md) starting on a 4 KB sector, any size, until the first erased sector or the end of
  * flash. No fixed slots: a 256 KB image takes 260 KB, a 1 MB one 1 MB + 4 KB.
  *
- * The chosen image is kept in its own sector just below the store, as its flash offset and CRC, so
- * adding or removing other images never changes which one boots. The same sector holds this
- * adapter's role (rom_role_t).
+ * The chosen image is kept in the settings just below the store (two sectors, A/B), as its flash offset
+ * and CRC, so adding or removing other images never changes which one boots. The settings also hold this
+ * adapter's role (rom_role_t) and the menu order (rom_store_order).
  */
 #define ROM_STORE_START   0x00100000u
 #define ROM_STORE_END     (16u * 1024u * 1024u)
@@ -26,8 +26,20 @@ typedef struct rom_entry {
     bool kick;         // starts like a Kickstart: $111x then JMP
 } rom_entry_t;
 
-// Fills e[] with the images in flash, in order. Returns how many.
+// Fills e[] with the images in flash, in store order. Returns how many.
 int rom_store_scan(rom_entry_t *e, int max);
+
+/*
+ * The menu order: one order for the link's LIST, the banner's stepping and 1-9 keys, and "ROM n of m".
+ * rom_store_order sorts scanned entries into it in place: the images named in the settings first, in
+ * their order, then the rest in store order (so an image added later comes last). Returns n. Every
+ * scan whose indices anyone sees (romswitch, the link) is followed by it, so an index is a menu position.
+ */
+int rom_store_order(rom_entry_t *e, int n);
+int rom_store_order_len(void);   // how many images the settings name (0 = store order)
+// Saves the menu order (offsets of live images, no repeats, n <= ROM_STORE_MAX) and, if def, the default:
+// one settings write. False, with nothing written, if an offset or def isn't a live image.
+bool rom_store_arrange(const uint32_t *offsets, int n, const rom_entry_t *def);
 
 /*
  * Which part of the data bus this adapter drives. A 16-bit machine (A500, A600, A2000) has one adapter
