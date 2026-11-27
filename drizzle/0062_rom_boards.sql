@@ -40,4 +40,5 @@ ALTER TABLE "roms" ADD CONSTRAINT "roms_sha256_blobs_sha256_fk" FOREIGN KEY ("sh
 CREATE UNIQUE INDEX "rom_jobs_device_seq_uniq" ON "rom_jobs" USING btree ("device_id","seq");--> statement-breakpoint
 CREATE INDEX "rom_jobs_org_idx" ON "rom_jobs" USING btree ("org_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "roms_org_sha_uniq" ON "roms" USING btree ("org_id","sha256");--> statement-breakpoint
-CREATE INDEX "roms_org_idx" ON "roms" USING btree ("org_id");
+CREATE INDEX "roms_org_idx" ON "roms" USING btree ("org_id");--> statement-breakpoint
+CREATE INDEX "roms_sha_idx" ON "roms" USING btree ("sha256");

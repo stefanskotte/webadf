@@ -1,5 +1,5 @@
 {
-  "id": "7e915fd7-34d7-4f93-90df-9d56655cbbd7",
+  "id": "6804aa12-4540-4dda-a8d0-fd06a4189bc4",
   "prevId": "59805e4a-4f39-48b9-b529-493803206f55",
   "version": "7",
   "dialect": "postgresql",
@@ -4451,6 +4451,21 @@
           "columns": [
             {
               "expression": "org_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "roms_sha_idx": {
+          "name": "roms_sha_idx",
+          "columns": [
+            {
+              "expression": "sha256",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

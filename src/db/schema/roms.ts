@@ -27,6 +27,8 @@ export const roms = pgTable('roms', {
   // A delete is a hard delete (the blob GC must be able to drop the blobs row), so one ROM per sha per org, plainly.
   uniqueIndex('roms_org_sha_uniq').on(t.orgId, t.sha256),
   index('roms_org_idx').on(t.orgId),
+  // Disk ingest asks whether any ROM names a sha, across orgs (src/lib/rom/guard.ts).
+  index('roms_sha_idx').on(t.sha256),
 ]);
 
 /**
