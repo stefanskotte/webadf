@@ -32,7 +32,7 @@ const VERIFY_CONCURRENCY = 4;
 /** Rows per INSERT. Keeps any single statement well inside Postgres' parameter limit. */
 const INSERT_CHUNK = 250;
 
-type Verdict =
+export type Verdict =
   | { ok: true; sizeBytes: number; gzipSizeBytes: number | null;
       // Present only on the first-registration path, which is the only
       // branch that reads the bytes. A dedupe hit skips the read-back by
@@ -70,7 +70,7 @@ type Verdict =
  * described them — which matters, because leaving them would park unverified
  * content at a key nobody can ever overwrite.
  */
-async function verify(
+export async function verify(
   sha256: string, claimedSize: number, alreadyRegistered: boolean, keepBytes = false,
 ): Promise<Verdict> {
   const stat = await diskStore.stat(sha256);
