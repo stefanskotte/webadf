@@ -58,7 +58,7 @@ export function RomChipTile({ online }: { online: boolean }) {
  * from board), Arrange mode (drag handles) with the blue bar that saves the order and default as one `arrange` job, +
  * Add from ROM:, the restart offer after an add, and a failed or expired job with Try again. Simple by default:
  * reordering only shows in Arrange mode; ★ and Move to top from the ⋯ menu wait in the same bar. Nothing is queued
- * for a board that is offline or whose Amiga is off: the list greys and every job control is off.
+ * for a board that is offline, has not reported yet (no red strip, just the waiting line) or whose Amiga is off: the list greys and every job control is off.
  */
 export function RomBoardCard({ device, now }: { device: DeviceListItem; now: number }) {
   const st = device.romState;
