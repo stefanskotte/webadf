@@ -231,3 +231,12 @@ CRC, none lost, none doubled), the default (3.1) served and the Amiga booted; th
 and landed (image 29, 11.9 s); a moved image read back over the link with a matching CRC. An earlier run with three
 removed images compacted in ~1 s, too fast to cut. Test copies removed afterwards (back to the 6 Kickstarts).
 
+
+**Boot menu, Phase 1: chip RAM backup channel on the A500+ (2026-11-27).** The spike (banner/spike.S, link RESTART 0xfe,
+`link.py restart spike [fill]`) backs up 32 KB of chip RAM at $40000 into the adapter through handshaked ROM reads,
+overwrites it, restores it and verifies it. First hardware runs hung: the adapter hard-faulted on an unaligned load
+from USB RAM in the spike's log code (the compiler merged byte reads; fixed with byte-wise reads and
+-mno-unaligned-access, as link.c). Then: plain spike PASS (region empty, sum 0); fill test (every byte value in every
+position) PASS 3 of 3: 32768 bytes, sum 85358af6 both sides, 0 words differ, backup 707 ms (21 us/byte), restore +
+verify 252 ms, 65-72 68000 retries and 4-5 repeat reads per run (sampling misses cost speed, never data). Clean hand
+back to 3.1 each time. Still to do on hardware: a RAD: disk surviving the round trip.
