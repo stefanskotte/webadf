@@ -48,9 +48,12 @@ function(wifirom_rom_target name main_src)
 endfunction()
 
 wifirom_rom_target(romserve src/romserve.c)
-target_sources(romserve PRIVATE src/led.c src/link.c)
+target_sources(romserve PRIVATE src/led.c src/link.c src/menu_config.c)
 # link.c works on frames in the USB RAM (device memory): an unaligned access there faults (see link.c's top).
 set_source_files_properties(src/link.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# menu_config.c parses MENU_SET's blob and copies blobs a byte at a time; built the same way so a merged access to a
+# blob in device memory can never be unaligned.
+set_source_files_properties(src/menu_config.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # The same for the switch state (romswitch_t, with the spike's state, lives in the USB RAM too): the first spike
 # hardware run hard-faulted on a merged, unaligned ldr in spike_log.
 set_source_files_properties(src/romswitch.c src/spike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)

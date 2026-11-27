@@ -25,6 +25,13 @@
     link.py reset [ms]            hold the Amiga's /RST for ms (default 500). On a 68000 that resets the
                                   chips only, and an idle CPU (in STOP) then sleeps for good: use restart.
     link.py bootsel               reboot the main board's Pico into BOOTSEL (to load new firmware)
+    link.py menu-set <file.json>  store the boot menu's config on the adapter: {"title": "wifirom", "countdown": 10,
+                                  "items": [{"crc": "9a3b1c2d", "size": 524288, "name": "3.2.3", "note": "A1200",
+                                  "hidden": false}, ...]}; images by crc32 (hex string or number) and size in bytes,
+                                  as list shows them. title <= 32 bytes, name <= 32, note <= 24 (Latin-1), <= 32
+                                  items; countdown 0 = off, else 3..60 s. Missing keys: title "wifirom",
+                                  countdown 10, note "", hidden false.
+    link.py menu-get              print the stored config as that JSON (the defaults if none is stored)
     (select also takes --restart: select, then restart the Amiga into it)
 
 Everything is safe with the Amiga running: the adapter keeps serving from SRAM throughout, and a new
@@ -33,6 +40,7 @@ firmware/debugprobe/cdc_link.c.
 """
 import argparse
 import glob
+import json
 import os
 import struct
 import sys
@@ -102,6 +110,103 @@ class Link:
         if st:
             raise AdapterError(st, f"adapter: {STATUS.get(st, st)}")
         return body
+
+
+# The boot menu's config blob (firmware/adapter/src/menu_config.h), little-endian:
+#   'WMN1', u16 total length, u8 countdown, u8 title_len + title, u8 n,
+#   n x {u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note}, u32 CRC-32 of the rest.
+MENU_MAGIC = b"WMN1"
+MENU_TITLE_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, MENU_ITEMS_MAX = 32, 32, 24, 32
+MENU_PIECE = 512   # MENU_SET's / MENU_GET's data per frame
+MENU_DEFAULTS = {"title": "wifirom", "countdown": 10, "items": []}
+
+
+def _menu_text(s, mx, what):
+    b = str(s).encode("latin-1")   # the Amiga's character set; raises on anything else
+    if len(b) > mx or b"\0" in b:
+        raise ValueError(f"{what} {s!r}: at most {mx} bytes, no NUL")
+    return bytes([len(b)]) + b
+
+
+def menu_build(cfg):
+    """The blob for a config dict {title, countdown, items}; ValueError if it breaks a limit."""
+    cd = int(cfg.get("countdown", 10))
+    if cd != 0 and not 3 <= cd <= 60:
+        raise ValueError(f"countdown {cd}: 0 (off) or 3..60 seconds")
+    items = cfg.get("items", [])
+    if len(items) > MENU_ITEMS_MAX:
+        raise ValueError(f"{len(items)} items: at most {MENU_ITEMS_MAX}")
+    body = bytes([cd]) + _menu_text(cfg.get("title", "wifirom"), MENU_TITLE_MAX, "title") + bytes([len(items)])
+    for it in items:
+        crc = it["crc"]
+        crc = int(crc, 16) if isinstance(crc, str) else int(crc)
+        flags = 1 if it.get("hidden") else 0
+        body += struct.pack("<IIB", crc & 0xFFFFFFFF, int(it["size"]), flags)
+        body += _menu_text(it.get("name", ""), MENU_NAME_MAX, "name") + _menu_text(it.get("note", ""), MENU_NOTE_MAX, "note")
+    total = 4 + 2 + len(body) + 4
+    head = MENU_MAGIC + struct.pack("<H", total) + body
+    return head + struct.pack("<I", zlib.crc32(head) & 0xFFFFFFFF)
+
+
+def menu_parse(b):
+    """The config dict from a blob, or ValueError (the adapter's menu_config_parse rules)."""
+    if len(b) < 13 or b[:4] != MENU_MAGIC or struct.unpack_from("<H", b, 4)[0] != len(b):
+        raise ValueError("not a menu blob (magic or length)")
+    if struct.unpack_from("<I", b, len(b) - 4)[0] != zlib.crc32(b[:-4]) & 0xFFFFFFFF:
+        raise ValueError("menu blob CRC mismatch")
+    pos = 6
+
+    def take(n):
+        nonlocal pos
+        if pos + n > len(b) - 4:
+            raise ValueError("menu blob truncated")
+        pos += n
+        return b[pos - n:pos]
+
+    def text(mx):
+        n = take(1)[0]
+        t = take(n)
+        if n > mx or b"\0" in t:
+            raise ValueError("menu blob: a text too long or with a NUL")
+        return t.decode("latin-1")
+
+    cd = take(1)[0]
+    if cd != 0 and not 3 <= cd <= 60:
+        raise ValueError(f"menu blob: countdown {cd}")
+    cfg = {"title": text(MENU_TITLE_MAX), "countdown": cd, "items": []}
+    n = take(1)[0]
+    if n > MENU_ITEMS_MAX:
+        raise ValueError(f"menu blob: {n} items")
+    for _ in range(n):
+        crc, size, flags = struct.unpack("<IIB", take(9))
+        cfg["items"].append({"crc": f"{crc:08x}", "size": size, "name": text(MENU_NAME_MAX),
+                             "note": text(MENU_NOTE_MAX), "hidden": bool(flags & 1)})
+    if pos != len(b) - 4:
+        raise ValueError("menu blob: bytes left over")
+    return cfg
+
+
+def cmd_menu_set(l, path):
+    with open(path) as f:
+        blob = menu_build(json.load(f))
+    for off in range(0, len(blob), MENU_PIECE):
+        l.call(0x0A, struct.pack("<HH", off, len(blob)) + blob[off:off + MENU_PIECE])
+    print(f"menu config stored ({len(blob)} bytes)")
+
+
+def cmd_menu_get(l):
+    total, blob = None, b""
+    while total is None or len(blob) < total:
+        r = l.call(0x0B, struct.pack("<H", len(blob)))
+        total = struct.unpack_from("<H", r)[0]
+        if total and len(r) == 2:
+            raise IOError("adapter: MENU_GET answered no bytes")
+        blob += r[2:]
+    if not total:
+        print("# no menu config stored: the defaults")
+        print(json.dumps(MENU_DEFAULTS, indent=2))
+        return
+    print(json.dumps(menu_parse(blob), indent=2, ensure_ascii=False))
 
 
 def find_port():
@@ -230,7 +335,7 @@ def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
     ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
-                                    "arrange", "read",
+                                    "arrange", "read", "menu-set", "menu-get",
                                     "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--restart", action="store_true", help="with select: restart the Amiga into it")
@@ -287,6 +392,14 @@ def main():
             if not a.args and a.default is None:
                 sys.exit("arrange: give the order (indices from list) and/or --default <i>")
             cmd_arrange(l, [int(x) for x in a.args], a.default)
+        elif a.cmd == "menu-set":
+            if len(a.args) != 1:
+                sys.exit("menu-set: link.py menu-set <file.json>")
+            cmd_menu_set(l, a.args[0])
+        elif a.cmd == "menu-get":
+            cmd_menu_get(l)
+    except ValueError as e:
+        sys.exit(f"link: menu config: {e}")
     except (IOError, TimeoutError) as e:
         sys.exit(f"link: {e}")
 

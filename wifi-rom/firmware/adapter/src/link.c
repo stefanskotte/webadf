@@ -34,6 +34,15 @@
  *   0x09 READ         crc u32, size u32, pos u32, len u16 (len <= 512) -> payload bytes [pos, pos+len) of the
  *                     live image {crc, size} (never the header), read from flash. Bad arguments if there is no
  *                     such image or the range isn't inside it. For copy-back, a piece at a time.
+ *   0x0A MENU_SET     offset u16, total u16, data (up to 512 bytes): a piece of the boot menu's config blob
+ *                     (menu_config.h), total bytes in all (<= MENU_BUF_SIZE). offset 0 starts it over. The pieces
+ *                     go straight into the spare flash sector (menu_config_stage: the adapter has no RAM left for a
+ *                     2 KB buffer, and DPRAM none either), so they are not order-checked: send them in order. The
+ *                     piece with offset + len == total commits: the blob is checked over flash (its CRC-32 catches
+ *                     a missing or mangled piece) and only then made the config (menu_config_commit, power-safe);
+ *                     6 if it doesn't check or a write failed, and the config in force is unchanged.
+ *   0x0B MENU_GET     offset u16 -> total u16, then the stored blob's bytes [offset, offset + 512) (fewer at its
+ *                     end). total 0: no config stored (the menu uses its defaults). Bad arguments if offset > total.
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
  *        If the end lacks room but removed images' space would make it fit, the store is compacted first
  *        (rom_store.c; the Amiga keeps running). That can take a while: after COMPACT_BUDGET_US of it the answer is
@@ -70,6 +79,7 @@
 #include "pico/stdio/driver.h"
 #include "pico/platform.h"
 #include "rom_bus.h"
+#include "menu_config.h"
 #include "rom_store.h"
 
 #define LINK_SPI spi1
@@ -81,6 +91,9 @@ enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY
 #define TX_HEAD 4
 _Static_assert(TX_HEAD + 3 + 17 * ROM_STORE_MAX <= LINK_TX_MAX, "a full LIST answer must fit in LINK_TX_MAX");
 _Static_assert(TX_HEAD + ROM_READ_MAX <= LINK_TX_MAX, "a READ answer of ROM_READ_MAX bytes must fit in LINK_TX_MAX");
+#define MENU_PIECE 512u   // MENU_SET's and MENU_GET's data per frame
+_Static_assert(TX_HEAD + 2 + MENU_PIECE <= LINK_TX_MAX, "a MENU_GET answer must fit in LINK_TX_MAX");
+_Static_assert(1 + 4 + MENU_PIECE <= LINK_RX_MAX, "a MENU_SET request must fit in LINK_RX_MAX");
 
 // WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 30 s for READY: adapter_link.h LINK_WAIT_WRITE_BEGIN). A step is
 // started only if its estimate fits in what is left: COMPACT_US_PER_64K per 64 KB copied (a block erase ~150 ms and
@@ -350,6 +363,29 @@ static int handle(uint32_t n, uint32_t *plen) {
         uint32_t pos = get32(a + 8), len = get16(a + 12);
         if (i < 0 || !rom_store_read(&SW->entries[i], pos, len, p)) return ST_ARGS;
         p += len;
+        break;
+    }
+    case 0x0A: {   // MENU_SET offset total data: straight into flash, no buffer (see the command list)
+        if (na < 4) return ST_ARGS;
+        uint32_t off = get16(a), total = get16(a + 2), len = na - 4;
+        if (len > MENU_PIECE || total == 0 || total > MENU_BUF_SIZE || off + len > total) return ST_ARGS;
+        if (!menu_config_stage(off, a + 4, len)) return ST_FLASH;
+        if (off + len < total) break;
+        if (!menu_config_commit(total)) {
+            printf("link      menu: config refused (bad blob or flash)\n");
+            return ST_FLASH;
+        }
+        printf("link      menu: config stored (%lu bytes)\n", (unsigned long)total);
+        break;
+    }
+    case 0x0B: {   // MENU_GET offset
+        if (na != 2) return ST_ARGS;
+        uint32_t off = get16(a), total;
+        const uint8_t *b = menu_config_blob(&total);
+        if (off > total) return ST_ARGS;
+        uint32_t len = total - off > MENU_PIECE ? MENU_PIECE : total - off;
+        p = put16(p, (uint16_t)total);
+        for (uint32_t i = 0; i < len; i++) *(volatile uint8_t *)p++ = b[off + i];
         break;
     }
     case 0x10: {   // WRITE_BEGIN size crc

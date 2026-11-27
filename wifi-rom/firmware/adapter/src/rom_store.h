@@ -16,6 +16,14 @@
 #define ROM_STORE_ALIGN   0x1000u
 #define ROM_SELECT_OFFSET 0x000FF000u   // settings sector B (and the old single-sector format)
 #define ROM_SETTINGS_A    0x000FE000u   // settings sector A
+/*
+ * The boot menu's config (menu_config.c): two more sectors, A/B like the settings, just below them. The store above
+ * 1 MB is a chain from ROM_STORE_START to its end, so nothing fixed can go inside it; the settings hold
+ * 0xFE000-0xFFFFF; the firmware is written from 0 up (romserve is ~70 KB). So the two sectors under the settings:
+ * the firmware keeps 0-0xFBFFF (1008 KB), and the menu config never touches an image or the settings.
+ */
+#define ROM_MENU_A        0x000FC000u
+#define ROM_MENU_B        0x000FD000u
 #define ROM_STORE_MAX     32  // a 16 MB flash holds about 29 x 512 KB
 
 typedef struct rom_entry {

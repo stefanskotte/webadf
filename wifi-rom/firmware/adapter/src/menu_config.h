@@ -1,0 +1,68 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+/*
+ * The boot menu's settings, customised from webadf: a title, a countdown and, per image, a name, a note and
+ * whether it is hidden. Images are named by {crc32, size}, as ARRANGE and READ name them, so a setting follows its
+ * image through compaction and survives a delete and re-upload.
+ *
+ * The blob (the flash record's body and the link's MENU_SET/MENU_GET payload), little-endian:
+ *   'WMN1' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 title_len + title,
+ *   u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note },
+ *   u32 CRC-32 (crc32.h) of all the bytes before it.
+ * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds. Text holds no
+ * NUL byte (the parsed strings are C strings). An unknown or invalid blob is no config.
+ *
+ * parse/build/find are pure (no flash, no SDK): the main board builds this file too, with
+ * -DMENU_CONFIG_NO_FLASH, to encode and check the same blob. load/save use the adapter's flash (ROM_MENU_A/B in
+ * rom_store.h).
+ */
+#define MENU_MAGIC        0x314e4d57u   // 'WMN1'
+#define MENU_TITLE_MAX    32
+#define MENU_NAME_MAX     32
+#define MENU_NOTE_MAX     24
+#define MENU_ITEMS_MAX    32
+#define MENU_COUNTDOWN_DEF 10
+#define MENU_COUNTDOWN_MIN 3
+#define MENU_COUNTDOWN_MAX 60
+#define MENU_TITLE_DEF    "wifirom"
+#define MENU_FLAG_HIDDEN  0x01u
+// The largest valid blob: 4 + 2 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2189 bytes.
+#define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + MENU_TITLE_MAX + 1 + \
+                           MENU_ITEMS_MAX * (4 + 4 + 1 + 1 + MENU_NAME_MAX + 1 + MENU_NOTE_MAX) + 4)
+#define MENU_BUF_SIZE     2304          // the most a receiver takes (MENU_SET's total), a little over MENU_BLOB_MAX
+_Static_assert(MENU_BLOB_MAX <= MENU_BUF_SIZE, "the largest blob must fit in MENU_BUF_SIZE");
+
+typedef struct { uint32_t crc, size; uint8_t flags; char name[33], note[25]; } menu_item_t;
+typedef struct { uint8_t countdown; char title[33]; int n; menu_item_t item[32]; } menu_config_t;
+
+// True if blob[0..len) is a valid blob (exactly len bytes); fills *out if out isn't NULL (NULL: only check, which
+// needs no 2 KB menu_config_t on a small stack). Bytes are read one at a time (blob may be in device memory).
+bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out);
+// Encodes c into out[0..cap): the blob's length, or 0 if c breaks a limit or the blob doesn't fit in cap.
+uint32_t menu_config_build(const menu_config_t *c, uint8_t *out, uint32_t cap);
+// The defaults: countdown 10, title "wifirom", no items.
+void menu_config_defaults(menu_config_t *out);
+// The first item naming {crc, size}, or NULL.
+const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32_t size);
+
+#ifndef MENU_CONFIG_NO_FLASH
+// The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.
+bool menu_config_load(menu_config_t *out);
+// The stored blob, read in place (XIP), and its length; NULL (and *len = 0) if none.
+const uint8_t *menu_config_blob(uint32_t *len);
+// Stores a blob, power-safe (A/B with a sequence; design in menu_config.c). False if the blob isn't valid (nothing
+// written) or the write didn't read back (the previous config stays in force). menu_config_stage + commit.
+bool menu_config_save(const uint8_t *blob, uint32_t len);
+/*
+ * A save in pieces, with no RAM buffer (the adapter has none to spare: link.c's MENU_SET): the pieces go straight
+ * into the record's body in the spare sector, and commit checks the whole blob there and only then writes the
+ * header. pos 0 erases the spare sector first; pieces may come in any order and be repeated (same bytes), but a
+ * byte written twice with different values, or one never written, fails the blob's CRC at commit. stage: false if
+ * [pos, pos + len) is past MENU_BUF_SIZE or didn't read back. commit: false if the staged len bytes aren't a valid
+ * blob or the header didn't read back; the config in force is unchanged either way.
+ */
+bool menu_config_stage(uint32_t pos, const uint8_t *data, uint32_t len);
+bool menu_config_commit(uint32_t len);
+#endif

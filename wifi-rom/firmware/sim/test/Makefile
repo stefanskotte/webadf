@@ -3,10 +3,10 @@
 SRC := ../../adapter/src
 CFLAGS := -std=c11 -Wall -Wextra -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I../include -I$(SRC)
 TESTS := $(patsubst %.c,%,$(wildcard test_*.c))
-COMMON := harness.c flash_host.c $(SRC)/rom_store.c $(SRC)/crc32.c
-DEPS := harness.h flash_host.h $(wildcard ../include/*/*.h) $(SRC)/rom_store.h $(SRC)/rom_bus.h $(SRC)/crc32.h
+COMMON := harness.c flash_host.c $(SRC)/rom_store.c $(SRC)/crc32.c $(SRC)/menu_config.c
+DEPS := harness.h flash_host.h $(wildcard ../include/*/*.h) $(SRC)/rom_store.h $(SRC)/menu_config.h $(SRC)/rom_bus.h $(SRC)/crc32.h
 
-test: $(TESTS)
+test: $(TESTS) menu_config_pure.o
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
 
 test_%: test_%.c $(COMMON) $(DEPS)
@@ -16,7 +16,11 @@ test_%: test_%.c $(COMMON) $(DEPS)
 test_spike: test_spike.c $(COMMON) $(DEPS) $(SRC)/spike.c $(SRC)/spike.h $(SRC)/spike_layout.h $(SRC)/spike_rom.h
 	$(CC) $(CFLAGS) -DWIFIROM_SIM -o $@ $< $(COMMON) $(SRC)/spike.c
 
+# The main board builds menu_config.c too, without the adapter's flash: it must compile with no SDK headers at all.
+menu_config_pure.o: $(SRC)/menu_config.c $(SRC)/menu_config.h $(SRC)/crc32.h
+	$(CC) -std=c11 -Wall -Wextra -Werror -DMENU_CONFIG_NO_FLASH -I$(SRC) -c -o $@ $<
+
 clean:
-	rm -rf $(TESTS) *.dSYM
+	rm -rf $(TESTS) *.dSYM menu_config_pure.o
 
 .PHONY: test clean
