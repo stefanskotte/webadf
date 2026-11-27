@@ -19,7 +19,8 @@
 #define ERR_NOT_FOUND  "not found"         // no such image on the adapter
 #define ERR_NOT_32     "not on 32-bit"     // restart: a pair is never restarted from here
 #define ERR_UPLOAD     "upload failed"     // fetch: rom-upload didn't take it
-#define ERR_BUSY       "busy: the boot menu is open on the Amiga"
+#define ERR_BUSY       "busy: the adapter is busy, try again"
+#define ERR_BUSY_MENU  "busy: the boot menu is open on the Amiga"
 #define ERR_MENU_OLD   "the adapter's firmware is too old for the boot menu"   // it answered "unknown command"
 #define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
 
@@ -313,7 +314,8 @@ const char *rom_job_link_word(link_status_t s) {
     case LINK_E_UNPOWERED: return "amiga off";
     case LINK_E_TIMEOUT: return "no answer";
     case LINK_E_ARGS: return "refused";
-    case LINK_E_BUSY: return ERR_BUSY;   // the wait for the banner or menu ran out (link_retry.h)
+    case LINK_E_BUSY: return ERR_BUSY;             // BUSY with the menu not up: compacting that never ends
+    case LINK_E_BUSY_MENU: return ERR_BUSY_MENU;   // the wait for the banner or menu ran out (link_retry.h)
     case LINK_E_BUSY_LOCAL: return "busy";
     default: return "adapter error";
     }

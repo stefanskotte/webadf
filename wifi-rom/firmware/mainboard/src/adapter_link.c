@@ -59,6 +59,7 @@ const char *link_status_str(link_status_t s) {
     case LINK_E_FLASH: return "flash write failed";
     case LINK_E_BUSY: return "busy compacting";
     case LINK_E_BUSY_LOCAL: return "link in use";
+    case LINK_E_BUSY_MENU: return "the banner or boot menu is open";
     case LINK_E_UNPOWERED: return "adapter not powered";
     case LINK_E_TIMEOUT: return "no answer from the adapter";
     case LINK_E_PROTOCOL: return "garbled answer";
@@ -189,7 +190,7 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
 
 // The BUSY retry (link_retry.h) around one exchange: the commands that change the store, the table or the settings
 // answer BUSY while the banner, the start-up check or the boot menu is up (adapter link.c), and WRITE_BEGIN while it
-// compacts. HELLO tells which (its phase); the wait for a menu is bounded (LINK_BUSY_MENU_MS).
+// compacts. HELLO tells which (its phase); the wait for a menu is bounded (LINK_BUSY_WAIT_MS, LINK_BUSY_UPLOAD_MS).
 static link_wait_note_t s_wait_note;
 void link_set_wait_note(link_wait_note_t f) { s_wait_note = f; }
 
@@ -314,7 +315,8 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
     // The adapter may first compact its store to make room: it answers "busy" once a step would take it past its 15 s
     // budget (adapter link.c COMPACT_BUDGET_US), keeping the work done, until there is room; each try waits up to
     // LINK_WAIT_WRITE_BEGIN for READY, as the step it is in always finishes. A 15 MB store compacts in well under 30
-    // tries. Or the menu is open: WRITE_BEGIN waits LINK_BUSY_WAIT_MS for it (call_busy) and fails, nothing is lost yet; the pieces below wait up to LINK_BUSY_UPLOAD_MS, the upload being under way.
+    // tries. Or the menu is open: WRITE_BEGIN waits LINK_BUSY_WAIT_MS for it (call_busy) and fails, nothing is lost yet;
+    // the pieces below wait up to LINK_BUSY_UPLOAD_MS, the upload being under way.
     link_status_t s = call_busy(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN);
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {

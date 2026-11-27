@@ -74,7 +74,7 @@ int main(void) {
     memset(&f, 0, sizeof f);
     f.menu_for_ms = UINT32_MAX;
     f.then = LINK_OK;
-    CHECK(run(&f) == LINK_E_BUSY);
+    CHECK(run(&f) == LINK_E_BUSY_MENU);
     CHECK(f.slept == LINK_BUSY_WAIT_MS && LINK_BUSY_WAIT_MS == 15000 && f.tries == (int)(LINK_BUSY_WAIT_MS / LINK_BUSY_POLL_MS) + 1);
     // a menu open 12 s is waited out by a command, one open 20 s is not
     memset(&f, 0, sizeof f);
@@ -82,7 +82,7 @@ int main(void) {
     CHECK(run(&f) == LINK_OK);
     memset(&f, 0, sizeof f);
     f.menu_for_ms = 20000;
-    CHECK(run(&f) == LINK_E_BUSY && f.slept == 15000);
+    CHECK(run(&f) == LINK_E_BUSY_MENU && f.slept == 15000);
     // the piece of an upload under way waits LINK_BUSY_UPLOAD_MS (5 min)
     s_max = LINK_BUSY_UPLOAD_MS;
     memset(&f, 0, sizeof f);
@@ -90,7 +90,7 @@ int main(void) {
     CHECK(run(&f) == LINK_OK && f.slept == 20000);
     memset(&f, 0, sizeof f);
     f.menu_for_ms = UINT32_MAX;
-    CHECK(run(&f) == LINK_E_BUSY);
+    CHECK(run(&f) == LINK_E_BUSY_MENU);
     CHECK(f.slept == LINK_BUSY_UPLOAD_MS && LINK_BUSY_UPLOAD_MS == 300000 && f.tries == (int)(LINK_BUSY_UPLOAD_MS / LINK_BUSY_POLL_MS) + 1);
     s_max = LINK_BUSY_WAIT_MS;
 

@@ -22,12 +22,13 @@ typedef enum {
     LINK_OK = 0,
     // the adapter's own status codes (link.c)
     LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
-    LINK_E_BUSY,             // compacting the store, or the banner/menu is up: ask again (every call here does: link_retry.h)
+    LINK_E_BUSY,             // compacting the store, or the banner/menu is up: ask again (link_retry.h does)
     // this end's
     LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
     LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
     LINK_E_PROTOCOL,         // an answer that doesn't fit (wrong command echoed, bad length)
     LINK_E_BUSY_LOCAL,       // the other core holds the link (link_lock timed out)
+    LINK_E_BUSY_MENU,        // still BUSY, the banner or boot menu up, after the wait (link_retry.h)
 } link_status_t;
 
 const char *link_status_str(link_status_t s);
@@ -110,7 +111,8 @@ link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len);
 link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len);
 
 // Every command that can answer BUSY is asked again (link_retry.h) while the adapter's banner, start-up check or boot
-// menu holds it, for up to LINK_BUSY_WAIT_MS (LINK_BUSY_UPLOAD_MS between the pieces of an upload). This hook (may be NULL) is told once a second how long it has waited,
+// menu holds it, for up to LINK_BUSY_WAIT_MS (LINK_BUSY_UPLOAD_MS between the pieces of an upload), then
+// LINK_E_BUSY_MENU. This hook (may be NULL) is told once a second how long it has waited,
 // for the log.
 typedef void (*link_wait_note_t)(int port, uint32_t waited_ms);
 void link_set_wait_note(link_wait_note_t f);

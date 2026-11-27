@@ -8,14 +8,14 @@
  * boot menu is in the table (HELLO's phase is not 0) and nothing may change the store or the table under it. The
  * menu can stay open for as long as the person likes (its countdown can be off), and the job runs on core0 (no poll,
  * no status, no reboot service meanwhile): a command waits for it, one second at a time, only LINK_BUSY_WAIT_MS, then
- * gives up with BUSY. A piece in the middle of an upload (WRITE_DATA, WRITE_END) waits LINK_BUSY_UPLOAD_MS: giving
+ * gives up with LINK_E_BUSY_MENU. A piece in the middle of an upload (WRITE_DATA, WRITE_END) waits LINK_BUSY_UPLOAD_MS: giving
  * up there throws away the upload's work.
  */
 #include <stdbool.h>
 #include <stdint.h>
 #include "adapter_link.h"
 
-#define LINK_BUSY_TRIES   30        // BUSY answers in a row with the adapter at phase 0 (compacting), as WRITE_BEGIN always had
+#define LINK_BUSY_TRIES   30        // BUSY answers in a row at phase 0 (compacting), as WRITE_BEGIN always had
 #define LINK_BUSY_POLL_MS 1000      // between tries while the menu or banner holds the adapter
 #define LINK_BUSY_WAIT_MS   15000u   // the longest wait for the banner or menu, a command that starts something
 #define LINK_BUSY_UPLOAD_MS 300000u  // ... for the piece of an upload already under way (5 min)
@@ -29,5 +29,7 @@ typedef struct {
     void *ctx;
 } link_retry_t;
 
-// Runs attempt until it answers anything but BUSY. Returns that, or BUSY when the budget is spent.
+// Runs attempt until it answers anything but BUSY. Returns that; LINK_E_BUSY_MENU if the banner or menu (HELLO
+// phase != 0) was still up when the wait ran out; LINK_E_BUSY if it kept answering BUSY with phase 0 (compacting that
+// doesn't end) or HELLO didn't answer.
 link_status_t link_retry_busy(const link_retry_t *r);
