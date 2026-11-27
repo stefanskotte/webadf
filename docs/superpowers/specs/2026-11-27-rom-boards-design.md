@@ -155,7 +155,7 @@ Kinds and args:
 - Table `roms`: `id` (stableId), `org_id`, `sha256` (canonical image), `name` (editable), `detected_name`,
   `kind` (`kickstart` | `other`), `ver`, `rev`, `size` (262144 / 524288), `bus` (16 | 32), `crc32`
   (of the whole canonical image; adapters hold whole images, so no per-half crcs),
-  `source_name`, `created_by`, `created_at`, `deleted_at`. Unique `(org_id, sha256)` among live rows.
+  `source_name`, `created_by`, `created_at`. Unique `(org_id, sha256)`; a delete is a hard delete (final review).
 - Bytes: `blobs` + `entitlements` as disks do, in a new `romStore` (`rom/<sha256>`), added to
   `blob-gc-run.ts`'s reference set.
 - Ingest mirrors the disk path (`runLibraryIngest` → `registerUploads`): normalise **client-side before
@@ -163,7 +163,10 @@ Kinds and args:
   `wifi-rom/firmware/tools/romslot.py` (`normalise`, `read_inputs`): byte-swapped dumps, split hi/lo halves
   (two files, or one file of interleaved/concatenated halves), 256 KB images mirrored or not; it must detect the
   layout itself and never ask the user (standing rule). Server re-verifies size and that the result is a
-  plausible ROM.
+  plausible ROM. Final review ruling: a ROM upload proves possession -- `POST /api/roms` takes the image bytes
+  (application/octet-stream, at most 600 KB), the server normalises them again and stores the canonical image; no
+  `/api/ingest/check` or presign, and no entitlement for a sha the caller did not send. A single file that is no
+  Kickstart in any layout is refused ("copy both halves together"), except the board's own copy-back.
 - Recognition: Kickstart from the header (`0x1111`/`0x1114` + `jmp`, version/revision at offset 12) and a small
   table of known ROM crc32s → names ("Kickstart 3.1 (A500/A600/A2000)"); bus width from the table, else 16.
   Unknown ROMs keep their file name. Names are editable.
