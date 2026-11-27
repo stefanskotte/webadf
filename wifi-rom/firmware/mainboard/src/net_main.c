@@ -53,12 +53,17 @@ volatile uint32_t g_net_step;      // how far the network's start-up got (the co
 volatile int g_net_job;            // the last job the server delivered (0: none yet)
 
 #define WATCH_MS       5000    // the adapter watch's period
-#define PORT_RETRY_MS  60000   // a port whose adapter didn't answer is asked again after this (a timeout is 20 s)
+// A port whose adapter didn't answer within LINK_WAIT_QUICK (it may just be busy: writing its settings after a
+// default chosen on the Amiga's menu) is asked again at the next watch, its last answer standing meanwhile. Only
+// after PORT_MISSES misses in a row is it reported as it is, and asked only every PORT_RETRY_MS.
+#define PORT_MISSES    3
+#define PORT_RETRY_MS  60000
 #define JOB_PACE_MS    5000    // after a job that can't be run or acked (no readable seq): wait before polling again
 #define STATUS_MS      60000
 
 static rom_board_t s_board;
 static bool s_port_wait[LINK_PORTS];
+static uint8_t s_port_miss[LINK_PORTS];   // timeouts in a row
 static uint32_t s_port_retry_at[LINK_PORTS];
 static uint32_t s_watch_at;
 static bool s_scanned;
@@ -168,14 +173,22 @@ static void board_scan(uint32_t lock_ms) {
         if (!link_powered(p)) {
             memset(q, 0, sizeof *q);
             s_port_wait[p] = false;
+            s_port_miss[p] = 0;
             continue;
         }
         if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) continue;
-        q->powered = true;
-        q->hello_st = link_hello_ms(p, &q->hello, LINK_WAIT_QUICK);
-        q->list_st = q->hello_st ? q->hello_st : link_list_ms(p, &q->list, LINK_WAIT_QUICK);
-        s_port_wait[p] = q->hello_st == LINK_E_TIMEOUT || q->list_st == LINK_E_TIMEOUT;
+        static rom_port_t n;
+        memset(&n, 0, sizeof n);
+        n.powered = true;
+        n.hello_st = link_hello_ms(p, &n.hello, LINK_WAIT_QUICK);
+        n.list_st = n.hello_st ? n.hello_st : link_list_ms(p, &n.list, LINK_WAIT_QUICK);
+        bool missed = n.hello_st == LINK_E_TIMEOUT || n.list_st == LINK_E_TIMEOUT;
+        s_port_miss[p] = missed ? (uint8_t)(s_port_miss[p] < 255 ? s_port_miss[p] + 1 : 255) : 0;
+        bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
+        s_port_wait[p] = s_port_miss[p] >= PORT_MISSES;
         if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
+        if (missed && had && s_port_miss[p] < PORT_MISSES) continue;   // a busy moment: the last answer stands
+        *q = n;
     }
     link_unlock();
     for (int p = 0; p < LINK_PORTS; p++) {
@@ -253,6 +266,8 @@ static bool job_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
     return r == RC_OK;
 }
 
+static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", msg); }
+
 // The image buffer, if PSRAM is there (NULL: add and fetch answer "no memory").
 static uint8_t *image_buffer(void) {
     static int ok = -1;
@@ -270,7 +285,7 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     static job_net_t net;
     net.c = c;
     net.token = token;
-    rom_job_env_t env = {job_download, job_upload, &net, image_buffer(), sizeof s_img};
+    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img};
     uint32_t t0 = now_ms();
     s_job_res = rom_job_run(job, &env);
     s_have_res = true;
@@ -281,6 +296,7 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     // The adapters as they are now, every port asked (a port waiting out a timeout too): the web settles the job
     // against this list.
     memset(s_port_wait, 0, sizeof s_port_wait);
+    memset(s_port_miss, 0, sizeof s_port_miss);
     watch_ms(5000);
     // The result must be in before the ack: keep at it.
     for (uint32_t backoff = 1000;;) {

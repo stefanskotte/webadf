@@ -32,6 +32,8 @@ typedef struct {
     bool (*download)(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len);
     // POST a WROM container to rom-upload: true on a 2xx answer.
     bool (*upload)(void *ctx, const uint8_t *wrom, uint32_t len);
+    // A warning for the log (may be NULL): what the job's error word can't say (a rollback that failed).
+    void (*note)(void *ctx, const char *msg);
     void *ctx;
     uint8_t *buf;   // the image buffer (PSRAM on the board), at least ROM_WROM_MAX; NULL: add and fetch refused
     uint32_t cap;

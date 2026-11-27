@@ -26,7 +26,8 @@ typedef struct {
     link_hello_t hello;
     link_list_t list;
     uint8_t *bytes[LINK_MAX_IMAGES];
-    link_status_t fail_upload, fail_delete, fail_arrange, fail_restart, fail_read;
+    link_status_t fail_upload, fail_delete, fail_arrange, fail_restart, fail_read, fail_list;
+    link_status_t fail_list_after;   // set as fail_list on the other port when this port's upload fails
     int uploads, deletes, arranges, restarts, reads;
     int last_delete, last_restart;
     link_ref_t arr_order[LINK_MAX_IMAGES];
@@ -52,6 +53,7 @@ link_status_t link_hello(int port, link_hello_t *h) {
 
 link_status_t link_list(int port, link_list_t *l) {
     if (!F[port].powered) return LINK_E_UNPOWERED;
+    if (F[port].fail_list) return F[port].fail_list;
     *l = F[port].list;
     return LINK_OK;
 }
@@ -105,7 +107,10 @@ link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *inde
                           void (*progress)(uint32_t done, uint32_t total)) {
     fake_port_t *p = &F[port];
     p->uploads++;
-    if (p->fail_upload) return p->fail_upload;
+    if (p->fail_upload) {
+        if (p->fail_list_after) F[1 - port].fail_list = p->fail_list_after;
+        return p->fail_upload;
+    }
     if (p->hello.free < size) return LINK_E_SPACE;
     int i = p->list.count++;
     link_image_t *m = &p->list.img[i];
@@ -178,7 +183,11 @@ static bool fake_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
     return s_upload_ok;
 }
 
-static rom_job_env_t env = {fake_download, fake_upload, NULL, s_buf, sizeof s_buf};
+static char s_note[128];
+static int s_notes;
+static void fake_note(void *ctx, const char *msg) { s_notes++; snprintf(s_note, sizeof s_note, "%s", msg); }
+
+static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf};
 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -212,6 +221,8 @@ static void reset_all(void) {
     s_uploaded_len = 0;
     s_upload_ok = true;
     s_uploads = 0;
+    s_notes = 0;
+    s_note[0] = 0;
 }
 
 static rc_job_result_t run(int seq, const char *kind, const char *args) {
@@ -453,6 +464,33 @@ static void test_add_32(void) {
     CHECK(!r.ok && r.index < 0);
     CHECK_STR(r.error, "adapter error");
     CHECK(F[0].uploads == 1 && F[0].deletes == 1 && F[0].last_delete == 1 && F[0].list.count == 1);
+
+    // B fails and A's LIST fails during the rollback: A's copy is deleted where its upload said it landed
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    put_image(LINK_PORT_A, K256, 1);
+    put_image(LINK_PORT_A, K256, 2);
+    put_image(LINK_PORT_B, K256, 1);
+    put_image(LINK_PORT_B, K256, 2);
+    serve(K512, 5, sha);
+    F[1].fail_upload = LINK_E_FLASH;
+    F[1].fail_list_after = LINK_E_TIMEOUT;
+    r = run(4, "add", args);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "adapter error");
+    CHECK(F[0].deletes == 1 && F[0].last_delete == 2 && F[0].list.count == 2 && s_notes == 0);
+    // ... and the delete itself fails: said in the log
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    serve(K512, 5, sha);
+    F[1].fail_upload = LINK_E_FLASH;
+    F[0].fail_delete = LINK_E_TIMEOUT;
+    r = run(4, "add", args);
+    CHECK(!r.ok && F[0].deletes == 1 && F[0].last_delete == 0 && s_notes == 1);
+    CHECK(strstr(s_note, "port 0") && strstr(s_note, "no answer"));
+    CHECK_STR(r.error, "adapter error");
 
     // B lacks room (the smaller free counts): nothing is written anywhere
     reset_all();

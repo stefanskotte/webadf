@@ -226,7 +226,8 @@ static int reported(int port, link_ref_t r) {
 
 // The download took a while: look again. A port that holds it already (the job came again after a reboot that beat
 // the ack) is left alone; every other one needs the room before anything is written.
-static const char *add_write(const rom_job_args_t *a, const uint8_t *img, link_ref_t ref, int *index) {
+static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, const uint8_t *img, link_ref_t ref,
+                             int *index) {
     int bus, ports[LINK_PORTS], n;
     const char *why;
     scan();
@@ -238,17 +239,24 @@ static const char *add_write(const rom_job_args_t *a, const uint8_t *img, link_r
         need[k] = rom_list_find(&q->list, ref) < 0;
         if (need[k] && q->hello.free < a->size) return ERR_NO_ROOM;
     }
+    int at[LINK_PORTS] = {-1, -1};   // where each upload landed (WRITE_END)
     for (int k = 0; k < n; k++) {
         if (!need[k]) continue;
-        int at = -1;
-        link_status_t st = link_upload(ports[k], img, a->size, &at, NULL);
+        link_status_t st = link_upload(ports[k], img, a->size, &at[k], NULL);
         if (st) {
-            // A pair must hold the same images: take back the copies this job added on the other half.
+            // A pair must hold the same images: take back the copies this job added on the other half, found by a
+            // fresh LIST, else where its upload said it landed.
             for (int j = 0; j < k; j++) {
                 if (!need[j]) continue;
                 static link_list_t l;
-                int i = link_list(ports[j], &l) ? -1 : rom_list_find(&l, ref);
-                link_delete(ports[j], i >= 0 ? i : at);
+                int i = link_list(ports[j], &l) ? at[j] : rom_list_find(&l, ref);
+                link_status_t ds = i >= 0 ? link_delete(ports[j], i) : LINK_E_PROTOCOL;
+                if (ds && env->note) {
+                    char m[96];
+                    snprintf(m, sizeof m, "add: taking back port %d's copy (index %d) failed: %s", ports[j], i,
+                             rom_job_link_word(ds));
+                    env->note(env->ctx, m);
+                }
             }
             return rom_job_link_word(st);
         }
@@ -283,7 +291,7 @@ static const char *job_add(const rom_job_args_t *a, const rom_job_env_t *env, in
     if (strcmp(hex, a->sha256)) return ERR_SHA;
 
     link_lock(UINT32_MAX);   // from the look below to the last write: the console waits
-    const char *err = add_write(a, img, ref, index);
+    const char *err = add_write(a, env, img, ref, index);
     link_unlock();
     return err;
 }
