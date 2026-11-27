@@ -104,6 +104,28 @@ describe('POST /api/device/rom-upload', () => {
     expect((await up('t-b1', encodeWrom(new Uint8Array(1000)))).status).toBe(400);
     expect((await up('t-b1', new Uint8Array(700 * 1024))).status).toBe(413);
   });
+  it('caps a body with no content-length (stream) and rejects a malformed length', async () => {
+    const chunk = new Uint8Array(100 * 1024);
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) { if (sent >= 20) c.close(); else { sent++; c.enqueue(chunk); } },
+    });
+    const req = new Request('http://x/api/device/rom-upload', {
+      method: 'POST', headers: { authorization: 'Bearer t-b1' }, body: stream, duplex: 'half',
+    } as RequestInit);
+    expect(req.headers.get('content-length')).toBeNull();
+    expect((await POST(req)).status).toBe(413);
+    expect(sent).toBeLessThan(20);
+    const bad = await POST(new Request('http://x/api/device/rom-upload', {
+      method: 'POST', headers: { authorization: 'Bearer t-b1', 'content-length': 'abc' }, body: encodeWrom(r3) as unknown as BodyInit,
+    }));
+    expect(bad.status).toBe(400);
+  });
+  it('a wrong-size payload leaves no blob behind', async () => {
+    const odd = new Uint8Array(1000).fill(7);
+    expect((await up('t-b1', encodeWrom(odd))).status).toBe(400);
+    expect(await diskStore.stat(sha(odd))).toBeNull();
+  });
   it('puts romId into a sent fetch job result, merging', async () => {
     const r4 = makeTestRom({ ver: 37, rev: 175, size: 524288 });
     await getDb().insert(romJobs).values([

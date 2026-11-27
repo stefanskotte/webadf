@@ -25,10 +25,32 @@ export async function POST(request: Request) {
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
 
-  const declared = Number(request.headers.get('content-length') ?? 0);
-  if (declared > MAX_BODY) return Response.json({ error: 'too_large' }, { status: 413 });
-  const body = new Uint8Array(await request.arrayBuffer());
-  if (body.length > MAX_BODY) return Response.json({ error: 'too_large' }, { status: 413 });
+  // A missing content-length is fine (chunked); a malformed one is a bad request. Either way the cap is enforced
+  // on the bytes actually read, never on the header alone.
+  const hdr = request.headers.get('content-length');
+  if (hdr !== null) {
+    const declared = Number(hdr);
+    if (!Number.isFinite(declared) || declared < 0) return Response.json({ error: 'bad_content_length' }, { status: 400 });
+    if (declared > MAX_BODY) return Response.json({ error: 'too_large' }, { status: 413 });
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_BODY) {
+        await reader.cancel().catch(() => {});
+        return Response.json({ error: 'too_large' }, { status: 413 });
+      }
+      chunks.push(value);
+    }
+  }
+  const body = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { body.set(c, off); off += c.length; }
 
   let payload: Uint8Array;
   try {
@@ -36,6 +58,8 @@ export async function POST(request: Request) {
   } catch (e) {
     return Response.json({ error: 'bad_container', detail: (e as Error).message }, { status: 400 });
   }
+
+  if (payload.length !== 262144 && payload.length !== 524288) return Response.json({ error: 'size_not_rom' }, { status: 400 });
 
   const sha256 = createHash('sha256').update(payload).digest('hex');
   try {
