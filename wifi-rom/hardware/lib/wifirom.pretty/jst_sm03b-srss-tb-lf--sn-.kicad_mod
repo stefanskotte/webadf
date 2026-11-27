@@ -1,0 +1,295 @@
+(footprint "jst_sm03b-srss-tb-lf--sn-" (version 20241229) (generator "pcbnew")
+		(layer "F.Cu")
+		(property "Reference" "J4"
+			(at -1.65 -5.05 0)
+			(unlocked yes)
+			(layer "F.SilkS")
+			
+			(effects
+				(font
+					(size 0.8 0.5)
+					(thickness 0.125)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" "SM03B-SRSS-TB(LF)(SN)"
+			(at 0 1.5 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 0.8 0.5)
+					(thickness 0.01)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0.7 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 0.8 0.5)
+					(thickness 0.01)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0.7 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 0.8 0.5)
+					(thickness 0.01)
+				)
+			)
+		)
+		(property "part_uid" "RP-01EKJ1-8V9SV1"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "status" "OK"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "manufacturer" "JST"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "manufacturer_pn" "SM03B-SRSS-TB(LF)(SN)"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "packaging" "380mm dia. tape & reel"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "packaging_qty" "3000"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "lcsc_pn" "C160403"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "size" "5x4.95x2.95mm"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "z_height_max" "3.25mm"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "z_height_nom" "2.95mm"
+			(at 0 0 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			(hide yes)
+			
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property ki_fp_filters "RPI_COMPILED:jst_sm03b-srss-tb-lf--sn-")
+		
+		
+		
+		(units
+			(unit
+				(name "A")
+				(pins "1" "2" "3" "4" "5")
+			)
+		)
+		(solder_paste_margin_ratio 0)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_poly
+			(pts
+				(xy 2.5 0) (xy -2.5 0) (xy -2.5 -4.25) (xy -1.1 -4.25) (xy -1.1 -4.95) (xy -0.9 -4.95) (xy -0.9 -4.25)
+				(xy -0.1 -4.25) (xy -0.1 -4.95) (xy 0.1 -4.95) (xy 0.1 -4.25) (xy 0.9 -4.25) (xy 0.9 -4.95) (xy 1.1 -4.95)
+				(xy 1.1 -4.25) (xy 2.5 -4.25)
+			)
+			(stroke
+				(width 0.01)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			
+		)
+		(fp_poly
+			(pts
+				(xy 2.5 0) (xy -2.5 0) (xy -2.5 -4.25) (xy -1.1 -4.25) (xy -1.1 -4.95) (xy -0.9 -4.95) (xy -0.9 -4.25)
+				(xy -0.1 -4.25) (xy -0.1 -4.95) (xy 0.1 -4.95) (xy 0.1 -4.25) (xy 0.9 -4.25) (xy 0.9 -4.95) (xy 1.1 -4.95)
+				(xy 1.1 -4.25) (xy 2.5 -4.25)
+			)
+			(stroke
+				(width 0.01)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.Fab")
+			
+		)
+		(fp_text user "${REFERENCE}"
+			(at 0 -2.6 0)
+			(unlocked yes)
+			(layer "F.Fab")
+			
+			(effects
+				(font
+					(size 0.8 0.5)
+					(thickness 0.01)
+				)
+			)
+		)
+		(pad "1" smd rect
+			(at -1 -4.575 180)
+			(size 0.6 1.55)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			
+			
+			
+			
+		)
+		(pad "2" smd rect
+			(at 0 -4.575 180)
+			(size 0.6 1.55)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			
+			
+			
+			
+		)
+		(pad "3" smd rect
+			(at 1 -4.575 180)
+			(size 0.6 1.55)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			
+			
+			
+			
+		)
+		(pad "4" smd rect
+			(at -2.3 -0.7 180)
+			(size 1.2 1.8)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			
+			
+			
+			
+		)
+		(pad "5" smd rect
+			(at 2.3 -0.7 180)
+			(size 1.2 1.8)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			
+			
+			
+			
+		)
+		(embedded_fonts no)
+		(model "kicad-embed://jst_sm03b-srss-tb-lf--sn-.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+	)

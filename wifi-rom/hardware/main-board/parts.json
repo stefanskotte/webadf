@@ -1,0 +1,536 @@
+{
+ "A1": {
+  "sid": "9d317e2a-2874-5acd-904c-2a2e9028972f",
+  "value": "Raspberry Pi Pico 2 W",
+  "footprint": "Module:RaspberryPi_Pico_W_SMD",
+  "nets": {
+   "26": "RST_DRV",
+   "27": "RST_SENSE",
+   "31": "VSENSE_A",
+   "32": "VSENSE_B",
+   "1": "RUN_A",
+   "2": "SWDIO_A_P",
+   "4": "SWCLK_A_P",
+   "5": "READY_A_P",
+   "6": "MISO_A_P",
+   "7": "nCS_A_P",
+   "9": "SCK_A_P",
+   "10": "MOSI_A_P",
+   "11": "RUN_B",
+   "12": "SWDIO_B_P",
+   "14": "SWCLK_B_P",
+   "15": "READY_B_P",
+   "16": "MISO_B_P",
+   "17": "nCS_B_P",
+   "19": "SCK_B_P",
+   "20": "MOSI_B_P",
+   "3": "GND",
+   "8": "GND",
+   "13": "GND",
+   "18": "GND",
+   "23": "GND",
+   "28": "GND",
+   "38": "GND",
+   "39": "VSYS",
+   "36": "+3V3"
+  },
+  "fields": {
+   "MPN": "Raspberry Pi Pico 2 W",
+   "LCSC": "buy separately, solder by castellations"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "J1": {
+  "sid": "3b09a4a8-02f7-5729-94dc-73c41f454dc6",
+  "value": "ADAPTER_A",
+  "footprint": "wifirom:AFC01-S14FCA-00",
+  "nets": {
+   "1": "GND",
+   "2": "+5V_A",
+   "3": "GND",
+   "4": "RUN_A",
+   "5": "SWDIO_A",
+   "6": "SWCLK_A",
+   "7": "READY_A",
+   "8": "nCS_A",
+   "9": "MISO_A",
+   "10": "MOSI_A",
+   "11": "SCK_A",
+   "12": "GND",
+   "13": "+5V_A",
+   "14": "GND",
+   "MP": "GND"
+  },
+  "fields": {
+   "LCSC": "C262663",
+   "MPN": "AFC01-S14FCA-00"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "J2": {
+  "sid": "503399fe-9da2-5669-a628-4578cfc08864",
+  "value": "ADAPTER_B",
+  "footprint": "wifirom:AFC01-S14FCA-00",
+  "nets": {
+   "1": "GND",
+   "2": "+5V_B",
+   "3": "GND",
+   "4": "RUN_B",
+   "5": "SWDIO_B",
+   "6": "SWCLK_B",
+   "7": "READY_B",
+   "8": "nCS_B",
+   "9": "MISO_B",
+   "10": "MOSI_B",
+   "11": "SCK_B",
+   "12": "GND",
+   "13": "+5V_B",
+   "14": "GND",
+   "MP": "GND"
+  },
+  "fields": {
+   "LCSC": "C262663",
+   "MPN": "AFC01-S14FCA-00"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "J3": {
+  "sid": "d10b23ef-72db-5b46-b0dc-291f21c4e8bf",
+  "value": "AMIGA_RESET",
+  "footprint": "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical",
+  "nets": {
+   "1": "AMIGA_nRST",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C131337",
+   "MPN": "B2B-PH-K-S"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "D1": {
+  "sid": "5a4db707-1088-52e3-aaf9-0ccb9975f101",
+  "value": "B5819W",
+  "footprint": "Diode_SMD:D_SOD-123",
+  "nets": {
+   "1": "VSYS",
+   "2": "+5V_A"
+  },
+  "fields": {
+   "LCSC": "C8598",
+   "MPN": "B5819W"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "D2": {
+  "sid": "e957b0a4-5f9a-5b09-b17c-128b0bebb0be",
+  "value": "B5819W",
+  "footprint": "Diode_SMD:D_SOD-123",
+  "nets": {
+   "1": "VSYS",
+   "2": "+5V_B"
+  },
+  "fields": {
+   "LCSC": "C8598",
+   "MPN": "B5819W"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "Q1": {
+  "sid": "9b8c96b1-ecb9-5727-a7f5-c1ad81a75276",
+  "value": "BSS138",
+  "footprint": "Package_TO_SOT_SMD:SOT-23",
+  "nets": {
+   "1": "RST_DRV",
+   "2": "GND",
+   "3": "AMIGA_nRST"
+  },
+  "fields": {
+   "LCSC": "C78284",
+   "MPN": "BSS138"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "C1": {
+  "sid": "1750e580-5e13-58d3-a37f-220944a4a7ed",
+  "value": "10uF",
+  "footprint": "wifirom:generic_capc1005x50",
+  "nets": {
+   "1": "+5V_A",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C15525",
+   "MPN": "CL05A106MQ5NUNC"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "C2": {
+  "sid": "ca6f5e44-0269-5266-a620-739e9edff8b5",
+  "value": "10uF",
+  "footprint": "wifirom:generic_capc1005x50",
+  "nets": {
+   "1": "+5V_B",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C15525",
+   "MPN": "CL05A106MQ5NUNC"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "C3": {
+  "sid": "5ab65d6e-bfdc-55f6-8984-3a7cbd0b37fb",
+  "value": "10uF",
+  "footprint": "wifirom:generic_capc1005x50",
+  "nets": {
+   "1": "VSYS",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C15525",
+   "MPN": "CL05A106MQ5NUNC"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R1": {
+  "sid": "8514bdba-ebaf-5636-8247-2d68ed85a275",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SWDIO_A_P",
+   "2": "SWDIO_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R2": {
+  "sid": "79606428-3c3b-5b79-bbff-96ea233e2726",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SWCLK_A_P",
+   "2": "SWCLK_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R3": {
+  "sid": "ece3959e-a0dc-5c08-a5aa-1ae47b934972",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "READY_A_P",
+   "2": "READY_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R4": {
+  "sid": "263fb155-d505-5fd8-8660-42c9e953f193",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "MISO_A_P",
+   "2": "MISO_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R5": {
+  "sid": "facf396e-ec47-526e-afba-eb133316b4b6",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "nCS_A_P",
+   "2": "nCS_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R6": {
+  "sid": "37302f9b-6e7c-5f0a-b79a-84cc60550819",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SCK_A_P",
+   "2": "SCK_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R7": {
+  "sid": "a60980e8-a9e3-5ece-9b74-f842918749b6",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "MOSI_A_P",
+   "2": "MOSI_A"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R8": {
+  "sid": "d6370f88-8c7d-522d-8edd-abf6ee16e44a",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SWDIO_B_P",
+   "2": "SWDIO_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R9": {
+  "sid": "e6bf2684-e6ba-535f-9561-024e77f57c06",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SWCLK_B_P",
+   "2": "SWCLK_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R10": {
+  "sid": "9c1c73d5-df51-5449-bb73-08dcd24cd187",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "READY_B_P",
+   "2": "READY_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R11": {
+  "sid": "4d9e2597-d8ed-5c89-9a25-0a34526eb6a7",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "MISO_B_P",
+   "2": "MISO_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R12": {
+  "sid": "9c3420e1-4c84-5674-b152-d5f483f06ca7",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "nCS_B_P",
+   "2": "nCS_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R13": {
+  "sid": "5eea1571-2ad0-5723-af96-618349d5a8b3",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "SCK_B_P",
+   "2": "SCK_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R14": {
+  "sid": "d7b046e5-ec2e-57e8-99e4-bc746752c26b",
+  "value": "33R",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "MOSI_B_P",
+   "2": "MOSI_B"
+  },
+  "fields": {
+   "LCSC": "C25105",
+   "MPN": "0402WGF330JTCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R15": {
+  "sid": "4fd86401-c0b4-5349-8c80-050ed6c44b50",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "+5V_A",
+   "2": "VSENSE_A"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R16": {
+  "sid": "06d34c1b-e39a-5916-96cd-1da2f6cbe130",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "VSENSE_A",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R17": {
+  "sid": "dfe9fcdc-6c94-54e0-9df0-d794f6604d04",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "+5V_B",
+   "2": "VSENSE_B"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R18": {
+  "sid": "083ba41b-b589-5008-9bb6-d7c966d9873b",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "VSENSE_B",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R19": {
+  "sid": "5d26284a-5f7f-5760-8dea-2fda130339cb",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "RST_DRV",
+   "2": "GND"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R20": {
+  "sid": "b9c19f09-5518-5e1f-8842-b58d9baa2246",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "AMIGA_nRST",
+   "2": "RST_SENSE"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R21": {
+  "sid": "f1e17809-1f0b-573c-8280-d8b8e513ebbc",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "RUN_A",
+   "2": "+3V3"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ },
+ "R22": {
+  "sid": "87eb022e-1606-5541-b649-cb7b258448be",
+  "value": "10k",
+  "footprint": "wifirom:generic_resc1005x35",
+  "nets": {
+   "1": "RUN_B",
+   "2": "+3V3"
+  },
+  "fields": {
+   "LCSC": "C25744",
+   "MPN": "0402WGF1002TCE"
+  },
+  "dnp": false,
+  "in_bom": true
+ }
+}

@@ -1,0 +1,76 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+/*
+ * The ROM image the bus sees, as 16-bit words, byte-swapped so a halfword read gives D15..D0.
+ * It fills main SRAM (0x20000000-0x2007ffff): the address PIO builds pointers by OR-ing the socket
+ * address into a 2^19-aligned base. The program's own RAM lives in the 8 KB scratch banks above it
+ * (see CMakeLists.txt). A 256 KB image is stored twice, so A17 doesn't matter.
+ */
+#ifdef WIFIROM_SIM   // the WinUAE model (firmware/sim): the table is a buffer the emulated ROM reads from
+extern uint16_t *wifirom_sim_table;
+#define ROM_TABLE_BASE  ((uintptr_t)wifirom_sim_table)
+#define ROM_TABLE       wifirom_sim_table
+#else
+#define ROM_TABLE_BASE  0x20000000u
+#define ROM_TABLE       ((volatile uint16_t *)ROM_TABLE_BASE)
+#endif
+#define ROM_TABLE_BYTES (512u * 1024u)
+
+/*
+ * Images live in the flash store (rom_store.h), each a 'WROM' container as in INTEGRATION.md:
+ *   u32 magic 0x4D4F5257 ('WROM'), u32 version 1, u32 size, u32 crc32 of payload (little-endian),
+ *   then the payload exactly as the 68k sees it (big-endian, not byte-swapped, not split).
+ * Written over SWD with `firmware/tools/swd.sh rom <file>` (see tools/romslot.py).
+ */
+#define WROM_MAGIC      0x4D4F5257u
+#define WROM_VERSION    1u
+
+typedef enum {
+    ROM_OK = 0,
+    ROM_NO_IMAGE,     // slot is erased or has no WROM header
+    ROM_BAD_VERSION,
+    ROM_BAD_SIZE,
+    ROM_BAD_CRC,
+} rom_status_t;
+
+typedef struct {
+    rom_status_t status;
+    uint32_t size;      // bytes, from the header
+    uint32_t crc32;     // from the header
+    uint32_t load_us;   // flash -> SRAM copy, including the CRC check
+    uint16_t first[4];  // first words as the CPU will read them (for the log)
+} rom_image_t;
+
+const char *rom_status_str(rom_status_t s);
+
+struct rom_entry;
+// Copies a store entry into the table and checks its CRC (NULL: no image).
+void rom_image_load(rom_image_t *img, const struct rom_entry *e);
+
+// One table word as the 68000 reads it (idx = A0-A17).
+static inline void rom_table_put(uint32_t idx, uint16_t w) { ROM_TABLE[idx] = w; }
+static inline uint16_t rom_table_get(uint32_t idx) { return ROM_TABLE[idx]; }
+#define ROM_TABLE_WORDS (ROM_TABLE_BYTES / 2)
+
+// Fills the table with a known pattern (word n = n ^ 0xa5c3), for bench tests without an image.
+void rom_table_fill_pattern(void);
+static inline uint16_t rom_pattern_word(uint32_t n) { return (uint16_t)(n ^ 0xa5c3u); }
+
+// 1: skip the 2-cycle input synchronisers on /OE and A0-A17 (lower latency). The address is stable
+// long before /OE falls, so only /OE's edge is asynchronous, and a late sample just costs one cycle.
+#ifndef ROM_BUS_SYNC_BYPASS
+#define ROM_BUS_SYNC_BYPASS 1
+#endif
+
+// Sets clk_sys, raising the core voltage first for clocks above 200 MHz. Returns false if the PLL can't make it.
+bool rom_bus_set_clock_khz(uint32_t khz);
+
+// Sets up the pins, both PIOs and the DMA pair, and starts serving. Call once.
+void rom_bus_start(void);
+
+// Status counters (approximate: read by injecting instructions into running state machines).
+uint32_t rom_bus_reads(void);  // /OE pulses seen
+uint32_t rom_bus_late(void);   // words that arrived after /OE had already gone high
+uint32_t rom_bus_last_word_index(void);  // the last word the DMA fetched (A0-A17 of the last read)

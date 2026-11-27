@@ -1,0 +1,334 @@
+/*
+ * The link to the main board: an SPI1 slave on GP40 (MOSI, SPI1 RX), GP41 (nCS), GP42 (SCK), GP43
+ * (MISO, SPI1 TX), mode 3, clocked by the main board at about 1 MHz, plus READY (GP44, output).
+ *
+ * One exchange:
+ *   1. The main board sends a request in one transaction (nCS low ... high): [cmd][args...].
+ *   2. The adapter handles it and raises READY when the response is loaded.
+ *   3. The main board reads it in one transaction: [len lo][len hi][cmd][status][payload...], where len
+ *      counts cmd, status and payload. Then READY drops.
+ * Both directions go through DMA, so a frame never depends on how often the main loop runs.
+ *
+ * Commands (payloads little-endian):
+ *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
+ *                        serving crc u32, reads u32, late u32, switches u32, fw string
+ *   0x02 LIST         -> count u8, selected i8, current i8, then per image: offset u32, size u32,
+ *                        crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable in this role)
+ *   0x03 SELECT i     boot image i from the Amiga's next reset
+ *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
+ *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
+ *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
+ *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
+ *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
+ *                     restart takes a frame or two, and the link is busy until it is done.
+ *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
+ *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
+ *   0x12 WRITE_END                          -> index i8 of the new image
+ *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
+ *        at the end the CRC is checked over flash and only then the WROM header is written (issue #11).
+ * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
+ * 6 flash write failed.
+ */
+#include "link.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "crc32.h"
+#include "hardware/dma.h"
+#include "hardware/flash.h"
+#include "hardware/gpio.h"
+#include "hardware/spi.h"
+#include "hardware/sync.h"
+#include "hardware/xip_cache.h"
+#include "pico/stdio.h"
+#include "pico/stdio/driver.h"
+#include "pico/platform.h"
+#include "rom_bus.h"
+#include "rom_store.h"
+
+#define LINK_SPI spi1
+#define PROTO 1
+
+enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH };
+
+static link_buf_t *L;
+static romswitch_t *SW;
+static int rx_dma = -1, tx_dma = -1;
+static bool responding;
+
+static uint32_t rx_count(void) { return LINK_RX_MAX - (dma_hw->ch[rx_dma].transfer_count & 0x0fffffffu); }
+
+static void spi_start(void) {
+    spi_init(LINK_SPI, 1000000);
+    spi_set_format(LINK_SPI, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
+    spi_set_slave(LINK_SPI, true);
+}
+
+static void arm_rx(void) {
+    dma_channel_abort(rx_dma);
+    dma_channel_config c = dma_channel_get_default_config(rx_dma);
+    channel_config_set_transfer_data_size(&c, DMA_SIZE_8);
+    channel_config_set_read_increment(&c, false);
+    channel_config_set_write_increment(&c, true);
+    channel_config_set_dreq(&c, spi_get_dreq(LINK_SPI, false));
+    dma_channel_configure(rx_dma, &c, L->rx, &spi_get_hw(LINK_SPI)->dr, LINK_RX_MAX, true);
+}
+
+static void arm_tx(uint32_t n) {
+    dma_channel_abort(tx_dma);
+    dma_channel_config c = dma_channel_get_default_config(tx_dma);
+    channel_config_set_transfer_data_size(&c, DMA_SIZE_8);
+    channel_config_set_read_increment(&c, true);
+    channel_config_set_write_increment(&c, false);
+    channel_config_set_dreq(&c, spi_get_dreq(LINK_SPI, true));
+    dma_channel_configure(tx_dma, &c, &spi_get_hw(LINK_SPI)->dr, L->tx, n, true);
+}
+
+// Starts over between exchanges: SPI reset (empties both FIFOs), receiver armed, READY low.
+static void idle(void) {
+    gpio_put(WIFIROM_LINK_READY_PIN, 0);
+    dma_channel_abort(tx_dma);
+    dma_channel_abort(rx_dma);
+    spi_deinit(LINK_SPI);
+    spi_start();
+    arm_rx();
+    responding = false;
+}
+
+void link_init(link_buf_t *b, romswitch_t *sw) {
+    L = b;
+    SW = sw;
+    memset(L, 0, sizeof *L);
+    L->page_addr = ~0u;
+    gpio_init(WIFIROM_LINK_READY_PIN);
+    gpio_set_dir(WIFIROM_LINK_READY_PIN, GPIO_OUT);
+    gpio_put(WIFIROM_LINK_READY_PIN, 0);
+    gpio_set_function(WIFIROM_LINK_MOSI_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(WIFIROM_LINK_NCS_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(WIFIROM_LINK_SCK_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(WIFIROM_LINK_MISO_PIN, GPIO_FUNC_SPI);
+    gpio_pull_up(WIFIROM_LINK_NCS_PIN);   // idle high when no main board is connected
+    rx_dma = dma_claim_unused_channel(true);
+    tx_dma = dma_claim_unused_channel(true);
+    idle();
+}
+
+// ---------------------------------------------------------------------------------------------------
+
+// The frames live in the USB RAM, which is device memory: no unaligned access. Byte by byte through
+// volatile, so the compiler can't merge these into (unaligned) word accesses.
+static uint8_t *put32(uint8_t *p, uint32_t v) {
+    volatile uint8_t *q = p;
+    q[0] = (uint8_t)v; q[1] = (uint8_t)(v >> 8); q[2] = (uint8_t)(v >> 16); q[3] = (uint8_t)(v >> 24);
+    return p + 4;
+}
+static uint8_t *put16(uint8_t *p, uint16_t v) { volatile uint8_t *q = p; q[0] = (uint8_t)v; q[1] = (uint8_t)(v >> 8); return p + 2; }
+static uint32_t get32(const uint8_t *p) {
+    const volatile uint8_t *q = p;
+    return q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24;
+}
+
+static void flash_program_page(uint32_t addr, const uint8_t *page) {
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_program(addr, page, FLASH_PAGE_SIZE);
+    restore_interrupts(irq);
+}
+
+static void flash_erase_sector(uint32_t addr) {
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_erase(addr, FLASH_SECTOR_SIZE);
+    restore_interrupts(irq);
+}
+
+// Writes the page being filled (erasing its sector first if the stream has just reached it).
+static void flush_page(void) {
+    if (L->page_addr == ~0u) return;
+    if (L->page_addr >= L->w_erased_to) {
+        uint32_t sector = L->page_addr & ~(FLASH_SECTOR_SIZE - 1);
+        flash_erase_sector(sector);
+        L->w_erased_to = sector + FLASH_SECTOR_SIZE;
+    }
+    flash_program_page(L->page_addr, L->page);
+    L->page_addr = ~0u;
+}
+
+static void put_bytes(const uint8_t *d, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t addr = L->w_off + 16 + L->w_pos + i, page = addr & ~(FLASH_PAGE_SIZE - 1);
+        if (page != L->page_addr) {
+            flush_page();
+            L->page_addr = page;
+            memset(L->page, 0xff, sizeof L->page);   // the header's 16 bytes stay erased: it goes in last
+        }
+        L->page[addr & (FLASH_PAGE_SIZE - 1)] = d[i];
+    }
+    L->w_pos += n;
+}
+
+static int find_selected(void) {
+    return rom_store_selected(SW->entries, SW->count);
+}
+
+// Reads the store again after a change made over the link; the table being served is not touched.
+static void rescan(void) {
+    SW->count = rom_store_scan(SW->entries, ROM_STORE_MAX);
+    SW->current = -1;
+    for (int i = 0; i < SW->count; i++)
+        if (SW->entries[i].offset == SW->serving_offset && SW->entries[i].crc32 == SW->serving_crc) SW->current = i;
+}
+
+// Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
+static int handle(uint32_t n, uint32_t *plen) {
+    const uint8_t *a = L->rx + 1;
+    uint8_t *o = L->tx + 4, *p = o;
+    uint32_t na = n - 1;
+    switch (L->rx[0]) {
+    case 0x01: {   // HELLO
+        *p++ = PROTO;
+        *p++ = (uint8_t)rom_role();
+        *p++ = (uint8_t)SW->count;
+        *p++ = (uint8_t)SW->current;
+        *p++ = (uint8_t)find_selected();
+        *p++ = SW->phase;
+        p = put32(p, SW->serving_crc);
+        p = put32(p, rom_bus_reads());
+        p = put32(p, rom_bus_late());
+        p = put32(p, SW->switches);
+        for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
+        break;
+    }
+    case 0x02: {   // LIST
+        rescan();
+        *p++ = (uint8_t)SW->count;
+        *p++ = (uint8_t)find_selected();
+        *p++ = (uint8_t)SW->current;
+        for (int i = 0; i < SW->count; i++) {
+            const rom_entry_t *e = &SW->entries[i];
+            p = put32(p, e->offset);
+            p = put32(p, e->size);
+            p = put32(p, e->crc32);
+            p = put16(p, e->ver);
+            p = put16(p, e->rev);
+            *p++ = (uint8_t)(e->kick | rom_entry_servable(e) << 1);
+        }
+        break;
+    }
+    case 0x03:   // SELECT i
+        rescan();
+        if (na != 1 || a[0] >= SW->count || !rom_entry_servable(&SW->entries[a[0]])) return ST_ARGS;
+        if (!rom_store_select(&SW->entries[a[0]])) return ST_FLASH;
+        printf("link      select %u: boots from the next reset\n", a[0]);
+        break;
+    case 0x04:   // ROLE r
+        if (na != 1 || a[0] > ROM_ROLE_32_LO) return ST_ARGS;
+        rom_settings_set_role((rom_role_t)a[0]);
+        printf("link      role %u: from the next reset\n", a[0]);
+        break;
+    case 0x05:   // DELETE i
+        rescan();
+        if (na != 1 || a[0] >= SW->count) return ST_ARGS;
+        if (!rom_store_delete(&SW->entries[a[0]])) return ST_FLASH;
+        printf("link      deleted image %u\n", a[0]);
+        rescan();
+        break;
+    case 0x06: {   // LOG
+        uint32_t n = L->log_head - L->log_tail;
+        if (n > LINK_LOG_SIZE) { L->log_tail = L->log_head - LINK_LOG_SIZE; n = LINK_LOG_SIZE; }
+        if (n > LINK_TX_MAX - 4) n = LINK_TX_MAX - 4;
+        for (uint32_t i = 0; i < n; i++) *(volatile uint8_t *)p++ = L->log[(L->log_tail + i) % LINK_LOG_SIZE];
+        L->log_tail += n;
+        break;
+    }
+    case 0x07:   // RESTART i (0xff: into the banner): restart the running Amiga, see romswitch_trap
+        rescan();
+        if (na != 1) return ST_ARGS;
+        if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
+        break;
+    case 0x10: {   // WRITE_BEGIN size crc
+        if (na != 8) return ST_ARGS;
+        uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();
+        if (size == 0 || (size & 3)) return ST_ARGS;
+        if (off + 16 + size + FLASH_SECTOR_SIZE > ROM_STORE_END) return ST_SPACE;
+        L->writing = true;
+        L->w_off = off;
+        L->w_size = size;
+        L->w_crc = crc;
+        L->w_pos = 0;
+        L->w_erased_to = off;   // nothing erased yet: each sector as the stream reaches it
+        L->page_addr = ~0u;
+        p = put32(p, off);
+        printf("link      upload: %lu bytes to @%07lx\n", (unsigned long)size, (unsigned long)off);
+        break;
+    }
+    case 0x11: {   // WRITE_DATA pos data
+        if (!L->writing) return ST_ORDER;
+        if (na < 4 || get32(a) != L->w_pos || L->w_pos + (na - 4) > L->w_size) return ST_ARGS;
+        put_bytes(a + 4, na - 4);
+        break;
+    }
+    case 0x12: {   // WRITE_END
+        if (!L->writing || L->w_pos != L->w_size) return ST_ORDER;
+        flush_page();
+        L->writing = false;
+        uint32_t next = (L->w_off + 16 + L->w_size + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
+        if (next < ROM_STORE_END && next >= L->w_erased_to) flash_erase_sector(next);   // the list ends here
+        xip_cache_invalidate_all();
+        const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + L->w_off + 16);
+        uint32_t crc = 0xffffffffu;
+        for (uint32_t i = 0; i < L->w_size / 4; i++) crc = crc32_step_word(crc, w[i]);
+        if (~crc != L->w_crc) {
+            printf("link      upload: CRC mismatch, image not added\n");
+            return ST_CRC;
+        }
+        memset(L->page, 0xff, sizeof L->page);   // the header last: from here on the image exists
+        put32(put32(put32(put32(L->page, WROM_MAGIC), WROM_VERSION), L->w_size), L->w_crc);
+        flash_program_page(L->w_off, L->page);
+        xip_cache_invalidate_all();
+        rescan();
+        int idx = -1;
+        for (int i = 0; i < SW->count; i++)
+            if (SW->entries[i].offset == L->w_off) idx = i;
+        if (idx < 0) return ST_FLASH;
+        *p++ = (uint8_t)idx;
+        printf("link      upload: image %d added (crc32 %08lx)\n", idx, (unsigned long)L->w_crc);
+        break;
+    }
+    default:
+        return ST_UNKNOWN;
+    }
+    *plen = (uint32_t)(p - o);
+    return ST_OK;
+}
+
+static bool log_quiet;
+void link_log_quiet(bool q) { stdio_flush(); log_quiet = q; }
+static void log_out(const char *buf, int len) {
+    if (!L || log_quiet) return;
+    for (int i = 0; i < len; i++) L->log[L->log_head++ % LINK_LOG_SIZE] = (uint8_t)buf[i];
+}
+static stdio_driver_t log_driver = {.out_chars = log_out};
+
+void link_log_init(void) { stdio_set_driver_enabled(&log_driver, true); }
+
+void link_poll(void) {
+    if (rx_dma < 0) return;
+    uint32_t n = rx_count();
+    if (n == 0 || !gpio_get(WIFIROM_LINK_NCS_PIN)) return;   // nothing yet, or the transaction is still going
+    if (responding) {   // the main board has read the response
+        idle();
+        return;
+    }
+    L->frames++;
+    uint32_t plen = 0;
+    int st = handle(n, &plen);
+    if (st != ST_OK) { L->errors++; plen = 0; }
+    uint32_t len = 2 + plen;   // cmd, status, payload
+    L->tx[0] = (uint8_t)len;
+    L->tx[1] = (uint8_t)(len >> 8);
+    L->tx[2] = L->rx[0];
+    L->tx[3] = (uint8_t)st;
+    arm_rx();                  // the response read clocks bytes in too: catch them to see it end
+    arm_tx(2 + len);
+    responding = true;
+    gpio_put(WIFIROM_LINK_READY_PIN, 1);
+}

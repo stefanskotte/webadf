@@ -1,0 +1,21 @@
+# Kickstart and other ROM images stay local: large, and many are commercial.
+/roms/
+
+.DS_Store
+__pycache__/
+
+# KiCad local and generated state
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.dsn
+*.ses
+*.rpt
+
+# KiCad local history
+.history/
+
+# firmware build output (the debugprobe .uf2s in firmware/debugprobe/out are kept)
+firmware/adapter/build/
+firmware/debugprobe/.build/
+firmware/tools/__pycache__/

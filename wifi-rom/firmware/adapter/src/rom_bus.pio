@@ -1,0 +1,56 @@
+; wifirom adapter: ROM bus serving.
+;
+; One ROM read, end to end:
+;   1. rom_addr (PIO1, GPIOBASE 16) sees /OE go low, samples A0-A17 and pushes a ready-made SRAM
+;      address: table base | (A << 1).
+;   2. DMA channel "addr" moves that word into DMA channel "data"'s READ_ADDR_TRIG.
+;   3. DMA channel "data" reads the 16-bit word from SRAM into rom_data's TX FIFO.
+;   4. rom_data (PIO0, GPIOBASE 0) drives D0-D15 while /OE stays low, then lets go.
+; The CPU is not involved.
+
+; ---------------------------------------------------------------------------------------------
+; Address side. PIO1 with GPIOBASE 16, so it sees /OE (GP16) and A0-A17 (GP18-35).
+;   jmp pin = /OE (GP16)    in base = A0 (GP18)    in shift left, autopush at 32
+;   X = table base >> 19 (0x400 for 0x20000000), loaded once before the SM starts
+.program rom_addr
+.wrap_target
+idle:
+    jmp pin idle            ; /OE high: not our cycle
+    in x, 13                ; table base, bits 31..19
+    in pins, 18             ; A0-A17, bits 18..1
+    in null, 1              ; bit 0: word -> byte offset. Autopush hands it to DMA.
+held:
+    jmp pin idle            ; wait for /OE to go high again: one address per read
+    jmp held
+.wrap
+
+; ---------------------------------------------------------------------------------------------
+; Data side. PIO0 with GPIOBASE 0: D0-D15 are GP0-15, /OE is GP16.
+;   out pins = GP0-15    jmp pin = /OE (GP16)    out shift right, no autopull
+;   Y counts down once per word that arrived after /OE was already released ("late").
+.program rom_data
+.wrap_target
+    pull block              ; the word for the current read
+    jmp pin late            ; /OE already high: too late, don't drive
+    out pins, 16
+    mov osr, ~null
+    out pindirs, 16         ; drive D0-D15
+held:
+    jmp pin release
+    jmp held
+late:
+    jmp y-- release         ; count it (either way, go to release)
+release:
+    mov osr, null
+    out pindirs, 16         ; let go of D0-D15
+.wrap
+
+; ---------------------------------------------------------------------------------------------
+; Read counter, for status only. PIO1 SM1, in base = /OE (GP16). X counts down once per /OE pulse.
+.program oe_count
+.wrap_target
+    wait 0 pin 0
+    jmp x-- low
+low:
+    wait 1 pin 0
+.wrap
