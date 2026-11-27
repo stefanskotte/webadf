@@ -40,9 +40,12 @@
  * from 3 on, the new one is in the chain and the old one behind the bridge. The settings switch at one program,
  * so the walk, the order and the default always agree: each live image is listed exactly once (never twice), with
  * its good CRC, and the default stays put. The live image's only copy is never erased: the stretch a step erases
- * is always behind the bridge or past the end. A bridge left by a cut is closed by the next step (step 4 alone):
- * a copy not yet switched over is dropped (the filler goes over it), one switched over stays. Old firmware and
- * swd.sh (romstore.tcl) read only WST2: they see the store wrong only while a cut compaction is left unfinished.
+ * is always behind the bridge or past the end. A bridge left by a cut is closed (step 4 alone, rom_store_settle) at
+ * the next start (romserve.c), by the next WRITE_BEGIN, or by the next step: a copy not yet switched over is
+ * dropped (the filler goes over it), one switched over stays. Each bridge-changing settings write is read back: a
+ * write that didn't take (no power cut, a flash fault) ends the step as a failure, before anything depends on it.
+ * swd.sh (romstore.tcl) reads WST3 and walks the bridge, but refuses to change the store while one is left; older
+ * firmware reads only WST2 and would see the store wrong only in that state.
  *
  * rom_store_free runs the same planner on the offsets alone (no flash writes) to say what compaction reaches.
  * Copies a damaged image (bad CRC) can't make: the step fails, the store is left whole (bridge closed), and it
@@ -447,9 +450,15 @@ static void __attribute__((noinline)) compact_settings(uint32_t bfrom, uint32_t 
     settings_write(sel, st.sel_crc, (rom_role_t)st.role, ord, k, bfrom, bto);
 }
 
+// True if the settings in force hold exactly this bridge (a compaction settings write read back).
+static bool bridge_is(uint32_t from, uint32_t to) {
+    settings_t st = settings_now();
+    return st.bfrom == from && st.bto == to;
+}
+
 // Closes a bridge left by a step (finished or cut short): a filler header at its start spanning exactly to its end
 // (or, for a bridge to the end, that sector erased: the chain ends there), then settings without it.
-static bool settle(void) {
+bool rom_store_settle(void) {
     settings_t st = settings_now();
     if (st.bfrom == NONE) return true;
     erase_range(st.bfrom, FLASH_SECTOR_SIZE);
@@ -464,16 +473,21 @@ static int move_image(uint32_t src, uint32_t dst) {
     uint32_t size = h[2], crc = h[3], span = span_of(size);
     bool detour = dst > src;
     compact_settings(dst, detour ? ROM_STORE_END : src, NONE, NONE);   // 1. the copy's place out of the chain
+    if (!bridge_is(dst, detour ? ROM_STORE_END : src)) return -1;      // didn't take: dst may be in the chain
     erase_range(dst, span);                                            // 2. the copy, header last
     if (detour && dst + span < ROM_STORE_END) erase_range(dst + span, FLASH_SECTOR_SIZE);   // the chain ends after it
     copy_payload(src, dst, size);
     if (!payload_ok(dst, size, crc) || !write_header(dst, WROM_MAGIC, size, crc)) {
-        settle();   // drops the copy
+        rom_store_settle();   // drops the copy
         return -1;
     }
     compact_settings(detour ? src : dst + span, src + span, src, dst);   // 3. switch over: one write
+    if (!bridge_is(detour ? src : dst + span, src + span)) {            // didn't take: the old copy is still it
+        rom_store_settle();
+        return -1;
+    }
     if (on_move) on_move(src, dst);
-    return settle() ? 1 : -1;                                          // 4. close the bridge
+    return rom_store_settle() ? 1 : -1;                                // 4. close the bridge
 }
 
 enum { P_DONE, P_SLIDE, P_DETOUR, P_TRIM };
@@ -518,8 +532,17 @@ static int __attribute__((noinline)) plan_store(int *which, uint32_t *src, uint3
     return k;
 }
 
+uint32_t rom_store_next_step_bytes(void) {
+    if (rom_store_compacting()) return 0;
+    int which;
+    uint32_t src, to;
+    int k = plan_store(&which, &src, &to);
+    if (k != P_SLIDE && k != P_DETOUR) return 0;
+    return span_of(((const volatile uint32_t *)(XIP_BASE + src))[2]);
+}
+
 int rom_store_compact_step(void) {
-    if (rom_store_compacting()) return settle() ? 1 : -1;   // a step cut short: finish or undo it first
+    if (rom_store_compacting()) return rom_store_settle() ? 1 : -1;   // a step cut short: finish or undo it first
     int which;
     uint32_t src, to;
     switch (plan_store(&which, &src, &to)) {

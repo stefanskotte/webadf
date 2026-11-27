@@ -65,10 +65,14 @@
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
-// WRITE_BEGIN starts no new compaction step after this long. A step is one image moved: a 1 MB one takes ~4.5 s
-// (64 KB block erases ~150 ms each, page programs ~0.5 ms each), so the answer comes within ~13 s, inside the
-// main board's 20 s wait for READY.
-#define COMPACT_BUDGET_US 8000000u
+// WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 20 s for READY). A step is
+// started only if its estimate fits in what is left: COMPACT_US_PER_64K per 64 KB copied (a block erase ~150 ms and
+// 256 page programs ~130 ms typical, rounded up), plus COMPACT_STEP_US for the settings writes and the filler. A
+// 1 MB image is ~5.6 s by that. The first step always starts, so an image bigger than ~3 MB (not a Kickstart: those
+// are 1 MB at most) can take its own time; the answer then may come late, the work is still done.
+#define COMPACT_BUDGET_US 15000000u
+#define COMPACT_US_PER_64K 330000u
+#define COMPACT_STEP_US    300000u
 
 static link_buf_t *L;
 static romswitch_t *SW;
@@ -336,13 +340,15 @@ static int handle(uint32_t n, uint32_t *plen) {
         uint32_t size = get32(a), crc = get32(a + 4);
         if (size == 0 || (size & 3)) return ST_ARGS;
         L->writing = false;
+        if (rom_store_compacting() && !rom_store_settle()) return ST_FLASH;   // a step cut short: closed first
         if (!rom_store_fits(size)) {   // compact first, if that would make it fit
             if (rom_store_free() < size) return ST_SPACE;
             printf("link      upload: compacting the store to make room\n");
             uint32_t t0 = time_us_32();
             int r = 1;
-            while (!rom_store_fits(size) && r > 0) {
-                if (time_us_32() - t0 > COMPACT_BUDGET_US) { rescan(); return ST_BUSY; }
+            for (bool first = true; !rom_store_fits(size) && r > 0; first = false) {
+                uint32_t est = COMPACT_STEP_US + (rom_store_next_step_bytes() + 0xffffu) / 0x10000u * COMPACT_US_PER_64K;
+                if (!first && time_us_32() - t0 + est > COMPACT_BUDGET_US) { rescan(); return ST_BUSY; }
                 r = rom_store_compact_step();
             }
             rescan();

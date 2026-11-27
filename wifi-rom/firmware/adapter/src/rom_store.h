@@ -103,6 +103,12 @@ bool rom_store_compacting(void);
 // One step: 1 if it did something (call again), 0 if there is nothing left to do, -1 if it failed (a flash
 // write that didn't verify, or a damaged image that can't be copied): the store is still whole.
 int rom_store_compact_step(void);
+// How many bytes the next step copies (0 for one that copies nothing: a trim, closing a bridge, nothing to do).
+// What a caller with a deadline uses to decide whether to start it.
+uint32_t rom_store_next_step_bytes(void);
+// Closes a compaction step cut short (rom_store_compacting), as the next step would: true if the store is settled.
+// No image moves (no on-move call); a few erases and programs. Called at start-up and by WRITE_BEGIN.
+bool rom_store_settle(void);
 // Steps until nothing is left to do. False if a step failed.
 bool rom_store_compact(void);
 // Called right after an image has moved (from -> to, its header offsets), before anything else runs: whoever

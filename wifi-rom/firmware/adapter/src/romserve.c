@@ -60,6 +60,9 @@ int main(void) {
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
     link_init(linkb, &sw);   // works without an image too: that is how a first image can arrive
     link_log_init();         // printf goes over the link as well as RTT
+    // A compaction step cut short by a power loss is closed now (the bus already serves from SRAM; no image moves),
+    // so the store is settled whether or not an upload ever comes (swd.sh won't change an unsettled one).
+    if (rom_store_compacting()) printf("store     closing a compaction step cut short: %s\n", rom_store_settle() ? "done" : "FAILED");
 
     uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {

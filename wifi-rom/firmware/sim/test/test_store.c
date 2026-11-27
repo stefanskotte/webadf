@@ -462,6 +462,51 @@ static void test_add_after_cut_compaction(void) {
     CHECK(n == 3 && e[0].offset == offs[1] && e[1].offset == offs[2] && rom_entry_crc_ok(&e[2]));
 }
 
+// A compaction cut at any op of its first move (before and after the switch-over), then a fresh start: the start-up
+// settle (romserve.c) alone leaves the store settled, every image once, the default kept, and moves nothing. The
+// same on a full store, where an upload would be refused before ever getting to it.
+static void test_settle_at_start(void) {
+    int settled = 0;
+    for (int full = 0; full <= 1; full++) {
+        for (int k = 1; k < 1200; k += 7) {
+            host_reset_flash();
+            uint32_t offs[3];
+            add3(offs);
+            rom_entry_t e[ROM_STORE_MAX];
+            rom_store_scan(e, ROM_STORE_MAX);
+            uint32_t want[2] = {e[1].crc32, e[2].crc32};
+            CHECK(rom_store_select(&e[2]));
+            if (full) {   // the rest of the flash taken
+                static uint8_t fill[1024 * 1024];
+                make_payload(fill, sizeof fill, 40, 3, 8);
+                while (host_add_image(fill, sizeof fill) != HOST_ADD_FAIL) {}
+                uint32_t left = ROM_STORE_END - rom_store_end() - 16 - 2 * K4;
+                CHECK(host_add_image(fill, left & ~3u) != HOST_ADD_FAIL);
+            }
+            int count = rom_store_scan(e, ROM_STORE_MAX) - 1;
+            CHECK(rom_store_delete(&e[0]));
+            flash_host_cut_after(k, 20);
+            int cut = setjmp(flash_host_cut_jmp);
+            if (!cut) rom_store_compact();
+            flash_host_cut_after(0, 0);
+            if (!cut) break;   // past the end of the compaction
+            if (!rom_store_compacting()) continue;   // cut between steps: nothing to close
+            moves = 0;
+            rom_store_on_move(on_moved);
+            CHECK(rom_store_settle());   // the "boot"
+            rom_store_on_move(NULL);
+            CHECK(!rom_store_compacting() && moves == 0);
+            rom_entry_t m[ROM_STORE_MAX];
+            int n = menu(m);
+            CHECK(n == count && m[0].crc32 == want[0] && m[1].crc32 == want[1]);
+            CHECK(rom_entry_crc_ok(&m[0]) && rom_entry_crc_ok(&m[1]) && m[rom_store_selected(m, n)].crc32 == want[1]);
+            settled++;
+        }
+    }
+    printf("    %d cut steps closed by the start-up settle\n", settled);
+    CHECK(settled > 100);
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"scan of 3 added images", test_scan_three},
@@ -479,6 +524,7 @@ int main(void) {
         {"a damaged image stops the compaction, store intact", test_damaged_stops},
         {"cut during compaction (all ops x tear lengths)", test_cut_during_compaction},
         {"an add finishes a cut compaction first", test_add_after_cut_compaction},
+        {"start-up settle closes a cut step (also on a full store)", test_settle_at_start},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }
