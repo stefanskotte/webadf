@@ -22,6 +22,7 @@ import { user, member, organization } from '@/db/schema/auth';
 import { collections } from '@/db/schema/collections';
 import { amigaUploads } from '@/db/schema/amiga-uploads';
 import { libraryShares, remoteLibraries } from '@/db/schema/sharing';
+import { roms } from '@/db/schema/roms';
 
 export interface DeleteUserResult {
   orgId: string | null;
@@ -112,6 +113,9 @@ export async function deleteUserCascade(userId: string): Promise<DeleteUserResul
     // entitlements first: they reference blobs, and clearing them is what
     // makes a blob reclaimable later by the backlog GC. Never blobs themselves.
     stmts.push(tx.delete(entitlements).where(eq(entitlements.orgId, orgId)));
+    // The org's ROM library (rom boards): the blob GC counts a roms row as a reference, so a row left here would keep
+    // the Kickstart's bytes forever. Its rom_jobs go with the devices below (ON DELETE CASCADE).
+    stmts.push(tx.delete(roms).where(eq(roms.orgId, orgId)));
 
     // collection_games follows by cascade from collections.id. Placed before
     // the games delete below: both would work (the games cascade would also
