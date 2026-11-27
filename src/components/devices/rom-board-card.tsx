@@ -71,7 +71,9 @@ export function RomBoardCard({ device, now }: { device: DeviceListItem; now: num
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
             {status.reason === 'offline'
               ? 'Nothing can be changed on the board until it is back online. Check its power and Wi-Fi.'
-              : 'The board is on but its adapters do not answer. Switch the Amiga on to change its ROMs.'}
+              : status.reason === 'adapter_error'
+                ? 'The Amiga is on but an adapter answers wrongly: old adapter firmware, or a 32-bit pair that does not match. Update the adapters to change its ROMs.'
+                : 'The board is on but its adapters do not answer. Switch the Amiga on to change its ROMs.'}
             {st ? ' The list below is what it last reported.' : ''}
           </p>
         </div>

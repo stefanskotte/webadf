@@ -52,6 +52,7 @@ beforeAll(async () => {
     dev('boff', { lastSeenAt: new Date(NOW.getTime() - 120_000) }),
     dev('bnoreport', { romState: null, romStateAt: null }),
     dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
+    dev('berror', { romState: state({ adapters: ['error'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
     dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'),
     { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
@@ -87,6 +88,10 @@ describe('createRomJob refusals', () => {
   it('no_report: online but nothing reported yet', async () => {
     expect(await create('bnoreport', 'add', add16)).toEqual({ ok: false, reason: 'no_report' });
     expect(JOB_WORDS.no_report).toBe("The board hasn't reported its ROMs yet");
+  });
+  it('adapter_error: an adapter answers but not properly', async () => {
+    expect(await create('berror', 'add', add16)).toEqual({ ok: false, reason: 'adapter_error' });
+    expect(JOB_WORDS.adapter_error).toBe("An adapter isn't answering properly");
   });
   it('bad args', async () => {
     expect(await create('b16', 'add', { sha256: 'x' })).toEqual({ ok: false, reason: 'bad_args' });

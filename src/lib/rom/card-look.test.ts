@@ -4,6 +4,7 @@ import {
   restartOffer,
 } from './card-look';
 import { draftFrom, makeDefault, moveTo } from './arrange';
+import { JOB_WORDS } from './job-words';
 import type { RomState } from './state';
 import type { RomJobView, RomRow } from './types';
 
@@ -48,6 +49,17 @@ describe('romBoardStatus', () => {
     expect(romBoardStatus(null, null, NOW)).toMatchObject({ ok: false, reason: 'offline' });
     expect(romBoardStatus(new Date(NOW), state({ adapters: ['ok', 'unpowered'] }), NOW)).toMatchObject({ ok: false, words: 'Amiga is off' });
     expect(romBoardStatus(new Date(NOW), null, NOW)).toMatchObject({ ok: false, reason: 'no_report', words: "The board hasn't reported its ROMs yet" });
+    expect(romBoardStatus(new Date(NOW), state({ adapters: ['ok', 'error'] }), NOW))
+      .toMatchObject({ ok: false, reason: 'adapter_error', words: "An adapter isn't answering properly" });
+    expect(romBoardStatus(new Date(NOW), state({ adapters: ['unpowered', 'error'] }), NOW)).toMatchObject({ reason: 'adapter_error' });
+  });
+  it('says the same words as the job refusals', () => {
+    for (const reason of ['offline', 'no_report', 'amiga_off', 'adapter_error'] as const) {
+      const s = reason === 'offline' ? romBoardStatus(null, null, NOW)
+        : reason === 'no_report' ? romBoardStatus(new Date(NOW), null, NOW)
+          : romBoardStatus(new Date(NOW), state({ adapters: [reason === 'amiga_off' ? 'unpowered' : 'error'] }), NOW);
+      expect(s).toMatchObject({ ok: false, reason, words: JOB_WORDS[reason] });
+    }
   });
 });
 
