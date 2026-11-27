@@ -170,6 +170,24 @@ uploaded in 5.3 s (48 KB/s, 0 late reads), selected, booted after a reset, delet
 puts the main board's Pico into BOOTSEL (the 1200-baud touch) for `picotool load -x`; the first install
 needs the BOOT button (with RESET, or with the Amiga off too, as the Pico is also powered from the Amiga).
 
+**Restart without a reset line (issue #14).** The main board's reset transistor pulls `/RST`. On the rev 8A
+board that line runs from the 68000 through U37 to the chips' `_RESET`/`_IORESET` (schematic sheet 7), and
+without `/HALT` (driven by Gary) it never resets the CPU. Measured: ROM reads carried on through a 1 s hold.
+
+So the adapter restarts the CPU itself (`link.py restart <n>`, `link.py menu`; link command RESTART 0x07):
+1. The ROM becomes a field of `bra.s *`, so the CPU parks in a loop at its next ROM fetch.
+2. That loop is patched into a branch to code that enters supervisor mode.
+3. That code runs RESET + JMP $F80002, as `ColdReboot()` does.
+
+Tested on the A500+ (rev 8A):
+- From a guru into 3.1, and from 3.1 idle at the insert-disk screen into 1.3.
+- Into the banner (`menu`), where the keys picked 1.3.
+- 3.2 after the menu timed out, and the same image again.
+- The first catch comes within the frame.
+
+In WinUAE (`restart <n|menu>`, `chipreset` script actions), a chip-only reset before the restart (as the
+main board's `/RST` gives) leaves an idle CPU stopped for good. So `link.py reset` stays only as a raw tool.
+
 Supported: Kickstart 1.3 and up. Booted on the A500+ from the adapter: 1.3, 2.04, 2.05, 3.1, 3.2 (47.96) and
 3.2.1 (47.102), the last two uploaded over the link. (3.1.4 not tried: only its A1200/A4000 builds were at hand.) 1.2 booted in WinUAE but hung grey on the A500+ (likely its IDE/CF
 controller's boot ROM), and the next Kickstart's first boot after that hang showed a guru (state the hung

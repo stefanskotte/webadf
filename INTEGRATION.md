@@ -126,20 +126,32 @@ MFM. Same status codes and handling as the image row of the floppy table.
 3. The main board sends each adapter its half over the SPI link, into the adapter's PSRAM. The adapters
    keep serving the current ROM from SRAM throughout.
 4. Each adapter checks its half, then signals READY.
-5. The Pico pulls the Amiga's `/RESET` low (GP20).
-6. Each adapter copies PSRAM into SRAM and signals READY again.
-7. The Pico releases `/RESET`. The Amiga cold-boots into the new ROM.
+5. The Pico sends the adapters RESTART (link command 0x07).
+6. Each adapter catches the running 68000 in the ROM and parks it in a loop it serves. It then puts the new
+   image in place around that loop, and lets the CPU run RESET + JMP $F80002, as `ColdReboot()` does.
+7. The Amiga cold-boots into the new ROM.
+
+The reset line is not used for this. On a 68000, `/RST` without `/HALT` resets only the chips: the CPU runs
+on, and an idle one (in `STOP`) then sleeps for good (issue #14, measured on the A500+ rev 8A). The catch is
+in `romswitch_trap` (firmware/adapter/src/romswitch.h):
+   * The table becomes `bra.s *` everywhere, so the CPU loops at its next ROM fetch. A frame's interrupt is
+     enough, even from `STOP`.
+   * Each loop it is found in is turned into a branch to a few words that enter supervisor mode and jump to
+     the hand-over loop.
+   * RAM is untouched, apart from an exception frame or two.
+   * A program that has turned the OS off and never reads the ROM can't be caught. After 3 s the old image
+     goes back and the error is reported. That case needs a keyboard reset, or a `/HALT` wire.
 8. `since` becomes `version`, and the device sends a status report.
 9. In the background, each adapter writes the new image to its flash as the power-on default (rule 3).
    This must not disturb the bus. The serving code runs from SRAM, so a flash erase on the shared QSPI
    lines is safe. **Verify that during bring-up.**
 
-If any step up to 6 fails, the Pico releases `/RESET` with the **old** image still active (the copy into
-SRAM only starts once the new image has been verified in step 4), keeps `since` at its old value, and
-reports the error. The next poll delivers the same instruction again.
+If any step up to 4 fails, the old image stays active (the copy into SRAM only starts once the new image
+has been verified), `since` keeps its old value, and the error is reported. The next poll delivers the
+same instruction again.
 
-**OPEN, measured during bring-up:** how long steps 5-7 take. That decides whether the reset hold is short
-enough not to be noticed.
+Measured on the A500+: steps 5-7 complete within the frame the command arrives in. The image is loaded
+from the adapter's flash while the CPU waits in the loop.
 
 ## 5. Status for a `rom` device
 

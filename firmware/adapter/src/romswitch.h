@@ -46,6 +46,9 @@ typedef struct {
     bool started, reset_seen, probing, gave_up, banner_in_reset;
     uint32_t last_reads, quiet_since, reset_end, probe_at, probe_reads, recheck_at, phase_since;
     uint32_t last_key, key_at;   // banner key window: the last key read and when
+    // trap (romswitch_trap): catching a running CPU in the ROM
+    bool trap_banner, restarting;
+    uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads, traps, catches;
 } romswitch_t;
 
 // Scans the store and picks the selected image (not loaded yet). Returns false if there is nothing to serve.
@@ -61,6 +64,15 @@ void romswitch_poll(romswitch_t *s);
 // One ROM read seen at word index idx (A0-A17). The emulator calls this for every read; the adapter
 // calls it from romswitch_poll's tight loop while the banner runs.
 void romswitch_read(romswitch_t *s, uint32_t idx);
+
+// Restarts the Amiga into entry i (banner false), or into the banner (true), with no reset from outside:
+// the table becomes a field of `bra.s *`, so the CPU parks in a loop at its next ROM fetch (an interrupt
+// handler or library call brings it there within a frame), and each loop it is found in is patched into
+// a jump to a few words of code that take it, in supervisor mode, to RESET + JMP $F80002, the way
+// ColdReboot() does. A 68000's RESET line only resets the chips, so this is how the main board restarts
+// it (issue #14). RAM is left as it was, apart from an exception frame or two on the supervisor stack.
+// Returns false if it can't (32-bit pair, no such image, already switching).
+bool romswitch_trap(romswitch_t *s, int i, bool banner);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);

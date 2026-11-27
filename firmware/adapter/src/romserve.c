@@ -77,6 +77,7 @@ int main(void) {
         sleep_us(500);
         if (now - report_at < 2000000u) continue;
         report_at = now;
+        link_log_quiet(true);
         printf("\n=== wifirom romserve, up %lu s, clk_sys %lu kHz ===\n",
                (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
         if (qe_set) printf("flash     QE was 0 and has been set\n");
@@ -103,5 +104,6 @@ int main(void) {
         } else {
             printf("bus       NOT DRIVEN (write an image with: firmware/tools/swd.sh rom <kickstart.rom>)\n");
         }
+        link_log_quiet(false);
     }
 }

@@ -18,6 +18,9 @@
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
+ *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
+ *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
+ *                     restart takes a frame or two, and the link is busy until it is done.
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
@@ -236,6 +239,11 @@ static int handle(uint32_t n, uint32_t *plen) {
         L->log_tail += n;
         break;
     }
+    case 0x07:   // RESTART i (0xff: into the banner): restart the running Amiga, see romswitch_trap
+        rescan();
+        if (na != 1) return ST_ARGS;
+        if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
+        break;
     case 0x10: {   // WRITE_BEGIN size crc
         if (na != 8) return ST_ARGS;
         uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();
@@ -292,8 +300,10 @@ static int handle(uint32_t n, uint32_t *plen) {
     return ST_OK;
 }
 
+static bool log_quiet;
+void link_log_quiet(bool q) { stdio_flush(); log_quiet = q; }
 static void log_out(const char *buf, int len) {
-    if (!L) return;
+    if (!L || log_quiet) return;
     for (int i = 0; i < len; i++) L->log[L->log_head++ % LINK_LOG_SIZE] = (uint8_t)buf[i];
 }
 static stdio_driver_t log_driver = {.out_chars = log_out};

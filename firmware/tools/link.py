@@ -8,12 +8,15 @@
     link.py delete <n>
     link.py upload <rom> [<rom2>] any Kickstart dump (see romslot.py); added to the store
     link.py log [-f]              the adapter's log (-f: keep following)
-    link.py reset [ms]            hold the Amiga's /RESET for ms (default 500)
-    link.py reset2                two resets 1.5 s apart (meant to open the ROM banner)
-      NOTE (issue #14): the main board pulls /RESET only, which resets the chips but not the 68000, so the
-      adapter doesn't see a reset: the new image/selection and the banner need a keyboard reset for now.
+    link.py restart <n>           restart the running Amiga into image n now (it becomes the default)
+    link.py menu                  restart the running Amiga into the ROM banner (pick with the keys)
+      Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
+      ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
+      insert-disk screen); a program that has turned the OS off and never calls the ROM can't be caught.
+    link.py reset [ms]            hold the Amiga's /RST for ms (default 500). On a 68000 that resets the
+                                  chips only, and an idle CPU (in STOP) then sleeps for good: use restart.
     link.py bootsel               reboot the main board's Pico into BOOTSEL (to load new firmware)
-    (select also takes --reset: select, then reset the Amiga into it)
+    (select also takes --restart: select, then restart the Amiga into it)
 
 Everything is safe with the Amiga running: the adapter keeps serving from SRAM throughout, and a new
 image or selection is only used from the next reset. Frames: see firmware/adapter/src/link.c and
@@ -129,13 +132,32 @@ def cmd_upload(l, roms):
     print(f"\r  added as image {idx} at 0x{off:07x} in {dt:.1f} s ({len(img) / 1024 / dt:.0f} KB/s)")
 
 
+def restart(l, n):
+    try:
+        l.call(0x07, bytes([0xFF if n is None else n]))
+    except IOError as e:
+        raise IOError(f"{e} (a 32-bit pair, no such image, fewer than two images for the menu, or busy)")
+    # The adapter answers at once and then follows the CPU; its log says how it went.
+    time.sleep(1.0)
+    for _ in range(10):
+        try:
+            t = l.call(0x06).decode(errors="replace")
+            break
+        except (IOError, TimeoutError):
+            time.sleep(0.5)
+    else:
+        t = ""
+    lines = [x for x in t.splitlines() if "switch" in x]
+    print("\n".join(lines) if lines else "restart sent (no word back yet: see link.py log)")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
-    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "reset", "reset2",
-                                    "bootsel"])
+    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
+                                    "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
-    ap.add_argument("--reset", action="store_true", help="with select: reset the Amiga into it")
+    ap.add_argument("--restart", action="store_true", help="with select: restart the Amiga into it")
     ap.add_argument("-f", "--follow", action="store_true", help="with log: keep following")
     a = ap.parse_args()
     port = a.port or find_port()
@@ -151,9 +173,8 @@ def main():
             cmd_list(l)
         elif a.cmd == "select":
             l.call(0x03, bytes([int(a.args[0])]))
-            if a.reset:
-                l.reset()
-                print(f"selected {a.args[0]} and reset the Amiga into it")
+            if a.restart:
+                restart(l, int(a.args[0]))
             else:
                 print(f"selected {a.args[0]}: it boots from the Amiga's next reset")
         elif a.cmd == "log":
@@ -169,11 +190,10 @@ def main():
             ms = int(a.args[0]) if a.args else 500
             l.reset(ms)
             print(f"Amiga reset ({ms} ms)")
-        elif a.cmd == "reset2":
-            l.reset()
-            time.sleep(1.5)
-            l.reset()
-            print("Amiga reset twice: the ROM banner should be up")
+        elif a.cmd == "restart":
+            restart(l, int(a.args[0]))
+        elif a.cmd == "menu":
+            restart(l, None)
         elif a.cmd == "role":
             l.call(0x04, bytes([ROLES[a.args[0]]]))
             print(f"role {a.args[0]}: from the Amiga's next reset")

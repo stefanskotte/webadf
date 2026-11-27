@@ -30,3 +30,5 @@ void link_poll(void);
 
 // Adds the firmware's printf output to the log ring (a stdio driver, alongside RTT).
 void link_log_init(void);
+// While quiet, printf goes to RTT only (the periodic status block would push events out of the ring).
+void link_log_quiet(bool q);

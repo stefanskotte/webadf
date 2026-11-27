@@ -292,7 +292,7 @@ static void remove_banner(const romswitch_t *s) {
 //   SHOWING -> RELEASING  it read MAGIC from its last loop: the new image goes in around that loop
 //   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
-enum { SW_IDLE, SW_ARMED, SW_SHOWING, SW_RELEASING };
+enum { SW_IDLE, SW_ARMED, SW_SHOWING, SW_RELEASING, SW_TRAP };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
 static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS); }
@@ -300,7 +300,11 @@ static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && i
 static void finish(romswitch_t *s, run_result_t r) {
     s->phase = SW_IDLE;
     int next = s->next;
-    if (r == RUN_SWITCHED && next == s->current) {
+    bool restarting = s->restarting;
+    s->restarting = false;
+    if (r == RUN_SWITCHED && next == s->current && restarting) {
+        printf("switch    restarted entry %d\n", next);
+    } else if (r == RUN_SWITCHED && next == s->current) {
         s->cancels++;
         printf("switch    stepped round to entry %d: no change\n", next);
     } else if (r == RUN_SWITCHED) {
@@ -340,7 +344,134 @@ static void on_key(romswitch_t *s, uint8_t code) {
     s->keys++;
 }
 
+// The CPU sits in the last loop (FINAL), polling MAGIC: load image `next` everywhere except that loop and
+// the word it polls, then release it: MAGIC no longer reads as the marker. It does RESET + JMP (a0).
+static void hand_over(romswitch_t *s) {
+    const rom_entry_t *e = &s->entries[s->next];
+    for (uint32_t i = 0; i < ROM_TABLE_WORDS; i++)
+        if (!in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
+    uint16_t m = rom_entry_word(e, MAGIC_IDX);
+    rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
+    s->phase = SW_RELEASING;
+    s->phase_since = now_ms();
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Trap: see romswitch_trap in romswitch.h.
+
+#define TRAP_LOOP     0x60fe   // bra.s * : the same word everywhere, so any fetch in the field loops there
+#define TRAP_VECTORS  512      // words 0-511 (the vector table, seen at $0 while OVL is set) point into the field
+#ifdef WIFIROM_SIM
+#define TRAP_STEADY   64       // reads (every one, in the emulator) all at x or x+1: a CPU looping at x
+#else
+#define TRAP_STEADY   400      // samples of the DMA's last address (~20 us: a dozen turns of the loop)
+#endif
+
+// Words the field must not cover: the code it leads to.
+static bool trap_kept(const romswitch_t *s, uint32_t i) {
+    if (i < TRAP_VECTORS) return true;
+    if (s->trap_banner) return i >= BLOCK_IDX;
+    return in_hold(i);
+}
+
+// The CPU loops at word x (bra.s *): write the catch code beside it, then turn the loop into a branch to it.
+// The 68000 fetches x and x+1 as it goes round, never the words around them.
+static void trap_catch(romswitch_t *s, uint32_t x) {
+    uint16_t code[8];
+    int n = 0;
+    code[n++] = 0x46fc; code[n++] = 0x2700;                 // move.w #$2700,sr  (from user mode: a privilege
+                                                            //   violation, whose handler is in ROM: caught again)
+    if (s->trap_banner) {
+        code[n++] = 0x4e70;                                 // reset             (the chips, as at power-on)
+        code[n++] = 0x4ef9; code[n++] = banner_head[2]; code[n++] = banner_head[3];   // jmp banner entry
+    } else {
+        uint32_t final = BANNER_ROM_BASE + BANNER_FINAL;
+        code[n++] = 0x41f9; code[n++] = 0x00f8; code[n++] = 0x0002;                       // lea $F80002,a0
+        code[n++] = 0x4ef9; code[n++] = (uint16_t)(final >> 16); code[n++] = (uint16_t)final;  // jmp FINAL
+    }
+    uint32_t at;
+    uint16_t branch;
+    bool fwd = x + 2 + n <= ROM_TABLE_WORDS, back = x >= (uint32_t)n + TRAP_VECTORS;
+    for (int k = 0; k < n && fwd; k++) fwd = !trap_kept(s, x + 2 + k);
+    for (int k = 0; k < n && back; k++) back = !trap_kept(s, x - n + k);
+    if (fwd) { at = x + 2; branch = 0x6002; }                                  // bra.s x+4 bytes
+    else if (back) { at = x - n; branch = (uint16_t)(0x6000 | (uint8_t)(-2 * n - 2)); }
+    else return;
+    for (int k = 0; k < n; k++) rom_table_put(at + k, code[k]);
+    rom_table_put(x, branch);
+    s->trap_lo = at;
+    s->trap_hi = at + n;
+    s->trap_at = x;
+    s->catches++;
+}
+
+bool romswitch_trap(romswitch_t *s, int i, bool banner) {
+    if (s->phase != SW_IDLE || s->current < 0 || rom_role_is_32(rom_role())) return false;
+    if (banner) {
+        if (romswitch_servable_count(s) < 2) return false;
+        i = next_servable(s, s->current);
+    } else if (i < 0 || i >= s->count || !usable(s, i)) {
+        return false;
+    }
+    s->trap_banner = banner;
+    s->restarting = !banner;
+    s->next = i;
+    // The field. The vector table points into it too: once the chips are reset (OVL set) the vectors are
+    // read from here, and an odd or wild one would end in a double bus fault, which only /HALT undoes.
+    for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
+    for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
+    if (banner) {
+        install_banner(s, i);
+    } else {
+        for (uint32_t w = 0; w < FINAL_WORDS; w++) rom_table_put(FINAL_IDX + w, banner_block[FINAL_IDX - BLOCK_IDX + w]);
+        rom_table_put(MAGIC_IDX, BANNER_MARKER);
+    }
+    s->trap_n = 0;
+    s->trap_at = s->trap_lo = s->trap_hi = ~0u;
+    s->trap_reads = rom_bus_reads();
+    s->traps++;
+    s->phase = SW_TRAP;
+    s->phase_since = now_ms();
+    printf("switch    trap: restarting into %s %d\n", banner ? "the banner, showing entry" : "entry", i);
+    return true;
+}
+
+static void trap_read(romswitch_t *s, uint32_t idx) {
+    if (!s->trap_banner && idx == MAGIC_IDX) {          // in the last loop, in supervisor mode: hand over
+        s->shown_ms = now_ms() - s->phase_since;
+        hand_over(s);
+        return;
+    }
+    if (s->trap_banner && idx == BLOCK_IDX) {           // at the banner's entry: it runs from here
+        // Put the current image back around the banner (it reads only its own words), so the banner ends
+        // as any other: switched, or back to the current image.
+        const rom_entry_t *e = &s->entries[s->current];
+        for (uint32_t w = 4; w < BLOCK_IDX; w++) rom_table_put(w, rom_entry_word(e, w));
+        s->phase = SW_SHOWING;
+        s->phase_since = now_ms();
+        s->banner_in_reset = false;
+        s->reset_end = 0x80000000u;
+        s->probing = false;
+        return;
+    }
+    if (trap_kept(s, idx) || (idx >= s->trap_lo && idx < s->trap_hi)) { s->trap_n = 0; return; }
+    if (s->trap_n && (idx == s->trap_x || idx == s->trap_x + 1)) {
+        s->trap_n++;
+    } else if (s->trap_n && idx + 1 == s->trap_x) {
+        s->trap_x = idx;
+        s->trap_n++;
+    } else {
+        s->trap_x = idx;
+        s->trap_n = 1;
+    }
+    if (s->trap_n >= TRAP_STEADY && s->trap_x != s->trap_at) {
+        trap_catch(s, s->trap_x);
+        s->trap_n = 0;
+    }
+}
+
 void romswitch_read(romswitch_t *s, uint32_t idx) {
+    if (s->phase == SW_TRAP) { trap_read(s, idx); return; }
     if (s->phase == SW_SHOWING && !s->banner_in_reset && idx >= KEYS_IDX && idx < KEYS_IDX + 128) {
         // The banner reads the key's word twice, with instruction fetches between: act once per press.
         uint32_t t = now_ms();
@@ -351,16 +482,8 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
     }
     if (s->phase == SW_SHOWING && !s->banner_in_reset) {
         if (idx == MAGIC_IDX) {
-            const rom_entry_t *e = &s->entries[s->next];
             s->shown_ms = now_ms() - s->phase_since;
-            // Load the new image everywhere except the loop the CPU is sitting in and the word it polls,
-            // then release the loop: MAGIC no longer reads as the marker.
-            for (uint32_t i = 0; i < ROM_TABLE_WORDS; i++)
-                if (!in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
-            uint16_t m = rom_entry_word(e, MAGIC_IDX);
-            rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
-            s->phase = SW_RELEASING;
-            s->phase_since = now_ms();
+            hand_over(s);
         } else if (!banner_word(idx)) {
             finish(s, RUN_NOT_BANNER);
         }
@@ -410,6 +533,22 @@ static void poll_core(romswitch_t *s) {
         }
     }
 
+    if (s->phase == SW_TRAP) {
+        if (t - s->phase_since > 3000) {
+            // Never got there. If it didn't read the ROM at all (a program running from RAM with the OS
+            // off), nothing was disturbed: the image goes back and the Amiga carries on.
+            bool untouched = reads == s->trap_reads;
+            romswitch_load(s, s->current);
+            s->phase = SW_IDLE;
+            s->restarting = false;
+            s->aborts++;
+            printf("switch    trap: %s (%lu catches)\n", untouched ? "the Amiga isn't reading the ROM: nothing changed"
+                                                            : "lost the CPU: reset the Amiga", (unsigned long)s->catches);
+            s->last_reads = reads;
+            s->quiet_since = t;
+        }
+        return;
+    }
     if (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
         if (moved) {
             s->last_reads = reads;
@@ -500,10 +639,10 @@ void romswitch_poll(romswitch_t *s) {
 #ifndef WIFIROM_SIM
     // On the adapter, follow the banner closely: sample the DMA's last address in a tight loop (interrupts
     // off; the bus itself needs no CPU), keeping time every millisecond.
-    if (s->phase != SW_SHOWING && s->phase != SW_RELEASING) return;
+    if (s->phase != SW_SHOWING && s->phase != SW_RELEASING && s->phase != SW_TRAP) return;
     uint32_t irq = save_and_disable_interrupts();
     uint64_t tick = time_us_64();
-    while (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
+    while (s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP) {
         romswitch_read(s, rom_bus_last_word_index());
         uint64_t now = time_us_64();
         if (now - tick >= 1000) { tick = now; poll_core(s); romswitch_busy_ms(s); }

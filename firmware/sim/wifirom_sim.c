@@ -188,6 +188,16 @@ void wifirom_sim_set_role(int k, int role) {
     if (keep) select_adapter(keep);
 }
 
+// As the link's RESTART: restart the running machine into image i, or into the banner (i < 0).
+int wifirom_sim_restart(int i) {
+    int ok = 1;
+    for (int k = 0; k < n_ad; k++) {
+        select_adapter(&ad[k]);
+        ok &= romswitch_trap(&ad[k].sw, i, i < 0);
+    }
+    return ok;
+}
+
 // Once per frame, with the emulated time since start.
 void wifirom_sim_frame(uint64_t us) {
     now_us = us;
