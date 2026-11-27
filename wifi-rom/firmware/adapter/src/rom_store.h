@@ -83,8 +83,31 @@ bool rom_store_select(const rom_entry_t *e);
 
 // The flash offset just past the last image (deleted ones included): where the next one goes.
 uint32_t rom_store_end(void);
-// Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it).
+// Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it). The space comes
+// back with the next compaction.
 bool rom_store_delete(const rom_entry_t *e);
+
+/*
+ * Compaction: makes removed images' space usable again by moving the live images down over it, power-safe at
+ * every flash operation (the design is at the top of rom_store.c). Each step is one move (an image copied, header
+ * last, CRC checked, then switched over in one settings write) or one trim of the end; a 1 MB move takes a few
+ * seconds. Images keep their menu order and the default stays the default; the table being served is never
+ * touched.
+ */
+// The largest image an add can take now or after a compaction (what rom_store_fits would then accept).
+uint32_t rom_store_free(void);
+// True if an add of `size` payload bytes fits at rom_store_end() now (and no compaction is half done).
+bool rom_store_fits(uint32_t size);
+// True if a compaction step was cut short (a power loss): the next step finishes or undoes it.
+bool rom_store_compacting(void);
+// One step: 1 if it did something (call again), 0 if there is nothing left to do, -1 if it failed (a flash
+// write that didn't verify, or a damaged image that can't be copied): the store is still whole.
+int rom_store_compact_step(void);
+// Steps until nothing is left to do. False if a step failed.
+bool rom_store_compact(void);
+// Called right after an image has moved (from -> to, its header offsets), before anything else runs: whoever
+// remembers images by offset (romswitch's serving_offset) follows it. NULL for none.
+void rom_store_on_move(void (*fn)(uint32_t from, uint32_t to));
 
 // CRC check of the payload against the header.
 bool rom_entry_crc_ok(const rom_entry_t *e);

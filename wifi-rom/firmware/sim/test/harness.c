@@ -14,9 +14,13 @@ void host_reset_flash(void) { flash_host_reset(); }
 static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
 uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
-    uint32_t off = rom_store_end();
     if (size == 0 || (size & 3)) return HOST_ADD_FAIL;
-    if (off + 16 + size + FLASH_SECTOR_SIZE > ROM_STORE_END) return HOST_ADD_FAIL;
+    if (!rom_store_fits(size)) {   // as WRITE_BEGIN: compact first if removed images' space would make it fit
+        if (rom_store_free() < size) return HOST_ADD_FAIL;
+        while (!rom_store_fits(size) && rom_store_compact_step() > 0) {}
+        if (!rom_store_fits(size)) return HOST_ADD_FAIL;
+    }
+    uint32_t off = rom_store_end();
     uint32_t crc = crc32_update(0, payload, size);
     uint32_t erased_to = off, end = off + 16 + size;
     uint8_t page[FLASH_PAGE_SIZE];
@@ -43,6 +47,20 @@ uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
     wr32(page, WROM_MAGIC); wr32(page + 4, WROM_VERSION); wr32(page + 8, size); wr32(page + 12, crc);
     flash_range_program(off, page, FLASH_PAGE_SIZE);
     return off;
+}
+
+static uint8_t *snap;
+static uint32_t snap_len;
+void host_snapshot(uint32_t len) {
+    free(snap);
+    snap = malloc(len);
+    if (!snap) abort();
+    memcpy(snap, wifirom_sim_flash, len);
+    snap_len = len;
+}
+void host_restore(void) {
+    memcpy(wifirom_sim_flash, snap, snap_len);
+    flash_host_cut_after(0, 0);
 }
 
 void make_payload(uint8_t *p, uint32_t size, uint16_t ver, uint16_t rev, unsigned seed) {

@@ -21,6 +21,7 @@ typedef enum {
     LINK_OK = 0,
     // the adapter's own status codes (link.c)
     LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
+    LINK_E_BUSY,             // compacting the store to make room for an upload: ask again (link_upload does)
     // this end's
     LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
     LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
@@ -33,6 +34,7 @@ typedef struct {
     uint8_t proto, role, count, phase;
     int8_t current, selected;
     uint32_t serving_crc, reads, late, switches;
+    uint32_t free;   // the largest image an upload can add (removed images' space counts: it compacts first)
     char fw[48];
 } link_hello_t;
 

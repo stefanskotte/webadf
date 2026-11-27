@@ -39,10 +39,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romslot  # noqa: E402
 
 STATUS = {0: "ok", 1: "unknown command", 2: "bad arguments", 3: "no space", 4: "CRC mismatch",
-          5: "out of order", 6: "flash write failed"}
+          5: "out of order", 6: "flash write failed", 7: "busy compacting the store (ask again)"}
 BRIDGE = {1: "no READY from the adapter (timeout)", 2: "adapter not powered (Amiga off?)", 3: "bad frame"}
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 ROLE_NAMES = ["16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"]
+
+
+class AdapterError(IOError):
+    def __init__(self, status, msg):
+        super().__init__(msg)
+        self.status = status
 
 
 class Link:
@@ -89,7 +95,7 @@ class Link:
         if echo != cmd:
             raise IOError(f"answer to command {echo:#x}, expected {cmd:#x}")
         if st:
-            raise IOError(f"adapter: {STATUS.get(st, st)}")
+            raise AdapterError(st, f"adapter: {STATUS.get(st, st)}")
         return body
 
 
@@ -103,9 +109,10 @@ def find_port():
 def cmd_hello(l):
     b = l.call(0x01)
     proto, role, count, cur, sel, phase = struct.unpack_from("<BBBbbB", b)
-    crc, reads, late, switches = struct.unpack_from("<4I", b, 6)
-    print(f"{b[22:].decode(errors='replace')}  (link protocol {proto})")
+    crc, reads, late, switches, free = struct.unpack_from("<5I", b, 6)
+    print(f"{b[26:].decode(errors='replace')}  (link protocol {proto})")
     print(f"role {ROLE_NAMES[role]}; {count} image(s); serving {cur} (crc32 {crc:08x}); selected {sel}")
+    print(f"free {free // 1024} KB (removed images' space included: an upload compacts first)")
     print(f"bus {reads} reads, {late} late; {switches} switches; banner phase {phase}")
 
 
@@ -170,7 +177,16 @@ def cmd_upload(l, roms):
     img, desc = romslot.normalise(romslot.read_inputs(roms, None))
     crc = zlib.crc32(img) & 0xFFFFFFFF
     print(f"{len(img) // 1024} KB, crc32 {crc:08x}, layout: {desc}")
-    off = struct.unpack("<I", l.call(0x10, struct.pack("<II", len(img), crc)))[0]
+    for _ in range(30):   # a compaction to make room answers "busy" every ~10 s until it is done
+        try:
+            off = struct.unpack("<I", l.call(0x10, struct.pack("<II", len(img), crc)))[0]
+            break
+        except AdapterError as e:
+            if e.status != 7:
+                raise
+            print("  compacting the store to make room ...")
+    else:
+        raise IOError("adapter: still compacting")
     t0 = time.time()
     for pos in range(0, len(img), 1024):
         l.call(0x11, struct.pack("<I", pos) + img[pos:pos + 1024])

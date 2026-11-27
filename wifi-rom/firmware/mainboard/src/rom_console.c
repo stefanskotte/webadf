@@ -41,8 +41,8 @@ static void cmd_status(int port) {
     printf("rom %c: %s (link protocol %u)\n", 'A' + port, h.fw, h.proto);
     printf("rom %c: role %s; %u image(s); serving %d (crc32 %08lx); selected %d\n", 'A' + port,
            h.role < 3 ? ROLE_NAMES[h.role] : "?", h.count, h.current, (unsigned long)h.serving_crc, h.selected);
-    printf("rom %c: bus %lu reads, %lu late; %lu switches\n", 'A' + port, (unsigned long)h.reads,
-           (unsigned long)h.late, (unsigned long)h.switches);
+    printf("rom %c: bus %lu reads, %lu late; %lu switches; %lu KB free\n", 'A' + port, (unsigned long)h.reads,
+           (unsigned long)h.late, (unsigned long)h.switches, (unsigned long)(h.free / 1024));
 }
 
 static void cmd_list(int port) {

@@ -40,6 +40,7 @@ const char *link_status_str(link_status_t s) {
     case LINK_E_CRC: return "CRC mismatch";
     case LINK_E_ORDER: return "out of order";
     case LINK_E_FLASH: return "flash write failed";
+    case LINK_E_BUSY: return "busy compacting";
     case LINK_E_UNPOWERED: return "adapter not powered";
     case LINK_E_TIMEOUT: return "no answer from the adapter";
     case LINK_E_PROTOCOL: return "garbled answer";
@@ -135,13 +136,14 @@ link_status_t link_hello(int port, link_hello_t *h) {
     size_t n;
     link_status_t s = link_call(port, &c, 1, b, sizeof b, &n);
     if (s) return s;
-    if (n < 22) return LINK_E_PROTOCOL;
+    if (n < 26) return LINK_E_PROTOCOL;
     memset(h, 0, sizeof *h);
     h->proto = b[0]; h->role = b[1]; h->count = b[2]; h->current = (int8_t)b[3]; h->selected = (int8_t)b[4];
     h->phase = b[5];
     h->serving_crc = le32(b + 6); h->reads = le32(b + 10); h->late = le32(b + 14); h->switches = le32(b + 18);
-    size_t fl = n - 22 < sizeof h->fw - 1 ? n - 22 : sizeof h->fw - 1;
-    memcpy(h->fw, b + 22, fl);
+    h->free = le32(b + 22);
+    size_t fl = n - 26 < sizeof h->fw - 1 ? n - 26 : sizeof h->fw - 1;
+    memcpy(h->fw, b + 26, fl);
     return LINK_OK;
 }
 
@@ -189,7 +191,10 @@ link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *inde
     req[0] = 0x10;
     put32(req + 1, size);
     put32(req + 5, crc32_update(0, img, size));
-    link_status_t s = link_call(port, req, 9, b, sizeof b, &n);
+    // The adapter may first compact its store to make room: it answers "busy" after ~8 s of that, keeping the
+    // work done, until there is room. A 15 MB store compacts in well under 30 tries.
+    link_status_t s;
+    for (int tries = 0; (s = link_call(port, req, 9, b, sizeof b, &n)) == LINK_E_BUSY && tries < 30; tries++) {}
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
         uint32_t k = size - pos < UPLOAD_BLOCK ? size - pos : UPLOAD_BLOCK;

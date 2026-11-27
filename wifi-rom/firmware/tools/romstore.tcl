@@ -54,9 +54,13 @@ proc wrom_resume {} {
     targets rp2350.cm0
 }
 
-# ---- settings (rom_store.c). v2, what is written:
+# ---- settings (rom_store.c). v2, what is written at rest:
 #   [0] 'WST2' [1] seq [2] selected offset (~0 none) [3] its crc [4] role [5] n [6..6+n) menu order (offsets)
 #   [6+n] check = ~xor of the words before it
+# v3, only while a compaction step is under way (or was cut short by a power loss): 'WST3', words [0]-[5] as v2,
+#   [6] bridge from [7] bridge to, [8..8+n) order, [8+n] check. The store's walk, arriving at `from`, carries on
+#   at `to` (to = the end of flash: the walk ends at `from`). The adapter closes it at its next compaction step
+#   (the next upload); until then this tool reads and lists the store right but won't change it.
 # v1 (still read): [0] 'WSET' [1] seq [2] sel offset [3] crc [4] role [5] check, no order.
 
 proc wrom_set_read {off} {
@@ -65,20 +69,23 @@ proc wrom_set_read {off} {
     if {$role > 2} { return {} }
     if {$m == 0x54455357} {
         if {$n != (~($m ^ $seq ^ $so ^ $sc ^ $role) & 0xffffffff)} { return {} }
-        return [list $seq $so $sc $role {}]
+        return [list $seq $so $sc $role {} {}]
     }
-    if {$m != 0x32545357 || $n > 32} { return {} }
-    set all [read_memory [expr {0x14000000 + $off}] 32 [expr {7 + $n}]]
+    set hdr [expr {$m == 0x33545357 ? 8 : 6}]
+    if {($m != 0x32545357 && $m != 0x33545357) || $n > 32} { return {} }
+    set all [read_memory [expr {0x14000000 + $off}] 32 [expr {$hdr + 1 + $n}]]
     set x 0
-    foreach v [lrange $all 0 [expr {5 + $n}]] { set x [expr {$x ^ $v}] }
-    if {[lindex $all [expr {6 + $n}]] != (~$x & 0xffffffff)} { return {} }
+    foreach v [lrange $all 0 [expr {$hdr - 1 + $n}]] { set x [expr {$x ^ $v}] }
+    if {[lindex $all [expr {$hdr + $n}]] != (~$x & 0xffffffff)} { return {} }
     set order {}
-    if {$n > 0} { set order [lrange $all 6 [expr {5 + $n}]] }
-    return [list $seq $so $sc $role $order]
+    if {$n > 0} { set order [lrange $all $hdr [expr {$hdr - 1 + $n}]] }
+    set bridge {}
+    if {$hdr == 8} { set bridge [lrange $all 6 7] }
+    return [list $seq $so $sc $role $order $bridge]
 }
 
-# The settings in force: {seq sel_off sel_crc role where order} (where: A, B, or - for none / the old
-# format; order: the menu order's offsets, empty = store order).
+# The settings in force: {seq sel_off sel_crc role where order bridge} (where: A, B, or - for none / the old
+# format; order: the menu order's offsets, empty = store order; bridge: {from to} or empty, see v3 above).
 proc wrom_settings {} {
     global SET_A SET_B
     set a [wrom_set_read $SET_A]
@@ -94,9 +101,16 @@ proc wrom_settings {} {
     set so 0xffffffff; set sc 0; set role 0
     if {[lindex $w 0] == 0x4c455357 && [lindex $w 3] == (~[lindex $w 1] & 0xffffffff)} { set so [lindex $w 1]; set sc [lindex $w 2] }
     if {[lindex $w 4] == 0x454c4f52 && [lindex $w 6] == (~[lindex $w 5] & 0xffffffff) && [lindex $w 5] <= 2} { set role [lindex $w 5] }
-    return [list 0 $so $sc $role - {}]
+    return [list 0 $so $sc $role - {} {}]
 }
-proc wrom_set_where {r where} { return [list {*}[lrange $r 0 3] $where [lindex $r 4]] }
+proc wrom_set_where {r where} { return [list {*}[lrange $r 0 3] $where [lindex $r 4] [lindex $r 5]] }
+
+# Refuses to change a store with a compaction step left half done (see v3 above).
+proc wrom_check_settled {} {
+    if {[llength [lindex [wrom_settings] 6]]} {
+        error "a compaction on the adapter was cut short: let it finish first (upload an image over the link)"
+    }
+}
 
 proc wrom_role_name {r} {
     return [lindex {"16-bit (one adapter, whole images)" "32-bit pair, high half (D31-D16)" "32-bit pair, low half (D15-D0)"} $r]
@@ -105,6 +119,7 @@ proc wrom_role_name {r} {
 # Writes new settings (v2) into the sector not in use (inside wrom_guarded), keeping the menu order.
 proc wrom_settings_write {so sc role tmp} {
     global SET_A SET_B
+    wrom_check_settled
     set cur [wrom_settings]
     set off [expr {[lindex $cur 4] eq "A" ? $SET_B : $SET_A}]
     set seq [expr {([lindex $cur 0] + 1) & 0xffffffff}]
@@ -125,9 +140,15 @@ proc wrom_settings_write {so sc role tmp} {
 proc wrom_entries {} {
     global WROM_START WROM_END wrom_end
     set out {}
+    set bridge [lindex [wrom_settings] 6]
     set off $WROM_START
     set i 0
-    while {$off + 16 <= $WROM_END} {
+    while {1} {
+        if {[llength $bridge] && $off == [lindex $bridge 0]} {
+            if {[lindex $bridge 1] >= $WROM_END} break
+            set off [lindex $bridge 1]
+        }
+        if {$off + 16 > $WROM_END} break
         set h [read_memory [expr {0x14000000 + $off}] 32 4]
         lassign $h m v size crc
         if {($m != 0x4d4f5257 && $m != 0) || $v != 1 || $size == 0 || $size > $WROM_END - $off - 16} break
@@ -159,6 +180,7 @@ proc wrom_list {} {
 # Writes a WROM file at the end of the store, header last; returns its offset and crc.
 proc wrom_append {file} {
     global WROM_END wrom_end
+    wrom_check_settled
     wrom_entries
     set off $wrom_end
     set size [file size $file]
@@ -185,6 +207,7 @@ proc wrom_append {file} {
 
 # Deletes the image at flash offset off: its magic word is cleared to 0 (one word, no erase).
 proc wrom_delete_at {off} {
+    wrom_check_settled
     flash fillw [expr {0x10000000 + $off}] 0 1
 }
 

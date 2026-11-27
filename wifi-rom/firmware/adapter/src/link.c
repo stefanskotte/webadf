@@ -11,13 +11,14 @@
  *
  * Commands (payloads little-endian):
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
- *                        serving crc u32, reads u32, late u32, switches u32, fw string
+ *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
+ *                        (free: the largest image an upload can add now or after a compaction)
  *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
  *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
  *                        in this role). Every index on the link is a position in this list.
  *   0x03 SELECT i     boot image i from the Amiga's next reset
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
- *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
+ *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
  *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
  *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
@@ -31,12 +32,15 @@
  *                     live image {crc, size} (never the header), read from flash. Bad arguments if there is no
  *                     such image or the range isn't inside it. For copy-back, a piece at a time.
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
+ *        If the end lacks room but removed images' space would make it fit, the store is compacted first
+ *        (rom_store.c; the Amiga keeps running). That can take a while: after COMPACT_BUDGET_US of it the answer is
+ *        status 7 (busy), with the work so far kept: send WRITE_BEGIN again to carry on.
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
  *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
  *        at the end the CRC is checked over flash and only then the WROM header is written (issue #11).
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
- * 6 flash write failed.
+ * 6 flash write failed, 7 busy compacting (ask again).
  */
 #include "link.h"
 
@@ -48,6 +52,7 @@
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
 #include "hardware/sync.h"
+#include "hardware/timer.h"
 #include "hardware/xip_cache.h"
 #include "pico/stdio.h"
 #include "pico/stdio/driver.h"
@@ -58,7 +63,12 @@
 #define LINK_SPI spi1
 #define PROTO 2
 
-enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH };
+enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
+
+// WRITE_BEGIN starts no new compaction step after this long. A step is one image moved: a 1 MB one takes ~4.5 s
+// (64 KB block erases ~150 ms each, page programs ~0.5 ms each), so the answer comes within ~13 s, inside the
+// main board's 20 s wait for READY.
+#define COMPACT_BUDGET_US 8000000u
 
 static link_buf_t *L;
 static romswitch_t *SW;
@@ -104,9 +114,19 @@ static void idle(void) {
     responding = false;
 }
 
+// The store compacted an image from one offset to another: what is served and listed follows it.
+static void moved(uint32_t from, uint32_t to) {
+    if (SW->serving_offset == from) SW->serving_offset = to;
+    for (int i = 0; i < ROM_STORE_MAX; i++) {
+        if (i < SW->count && SW->entries[i].offset == from) SW->entries[i].offset = to;
+        if (SW->info[i].offset == from) SW->info[i].offset = to;   // the banner's per-image cache
+    }
+}
+
 void link_init(link_buf_t *b, romswitch_t *sw) {
     L = b;
     SW = sw;
+    rom_store_on_move(moved);
     memset(L, 0, sizeof *L);
     L->page_addr = ~0u;
     gpio_init(WIFIROM_LINK_READY_PIN);
@@ -226,6 +246,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         p = put32(p, rom_bus_reads());
         p = put32(p, rom_bus_late());
         p = put32(p, SW->switches);
+        p = put32(p, rom_store_free());
         for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
         break;
     }
@@ -312,9 +333,22 @@ static int handle(uint32_t n, uint32_t *plen) {
     }
     case 0x10: {   // WRITE_BEGIN size crc
         if (na != 8) return ST_ARGS;
-        uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();
+        uint32_t size = get32(a), crc = get32(a + 4);
         if (size == 0 || (size & 3)) return ST_ARGS;
-        if (off + 16 + size + FLASH_SECTOR_SIZE > ROM_STORE_END) return ST_SPACE;
+        L->writing = false;
+        if (!rom_store_fits(size)) {   // compact first, if that would make it fit
+            if (rom_store_free() < size) return ST_SPACE;
+            printf("link      upload: compacting the store to make room\n");
+            uint32_t t0 = time_us_32();
+            int r = 1;
+            while (!rom_store_fits(size) && r > 0) {
+                if (time_us_32() - t0 > COMPACT_BUDGET_US) { rescan(); return ST_BUSY; }
+                r = rom_store_compact_step();
+            }
+            rescan();
+            if (!rom_store_fits(size)) return r < 0 ? ST_FLASH : ST_SPACE;
+        }
+        uint32_t off = rom_store_end();
         L->writing = true;
         L->w_off = off;
         L->w_size = size;
