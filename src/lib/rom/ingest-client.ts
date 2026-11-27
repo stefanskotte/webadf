@@ -19,5 +19,6 @@ export async function ingestRomFiles(
     throw new Error(body?.detail ?? (res.status === 413 ? 'too large to be a ROM' : `could not be added (${body?.error ?? res.status})`));
   }
   const out = await res.json() as { rom: RomRow; existed: boolean; warnings?: string[] };
-  return { rom: out.rom, existed: out.existed, warnings: out.warnings ?? warnings };
+  // The browser's layout warnings (a tie between layouts is only known here) and the server's, each said once.
+  return { rom: out.rom, existed: out.existed, warnings: [...new Set([...warnings, ...(out.warnings ?? [])])] };
 }

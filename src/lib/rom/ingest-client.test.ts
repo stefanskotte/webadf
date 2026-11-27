@@ -43,6 +43,16 @@ describe('ingestRomFiles', () => {
     expect(f.posts).toHaveLength(0);
   });
 
+  it("keeps the browser's layout warnings with the server's, each once", async () => {
+    // A byte off: the browser warns that the checksum does not add up; the server says that and something of its own.
+    const bad = rom.slice(); bad[1000] ^= 0xff;
+    const w = fakeFetch(() => Response.json({ rom: { id: 'r1' }, existed: false, warnings: ['from the server', 'Kickstart checksum does not add up'] }));
+    expect((await ingestRomFiles([file('k.rom', bad)], w)).warnings).toEqual(['Kickstart checksum does not add up', 'from the server']);
+    // The server says nothing (an older answer): the browser's still show.
+    const none = fakeFetch(() => Response.json({ rom: { id: 'r1' }, existed: false }));
+    expect((await ingestRomFiles([file('k.rom', bad)], none)).warnings).toEqual(['Kickstart checksum does not add up']);
+  });
+
   it("returns the server's warnings, and says the server's refusal", async () => {
     const w = fakeFetch(() => Response.json({ rom: { id: 'r1' }, existed: true, warnings: ['no reset signature'] }));
     expect(await ingestRomFiles([file('k.rom', rom)], w)).toMatchObject({ existed: true, warnings: ['no reset signature'] });
