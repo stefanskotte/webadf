@@ -375,7 +375,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           </DropdownMenuContent>
         </DropdownMenu>
         <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
-          {freeWords(st.free)} on the adapter · adding never disturbs the running Amiga
+          {freeWords(st.free)} on the adapter · you can add ROMs without affecting the Amiga
         </span>
       </div>
 
