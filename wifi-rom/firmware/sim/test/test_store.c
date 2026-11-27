@@ -1,63 +1,10 @@
 // Host tests for the adapter's image store (rom_store.c). Run: make -C wifi-rom/firmware/sim/test
 #include <setjmp.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include "crc32.h"
-#include "flash_host.h"
-#include "hardware/flash.h"
+#include "harness.h"
 #include "pico/platform.h"
-#include "rom_bus.h"
-#include "rom_store.h"
 
-static int failures, checks;
-#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("    FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-
-void host_reset_flash(void) { flash_host_reset(); }
-
-static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
-
-// Writes a WROM container the way link.c's WRITE_BEGIN/DATA/END does: stream the payload a page at a time,
-// erasing each sector as the stream reaches it, erase the sector after the image, check the CRC over flash,
-// and program the header last. Returns the image's flash offset, or ~0 if the CRC check failed.
-uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
-    uint32_t crc = crc32_update(0, payload, size);
-    uint32_t off = rom_store_end(), erased_to = off, end = off + 16 + size;
-    uint8_t page[FLASH_PAGE_SIZE];
-    for (uint32_t pa = (off + 16) & ~(FLASH_PAGE_SIZE - 1); pa < end; pa += FLASH_PAGE_SIZE) {
-        memset(page, 0xff, sizeof page);
-        for (uint32_t i = 0; i < FLASH_PAGE_SIZE; i++) {
-            uint32_t a = pa + i;
-            if (a >= off + 16 && a < end) page[i] = payload[a - off - 16];
-        }
-        if (pa >= erased_to) {
-            uint32_t sector = pa & ~(FLASH_SECTOR_SIZE - 1);
-            flash_range_erase(sector, FLASH_SECTOR_SIZE);
-            erased_to = sector + FLASH_SECTOR_SIZE;
-        }
-        flash_range_program(pa, page, FLASH_PAGE_SIZE);
-    }
-    uint32_t next = (end + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
-    if (next < ROM_STORE_END && next >= erased_to) flash_range_erase(next, FLASH_SECTOR_SIZE);
-    uint32_t c = 0xffffffffu;
-    const uint32_t *w = (const uint32_t *)(XIP_BASE + off + 16);
-    for (uint32_t i = 0; i < size / 4; i++) c = crc32_step_word(c, w[i]);
-    if (~c != crc) return ~0u;
-    memset(page, 0xff, sizeof page);
-    wr32(page, WROM_MAGIC); wr32(page + 4, WROM_VERSION); wr32(page + 8, size); wr32(page + 12, crc);
-    flash_range_program(off, page, FLASH_PAGE_SIZE);
-    return off;
-}
-
-// A Kickstart-looking payload (0x1114 4ef9 ..., version in bytes 12-15), the rest from a seed.
-static void make_payload(uint8_t *p, uint32_t size, uint16_t ver, uint16_t rev, unsigned seed) {
-    srand(seed);
-    for (uint32_t i = 0; i < size; i++) p[i] = (uint8_t)rand();
-    p[0] = 0x11; p[1] = 0x14; p[2] = 0x4e; p[3] = 0xf9;
-    p[12] = ver >> 8; p[13] = (uint8_t)ver; p[14] = rev >> 8; p[15] = (uint8_t)rev;
-}
-
-#define K256 (256u * 1024u)
 static uint8_t img[3][K256];
 
 static void add3(uint32_t offs[3]) {
@@ -66,6 +13,11 @@ static void add3(uint32_t offs[3]) {
     make_payload(img[2], K256, 47, 111, 3);
     for (int i = 0; i < 3; i++) offs[i] = host_add_image(img[i], K256);
 }
+
+// Tear lengths swept by the cut tests: inside a header (4, 8), exactly it (16), into the settings words
+// (20, 24 = a whole settings record), and well into a page (128, 255).
+static const size_t tears[] = {4, 8, 16, 20, 24, 128, 255};
+#define NTEARS (sizeof tears / sizeof *tears)
 
 static void test_scan_three(void) {
     host_reset_flash();
@@ -87,6 +39,19 @@ static void test_scan_three(void) {
     CHECK(e[2].ver == 47 && e[2].rev == 111);
     CHECK(offs[0] == ROM_STORE_START && offs[1] == ROM_STORE_START + K256 + 0x1000);
     CHECK(rom_store_end() == offs[2] + K256 + 0x1000);
+}
+
+static void test_add_refusals(void) {
+    host_reset_flash();
+    static uint8_t p[64];
+    make_payload(p, sizeof p, 40, 1, 7);
+    CHECK(host_add_image(p, 0) == HOST_ADD_FAIL);
+    CHECK(host_add_image(p, 6) == HOST_ADD_FAIL);                       // not a multiple of 4
+    CHECK(host_add_image(p, ROM_STORE_END) == HOST_ADD_FAIL);           // no room
+    rom_entry_t e[ROM_STORE_MAX];
+    CHECK(rom_store_scan(e, ROM_STORE_MAX) == 0);
+    CHECK(host_add_image(p, sizeof p) == ROM_STORE_START);
+    CHECK(rom_store_scan(e, ROM_STORE_MAX) == 1);
 }
 
 static void test_delete_hides(void) {
@@ -125,73 +90,85 @@ static void test_select_survives_rescan(void) {
     CHECK(n == 1 && rom_store_selected(e, n) == 0 && e[0].offset == offs[2]);
 }
 
-// Cut the add of a 4th image at every erase/program from the first to past the last: the 3 earlier images
-// are always intact, and the list is either those 3 or those 3 plus a complete, CRC-valid 4th, never a half one.
+// For each tear length, cut the add of a 4th image at every erase/program in turn until an add completes
+// uncut (so the sweep provably covers every op). After each cut: the 3 earlier images are intact, the list
+// is those 3 or those 3 plus a whole CRC-valid 4th (only when the tear left the entire 16-byte header), and
+// a following add still works.
 static void test_cut_during_add(void) {
     enum { SZ = 20 * 1024 };
     static uint8_t extra[SZ];
     make_payload(extra, SZ, 40, 70, 9);
-    int ops_total = 0, cuts = 0, added = 0;
-    for (int k = 1; k < 100; k++) {
-        host_reset_flash();
-        uint32_t offs[3];
-        add3(offs);
-        flash_host_cut_after(k);
-        if (setjmp(flash_host_cut_jmp) == 0) {
-            host_add_image(extra, SZ);
-            ops_total = flash_host_ops();
-            flash_host_cut_after(0);
-            if (k > ops_total) break;   // past the end: the add completed uncut
-        } else cuts++;
-        rom_entry_t e[ROM_STORE_MAX];
-        int n = rom_store_scan(e, ROM_STORE_MAX);
-        CHECK(n == 3 || n == 4);
-        for (int i = 0; i < 3 && i < n; i++) CHECK(e[i].offset == offs[i] && rom_entry_crc_ok(&e[i]));
-        if (n == 4) { added++; CHECK(rom_entry_crc_ok(&e[3]) && e[3].size == SZ); }
-        CHECK(rom_store_end() >= offs[2] + K256 + 0x1000);
-        // after any cut the next add still works and lands as the 4th (or 5th if the cut one survived whole)
-        uint32_t o = host_add_image(extra, SZ);
-        CHECK(o != ~0u);
-        n = rom_store_scan(e, ROM_STORE_MAX);
-        CHECK(n == 4 || n == 5);
-        CHECK(rom_entry_crc_ok(&e[n - 1]));
+    for (unsigned t = 0; t < NTEARS; t++) {
+        int reached_end = 0, cuts = 0;
+        for (int k = 1; k < 10000 && !reached_end; k++) {
+            host_reset_flash();
+            uint32_t offs[3];
+            add3(offs);
+            flash_host_cut_after(k, tears[t]);
+            int cut = setjmp(flash_host_cut_jmp);
+            if (!cut) {
+                uint32_t o = host_add_image(extra, SZ);
+                flash_host_cut_after(0, 0);
+                reached_end = 1;   // ran past every flash op without a cut
+                CHECK(o != HOST_ADD_FAIL);
+            } else cuts++;
+            rom_entry_t e[ROM_STORE_MAX];
+            int n = rom_store_scan(e, ROM_STORE_MAX);
+            if (reached_end) CHECK(n == 4);
+            else CHECK(n == 3 || n == 4);
+            if (n == 4 && !reached_end) CHECK(tears[t] >= 16);   // a torn header is no image
+            for (int i = 0; i < 3 && i < n; i++) CHECK(e[i].offset == offs[i] && rom_entry_crc_ok(&e[i]));
+            if (n == 4) CHECK(rom_entry_crc_ok(&e[3]) && e[3].size == SZ && e[3].crc32 == crc32_update(0, extra, SZ));
+            CHECK(rom_store_end() >= offs[2] + K256 + 0x1000);
+            if (!reached_end) {
+                uint32_t o = host_add_image(extra, SZ);   // after any cut the store still takes an image
+                CHECK(o != HOST_ADD_FAIL);
+                int m = rom_store_scan(e, ROM_STORE_MAX);
+                CHECK(m == n + 1 || m == n);   // m == n only if the cut image was already whole and this one is it
+                CHECK(m >= 4 && rom_entry_crc_ok(&e[m - 1]));
+            }
+        }
+        CHECK(reached_end);
+        CHECK(cuts > 10);
     }
-    CHECK(cuts > 10);          // the sweep really cut the add at many points
-    CHECK(added == 0);         // the header is the last op and a torn header is no image: no cut ever adds one
 }
 
-// Cut a select at each of its two flash operations: the previous selection or the new one, never none/garbage.
+// Select A, select B (the other sector), then select C, which writes the OLDER sector (still holding the valid
+// A record): cut that write at each of its ops with each tear. The newer record B must keep winning, unless
+// the program was torn only after the whole 24-byte record landed, when C is just complete. An uncut select C wins.
 static void test_cut_during_select(void) {
-    for (int k = 1; k <= 2; k++) {
+    for (int uncut = 0; uncut < 1 + (int)(2 * NTEARS); uncut++) {
+        int k = uncut == 0 ? 0 : 1 + (uncut - 1) % 2;
+        size_t tear = uncut == 0 ? 0 : tears[(uncut - 1) / 2];
         host_reset_flash();
         uint32_t offs[3];
         add3(offs);
         rom_entry_t e[ROM_STORE_MAX];
         int n = rom_store_scan(e, ROM_STORE_MAX);
-        CHECK(rom_store_select(&e[1]));   // a good earlier setting in one sector
-        flash_host_cut_after(k);
-        if (setjmp(flash_host_cut_jmp) == 0) rom_store_select(&e[2]);
-        flash_host_cut_after(0);
+        CHECK(n == 3);
+        CHECK(rom_store_select(&e[0]));   // A: sector A (sequence 1)
+        CHECK(rom_store_select(&e[1]));   // B: sector B (sequence 2)
+        if (k) flash_host_cut_after(k, tear);
+        int cut = setjmp(flash_host_cut_jmp);
+        if (!cut) rom_store_select(&e[2]);   // C: erase + program of sector A
+        flash_host_cut_after(0, 0);
         n = rom_store_scan(e, ROM_STORE_MAX);
         int s = rom_store_selected(e, n);
-        CHECK(n == 3 && (s == 1 || s == 2));
-        CHECK(s == 1);   // the other sector was erased or torn: the old setting still wins
+        CHECK(n == 3);
+        if (!k) CHECK(s == 2);                          // uncut: C wins
+        else if (k == 2 && tear >= 24) CHECK(s == 2);   // the whole record landed before the "cut"
+        else CHECK(s == 1);                             // B keeps winning over the torn older sector
     }
 }
 
 int main(void) {
-    struct { const char *name; void (*fn)(void); } t[] = {
+    harness_test_t t[] = {
         {"scan of 3 added images", test_scan_three},
+        {"add refusals mirror the link", test_add_refusals},
         {"delete hides one", test_delete_hides},
         {"select + rescan keeps the selection", test_select_survives_rescan},
-        {"cut during add keeps earlier images, no half image", test_cut_during_add},
-        {"cut during select keeps a valid selection", test_cut_during_select},
+        {"cut during add (all ops x tear lengths)", test_cut_during_add},
+        {"cut during the third select (older sector rewritten)", test_cut_during_select},
     };
-    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
-        int before = failures;
-        t[i].fn();
-        printf("%s: %s\n", failures == before ? "ok  " : "FAIL", t[i].name);
-    }
-    printf("%d checks, %d failures\n", checks, failures);
-    return failures != 0;
+    return run_tests(t, sizeof t / sizeof *t);
 }

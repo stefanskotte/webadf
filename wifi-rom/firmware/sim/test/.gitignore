@@ -1,2 +1,2 @@
-test_store
-test_store.dSYM/
+test_*
+!test_*.c
