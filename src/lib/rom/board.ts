@@ -32,7 +32,7 @@ export async function recordRomState(deviceId: string, state: RomState, now: Dat
     .where(and(waiting, gte(romJobs.createdAt, cutoff)));
 }
 
-export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off' };
+export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' };
 
 export function romBoardOnline(
   row: { lastSeenAt: Date | null; romState: RomState | null },
@@ -41,8 +41,11 @@ export function romBoardOnline(
   if (!row.lastSeenAt || now.getTime() - row.lastSeenAt.getTime() > ROM_ONLINE_MS) return { ok: false, reason: 'offline' };
   // Online but no status report yet (a freshly paired board): not "Amiga is off", just nothing known to act on.
   if (!row.romState) return { ok: false, reason: 'no_report' };
-  // An empty adapter list is as good as the Amiga being off: nothing can be written.
+  // An adapter that answers but not properly (old link firmware, a mismatched pair, LIST failing): not the Amiga being
+  // off, and it wins over an unpowered one (switching the Amiga on wouldn't fix it).
   const a = row.romState.adapters;
+  if (a.includes('error')) return { ok: false, reason: 'adapter_error' };
+  // An empty adapter list is as good as the Amiga being off: nothing can be written.
   if (a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off' };
   return { ok: true };
 }

@@ -207,3 +207,27 @@ and no banner after a crash and reset.
 
 Adapter #1 in a machine, then splitting a 32-bit image across two adapters for the A1200, the link to the
 main board, and the standalone test (issue #1).
+
+**ROM boards in webadf, end to end on the A500+ (2026-11-27).** Adapter firmware (menu order, ARRANGE, READ,
+RESTART without saving the default, power-safe compaction) and main-board firmware (reports the adapters in status,
+runs jobs from the poll) on the boards; webadf master with ROM boards. Driven from the web app (Devices card):
+the card listed the adapter's 6 ROMs with running and ★; *Restart into it now* (1.3, later 2.05) restarted the
+running Amiga with ★ unchanged; *Copy to ROM:* read 1.3 and 2.05 off the adapter into ROM: (live "Copying to
+ROM:..." row; a first failure showed *Try again*); *Remove from board* took 2.05 off (free 12.2 -> 12.7 MB, removed
+space counts as free); *+ Add from ROM:* put it back while 1.3 ran, then the restart offer's *Restart now* booted it;
+*Move to top* + *Save to adapter* changed the adapter's own order (2.05 first, 3.1 still the default).
+Bugs the bench found (fixed): the main board's watch gave LIST 500 ms (LIST now only when HELLO changes, 3 s);
+the adapter's link idle() dropped READY before re-arming SPI/RX, losing a request sent straight after an answer
+(READY now last); READ hard-faulted on an unaligned halfword load from USB RAM (byte-wise reads, link.c built with
+-mno-unaligned-access). Bench aids: `rom quick` (times the watch's HELLO+LIST), `rom readtest <n>`, and `net` shows
+each port's last HELLO/LIST status. Open: the main board twice failed to get a DHCP address from the Wi-Fi
+(join code 4, NET_JOIN_NO_ADDRESS) and fell back to its setup page; a reboot fixed it each time.
+
+**Compaction on real flash, with a power cut (2026-11-27, A500+).** Store filled with copies of a 512 KB Kickstart
+until WRITE_BEGIN answered no space (30 images, 131 KB at the end); one image near the start removed; an upload then
+had to slide about 20 images down. The Amiga (and so the adapter) was switched off while the adapter was compacting
+(the upload had not got past WRITE_BEGIN). After power-on: the same 29 images as before the cut (same count of each
+CRC, none lost, none doubled), the default (3.1) served and the Amiga booted; the next upload finished the compaction
+and landed (image 29, 11.9 s); a moved image read back over the link with a matching CRC. An earlier run with three
+removed images compacted in ~1 s, too fast to cut. Test copies removed afterwards (back to the 6 Kickstarts).
+

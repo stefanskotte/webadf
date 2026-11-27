@@ -161,6 +161,13 @@ describe('romBoardOnline', () => {
   it('is amiga_off when an adapter is not ok', () => {
     expect(romBoardOnline({ lastSeenAt: now, romState: st(['unpowered']) }, now)).toEqual({ ok: false, reason: 'amiga_off' });
   });
+  it('is adapter_error when an adapter answers wrongly (an error wins over unpowered)', () => {
+    expect(romBoardOnline({ lastSeenAt: now, romState: st(['error']) }, now)).toEqual({ ok: false, reason: 'adapter_error' });
+    expect(romBoardOnline({ lastSeenAt: now, romState: st(['ok', 'error']) }, now)).toEqual({ ok: false, reason: 'adapter_error' });
+    expect(romBoardOnline({ lastSeenAt: now, romState: st(['unpowered', 'error']) }, now)).toEqual({ ok: false, reason: 'adapter_error' });
+    expect(romBoardOnline({ lastSeenAt: now, romState: st(['ok', 'absent']) }, now)).toEqual({ ok: false, reason: 'amiga_off' });
+    expect(romBoardOnline({ lastSeenAt: now, romState: st([]) }, now)).toEqual({ ok: false, reason: 'amiga_off' });
+  });
   it('is offline when stale or never seen', () => {
     expect(romBoardOnline({ lastSeenAt: new Date(now.getTime() - 61_000), romState: st(['ok']) }, now)).toEqual({ ok: false, reason: 'offline' });
     expect(romBoardOnline({ lastSeenAt: null, romState: null }, now)).toEqual({ ok: false, reason: 'offline' });

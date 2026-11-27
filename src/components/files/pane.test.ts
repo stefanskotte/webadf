@@ -518,5 +518,9 @@ describe('ROM: and WIFIROM: rows (rom boards)', () => {
     const html = render({ listing: boards });
     expect(rows(html)[0]).toContain('data-greyed="true"');
     expect(html).toContain('Amiga is off');
+    // the other marks in the job refusals' words
+    const marks = (m: string) => render({ listing: { ...boards, entries: [{ ...boards.entries[0], marks: [m] }] } });
+    expect(marks('adapter-error')).toContain('An adapter isn&#x27;t answering properly');
+    expect(marks('no-report')).toContain('The board hasn&#x27;t reported its ROMs yet');
   });
 });

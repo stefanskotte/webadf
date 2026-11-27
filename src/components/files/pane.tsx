@@ -18,6 +18,7 @@ import { listsDisks, shelfOf } from '@/lib/files/shelf-rules';
 import { isNetVolume, netTitle, readAgo } from '@/lib/files/net-rules';
 import { DIR_CUT } from '@/lib/remote-limits';
 import { diskRowWords, paneSize } from '@/lib/files/disk-row';
+import { JOB_WORDS } from '@/lib/rom/job-words';
 
 /**
  * One side of the Files manager. Presentational: the manager (files-manager.tsx) owns fetching, sort and selection
@@ -74,7 +75,9 @@ const romVer = (e: FsEntry) => (e.rom && e.rom.ver !== null && e.rom.rev !== nul
 /** The marks a ROM row draws as ★ and a tag rather than as a pill (wifirom-driver.ts listBoard). */
 const ROM_OWN_MARKS = new Set(['running', 'default']);
 /** What a board row's mark says (wifirom-driver.ts boardMarks). */
-const ROM_BOARD_MARK: Record<string, string> = { offline: 'Board is offline', 'no-report': "Board hasn't reported its ROMs yet", 'amiga-off': 'Amiga is off' };
+const ROM_BOARD_MARK: Record<string, string> = {
+  offline: JOB_WORDS.offline, 'no-report': JOB_WORDS.no_report, 'amiga-off': JOB_WORDS.amiga_off, 'adapter-error': JOB_WORDS.adapter_error,
+};
 
 /**
  * The marks a row shows as pills: a ROM row's ★ and running are drawn on their own; a ROM: row says which boards hold

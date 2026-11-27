@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "adapter_link.h"
+#include "crc32.h"
+#include "pico/time.h"
 
 static const char *ROLE_NAMES[] = {"16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"};
 
@@ -41,8 +43,8 @@ static void cmd_status(int port) {
     printf("rom %c: %s (link protocol %u)\n", 'A' + port, h.fw, h.proto);
     printf("rom %c: role %s; %u image(s); serving %d (crc32 %08lx); selected %d\n", 'A' + port,
            h.role < 3 ? ROLE_NAMES[h.role] : "?", h.count, h.current, (unsigned long)h.serving_crc, h.selected);
-    printf("rom %c: bus %lu reads, %lu late; %lu switches\n", 'A' + port, (unsigned long)h.reads,
-           (unsigned long)h.late, (unsigned long)h.switches);
+    printf("rom %c: bus %lu reads, %lu late; %lu switches; %lu KB free\n", 'A' + port, (unsigned long)h.reads,
+           (unsigned long)h.late, (unsigned long)h.switches, (unsigned long)(h.free / 1024));
 }
 
 static void cmd_list(int port) {
@@ -76,6 +78,71 @@ static void cmd_log(int port) {
     }
 }
 
+static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
+
+// rom arrange: the menu order by list index (images not named follow in store order) and, with --default, the
+// default; one ARRANGE. Indices are the list's as `rom list` shows them now.
+static void cmd_arrange(int port, const char *p) {
+    int idx[LINK_MAX_IMAGES], n = 0, def = -1;
+    for (;;) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        if (!strncmp(p, "--default", 9) && (p[9] == ' ' || p[9] == 0)) {
+            p += 9;
+            if (def >= 0 || !number(&p, &def) || def < 0) { printf("usage: %s\n", ARRANGE_USAGE); return; }
+            continue;
+        }
+        int v;
+        if (n == LINK_MAX_IMAGES || !number(&p, &v) || v < 0 || (*p && *p != ' ')) {
+            printf("usage: %s\n", ARRANGE_USAGE);
+            return;
+        }
+        idx[n++] = v;
+    }
+    if (n == 0 && def < 0) { printf("usage: %s\n", ARRANGE_USAGE); return; }
+    static link_list_t l;
+    link_status_t s = link_list(port, &l);
+    if (s) { report(port, s); return; }
+    link_ref_t order[LINK_MAX_IMAGES], d;
+    for (int j = 0; j < n; j++) {
+        if (idx[j] >= l.count) { printf("rom %c: no image %d\n", 'A' + port, idx[j]); return; }
+        for (int k = 0; k < j; k++)
+            if (idx[k] == idx[j]) { printf("rom %c: image %d named twice\n", 'A' + port, idx[j]); return; }
+        order[j] = (link_ref_t){l.img[idx[j]].crc32, l.img[idx[j]].size};
+    }
+    if (def >= l.count) { printf("rom %c: no image %d\n", 'A' + port, def); return; }
+    if (def >= 0) d = (link_ref_t){l.img[def].crc32, l.img[def].size};
+    if ((s = link_arrange(port, order, n, def >= 0 ? &d : NULL))) { report(port, s); return; }
+    printf("rom %c: menu order", 'A' + port);
+    if (!n) printf(" as stored");
+    for (int j = 0; j < n; j++) printf(" %d", idx[j]);
+    if (def >= 0) printf(", default %d", def);
+    printf(" (indices as listed before; `rom list` shows the new ones)\n");
+}
+
+// rom read: image n read back over the link, as a fetch does, and checked against its listed CRC.
+static void cmd_read(int port, int n) {
+    static link_list_t l;
+    static uint8_t buf[LINK_READ_MAX];
+    link_status_t s = link_list(port, &l);
+    if (s) { report(port, s); return; }
+    if (n < 0 || n >= l.count) { printf("rom %c: no image %d\n", 'A' + port, n); return; }
+    link_ref_t r = {l.img[n].crc32, l.img[n].size};
+    uint32_t crc = 0;
+    for (uint32_t pos = 0; pos < r.size; pos += LINK_READ_MAX) {
+        uint16_t k = (uint16_t)(r.size - pos < LINK_READ_MAX ? r.size - pos : LINK_READ_MAX);
+        if ((s = link_read(port, r, pos, buf, k))) {
+            printf("rom %c: image %d: read failed at %lu of %lu: %s\n", 'A' + port, n, (unsigned long)pos,
+                   (unsigned long)r.size, link_status_str(s));
+            return;
+        }
+        crc = crc32_update(crc, buf, k);
+    }
+    printf("rom %c: image %d: %lu KB (%lu bytes) read, crc32 %08lx %s the list's %08lx\n", 'A' + port, n,
+           (unsigned long)(r.size / 1024), (unsigned long)r.size, (unsigned long)crc,
+           crc == r.crc ? "matches" : "MISMATCH: not", (unsigned long)r.crc);
+}
+
 static const char HELP[] =
     "rom [a|b] status            the adapter: firmware, role, what it serves\n"
     "rom [a|b] list              its images (* selected, > serving)\n"
@@ -84,6 +151,9 @@ static const char HELP[] =
     "rom [a|b] select <n>        boot image n from the next reset\n"
     "rom [a|b] role 16|hi|lo     this adapter's half of a 32-bit pair (from the next reset)\n"
     "rom [a|b] delete <n>        remove image n\n"
+    "rom [a|b] arrange <i> <j> ... [--default <i>]\n"
+    "                            the menu order by list index (the rest follow) and the default\n"
+    "rom [a|b] read <n>          read image n back over the link and check its CRC\n"
     "rom [a|b] log               the adapter's log since the last call\n"
     "rom reset [ms]              hold the Amiga's /RST (chips only on a 68000: use restart)\n";
 
@@ -93,7 +163,40 @@ bool rom_console_line(const char *line) {
     int port = port_of(&p);
     int n = 0;
     link_status_t s;
-    if (!strncmp(p, "status", 6)) cmd_status(port);
+    if (!strncmp(p, "readtest", 8)) {   // bench: read image n over the link in 512-byte pieces, as a fetch does
+        p += 8;
+        int n = 0;
+        number(&p, &n);
+        static link_list_t l; static uint8_t buf[LINK_READ_MAX];
+        link_status_t s = link_list(port, &l);
+        if (s || n < 0 || n >= l.count) { printf("rom %c: readtest: list %d\n", 'A' + port, (int)s); return true; }
+        link_ref_t r = {l.img[n].crc32, l.img[n].size};
+        uint64_t t0 = time_us_64(), worst = 0;
+        uint32_t pos = 0;
+        for (; pos < r.size; pos += LINK_READ_MAX) {
+            uint64_t a = time_us_64();
+            s = link_read(port, r, pos, buf, LINK_READ_MAX);
+            uint64_t d = time_us_64() - a;
+            if (d > worst) worst = d;
+            if (s) break;
+        }
+        printf("rom %c: readtest image %d: %s at %lu of %lu, %lu ms total, worst piece %lu us\n", 'A' + port, n,
+               s ? link_status_str(s) : "ok", (unsigned long)pos, (unsigned long)r.size,
+               (unsigned long)((time_us_64() - t0) / 1000), (unsigned long)worst);
+    } else
+    if (!strncmp(p, "quick", 5)) {   // bench: the watch's calls (HELLO + LIST with the 500 ms READY wait), timed
+        static link_hello_t h; static link_list_t l;
+        uint64_t t0 = time_us_64();
+        link_status_t a = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+        uint64_t t1 = time_us_64();
+        link_status_t b = link_list_ms(port, &l, LINK_WAIT_QUICK);
+        uint64_t t2 = time_us_64();
+        printf("rom %c: quick hello %d (%lu us), list %d (%lu us)\n", 'A' + port, (int)a, (unsigned long)(t1 - t0),
+               (int)b, (unsigned long)(t2 - t1));
+    } else
+    if (!strncmp(p, "arrange", 7) && (p[7] == ' ' || p[7] == 0)) cmd_arrange(port, p + 7);
+    else if (!strncmp(p, "read", 4) && (p += 4, number(&p, &n))) cmd_read(port, n);
+    else if (!strncmp(p, "status", 6)) cmd_status(port);
     else if (!strncmp(p, "list", 4)) cmd_list(port);
     else if (!strncmp(p, "log", 3)) cmd_log(port);
     else if (!strncmp(p, "menu", 4)) {

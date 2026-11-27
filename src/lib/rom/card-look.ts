@@ -4,6 +4,7 @@ import { KNOWN_ROMS } from './known-roms';
 import type { ArrangeDraft, RomRef } from './arrange';
 import type { RomImage, RomState } from './state';
 import { ROM_JOB_EXPIRY_MS, type RomJobView, type RomRow } from './types';
+import { JOB_WORDS } from './job-words';
 
 /** How long after a job settled its problem strip or restart offer still shows (an old one is history, not news). */
 export const SETTLED_NEWS_MS = 60 * 60_000;
@@ -33,14 +34,20 @@ export function romVersion(img: { ver: number | null; rev: number | null }): str
   return img.ver != null && img.rev != null ? `${img.ver}.${img.rev}` : '—';
 }
 
-export type RomBoardStatus = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off'; words: string };
+export type RomBoardStatus =
+  | { ok: true }
+  | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off' | 'adapter_error'; words: string };
 
-/** The server's rule (board.ts romBoardOnline): polled within 60 s, a status report, and every adapter "ok". */
+/**
+ * The server's rule (board.ts romBoardOnline): polled within 60 s, a status report, and every adapter "ok"; an adapter
+ * in "error" says so rather than "Amiga is off". The words are the job refusals' (JOB_WORDS).
+ */
 export function romBoardStatus(lastSeenAt: Date | null, state: RomState | null, now: number): RomBoardStatus {
-  if (!lastSeenAt || now - lastSeenAt.getTime() > ONLINE_MS) return { ok: false, reason: 'offline', words: 'Board is offline' };
-  if (!state) return { ok: false, reason: 'no_report', words: "The board hasn't reported its ROMs yet" };
+  if (!lastSeenAt || now - lastSeenAt.getTime() > ONLINE_MS) return { ok: false, reason: 'offline', words: JOB_WORDS.offline };
+  if (!state) return { ok: false, reason: 'no_report', words: JOB_WORDS.no_report };
   const a = state.adapters;
-  if (a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off', words: 'Amiga is off' };
+  if (a.includes('error')) return { ok: false, reason: 'adapter_error', words: JOB_WORDS.adapter_error };
+  if (a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off', words: JOB_WORDS.amiga_off };
   return { ok: true };
 }
 

@@ -60,6 +60,7 @@ beforeAll(async () => {
     dev('wb'), dev('woff', { lastSeenAt: new Date(NOW.getTime() - 5 * 60_000) }),
     dev('wnoreport', { romState: null, romStateAt: null }),
     dev('wamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
+    dev('werror', { romState: state({ adapters: ['ok', 'error'] }) }),
     dev('w32', { romState: state({ bus: 32, images: [] }) }),
     dev('wother', { orgId: 'w2' }),
     { id: 'wfloppy', orgId: 'w1', name: 'Floppy', tokenHash: hashDeviceToken('tf') },
@@ -77,11 +78,15 @@ describe('WIFIROM: listing', () => {
   it('lists only the org rom boards, with offline and Amiga-off marks', async () => {
     const l = (await wifiromDriver.list(ctx, P('WIFIROM:')))!;
     const by = new Map(l.entries.map((e) => [e.path, e]));
-    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/wnoreport', 'WIFIROM:/woff']);
+    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/werror', 'WIFIROM:/wnoreport', 'WIFIROM:/woff']);
     expect(by.get('WIFIROM:/wb')).toMatchObject({ kind: 'romboard', name: 'Board wb', marks: [] });
     expect(by.get('WIFIROM:/woff')!.marks).toEqual(['offline']);
     expect(by.get('WIFIROM:/wamiga')!.marks).toEqual(['amiga-off']);
     expect(by.get('WIFIROM:/wnoreport')!.marks).toEqual(['no-report']);
+    expect(by.get('WIFIROM:/werror')!.marks).toEqual(['adapter-error']);
+    const er = (await wifiromDriver.list(ctx, P('WIFIROM:/werror')))!;
+    expect(er.writable).toBe(false);
+    expect(er.readOnlyReason).toBe("An adapter isn't answering properly");
     const nr = (await wifiromDriver.list(ctx, P('WIFIROM:/wnoreport')))!;
     expect(nr.writable).toBe(false);
     expect(nr.readOnlyReason).toBe("The board hasn't reported its ROMs yet");

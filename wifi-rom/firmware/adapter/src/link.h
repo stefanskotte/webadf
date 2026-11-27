@@ -9,7 +9,7 @@
  * Nothing here touches the ROM bus: it never needs the CPU, and writes to flash keep it running.
  */
 #define LINK_RX_MAX 1040   // a WRITE_DATA frame: 1 + 1 + 4 + 1024 bytes, with room
-#define LINK_TX_MAX 600    // the largest response is LIST: 7 + 17 x 32 bytes
+#define LINK_TX_MAX 600    // the largest response is LIST: 7 + 17 x 32 bytes (READ at 512 + 4 fits)
 #define LINK_LOG_SIZE 600  // the adapter's printf output, kept for the LOG command
 
 typedef struct {

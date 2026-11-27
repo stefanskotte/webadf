@@ -1,0 +1,278 @@
+// Host tests for rom_report_json: the `rom` object of a status report, checked byte for byte against the shape
+// of webadf's src/lib/rom/state.ts. Run: make -C wifi-rom/firmware/mainboard/test
+#include <stdio.h>
+#include <string.h>
+#include "rom_report.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define CHECK_STR(got, want) do { if (strcmp((got), (want))) { \
+    printf("  FAIL %s:%d:\n    got  %s\n    want %s\n", __FILE__, __LINE__, (got), (want)); failures++; } } while (0)
+
+#define K256 262144u
+#define K512 524288u
+
+static void img(link_list_t *l, uint32_t size, uint32_t crc, int ver, int rev) {
+    link_image_t *m = &l->img[l->count++];
+    memset(m, 0, sizeof *m);
+    m->size = size; m->crc32 = crc;
+    m->kick = ver >= 0;
+    m->ver = (uint16_t)(ver < 0 ? 0 : ver); m->rev = (uint16_t)(rev < 0 ? 0 : rev);
+    m->servable = true;
+}
+
+// A powered adapter that answered HELLO and LIST: role, free, menu default and running.
+static void adapter(rom_port_t *p, int role, uint32_t free, int selected, int current) {
+    memset(p, 0, sizeof *p);
+    p->powered = true;
+    p->hello_st = LINK_OK;
+    p->hello.proto = LINK_PROTO;
+    p->hello.role = (uint8_t)role;
+    p->hello.free = free;
+    p->list_st = LINK_OK;
+    p->list.selected = (int8_t)selected;
+    p->list.current = (int8_t)current;
+}
+
+static void two_images(link_list_t *l) {
+    img(l, K512, 0x9a15519d, 40, 68);   // a Kickstart 3.1
+    img(l, K256, 0x0000beef, -1, -1);   // not a Kickstart: ver/rev null
+}
+
+static char out[4096];
+
+static void test_16bit_board(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 7340032, 1, 0);
+    two_images(&b.port[0].list);
+    int n = rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(n == (int)strlen(out));
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"free\":7340032,\"running\":0,\"default\":1,\"images\":["
+                   "{\"size\":524288,\"crc\":\"9a15519d\",\"ver\":40,\"rev\":68},"
+                   "{\"size\":262144,\"crc\":\"0000beef\",\"ver\":null,\"rev\":null}],\"jobAck\":0,\"job\":null}");
+    CHECK(rom_board_bus(&b) == 16);
+}
+
+static void test_16bit_on_port_b(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[1], 0, 1000, 0, 0);
+    img(&b.port[1].list, K256, 0x12345678, 34, 5);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"free\":1000,\"running\":0,\"default\":0,\"images\":["
+                   "{\"size\":262144,\"crc\":\"12345678\",\"ver\":34,\"rev\":5}],\"jobAck\":0,\"job\":null}");
+}
+
+static void test_empty_board(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 15728640, -1, -1);
+    rom_report_json(out, sizeof out, &b, 7, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"free\":15728640,\"running\":-1,\"default\":-1,\"images\":[],"
+                   "\"jobAck\":7,\"job\":null}");
+}
+
+static void test_pair_matching(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 1, 5000000, 0, 1);
+    adapter(&b.port[1], 2, 4000000, 0, 1);
+    two_images(&b.port[0].list);
+    two_images(&b.port[1].list);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK_STR(out, "{\"bus\":32,\"adapters\":[\"ok\",\"ok\"],\"free\":4000000,\"running\":1,\"default\":0,\"images\":["
+                   "{\"size\":524288,\"crc\":\"9a15519d\",\"ver\":40,\"rev\":68},"
+                   "{\"size\":262144,\"crc\":\"0000beef\",\"ver\":null,\"rev\":null}],\"jobAck\":0,\"job\":null}");
+    CHECK(rom_board_bus(&b) == 32);
+}
+
+static void test_pair_mismatch(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 1, 5000000, 0, 0);
+    adapter(&b.port[1], 2, 5000000, 0, 0);
+    two_images(&b.port[0].list);
+    img(&b.port[1].list, K512, 0x9a15519d, 40, 68);   // only the first image
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\",\"error\"]") != NULL);
+    CHECK(strstr(out, "\"bus\":32") != NULL);
+
+    // Same images in another order: a mismatch too.
+    memset(&b.port[1].list, 0, sizeof b.port[1].list);
+    img(&b.port[1].list, K256, 0x0000beef, -1, -1);
+    img(&b.port[1].list, K512, 0x9a15519d, 40, 68);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\",\"error\"]") != NULL);
+
+    // Same list, different defaults.
+    memset(&b.port[1].list, 0, sizeof b.port[1].list);
+    two_images(&b.port[1].list);
+    b.port[1].list.selected = 1;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\",\"error\"]") != NULL);
+
+    // Two adapters with the same half.
+    b.port[1].list.selected = 0;
+    b.port[1].hello.role = 1;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\",\"error\"]") != NULL);
+}
+
+static void test_unpowered(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);   // nothing powered, bus never seen
+    rom_report_json(out, sizeof out, &b, 3, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"unpowered\"],\"free\":0,\"running\":-1,\"default\":-1,\"images\":[],"
+                   "\"jobAck\":3,\"job\":null}");
+    b.last_bus = 32;           // a pair, the Amiga off
+    rom_report_json(out, sizeof out, &b, 3, NULL);
+    CHECK_STR(out, "{\"bus\":32,\"adapters\":[\"unpowered\",\"unpowered\"],\"free\":0,\"running\":-1,\"default\":-1,"
+                   "\"images\":[],\"jobAck\":3,\"job\":null}");
+}
+
+static void test_absent(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 1, 5000000, 0, 0);   // a high half; the low half's port has no power
+    two_images(&b.port[0].list);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "{\"bus\":32,\"adapters\":[\"ok\",\"absent\"],\"free\":5000000,\"running\":0,\"default\":0,") == out);
+}
+
+static void test_errors(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    b.port[0].powered = true;               // powered, no answer
+    b.port[0].hello_st = LINK_E_TIMEOUT;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"error\"],\"free\":0,\"running\":-1,\"default\":-1,\"images\":[],"
+                   "\"jobAck\":0,\"job\":null}");
+
+    adapter(&b.port[0], 0, 1000, 0, 0);     // an adapter on the old link protocol: its list shows, jobs can't run
+    b.port[0].hello.proto = 1;
+    img(&b.port[0].list, K256, 0x12345678, 34, 5);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\"]") != NULL);
+    CHECK(strstr(out, "\"crc\":\"12345678\"") != NULL);
+
+    adapter(&b.port[0], 0, 1000, 0, 0);     // HELLO answered, LIST didn't
+    b.port[0].list_st = LINK_E_PROTOCOL;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"error\"]") != NULL);
+    CHECK(strstr(out, "\"images\":[]") != NULL);
+
+    memset(&b, 0, sizeof b);                // two 16-bit adapters on one board: neither is trusted
+    adapter(&b.port[0], 0, 1000, 0, 0);
+    adapter(&b.port[1], 0, 1000, 0, 0);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "{\"bus\":16,\"adapters\":[\"error\",\"error\"]") == out);
+
+    memset(&b, 0, sizeof b);                // a pair where one half is set to 16-bit
+    adapter(&b.port[0], 1, 1000, 0, 0);
+    adapter(&b.port[1], 0, 1000, 0, 0);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "{\"bus\":32,\"adapters\":[\"ok\",\"error\"]") == out);
+}
+
+static void test_odd_sizes_left_out(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 0, 2, 2);
+    img(&b.port[0].list, 1048576, 0x11111111, -1, -1);   // 1 MB: the web can't take it
+    img(&b.port[0].list, K256, 0x22222222, 34, 5);
+    img(&b.port[0].list, K512, 0x33333333, 40, 68);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"free\":0,\"running\":1,\"default\":1,\"images\":["
+                   "{\"size\":262144,\"crc\":\"22222222\",\"ver\":34,\"rev\":5},"
+                   "{\"size\":524288,\"crc\":\"33333333\",\"ver\":40,\"rev\":68}],\"jobAck\":0,\"job\":null}");
+    b.port[0].list.selected = 0;   // the default is the left-out one: none
+    b.port[0].list.current = 5;    // past the list: unknown
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"running\":-1,\"default\":-1,") != NULL);
+}
+
+static void test_job_result(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 0, -1, -1);
+    rc_job_result_t r = {.seq = 12, .ok = true, .error = "", .index = 4};
+    rom_report_json(out, sizeof out, &b, 12, &r);
+    CHECK(strstr(out, ",\"jobAck\":12,\"job\":{\"seq\":12,\"ok\":true,\"error\":null,\"index\":4}}") != NULL);
+    rc_job_result_t f = {.seq = 13, .ok = false, .error = "no \"room\"\\\n", .index = -1};
+    rom_report_json(out, sizeof out, &b, 13, &f);
+    CHECK(strstr(out, ",\"jobAck\":13,\"job\":{\"seq\":13,\"ok\":false,\"error\":\"no \\\"room\\\"\\\\\\u000a\","
+                      "\"index\":null}}") != NULL);
+}
+
+static void test_full_board_fits_and_overflow(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 1, 0xffffffffu, 31, 31);
+    adapter(&b.port[1], 2, 0xffffffffu, 31, 31);
+    for (int i = 0; i < LINK_MAX_IMAGES; i++) {
+        img(&b.port[0].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
+        img(&b.port[1].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
+    }
+    rc_job_result_t f = {.seq = 4000000000u, .ok = false, .index = -1};
+    memset(f.error, 'x', sizeof f.error - 1);
+    f.error[sizeof f.error - 1] = 0;
+    int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
+    CHECK(n > 0 && n < 2200);   // net_main's status buffer has room for the worst case
+    printf("  worst case: %d bytes\n", n);
+    CHECK(rom_report_json(out, n, &b, 4000000000u, &f) == -1);   // one byte short (the NUL)
+    CHECK(rom_report_json(out, n + 1, &b, 4000000000u, &f) == n);
+    CHECK(rom_report_json(out, 10, &b, 0, NULL) == -1);
+}
+
+// The watch LISTs only when HELLO says the list may have changed (LIST walks the store: ~0.5 s+ on real flash).
+static void test_list_needed(void) {
+    rom_port_t last;
+    adapter(&last, 0, 7340032, 1, 0);
+    two_images(&last.list);
+    last.hello.count = 2;
+    last.hello.current = 0;
+    last.hello.selected = 1;
+    last.hello.serving_crc = 0x9a15519d;
+    link_hello_t h = last.hello;
+    CHECK(!rom_list_needed(&last, &h));
+    // counters and the firmware string don't matter
+    h.reads += 1000; h.late = 3; h.switches = 9; h.phase = 2; h.fw[0] = 'x';
+    CHECK(!rom_list_needed(&last, &h));
+    // each field that goes with a list change does
+    h = last.hello; h.count = 3;                 CHECK(rom_list_needed(&last, &h));   // an add
+    h = last.hello; h.free -= 262144;            CHECK(rom_list_needed(&last, &h));   // an add or a remove
+    h = last.hello; h.selected = 0;              CHECK(rom_list_needed(&last, &h));   // a default from the menu
+    h = last.hello; h.current = 1;               CHECK(rom_list_needed(&last, &h));   // a restart
+    h = last.hello; h.serving_crc = 1;           CHECK(rom_list_needed(&last, &h));
+    h = last.hello; h.role = 1;                  CHECK(rom_list_needed(&last, &h));
+    h = last.hello; h.proto = LINK_PROTO + 1;    CHECK(rom_list_needed(&last, &h));
+    // no good list yet
+    h = last.hello;
+    last.list_st = LINK_E_TIMEOUT;
+    CHECK(rom_list_needed(&last, &h));
+    last.list_st = LINK_OK;
+    last.hello_st = LINK_E_TIMEOUT;
+    CHECK(rom_list_needed(&last, &h));
+    last.hello_st = LINK_OK;
+    last.powered = false;
+    CHECK(rom_list_needed(&last, &h));
+}
+
+int main(void) {
+    test_list_needed();
+    test_16bit_board();
+    test_16bit_on_port_b();
+    test_empty_board();
+    test_pair_matching();
+    test_pair_mismatch();
+    test_unpowered();
+    test_absent();
+    test_errors();
+    test_odd_sizes_left_out();
+    test_job_result();
+    test_full_board_fits_and_overflow();
+    if (failures) { printf("%d failure(s)\n", failures); return 1; }
+    printf("all passed\n");
+    return 0;
+}

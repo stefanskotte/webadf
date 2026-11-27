@@ -57,7 +57,7 @@ static int next_servable(romswitch_t *s, int from) { return step_servable(s, fro
 bool romswitch_init(romswitch_t *s) {
     memset(s, 0, sizeof *s);
     s->pending = -1;
-    s->count = rom_store_scan(s->entries, ROM_STORE_MAX);
+    s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
     s->current = rom_store_selected(s->entries, s->count);
     return s->current >= 0;
 }
@@ -88,7 +88,7 @@ bool romswitch_load(romswitch_t *s, int i) {
 // At a reset: read the store again (it may have changed over SWD), then put the image that should
 // boot in place if it isn't already.
 static void at_reset(romswitch_t *s) {
-    s->count = rom_store_scan(s->entries, ROM_STORE_MAX);
+    s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
     s->current = -1;
     for (int i = 0; i < s->count; i++)
         if (s->entries[i].offset == s->serving_offset && s->entries[i].crc32 == s->serving_crc) s->current = i;
@@ -313,9 +313,16 @@ static void finish(romswitch_t *s, run_result_t r) {
         s->serving_crc = s->entries[next].crc32;
         s->pending = -1;
         s->switches++;
-        bool saved = rom_store_select(&s->entries[next]);
-        printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
-               (unsigned long)s->shown_ms);
+        // A RESTART (the link, or the web) only changes what runs now: the default is left alone, so the next
+        // power-on or reset boots what it did before. The banner's hand-over is the Amiga's own choice: saved.
+        if (restarting) {
+            printf("switch    now serving entry %d, restarted (default unchanged; banner ran %lu ms)\n", next,
+                   (unsigned long)s->shown_ms);
+        } else {
+            bool saved = rom_store_select(&s->entries[next]);
+            printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
+                   (unsigned long)s->shown_ms);
+        }
     } else {
         remove_banner(s);   // not a reset after all (or the banner never finished): back to the image it had
         s->aborts++;
@@ -335,7 +342,7 @@ static void on_key(romswitch_t *s, uint8_t code) {
     else if (code == 0x45) to = s->current;                                     // Esc: keep the current one
     else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
     else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
-    if (n > 0)   // the n-th image this adapter can serve
+    if (n > 0)   // the n-th image this adapter can serve, in menu order (entries are sorted: rom_store_order)
         for (int i = 0, pos = 0; i < s->count; i++)
             if (rom_entry_servable(&s->entries[i]) && ++pos == n) { if (usable(s, i)) to = i; break; }
     if (to < 0 || to == s->next) return;

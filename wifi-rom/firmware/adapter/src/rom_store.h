@@ -7,9 +7,9 @@
  * (INTEGRATION.md) starting on a 4 KB sector, any size, until the first erased sector or the end of
  * flash. No fixed slots: a 256 KB image takes 260 KB, a 1 MB one 1 MB + 4 KB.
  *
- * The chosen image is kept in its own sector just below the store, as its flash offset and CRC, so
- * adding or removing other images never changes which one boots. The same sector holds this
- * adapter's role (rom_role_t).
+ * The chosen image is kept in the settings just below the store (two sectors, A/B), as its flash offset
+ * and CRC, so adding or removing other images never changes which one boots. The settings also hold this
+ * adapter's role (rom_role_t) and the menu order (rom_store_order).
  */
 #define ROM_STORE_START   0x00100000u
 #define ROM_STORE_END     (16u * 1024u * 1024u)
@@ -26,8 +26,23 @@ typedef struct rom_entry {
     bool kick;         // starts like a Kickstart: $111x then JMP
 } rom_entry_t;
 
-// Fills e[] with the images in flash, in order. Returns how many.
+// Fills e[] with the images in flash, in store order. Returns how many.
 int rom_store_scan(rom_entry_t *e, int max);
+
+/*
+ * The menu order: one order for the link's LIST, the banner's stepping and 1-9 keys, and "ROM n of m".
+ * rom_store_order sorts scanned entries into it in place: the images named in the settings first, in
+ * their order, then the rest in store order (so an image added later comes last). Returns n. Every
+ * scan whose indices anyone sees (romswitch, the link) is followed by it, so an index is a menu position.
+ */
+int rom_store_order(rom_entry_t *e, int n);
+int rom_store_order_len(void);   // how many images the settings name (0 = store order)
+// Saves the menu order (offsets of live images, no repeats, n <= ROM_STORE_MAX) and, if def, the default:
+// one settings write. False, with nothing written, if an offset or def isn't a live image.
+bool rom_store_arrange(const uint32_t *offsets, int n, const rom_entry_t *def);
+// The first of e[0..n) with this {crc, size} whose offset isn't in skip[0..nskip), or -1. ARRANGE resolves each
+// named image with the offsets already named as skip, so two copies of one image can both be named.
+int rom_entry_find(const rom_entry_t *e, int n, uint32_t crc, uint32_t size, const uint32_t *skip, int nskip);
 
 /*
  * Which part of the data bus this adapter drives. A 16-bit machine (A500, A600, A2000) has one adapter
@@ -57,6 +72,12 @@ static inline uint16_t rom_entry_word(const rom_entry_t *e, uint32_t idx) {
     return (uint16_t)(p[0] << 8 | p[1]);
 }
 
+// Copies payload bytes [pos, pos+len) of a live image (never its header) to out, byte by byte (out may be in
+// device memory). False, copying nothing, if e is NULL, len > ROM_READ_MAX or the range isn't inside the image.
+// Reads flash through XIP; never touches the table being served.
+#define ROM_READ_MAX 512u   // what the link's 600-byte answer buffer (USB RAM budget) can carry
+bool rom_store_read(const rom_entry_t *e, uint32_t pos, uint32_t len, uint8_t *out);
+
 // Which image boots. Returns the index into e[] of the selected one, or of the first servable image
 // if nothing valid is selected, or -1 if none can be served.
 int rom_store_selected(const rom_entry_t *e, int n);
@@ -65,8 +86,42 @@ bool rom_store_select(const rom_entry_t *e);
 
 // The flash offset just past the last image (deleted ones included): where the next one goes.
 uint32_t rom_store_end(void);
-// Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it).
+// Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it). The space comes
+// back with the next compaction.
 bool rom_store_delete(const rom_entry_t *e);
+
+/*
+ * Compaction: makes removed images' space usable again by moving the live images down over it, power-safe at
+ * every flash operation (the design is at the top of rom_store.c). Each step is one move (an image copied, header
+ * last, CRC checked, then switched over in one settings write) or one trim of the end; a 1 MB move takes a few
+ * seconds. Images keep their menu order and the default stays the default; the table being served is never
+ * touched.
+ */
+// The largest image an add can take now or after a compaction (what rom_store_fits would then accept); 0 when the
+// table is full (rom_store_full).
+uint32_t rom_store_free(void);
+// True if an add of `size` payload bytes fits at rom_store_end() now (and no compaction is half done, and the table
+// isn't full).
+bool rom_store_fits(uint32_t size);
+// True if ROM_STORE_MAX live images are in the store (or more, left by older firmware): an add is refused (WRITE_BEGIN
+// answers "no space"), as a scan would never list it. Compaction never moves or trims past images beyond the table.
+bool rom_store_full(void);
+// True if a compaction step was cut short (a power loss): the next step finishes or undoes it.
+bool rom_store_compacting(void);
+// One step: 1 if it did something (call again), 0 if there is nothing left to do, -1 if it failed (a flash
+// write that didn't verify, or a damaged image that can't be copied): the store is still whole.
+int rom_store_compact_step(void);
+// How many bytes the next step copies (0 for one that copies nothing: a trim, closing a bridge, nothing to do).
+// What a caller with a deadline uses to decide whether to start it.
+uint32_t rom_store_next_step_bytes(void);
+// Closes a compaction step cut short (rom_store_compacting), as the next step would: true if the store is settled.
+// No image moves (no on-move call); a few erases and programs. Called at start-up and by WRITE_BEGIN.
+bool rom_store_settle(void);
+// Steps until nothing is left to do. False if a step failed.
+bool rom_store_compact(void);
+// Called right after an image has moved (from -> to, its header offsets), before anything else runs: whoever
+// remembers images by offset (romswitch's serving_offset) follows it. NULL for none.
+void rom_store_on_move(void (*fn)(uint32_t from, uint32_t to));
 
 // CRC check of the payload against the header.
 bool rom_entry_crc_ok(const rom_entry_t *e);

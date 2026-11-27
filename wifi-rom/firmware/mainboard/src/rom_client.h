@@ -1,26 +1,23 @@
 #pragma once
 /*
  * The main board's webadf client for the `rom` device kind (INTEGRATION.md): register with a pairing code,
- * long-poll for the desired ROM, report status. Built on the floppy firmware's transport (TLS), HTTP framing
+ * long-poll for ROM jobs (romAck / romJob), report status. Built on the floppy firmware's transport (TLS), HTTP framing
  * and JSON scanner (wifi-floppy/firmware/src), so it speaks to the server exactly as a floppy board does;
  * only the payloads are the ROM ones.
  *
- * Every call blocks (core1, the network core) and is bounded by the transport's timeouts. Not thread-safe.
+ * Every call blocks (core0, the network core) and is bounded by the transport's timeouts. Not thread-safe.
  */
 #include <stdbool.h>
 #include <stdint.h>
 #include "transport.h"
 
-#define RC_SHA_HEX 64
-
+// A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
+// images is ~1.2 KB of it, hence 1536 (not 1024).
 typedef struct {
-    bool present;                      // false: "desired": null (keep what is served)
-    char sha256[RC_SHA_HEX + 1];       // the key for GET /api/device/rom/<sha256>
-    char rom_id[40];
-    char label[64];
-    uint32_t size;                     // 262144 or 524288
-    uint32_t bus;                      // 16 or 32
-} rc_desired_t;
+    int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
+    char kind[8];         // add | remove | arrange | restart | fetch; "" when kind or args didn't parse
+    char args[1536];
+} rc_job_t;
 
 typedef enum {
     RC_OK,          // a 2xx answer (poll: a body with a version)
@@ -28,6 +25,7 @@ typedef enum {
     RC_BAD_CODE,    // register: the pairing code was refused
     RC_HALTED,      // 401 (or 404 device_not_found): this board's token is gone; pair again
     RC_RETRY,       // network or server trouble: back off and try again
+    RC_INTERRUPTED, // poll: the transport's interrupted() hook cut the hold short (no fault: no backoff)
 } rc_result_t;
 
 typedef struct {
@@ -36,6 +34,7 @@ typedef struct {
     uint16_t port;
     const char *host_header;   // Host: (with the port when not the default)
     uint32_t http_status;      // the last answer's status, for the log
+    uint32_t version;          // poll: the last answer's version (the next poll's since)
 } rom_client_t;
 
 void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, const char *host_header);
@@ -43,8 +42,21 @@ void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, c
 // POST /api/device/register; on success the token is saved (token_store).
 rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac);
 
-// GET /api/device/poll?since=<since>. On RC_OK, *version and *d hold the answer.
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t *version, rc_desired_t *d);
+// GET /api/device/poll?since=<since>&romAck=<rom_ack>. On RC_OK, c->version holds the answer's version and
+// job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
+// A hook installed on the transport (t->interrupted) can end the hold: RC_INTERRUPTED, the connection dropped.
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, rc_job_t *job);
+// True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
+// server may already have marked a job in it as sent, and a restart is delivered once).
+bool rc_answer_started(void);
 
-// POST /api/device/status with the given JSON object (the caller builds it).
+// GET /api/device/rom/<sha256>: the WROM container streamed into buf (up to cap bytes; more is refused). RC_OK
+// with *len on a whole 200.
+rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
+                       uint32_t *len);
+// POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
+rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
+
+// POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
+#define RC_STATUS_MAX 3072
 rc_result_t rc_status(rom_client_t *c, const char *token, const char *json);

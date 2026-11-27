@@ -34,8 +34,8 @@ set(SHARED_NET
 
 add_executable(wifirom_main
   src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c
-  src/adapter_link.c src/rom_console.c
-  ${ADAPTER_SRC}/crc32.c
+  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c
+  ${ADAPTER_SRC}/crc32.c ${FLOPPY_SRC}/sha256.c
   ${SHARED_NET}
 )
 # src first: the floppy's directory is searched after this board's own headers.
@@ -57,6 +57,7 @@ pico_configure_ip4_address(wifirom_main PRIVATE CYW43_DEFAULT_IP_AP_ADDRESS 192.
 target_compile_options(wifirom_main PRIVATE -Wall -Wno-unused-parameter)
 target_link_libraries(wifirom_main
   pico_stdlib pico_multicore pico_flash hardware_flash hardware_spi hardware_adc hardware_watchdog hardware_sync
+  hardware_psram   # PSRAM up at boot (runtime_init_setup_psram): the image buffer of an add or a fetch (net_main.c)
   pico_cyw43_arch_lwip_threadsafe_background pico_lwip_mbedtls pico_mbedtls pico_lwip_sntp pico_rand)
 
 # The SDK's altcp_tls_mbedtls.c needs these (floppy CMakeLists.txt explains); source properties are per directory.

@@ -6,9 +6,13 @@
     link.py select <n>            boot image n from the Amiga's next reset
     link.py role 16|hi|lo         from the Amiga's next reset
     link.py delete <n>
+    link.py arrange <i> <j> ...   menu order (indices from list; the rest follow in store order)
+    link.py arrange --default <i> [<j> ...]   the same, and image i becomes the default
+                                  (with no order given, the current one is kept)
     link.py upload <rom> [<rom2>] any Kickstart dump (see romslot.py); added to the store
     link.py log [-f]              the adapter's log (-f: keep following)
-    link.py restart <n>           restart the running Amiga into image n now (it becomes the default)
+    link.py read <n> <file>       copy image n's payload back out of the adapter's flash (512 bytes at a time)
+    link.py restart <n>           restart the running Amiga into image n now (the default is left alone)
     link.py menu                  restart the running Amiga into the ROM banner (pick with the keys)
       Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
@@ -35,10 +39,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romslot  # noqa: E402
 
 STATUS = {0: "ok", 1: "unknown command", 2: "bad arguments", 3: "no space", 4: "CRC mismatch",
-          5: "out of order", 6: "flash write failed"}
+          5: "out of order", 6: "flash write failed", 7: "busy compacting the store (ask again)"}
 BRIDGE = {1: "no READY from the adapter (timeout)", 2: "adapter not powered (Amiga off?)", 3: "bad frame"}
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 ROLE_NAMES = ["16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"]
+
+
+class AdapterError(IOError):
+    def __init__(self, status, msg):
+        super().__init__(msg)
+        self.status = status
 
 
 class Link:
@@ -85,7 +95,7 @@ class Link:
         if echo != cmd:
             raise IOError(f"answer to command {echo:#x}, expected {cmd:#x}")
         if st:
-            raise IOError(f"adapter: {STATUS.get(st, st)}")
+            raise AdapterError(st, f"adapter: {STATUS.get(st, st)}")
         return body
 
 
@@ -99,9 +109,10 @@ def find_port():
 def cmd_hello(l):
     b = l.call(0x01)
     proto, role, count, cur, sel, phase = struct.unpack_from("<BBBbbB", b)
-    crc, reads, late, switches = struct.unpack_from("<4I", b, 6)
-    print(f"{b[22:].decode(errors='replace')}  (link protocol {proto})")
+    crc, reads, late, switches, free = struct.unpack_from("<5I", b, 6)
+    print(f"{b[26:].decode(errors='replace')}  (link protocol {proto})")
     print(f"role {ROLE_NAMES[role]}; {count} image(s); serving {cur} (crc32 {crc:08x}); selected {sel}")
+    print(f"free {free // 1024} KB (removed images' space included: an upload compacts first)")
     print(f"bus {reads} reads, {late} late; {switches} switches; banner phase {phase}")
 
 
@@ -114,14 +125,68 @@ def cmd_list(l):
         mark = ("*" if i == sel else " ") + (">" if i == cur else " ")
         note = "" if flags & 2 else "  [wrong size for this role]"
         print(f"{mark} {i:2d}  @0x{off:07x}  {size // 1024:4d} KB  crc32 {crc:08x}  {what}{note}")
-    print("   (* = selected for the next reset, > = being served now)")
+    print("   (menu order; * = selected for the next reset, > = being served now)")
+
+
+def list_images(l):
+    b = l.call(0x02)
+    count = b[0]
+    return [struct.unpack_from("<3I", b, 3 + 17 * i) for i in range(count)]   # (offset, size, crc)
+
+
+READ_MAX = 512
+
+
+def cmd_read(l, idx, path):
+    imgs = list_images(l)
+    if not 0 <= idx < len(imgs):
+        sys.exit(f"read: no image {idx} (list shows {len(imgs)})")
+    _, size, crc = imgs[idx]
+    got = bytearray()
+    with open(path, "wb") as f:
+        while len(got) < size:
+            n = min(READ_MAX, size - len(got))
+            got += l.call(0x09, struct.pack("<3IH", crc, size, len(got), n))
+            if len(got) % (64 * 1024) == 0:
+                print(f"\r{len(got) // 1024} / {size // 1024} KB", end="", flush=True)
+        f.write(got)
+    ok = zlib.crc32(bytes(got)) == crc
+    print(f"\r{size // 1024} KB written to {path}; crc32 {zlib.crc32(bytes(got)):08x} {'matches' if ok else 'DOES NOT MATCH'} the image's {crc:08x}")
+    if not ok:
+        sys.exit(1)
+
+
+def cmd_arrange(l, idx, default):
+    imgs = list_images(l)
+    for i in idx + ([default] if default is not None else []):
+        if not 0 <= i < len(imgs):
+            raise IOError(f"no image {i} (list has {len(imgs)})")
+    if len(set(idx)) != len(idx):
+        raise IOError("an image is named twice")
+    order = idx if idx else list(range(len(imgs)))   # --default alone: keep the current order
+    p = bytes([len(order)]) + b"".join(struct.pack("<II", imgs[i][2], imgs[i][1]) for i in order)
+    if default is None:
+        p += bytes([0]) + struct.pack("<II", 0, 0)
+    else:
+        p += bytes([1]) + struct.pack("<II", imgs[default][2], imgs[default][1])
+    l.call(0x08, p)
+    cmd_list(l)
 
 
 def cmd_upload(l, roms):
     img, desc = romslot.normalise(romslot.read_inputs(roms, None))
     crc = zlib.crc32(img) & 0xFFFFFFFF
     print(f"{len(img) // 1024} KB, crc32 {crc:08x}, layout: {desc}")
-    off = struct.unpack("<I", l.call(0x10, struct.pack("<II", len(img), crc)))[0]
+    for _ in range(30):   # a compaction to make room answers "busy" every ~10 s until it is done
+        try:
+            off = struct.unpack("<I", l.call(0x10, struct.pack("<II", len(img), crc)))[0]
+            break
+        except AdapterError as e:
+            if e.status != 7:
+                raise
+            print("  compacting the store to make room ...")
+    else:
+        raise IOError("adapter: still compacting")
     t0 = time.time()
     for pos in range(0, len(img), 1024):
         l.call(0x11, struct.pack("<I", pos) + img[pos:pos + 1024])
@@ -155,10 +220,12 @@ def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
     ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
+                                    "arrange", "read",
                                     "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--restart", action="store_true", help="with select: restart the Amiga into it")
     ap.add_argument("-f", "--follow", action="store_true", help="with log: keep following")
+    ap.add_argument("--default", type=int, help="with arrange: this image (index from list) becomes the default")
     a = ap.parse_args()
     port = a.port or find_port()
     if a.cmd == "bootsel":
@@ -202,6 +269,14 @@ def main():
             print(f"deleted {a.args[0]}")
         elif a.cmd == "upload":
             cmd_upload(l, a.args)
+        elif a.cmd == "read":
+            if len(a.args) != 2:
+                sys.exit("read: link.py read <n> <file>")
+            cmd_read(l, int(a.args[0]), a.args[1])
+        elif a.cmd == "arrange":
+            if not a.args and a.default is None:
+                sys.exit("arrange: give the order (indices from list) and/or --default <i>")
+            cmd_arrange(l, [int(x) for x in a.args], a.default)
     except (IOError, TimeoutError) as e:
         sys.exit(f"link: {e}")
 

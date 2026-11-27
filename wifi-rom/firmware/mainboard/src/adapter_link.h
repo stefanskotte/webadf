@@ -15,16 +15,19 @@
 #include <stdint.h>
 
 #define LINK_PORTS 2
+#define LINK_PROTO 2   // HELLO byte 0 of an adapter that has ARRANGE and READ
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
 typedef enum {
     LINK_OK = 0,
     // the adapter's own status codes (link.c)
     LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
+    LINK_E_BUSY,             // compacting the store to make room for an upload: ask again (link_upload does)
     // this end's
     LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
     LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
     LINK_E_PROTOCOL,         // an answer that doesn't fit (wrong command echoed, bad length)
+    LINK_E_BUSY_LOCAL,       // the other core holds the link (link_lock timed out)
 } link_status_t;
 
 const char *link_status_str(link_status_t s);
@@ -33,6 +36,7 @@ typedef struct {
     uint8_t proto, role, count, phase;
     int8_t current, selected;
     uint32_t serving_crc, reads, late, switches;
+    uint32_t free;   // the largest image an upload can add (removed images' space counts: it compacts first)
     char fw[48];
 } link_hello_t;
 
@@ -49,7 +53,20 @@ typedef struct {
     link_image_t img[LINK_MAX_IMAGES];
 } link_list_t;
 
+// An image on the link by identity (indices shift; the adapter matches crc + size).
+typedef struct {
+    uint32_t crc, size;
+} link_ref_t;
+
+#define LINK_READ_MAX 512   // READ's largest piece
+
+// Sets up the pins and the lock: before core1 starts.
 void link_init(void);
+// Both cores use the link: every call below takes the lock for its exchange (link_upload for the whole upload).
+// A caller that wants several exchanges in a row, or doesn't want to wait for the other core, takes it first:
+// link_lock(ms) waits up to ms (UINT32_MAX: forever), false if the other core kept it. Recursive.
+bool link_lock(uint32_t ms);
+void link_unlock(void);
 // True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on).
 bool link_powered(int port);
 
@@ -58,11 +75,25 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
 
 link_status_t link_hello(int port, link_hello_t *h);
 link_status_t link_list(int port, link_list_t *l);
+// The same with each wait for READY bounded by ready_ms (link_hello/link_list: LINK_WAIT_LONG). The watch asks
+// with LINK_WAIT_QUICK, so a dead or wedged adapter can't hold a poll past its read timeout.
+#define LINK_WAIT_LONG  20000
+#define LINK_WAIT_QUICK 500
+#define LINK_WAIT_LIST  3000   // LIST walks the store: hundreds of ms on real flash (bench 2026-11-27)
+// WRITE_BEGIN may compact first: the adapter stops after a 15 s budget (link.c COMPACT_BUDGET_US) but always finishes
+// the step it is in, and one 512 KB step at datasheet maximums (block erases ~2 s, page programs ~3 ms) runs past 20 s.
+#define LINK_WAIT_WRITE_BEGIN 30000
+link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms);
+link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms);
 link_status_t link_select(int port, int i);
 link_status_t link_role(int port, int role);
 link_status_t link_delete(int port, int i);
 // The adapter's printf output since the last call, NUL-terminated.
 link_status_t link_log(int port, char *buf, size_t max, size_t *got);
+// The menu order (images not named follow in store order) and, def not NULL, the default: one settings write.
+link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_ref_t *def);
+// Bytes [pos, pos+len) of the image img (len <= LINK_READ_MAX), from the adapter's flash.
+link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len);
 // Restart the running Amiga into image i now (i < 0: into the banner). See romswitch_trap.
 link_status_t link_restart(int port, int i);
 // Adds a whole image (the 68k's view, big-endian) to the adapter's store; *index = where it landed.

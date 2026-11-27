@@ -11,23 +11,46 @@
  *
  * Commands (payloads little-endian):
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
- *                        serving crc u32, reads u32, late u32, switches u32, fw string
- *   0x02 LIST         -> count u8, selected i8, current i8, then per image: offset u32, size u32,
- *                        crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable in this role)
+ *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
+ *                        (free: the largest image an upload can add now or after a compaction)
+ *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
+ *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
+ *                        in this role). Every index on the link is a position in this list.
  *   0x03 SELECT i     boot image i from the Amiga's next reset
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
- *   0x05 DELETE i     clear image i's magic (the space is reused only by a future compaction)
+ *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
  *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
  *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
  *                     restart takes a frame or two, and the link is busy until it is done.
+ *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
+ *                     (images not named follow in store order) and, if has_default, the default; one
+ *                     settings write. Two copies of one image (same crc and size) are named by naming it
+ *                     twice: each naming takes the next copy, in menu order, not named yet. Bad arguments if an
+ *                     image isn't in the store, is named more often than it has copies, or the default can't be
+ *                     served in this role. (The default's 8 bytes may be left out when has_default is 0.)
+ *   0x09 READ         crc u32, size u32, pos u32, len u16 (len <= 512) -> payload bytes [pos, pos+len) of the
+ *                     live image {crc, size} (never the header), read from flash. Bad arguments if there is no
+ *                     such image or the range isn't inside it. For copy-back, a piece at a time.
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
+ *        If the end lacks room but removed images' space would make it fit, the store is compacted first
+ *        (rom_store.c; the Amiga keeps running). That can take a while: after COMPACT_BUDGET_US of it the answer is
+ *        status 7 (busy), with the work so far kept: send WRITE_BEGIN again to carry on.
+ *        No space (3) also when ROM_STORE_MAX images are in the store already (HELLO's free is 0 then).
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
  *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
  *        at the end the CRC is checked over flash and only then the WROM header is written (issue #11).
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
- * 6 flash write failed.
+ * 6 flash write failed, 7 busy compacting (ask again).
+ */
+/*
+ * ALIGNMENT. The frames (L->rx, L->tx) and the rest of link_buf_t live in the USB controller's RAM (DPRAM), which
+ * is device memory: an unaligned halfword or word access there HARD-FAULTS (a request's fields sit at odd offsets).
+ * So every multi-byte field is read and written byte by byte through volatile (get16/get32/put16/put32), never by
+ * casting or by an expression like `a[12] | a[13] << 8` the compiler may merge into one ldrh; and link.c is built
+ * with -mno-unaligned-access (CMakeLists.txt), so GCC never emits an unaligned access here even where it merges.
+ * Host tests can't catch this (x86/arm64 allow unaligned access).
  */
 #include "link.h"
 
@@ -39,6 +62,7 @@
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
 #include "hardware/sync.h"
+#include "hardware/timer.h"
 #include "hardware/xip_cache.h"
 #include "pico/stdio.h"
 #include "pico/stdio/driver.h"
@@ -47,9 +71,23 @@
 #include "rom_store.h"
 
 #define LINK_SPI spi1
-#define PROTO 1
+#define PROTO 2
 
-enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH };
+enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
+
+// A response is [len u16][cmd][status] + payload in L->tx: the largest payloads must fit.
+#define TX_HEAD 4
+_Static_assert(TX_HEAD + 3 + 17 * ROM_STORE_MAX <= LINK_TX_MAX, "a full LIST answer must fit in LINK_TX_MAX");
+_Static_assert(TX_HEAD + ROM_READ_MAX <= LINK_TX_MAX, "a READ answer of ROM_READ_MAX bytes must fit in LINK_TX_MAX");
+
+// WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 30 s for READY: adapter_link.h LINK_WAIT_WRITE_BEGIN). A step is
+// started only if its estimate fits in what is left: COMPACT_US_PER_64K per 64 KB copied (a block erase ~150 ms and
+// 256 page programs ~130 ms typical, rounded up), plus COMPACT_STEP_US for the settings writes and the filler. A
+// 1 MB image is ~5.6 s by that. The first step always starts, so an image bigger than ~3 MB (not a Kickstart: those
+// are 1 MB at most) can take its own time; the answer then may come late, the work is still done.
+#define COMPACT_BUDGET_US 15000000u
+#define COMPACT_US_PER_64K 330000u
+#define COMPACT_STEP_US    300000u
 
 static link_buf_t *L;
 static romswitch_t *SW;
@@ -85,19 +123,32 @@ static void arm_tx(uint32_t n) {
 }
 
 // Starts over between exchanges: SPI reset (empties both FIFOs), receiver armed, READY low.
+// READY drops LAST: the main board sends its next request as soon as it sees READY low, so the SPI must be restarted
+// and the receive DMA armed by then (else the request's bytes are lost and it never gets an answer), and
+// `responding` cleared, so that request is handled as a request.
 static void idle(void) {
-    gpio_put(WIFIROM_LINK_READY_PIN, 0);
     dma_channel_abort(tx_dma);
     dma_channel_abort(rx_dma);
     spi_deinit(LINK_SPI);
     spi_start();
     arm_rx();
     responding = false;
+    gpio_put(WIFIROM_LINK_READY_PIN, 0);
+}
+
+// The store compacted an image from one offset to another: what is served and listed follows it.
+static void moved(uint32_t from, uint32_t to) {
+    if (SW->serving_offset == from) SW->serving_offset = to;
+    for (int i = 0; i < ROM_STORE_MAX; i++) {
+        if (i < SW->count && SW->entries[i].offset == from) SW->entries[i].offset = to;
+        if (SW->info[i].offset == from) SW->info[i].offset = to;   // the banner's per-image cache
+    }
 }
 
 void link_init(link_buf_t *b, romswitch_t *sw) {
     L = b;
     SW = sw;
+    rom_store_on_move(moved);
     memset(L, 0, sizeof *L);
     L->page_addr = ~0u;
     gpio_init(WIFIROM_LINK_READY_PIN);
@@ -127,6 +178,7 @@ static uint32_t get32(const uint8_t *p) {
     const volatile uint8_t *q = p;
     return q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24;
 }
+static uint32_t get16(const uint8_t *p) { const volatile uint8_t *q = p; return (uint32_t)(q[0] | q[1] << 8); }
 
 static void flash_program_page(uint32_t addr, const uint8_t *page) {
     uint32_t irq = save_and_disable_interrupts();
@@ -169,13 +221,32 @@ static int find_selected(void) {
     return rom_store_selected(SW->entries, SW->count);
 }
 
-// Reads the store again after a change made over the link; the table being served is not touched.
+// Where entry `old` (an index into the list before a rescan) is now, by offset + CRC; -1 if gone.
+static int refind(const rom_entry_t *was, int old) {
+    if (old < 0) return -1;
+    for (int i = 0; i < SW->count; i++)
+        if (SW->entries[i].offset == was->offset && SW->entries[i].crc32 == was->crc32) return i;
+    return -1;
+}
+
+// Reads the store again after a change made over the link, in menu order; the table being served is not
+// touched. Indices romswitch holds (pending, next) follow their images, as the list may have been reordered.
 static void rescan(void) {
-    SW->count = rom_store_scan(SW->entries, ROM_STORE_MAX);
+    rom_entry_t pend = {0}, next = {0};
+    int old_pending = SW->pending >= 0 && SW->pending < SW->count ? SW->pending : -1;
+    int old_next = SW->next >= 0 && SW->next < SW->count ? SW->next : -1;
+    if (old_pending >= 0) pend = SW->entries[old_pending];
+    if (old_next >= 0) next = SW->entries[old_next];
+    SW->count = rom_store_order(SW->entries, rom_store_scan(SW->entries, ROM_STORE_MAX));
     SW->current = -1;
     for (int i = 0; i < SW->count; i++)
         if (SW->entries[i].offset == SW->serving_offset && SW->entries[i].crc32 == SW->serving_crc) SW->current = i;
+    SW->pending = refind(&pend, old_pending);
+    if (old_next >= 0) { int j = refind(&next, old_next); SW->next = j >= 0 ? j : 0; }
 }
+
+// The live entry with this {crc, size}, or -1 (the first, if there are copies).
+static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->entries, SW->count, crc, size, NULL, 0); }
 
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
 static int handle(uint32_t n, uint32_t *plen) {
@@ -194,6 +265,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         p = put32(p, rom_bus_reads());
         p = put32(p, rom_bus_late());
         p = put32(p, SW->switches);
+        p = put32(p, rom_store_free());
         for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
         break;
     }
@@ -244,11 +316,60 @@ static int handle(uint32_t n, uint32_t *plen) {
         if (na != 1) return ST_ARGS;
         if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
         break;
+    case 0x08: {   // ARRANGE n {crc size}*n has_default {crc size}
+        rescan();
+        if (na < 1) return ST_ARGS;
+        uint32_t cnt = a[0];
+        if (cnt > ROM_STORE_MAX || (na != 1 + 8 * cnt + 9 && na != 1 + 8 * cnt + 1)) return ST_ARGS;
+        uint32_t offs[ROM_STORE_MAX];
+        for (uint32_t j = 0; j < cnt; j++) {   // a repeat names the next copy of that image not named yet
+            int i = rom_entry_find(SW->entries, SW->count, get32(a + 1 + 8 * j), get32(a + 5 + 8 * j), offs, (int)j);
+            if (i < 0) return ST_ARGS;   // no such image, or named more often than it has copies
+            offs[j] = SW->entries[i].offset;
+        }
+        const uint8_t *d = a + 1 + 8 * cnt;
+        const rom_entry_t *def = NULL;
+        if (d[0]) {
+            if (na != 1 + 8 * cnt + 9) return ST_ARGS;
+            int i = find_image(get32(d + 1), get32(d + 5));
+            if (i < 0 || !rom_entry_servable(&SW->entries[i])) return ST_ARGS;
+            def = &SW->entries[i];
+        }
+        if (!rom_store_arrange(offs, (int)cnt, def)) return ST_FLASH;
+        rescan();
+        printf("link      arrange: %lu named%s\n", (unsigned long)cnt, def ? ", new default" : "");
+        break;
+    }
+    case 0x09: {   // READ crc size pos len
+        rescan();
+        if (na != 14) return ST_ARGS;
+        int i = find_image(get32(a), get32(a + 4));
+        uint32_t pos = get32(a + 8), len = get16(a + 12);
+        if (i < 0 || !rom_store_read(&SW->entries[i], pos, len, p)) return ST_ARGS;
+        p += len;
+        break;
+    }
     case 0x10: {   // WRITE_BEGIN size crc
         if (na != 8) return ST_ARGS;
-        uint32_t size = get32(a), crc = get32(a + 4), off = rom_store_end();
+        uint32_t size = get32(a), crc = get32(a + 4);
         if (size == 0 || (size & 3)) return ST_ARGS;
-        if (off + 16 + size + FLASH_SECTOR_SIZE > ROM_STORE_END) return ST_SPACE;
+        L->writing = false;
+        if (rom_store_compacting() && !rom_store_settle()) return ST_FLASH;   // a step cut short: closed first
+        if (rom_store_full()) return ST_SPACE;   // ROM_STORE_MAX live: a scan would never list another
+        if (!rom_store_fits(size)) {   // compact first, if that would make it fit
+            if (rom_store_free() < size) return ST_SPACE;
+            printf("link      upload: compacting the store to make room\n");
+            uint32_t t0 = time_us_32();
+            int r = 1;
+            for (bool first = true; !rom_store_fits(size) && r > 0; first = false) {
+                uint32_t est = COMPACT_STEP_US + (rom_store_next_step_bytes() + 0xffffu) / 0x10000u * COMPACT_US_PER_64K;
+                if (!first && time_us_32() - t0 + est > COMPACT_BUDGET_US) { rescan(); return ST_BUSY; }
+                r = rom_store_compact_step();
+            }
+            rescan();
+            if (!rom_store_fits(size)) return r < 0 ? ST_FLASH : ST_SPACE;
+        }
+        uint32_t off = rom_store_end();
         L->writing = true;
         L->w_off = off;
         L->w_size = size;

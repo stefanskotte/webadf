@@ -60,6 +60,9 @@ int main(void) {
     uint32_t ready_ms = to_ms_since_boot(get_absolute_time());
     link_init(linkb, &sw);   // works without an image too: that is how a first image can arrive
     link_log_init();         // printf goes over the link as well as RTT
+    // A compaction step cut short by a power loss is closed now (the bus already serves from SRAM; no image moves),
+    // so the store is settled whether or not an upload ever comes (swd.sh won't change an unsettled one).
+    if (rom_store_compacting()) printf("store     closing a compaction step cut short: %s\n", rom_store_settle() ? "done" : "FAILED");
 
     uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {
@@ -82,7 +85,10 @@ int main(void) {
                (unsigned long)(time_us_64() / 1000000), (unsigned long)(clock_get_hz(clk_sys) / 1000));
         if (qe_set) printf("flash     QE was 0 and has been set\n");
         printf("role      %s\n", rom_role_name(rom_role()));
-        printf("store     %d image%s, %d servable\n", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
+        int named = rom_store_order_len();
+        printf("store     %d image%s, %d servable, in menu order", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
+        if (named) printf(" (%d named, the rest in store order)\n", named);
+        else printf(" (store order: none arranged)\n");
         for (int i = 0; i < sw.count; i++) {
             const rom_entry_t *e = &sw.entries[i];
             const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;

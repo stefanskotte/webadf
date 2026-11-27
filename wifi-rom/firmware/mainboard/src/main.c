@@ -22,15 +22,13 @@
 #include "wf_log.h"
 
 static void net_line(void) {
-    rc_desired_t d;
-    net_desired(&d);
     uint8_t m[6];
     net_radio_mac(m);
-    printf("net: %s; setup network %s%02X%02X; desired version %lu", net_state_name(g_net_state), PORTAL_AP_PREFIX,
-           m[4], m[5], (unsigned long)g_net_version);
-    if (d.present) printf(": %s (%lu KB, %lu-bit, sha256 %.16s...)", d.label, (unsigned long)d.size / 1024,
-                          (unsigned long)d.bus, d.sha256);
-    printf("\n");
+    printf("net: %s; setup network %s%02X%02X; poll version %lu; last job %d\n", net_state_name(g_net_state),
+           PORTAL_AP_PREFIX, m[4], m[5], (unsigned long)g_net_version, g_net_job);
+    static char ports[160];
+    net_ports_line(ports, sizeof ports);
+    printf("net: adapters %s\n", ports);
 }
 
 // The floppy's server-override grammar ("wf server ...", "wf reboot"): serial_cmd.c parses, this acts.
