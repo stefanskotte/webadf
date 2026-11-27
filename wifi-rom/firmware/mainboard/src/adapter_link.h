@@ -75,6 +75,12 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
 
 link_status_t link_hello(int port, link_hello_t *h);
 link_status_t link_list(int port, link_list_t *l);
+// The same with each wait for READY bounded by ready_ms (link_hello/link_list: LINK_WAIT_LONG). The watch asks
+// with LINK_WAIT_QUICK, so a dead or wedged adapter can't hold a poll past its read timeout.
+#define LINK_WAIT_LONG  20000
+#define LINK_WAIT_QUICK 500
+link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms);
+link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms);
 link_status_t link_select(int port, int i);
 link_status_t link_role(int port, int role);
 link_status_t link_delete(int port, int i);

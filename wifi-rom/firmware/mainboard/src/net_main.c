@@ -12,8 +12,9 @@
  * Amiga's menu, an adapter coming or going) ends the hold and is reported at once. The console on core1 uses the
  * link too: adapter_link.c's lock keeps the two apart, and the watch skips a round while the console holds it.
  *
- * Running a job is the next stage (Task 6). For now a delivered job is logged and left unacked; the server sends
- * a sent, unacked job again on every poll at once, so after one the next poll waits JOB_PACE_MS.
+ * A delivered job (romJob) is run at once, one at a time, with no poll while it runs (rom_jobs.c); its result goes
+ * out in a status report, with the adapters' fresh lists, before the next poll, which then acks it (romAck). The
+ * image an add downloads, or a fetch reads back, sits in PSRAM (s_img).
  * Core1 drains the log and runs the USB console.
  *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
@@ -26,6 +27,7 @@
 #include <string.h>
 #include "adapter_link.h"
 #include "config_store.h"
+#include "hardware/psram.h"
 #include "net_radio.h"
 #include "override_store.h"
 #include "pico/flash.h"
@@ -33,6 +35,7 @@
 #include "portal_net.h"
 #include "provisioning.h"
 #include "rom_client.h"
+#include "rom_jobs.h"
 #include "rom_report.h"
 #include "secure_zero.h"
 #include "sntp_time.h"
@@ -51,7 +54,7 @@ volatile int g_net_job;            // the last job the server delivered (0: none
 
 #define WATCH_MS       5000    // the adapter watch's period
 #define PORT_RETRY_MS  60000   // a port whose adapter didn't answer is asked again after this (a timeout is 20 s)
-#define JOB_PACE_MS    5000    // after a delivered job that isn't run yet: wait before polling again
+#define JOB_PACE_MS    5000    // after a job that can't be run or acked (no readable seq): wait before polling again
 #define STATUS_MS      60000
 
 static rom_board_t s_board;
@@ -59,7 +62,11 @@ static bool s_port_wait[LINK_PORTS];
 static uint32_t s_port_retry_at[LINK_PORTS];
 static uint32_t s_watch_at;
 static bool s_scanned;
-static uint32_t s_rom_ack;            // the last job finished: none run yet (Task 6)
+static uint32_t s_rom_ack;            // the last job finished (0: none since boot)
+static rc_job_result_t s_job_res;     // its result, reported with every status from then on (settling is idempotent)
+static bool s_have_res;
+// The image an add downloads (the WROM container) or a fetch reads back: PSRAM, which the SDK brings up at boot.
+static __uninitialized_psram("romimg") uint8_t s_img[ROM_WROM_MAX];
 static char s_rom_json[2560];         // the `rom` object as last built (worst case ~2.1 KB, test_report.c)
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 
@@ -153,9 +160,9 @@ static void run_portal(const char *last_error) {
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-// HELLO + LIST of both ports into s_board. Skipped while the console holds the link (an upload): next round.
-static void board_scan(void) {
-    if (!link_lock(0)) return;
+// HELLO + LIST of both ports into s_board. Skipped if the console holds the link (an upload) past lock_ms: next round.
+static void board_scan(uint32_t lock_ms) {
+    if (!link_lock(lock_ms)) return;
     for (int p = 0; p < LINK_PORTS; p++) {
         rom_port_t *q = &s_board.port[p];
         if (!link_powered(p)) {
@@ -165,8 +172,8 @@ static void board_scan(void) {
         }
         if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) continue;
         q->powered = true;
-        q->hello_st = link_hello(p, &q->hello);
-        q->list_st = q->hello_st ? q->hello_st : link_list(p, &q->list);
+        q->hello_st = link_hello_ms(p, &q->hello, LINK_WAIT_QUICK);
+        q->list_st = q->hello_st ? q->hello_st : link_list_ms(p, &q->list, LINK_WAIT_QUICK);
         s_port_wait[p] = q->hello_st == LINK_E_TIMEOUT || q->list_st == LINK_E_TIMEOUT;
         if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
     }
@@ -179,12 +186,15 @@ static void board_scan(void) {
 }
 
 // Scans the adapters and rebuilds the `rom` object. True if it differs from the last one sent.
-static bool watch(void) {
+static bool watch_ms(uint32_t lock_ms) {
     s_watch_at = now_ms();
-    board_scan();
-    if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, NULL) < 0) s_rom_json[0] = 0;
+    board_scan(lock_ms);
+    if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
+        s_rom_json[0] = 0;
     return strcmp(s_rom_json, s_rom_sent) != 0;
 }
+
+static bool watch(void) { return watch_ms(0); }
 
 // The poll's interrupted() hook: the watch, when due. True (end the hold) when the adapters changed.
 static bool watch_hook(void *ctx) {
@@ -204,19 +214,84 @@ static bool watch_sleep(uint32_t ms) {
     return changed;
 }
 
-static bool report_status(rom_client_t *c, const char *token) {
+static rc_result_t report_status(rom_client_t *c, const char *token) {
     static char json[RC_STATUS_MAX];
     if (!s_scanned) watch();
     int n = snprintf(json, sizeof json,
                      "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s}",
                      (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(),
                      s_rom_json[0] ? ",\"rom\":" : "", s_rom_json);
-    if (n < 0 || n >= (int)sizeof json) { wf_logf(WF_ERR, "status: too long (%d)", n); return false; }
+    if (n < 0 || n >= (int)sizeof json) { wf_logf(WF_ERR, "status: too long (%d)", n); return RC_RETRY; }
     // Counted as sent even if it fails: the retry comes after the next poll, not from the watch ending each hold.
     memcpy(s_rom_sent, s_rom_json, sizeof s_rom_sent);
     rc_result_t r = rc_status(c, token, json);
     if (r != RC_OK) wf_logf(WF_WARN, "status: not sent (%d, HTTP %lu)", (int)r, (unsigned long)c->http_status);
+    return r;
+}
+
+// --- jobs ---
+
+typedef struct {
+    rom_client_t *c;
+    const char *token;
+} job_net_t;
+
+static bool job_download(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len) {
+    job_net_t *n = ctx;
+    rc_result_t r = rc_get_rom(n->c, n->token, sha256, buf, cap, len);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "job: download %.12s failed (%d, HTTP %lu)", sha256, (int)r,
+                            (unsigned long)n->c->http_status);
     return r == RC_OK;
+}
+
+static bool job_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
+    job_net_t *n = ctx;
+    rc_result_t r = rc_put_rom(n->c, n->token, wrom, len);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "job: rom-upload failed (%d, HTTP %lu)", (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
+// The image buffer, if PSRAM is there (NULL: add and fetch answer "no memory").
+static uint8_t *image_buffer(void) {
+    static int ok = -1;
+    if (ok < 0) {
+        ok = psram_is_available() && psram_check_address(&s_img[sizeof s_img - 1]);
+        if (!ok) wf_logf(WF_ERR, "no PSRAM: ROM add and fetch can't run");
+    }
+    return ok ? s_img : NULL;
+}
+
+// Runs a delivered job and reports its result: true when the report is in (the next poll acks it), false when the
+// board must pair again.
+static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
+    wf_logf(WF_INFO, "job %d: %s %.200s", job->seq, job->kind[0] ? job->kind : "(unreadable)", job->args);
+    static job_net_t net;
+    net.c = c;
+    net.token = token;
+    rom_job_env_t env = {job_download, job_upload, &net, image_buffer(), sizeof s_img};
+    uint32_t t0 = now_ms();
+    s_job_res = rom_job_run(job, &env);
+    s_have_res = true;
+    s_rom_ack = (uint32_t)job->seq;
+    wf_logf(s_job_res.ok ? WF_INFO : WF_WARN, "job %d: %s%s (index %d, %lu ms)", job->seq,
+            s_job_res.ok ? "done" : "failed: ", s_job_res.error, s_job_res.index,
+            (unsigned long)(now_ms() - t0));
+    // The adapters as they are now, every port asked (a port waiting out a timeout too): the web settles the job
+    // against this list.
+    memset(s_port_wait, 0, sizeof s_port_wait);
+    watch_ms(5000);
+    // The result must be in before the ack: keep at it.
+    for (uint32_t backoff = 1000;;) {
+        rc_result_t r = report_status(c, token);
+        tls_release_if_unreusable();
+        if (r == RC_OK) return true;
+        if (r == RC_HALTED) return false;
+        g_net_state = NET_OFFLINE;
+        watch_sleep(backoff);
+        backoff = backoff < 60000 ? backoff * 2 : 60000;
+    }
 }
 
 // The poll loop. Returns when the board must pair again (its token was refused).
@@ -225,13 +300,14 @@ static void poll_loop(rom_client_t *c, const char *token) {
     uint32_t since = 0;               // 0 on every cold boot (the device contract)
     uint32_t backoff = 1000, last_status = 0;
     bool owe_status = true;
-    int logged_job = 0;
     static rc_job_t job;
     transport_t *t = tls_transport();
     for (;;) {
         uint32_t now = now_ms();
         if (owe_status || now - last_status >= STATUS_MS) {
-            owe_status = !report_status(c, token);
+            rc_result_t sr = report_status(c, token);
+            if (sr == RC_HALTED) { wf_logf(WF_WARN, "status: token refused: pairing again"); return; }
+            owe_status = sr != RC_OK;
             last_status = now;
         }
         t->interrupted = watch_hook;
@@ -255,14 +331,17 @@ static void poll_loop(rom_client_t *c, const char *token) {
         since = c->version;
         g_net_version = since;
         if (job.seq == 0) continue;
-        // Running jobs is the next stage. Until then the job stays unacked, and the server hands it back on every
-        // poll at once: so wait before polling again (the watch keeps going).
-        if (job.seq != logged_job) {
-            if (job.seq > 0) wf_logf(WF_INFO, "job %d: %s %s (not run yet: no job runner)", job.seq, job.kind, job.args);
-            logged_job = job.seq;
-        }
         g_net_job = job.seq;
-        owe_status |= watch_sleep(JOB_PACE_MS);
+        if (job.seq < 0 || (uint32_t)job.seq == s_rom_ack) {
+            // No seq to ack it by, or one already run and acked by this very poll (the server shouldn't): don't
+            // poll straight back for it (the watch keeps going).
+            owe_status |= watch_sleep(JOB_PACE_MS);
+            continue;
+        }
+        if (!run_job(c, token, &job)) { wf_logf(WF_WARN, "status: token refused: pairing again"); return; }
+        g_net_state = NET_ONLINE;
+        last_status = now_ms();
+        owe_status = false;
     }
 }
 

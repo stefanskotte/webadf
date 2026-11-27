@@ -38,6 +38,9 @@ typedef struct {
     int index;
 } rc_job_result_t;
 
+// The index among the reported images (sizes the web can't name left out) of adapter-list index i; -1 for none.
+int rom_reported_index(const link_list_t *l, int i);
+
 // 16 or 32, by the roles of the adapters that answered (else last_bus, else 16).
 int rom_board_bus(const rom_board_t *b);
 

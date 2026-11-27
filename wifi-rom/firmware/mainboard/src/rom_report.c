@@ -33,8 +33,7 @@ static bool same_list(const link_list_t *a, const link_list_t *b) {
 
 static bool web_size(uint32_t s) { return s == 262144u || s == 524288u; }
 
-// The index among the reported images (odd sizes left out) of list index i; -1 for none.
-static int reported_index(const link_list_t *l, int i) {
+int rom_reported_index(const link_list_t *l, int i) {
     if (i < 0 || i >= l->count || !web_size(l->img[i].size)) return -1;
     int k = 0;
     for (int j = 0; j < i; j++) k += web_size(l->img[j].size);
@@ -114,8 +113,8 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
     put(&o, "{\"bus\":%d,\"adapters\":[", bus);
     for (int i = 0; i < n; i++) put(&o, "%s\"%s\"", i ? "," : "", A_NAME[st[i]]);
     put(&o, "],\"free\":%lu,\"running\":%d,\"default\":%d,\"images\":[", (unsigned long)free,
-        src ? reported_index(&src->list, src->list.current) : -1,
-        src ? reported_index(&src->list, src->list.selected) : -1);
+        src ? rom_reported_index(&src->list, src->list.current) : -1,
+        src ? rom_reported_index(&src->list, src->list.selected) : -1);
     if (src) {
         bool first = true;
         for (int i = 0; i < src->list.count && i < LINK_MAX_IMAGES; i++) {

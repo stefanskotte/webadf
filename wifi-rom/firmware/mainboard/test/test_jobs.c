@@ -1,0 +1,685 @@
+// Host tests for rom_jobs.c (running webadf's ROM jobs) against a fake link and fake transfers, and for the link
+// frames ARRANGE and READ against the adapter's layout (firmware/adapter/src/link.c, the comment at the top).
+// Run: make -C wifi-rom/firmware/mainboard/test
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "crc32.h"
+#include "link_frames.h"
+#include "rom_jobs.h"
+#include "sha256.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define CHECK_STR(got, want) do { if (strcmp((got), (want))) { \
+    printf("  FAIL %s:%d:\n    got  \"%s\"\n    want \"%s\"\n", __FILE__, __LINE__, (got), (want)); failures++; } } while (0)
+
+#define K256 262144u
+#define K512 524288u
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fake link: per port, an adapter with a list, and the image bytes behind each entry (for READ).
+
+typedef struct {
+    bool powered;
+    link_status_t hello_st;
+    link_hello_t hello;
+    link_list_t list;
+    uint8_t *bytes[LINK_MAX_IMAGES];
+    link_status_t fail_upload, fail_delete, fail_arrange, fail_restart, fail_read;
+    int uploads, deletes, arranges, restarts, reads;
+    int last_delete, last_restart;
+    link_ref_t arr_order[LINK_MAX_IMAGES];
+    int arr_n;
+    bool arr_has_def;
+    link_ref_t arr_def;
+    uint16_t max_read;
+} fake_port_t;
+
+static fake_port_t F[LINK_PORTS];
+
+bool link_lock(uint32_t ms) { (void)ms; return true; }
+void link_unlock(void) {}
+bool link_powered(int port) { return F[port].powered; }
+
+link_status_t link_hello(int port, link_hello_t *h) {
+    if (!F[port].powered) return LINK_E_UNPOWERED;
+    if (F[port].hello_st) return F[port].hello_st;
+    *h = F[port].hello;
+    h->count = (uint8_t)F[port].list.count;
+    return LINK_OK;
+}
+
+link_status_t link_list(int port, link_list_t *l) {
+    if (!F[port].powered) return LINK_E_UNPOWERED;
+    *l = F[port].list;
+    return LINK_OK;
+}
+
+static void list_remove(fake_port_t *p, int i) {
+    free(p->bytes[i]);
+    for (int k = i; k + 1 < p->list.count; k++) { p->list.img[k] = p->list.img[k + 1]; p->bytes[k] = p->bytes[k + 1]; }
+    p->list.count--;
+}
+
+link_status_t link_delete(int port, int i) {
+    fake_port_t *p = &F[port];
+    p->deletes++;
+    p->last_delete = i;
+    if (p->fail_delete) return p->fail_delete;
+    if (i < 0 || i >= p->list.count) return LINK_E_ARGS;
+    list_remove(p, i);
+    return LINK_OK;
+}
+
+link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_ref_t *def) {
+    fake_port_t *p = &F[port];
+    p->arranges++;
+    if (p->fail_arrange) return p->fail_arrange;
+    memcpy(p->arr_order, order, sizeof *order * (size_t)n);
+    p->arr_n = n;
+    p->arr_has_def = def != NULL;
+    if (def) p->arr_def = *def;
+    return LINK_OK;
+}
+
+link_status_t link_restart(int port, int i) {
+    F[port].restarts++;
+    F[port].last_restart = i;
+    return F[port].fail_restart;
+}
+
+link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len) {
+    fake_port_t *p = &F[port];
+    p->reads++;
+    if (len > p->max_read) p->max_read = len;
+    if (p->fail_read) return p->fail_read;
+    if (len == 0 || len > LINK_READ_MAX) return LINK_E_ARGS;
+    int i = rom_list_find(&p->list, img);
+    if (i < 0 || pos + len > img.size) return LINK_E_ARGS;
+    memcpy(buf, p->bytes[i] + pos, len);
+    return LINK_OK;
+}
+
+link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
+                          void (*progress)(uint32_t done, uint32_t total)) {
+    fake_port_t *p = &F[port];
+    p->uploads++;
+    if (p->fail_upload) return p->fail_upload;
+    if (p->hello.free < size) return LINK_E_SPACE;
+    int i = p->list.count++;
+    link_image_t *m = &p->list.img[i];
+    memset(m, 0, sizeof *m);
+    m->size = size;
+    m->crc32 = crc32_update(0, img, size);
+    p->bytes[i] = malloc(size);
+    memcpy(p->bytes[i], img, size);
+    if (index) *index = i;
+    return LINK_OK;
+}
+
+static void reset_ports(void) {
+    for (int p = 0; p < LINK_PORTS; p++) {
+        for (int i = 0; i < F[p].list.count; i++) free(F[p].bytes[i]);
+        memset(&F[p], 0, sizeof F[p]);
+    }
+}
+
+static void adapter(int port, int role, uint32_t free_bytes) {
+    fake_port_t *p = &F[port];
+    p->powered = true;
+    p->hello.proto = LINK_PROTO;
+    p->hello.role = (uint8_t)role;
+    p->hello.free = free_bytes;
+    p->list.selected = -1;
+    p->list.current = -1;
+}
+
+// An image of size bytes filled from seed, added to port's list; returns its crc.
+static uint32_t put_image(int port, uint32_t size, uint8_t seed) {
+    fake_port_t *p = &F[port];
+    uint8_t *b = malloc(size);
+    for (uint32_t i = 0; i < size; i++) b[i] = (uint8_t)(seed + i * 7 + (i >> 9));
+    int i = p->list.count++;
+    memset(&p->list.img[i], 0, sizeof p->list.img[i]);
+    p->list.img[i].size = size;
+    p->list.img[i].crc32 = crc32_update(0, b, size);
+    p->bytes[i] = b;
+    return p->list.img[i].crc32;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fake network: a WROM container to hand out, and what was uploaded.
+
+static uint8_t s_wrom[ROM_WROM_MAX];
+static uint32_t s_wrom_len;
+static bool s_download_ok;
+static int s_downloads;
+static char s_asked_sha[65];
+static uint8_t s_uploaded[ROM_WROM_MAX];
+static uint32_t s_uploaded_len;
+static bool s_upload_ok;
+static int s_uploads;
+static uint8_t s_buf[ROM_WROM_MAX];
+
+static bool fake_download(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len) {
+    s_downloads++;
+    snprintf(s_asked_sha, sizeof s_asked_sha, "%s", sha256);
+    if (!s_download_ok || s_wrom_len > cap) return false;
+    memcpy(buf, s_wrom, s_wrom_len);
+    *len = s_wrom_len;
+    return true;
+}
+
+static bool fake_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
+    s_uploads++;
+    memcpy(s_uploaded, wrom, len);
+    s_uploaded_len = len;
+    return s_upload_ok;
+}
+
+static rom_job_env_t env = {fake_download, fake_upload, NULL, s_buf, sizeof s_buf};
+
+static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+// Serves a WROM container of size bytes from seed; sha_out gets the payload's sha256 (hex); returns its crc.
+static uint32_t serve(uint32_t size, uint8_t seed, char sha_out[65]) {
+    uint8_t *p = s_wrom + WROM_HEADER;
+    for (uint32_t i = 0; i < size; i++) p[i] = (uint8_t)(seed * 3 + i * 13 + (i >> 11));
+    uint32_t crc = crc32_update(0, p, size);
+    put_le32(s_wrom, WROM_MAGIC);
+    put_le32(s_wrom + 4, WROM_VERSION);
+    put_le32(s_wrom + 8, size);
+    put_le32(s_wrom + 12, crc);
+    s_wrom_len = WROM_HEADER + size;
+    sha256_t s;
+    uint8_t d[32];
+    sha256_init(&s);
+    sha256_update(&s, p, size);
+    sha256_final(&s, d);
+    sha256_hex(d, sha_out);
+    s_download_ok = true;
+    return crc;
+}
+
+static void reset_all(void) {
+    reset_ports();
+    s_wrom_len = 0;
+    s_download_ok = false;
+    s_downloads = 0;
+    s_asked_sha[0] = 0;
+    s_uploaded_len = 0;
+    s_upload_ok = true;
+    s_uploads = 0;
+}
+
+static rc_job_result_t run(int seq, const char *kind, const char *args) {
+    static rc_job_t j;
+    memset(&j, 0, sizeof j);
+    j.seq = seq;
+    snprintf(j.kind, sizeof j.kind, "%s", kind);
+    snprintf(j.args, sizeof j.args, "%s", args);
+    return rom_job_run(&j, &env);
+}
+
+static char args[1536];
+
+// ---------------------------------------------------------------------------------------------------------------
+
+static void test_parse(void) {
+    rom_job_args_t a;
+    const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    CHECK(rom_job_parse("add", args, &a));
+    CHECK(a.kind == RJ_ADD && a.size == K512 && a.bus == 16);
+    CHECK_STR(a.sha256, sha);
+    // key order is not the parser's business
+    snprintf(args, sizeof args, "{ \"bus\": 32, \"size\": 262144, \"sha256\": \"%s\" }", sha);
+    CHECK(rom_job_parse("add", args, &a) && a.bus == 32 && a.size == K256);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524289,\"bus\":16}", sha);
+    CHECK(!rom_job_parse("add", args, &a));   // not a ROM size
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":8}", sha);
+    CHECK(!rom_job_parse("add", args, &a));
+    CHECK(!rom_job_parse("add", "{\"sha256\":\"0123\",\"size\":524288,\"bus\":16}", &a));   // short digest
+    snprintf(args, sizeof args, "{\"sha256\":\"%.63sg\",\"size\":524288,\"bus\":16}", sha);
+    CHECK(!rom_job_parse("add", args, &a));   // not hex
+    snprintf(args, sizeof args, "{\"sha256\":\"%s0\",\"size\":524288,\"bus\":16}", sha);
+    CHECK(!rom_job_parse("add", args, &a));   // too long
+    CHECK(!rom_job_parse("add", "{\"size\":524288,\"bus\":16}", &a));
+
+    CHECK(rom_job_parse("remove", "{\"crc\":\"9a15519d\",\"size\":524288}", &a));
+    CHECK(a.kind == RJ_REMOVE && a.ref.crc == 0x9a15519d && a.ref.size == K512);
+    CHECK(rom_job_parse("fetch", "{\"size\":262144,\"crc\":\"0000BEEF\"}", &a));   // upper case reads too
+    CHECK(a.kind == RJ_FETCH && a.ref.crc == 0xbeef && a.ref.size == K256);
+    CHECK(!rom_job_parse("remove", "{\"crc\":\"9a15519\",\"size\":524288}", &a));
+    CHECK(!rom_job_parse("remove", "{\"crc\":\"9a15519dd\",\"size\":524288}", &a));
+    CHECK(!rom_job_parse("remove", "{\"crc\":\"9a15519x\",\"size\":524288}", &a));
+    CHECK(!rom_job_parse("remove", "{\"crc\":\"9a15519d\",\"size\":1048576}", &a));
+    CHECK(!rom_job_parse("fetch", "{\"crc\":\"9a15519d\"}", &a));
+
+    CHECK(rom_job_parse("restart", "{\"menu\":true}", &a) && a.kind == RJ_RESTART && a.menu);
+    CHECK(rom_job_parse("restart", "{\"crc\":\"9a15519d\",\"size\":524288}", &a) && !a.menu && a.ref.crc == 0x9a15519d);
+    CHECK(!rom_job_parse("restart", "{\"menu\":false}", &a));
+    CHECK(!rom_job_parse("restart", "{}", &a));
+
+    CHECK(rom_job_parse("arrange",
+                        "{\"order\":[{\"crc\":\"00000001\",\"size\":262144},{\"size\":524288,\"crc\":\"00000002\"}],"
+                        "\"default\":{\"crc\":\"00000002\",\"size\":524288}}", &a));
+    CHECK(a.kind == RJ_ARRANGE && a.n_order == 2 && a.has_default);
+    CHECK(a.order[0].crc == 1 && a.order[0].size == K256 && a.order[1].crc == 2 && a.order[1].size == K512);
+    CHECK(a.def.crc == 2 && a.def.size == K512);
+    // default first, null, an empty order
+    CHECK(rom_job_parse("arrange", "{\"default\":null,\"order\":[ ]}", &a) && a.n_order == 0 && !a.has_default);
+    CHECK(rom_job_parse("arrange", "{\"default\":{\"crc\":\"00000003\",\"size\":262144},\"order\":[{\"crc\":\"00000003\",\"size\":262144}]}", &a));
+    CHECK(a.n_order == 1 && a.has_default && a.def.crc == 3 && a.order[0].crc == 3);
+    CHECK(!rom_job_parse("arrange", "{\"order\":[]}", &a));                     // default must be there (nullable)
+    CHECK(!rom_job_parse("arrange", "{\"default\":null}", &a));                 // order must be there
+    CHECK(!rom_job_parse("arrange", "{\"order\":[{\"crc\":\"zz\",\"size\":262144}],\"default\":null}", &a));
+    CHECK(!rom_job_parse("arrange", "{\"order\":[{\"crc\":\"00000001\",\"size\":262144}],\"default\":{\"crc\":\"1\"}}", &a));
+    CHECK(!rom_job_parse("arrange", "{\"order\":[{\"crc\":\"00000001\",\"size\":262144},],\"default\":null}", &a));
+    // 32 images fit (the poll's 1536-byte args), 33 don't
+    int o = snprintf(args, sizeof args, "{\"order\":[");
+    for (int i = 0; i < 33; i++) o += snprintf(args + o, sizeof args - (size_t)o, "%s{\"crc\":\"%08x\",\"size\":524288}", i ? "," : "", i);
+    snprintf(args + o, sizeof args - (size_t)o, "],\"default\":null}");
+    CHECK(!rom_job_parse("arrange", args, &a));
+    o = snprintf(args, sizeof args, "{\"order\":[");
+    for (int i = 0; i < 32; i++) o += snprintf(args + o, sizeof args - (size_t)o, "%s{\"crc\":\"%08x\",\"size\":524288}", i ? "," : "", i + 100);
+    snprintf(args + o, sizeof args - (size_t)o, "],\"default\":{\"crc\":\"%08x\",\"size\":524288}}", 131);
+    CHECK(strlen(args) < 1536);
+    CHECK(rom_job_parse("arrange", args, &a) && a.n_order == 32 && a.order[31].crc == 131 && a.def.crc == 131);
+
+    CHECK(!rom_job_parse("format", "{}", &a));
+    CHECK(!rom_job_parse("", "{}", &a));
+}
+
+static void test_targets(void) {
+    rom_board_t b;
+    int bus, ports[LINK_PORTS];
+    const char *why = NULL;
+    memset(&b, 0, sizeof b);
+    // nothing powered: the Amiga is off
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    CHECK_STR(why, "amiga off");
+    // 16-bit, on port B
+    b.port[1].powered = true;
+    b.port[1].hello.proto = LINK_PROTO;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 1 && bus == 16 && ports[0] == 1);
+    // an old adapter (protocol 1) can't do ARRANGE/READ
+    b.port[1].hello.proto = 1;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    CHECK_STR(why, "adapter error");
+    b.port[1].hello.proto = LINK_PROTO;
+    // an adapter that didn't answer
+    b.port[1].hello_st = LINK_E_TIMEOUT;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    CHECK_STR(why, "adapter error");
+    // two 16-bit adapters: neither trusted
+    memset(&b, 0, sizeof b);
+    for (int p = 0; p < 2; p++) { b.port[p].powered = true; b.port[p].hello.proto = LINK_PROTO; }
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    // a pair: high on A, low on B (or the other way round): A first
+    b.port[0].hello.role = 1;
+    b.port[1].hello.role = 2;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 2 && bus == 32 && ports[0] == 0 && ports[1] == 1);
+    b.port[0].hello.role = 2;
+    b.port[1].hello.role = 1;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 2 && ports[0] == 0);
+    // two of the same half
+    b.port[1].hello.role = 2;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    // half a pair
+    b.port[1].hello.role = 1;
+    b.port[1].powered = false;
+    CHECK(rom_job_targets(&b, &bus, ports, &why) == 0);
+    CHECK_STR(why, "adapter error");
+}
+
+static void test_words(void) {
+    CHECK_STR(rom_job_link_word(LINK_E_SPACE), "no room");
+    CHECK_STR(rom_job_link_word(LINK_E_CRC), "crc mismatch");
+    CHECK_STR(rom_job_link_word(LINK_E_UNPOWERED), "amiga off");
+    CHECK_STR(rom_job_link_word(LINK_E_TIMEOUT), "no answer");
+    CHECK_STR(rom_job_link_word(LINK_E_ARGS), "refused");
+    CHECK_STR(rom_job_link_word(LINK_E_FLASH), "adapter error");
+    CHECK_STR(rom_job_link_word(LINK_E_PROTOCOL), "adapter error");
+    CHECK_STR(rom_job_link_word(LINK_E_BUSY), "busy");
+    CHECK_STR(rom_job_link_word(LINK_E_BUSY_LOCAL), "busy");
+}
+
+static void test_add_16(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    put_image(LINK_PORT_A, 1048576, 1);   // not a size the web names: left out of the reported list
+    put_image(LINK_PORT_A, K512, 2);
+    char sha[65];
+    uint32_t crc = serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    rc_job_result_t r = run(7, "add", args);
+    CHECK(r.seq == 7 && r.ok && r.error[0] == 0);
+    CHECK_STR(s_asked_sha, sha);
+    CHECK(F[0].uploads == 1 && F[0].list.count == 3 && F[0].list.img[2].crc32 == crc);
+    CHECK(memcmp(F[0].bytes[2], s_wrom + WROM_HEADER, K512) == 0);
+    CHECK(r.index == 1);   // adapter index 2, after the odd one: 1 in the reported list
+
+    // Again (the job came twice: a reboot before the ack): already there, no second copy.
+    r = run(8, "add", args);
+    CHECK(r.ok && r.index == 1 && F[0].uploads == 1 && F[0].list.count == 3);
+}
+
+static void test_add_checks(void) {
+    char sha[65];
+    // the container's crc doesn't match its payload
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K256, 3, sha);
+    s_wrom[WROM_HEADER + 100] ^= 1;
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    rc_job_result_t r = run(1, "add", args);
+    CHECK(!r.ok && r.index < 0 && F[0].uploads == 0);
+    CHECK_STR(r.error, "crc mismatch");
+    // crc right, but not the image asked for
+    serve(K256, 3, sha);
+    sha[0] = sha[0] == '0' ? '1' : '0';
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    r = run(1, "add", args);
+    CHECK(!r.ok && F[0].uploads == 0);
+    CHECK_STR(r.error, "sha mismatch");
+    // another size than asked for
+    serve(K256, 3, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    r = run(1, "add", args);
+    CHECK(!r.ok && F[0].uploads == 0);
+    CHECK_STR(r.error, "bad image");
+    // a bad magic
+    serve(K256, 3, sha);
+    s_wrom[0] = 'X';
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    r = run(1, "add", args);
+    CHECK_STR(r.error, "bad image");
+    // the download failed
+    serve(K256, 3, sha);
+    s_download_ok = false;
+    r = run(1, "add", args);
+    CHECK(!r.ok && F[0].uploads == 0);
+    CHECK_STR(r.error, "download failed");
+    // no room on the adapter
+    serve(K256, 3, sha);
+    F[0].hello.free = K256 - 1;
+    r = run(1, "add", args);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "no room");
+    // the board is 16-bit but the web thought 32
+    F[0].hello.free = 4u << 20;
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":32}", sha);
+    r = run(1, "add", args);
+    CHECK(!r.ok && s_downloads == 6);   // refused before downloading
+    CHECK_STR(r.error, "wrong bus");
+    // the Amiga is off
+    F[0].powered = false;
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    r = run(1, "add", args);
+    CHECK_STR(r.error, "amiga off");
+    // no image buffer (no PSRAM)
+    F[0].powered = true;
+    rom_job_env_t saved = env;
+    env.buf = NULL;
+    r = run(1, "add", args);
+    CHECK_STR(r.error, "no memory");
+    env = saved;
+}
+
+static void test_add_32(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    char sha[65];
+    uint32_t crc = serve(K512, 5, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":32}", sha);
+    rc_job_result_t r = run(3, "add", args);
+    CHECK(r.ok && r.index == 0);
+    CHECK(F[0].uploads == 1 && F[1].uploads == 1);
+    CHECK(F[0].list.count == 1 && F[1].list.count == 1 && F[1].list.img[0].crc32 == crc);
+
+    // B fails: A's new copy goes again, and the error is B's
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    put_image(LINK_PORT_A, K256, 1);
+    put_image(LINK_PORT_B, K256, 1);
+    serve(K512, 5, sha);
+    F[1].fail_upload = LINK_E_FLASH;
+    r = run(4, "add", args);
+    CHECK(!r.ok && r.index < 0);
+    CHECK_STR(r.error, "adapter error");
+    CHECK(F[0].uploads == 1 && F[0].deletes == 1 && F[0].last_delete == 1 && F[0].list.count == 1);
+
+    // B lacks room (the smaller free counts): nothing is written anywhere
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, K256);
+    serve(K512, 5, sha);
+    r = run(5, "add", args);
+    CHECK(!r.ok && F[0].uploads == 0 && F[1].uploads == 0);
+    CHECK_STR(r.error, "no room");
+
+    // A already has it (half done before a reboot): only B gets it, A's is never deleted
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    serve(K512, 5, sha);
+    link_upload(LINK_PORT_A, s_wrom + WROM_HEADER, K512, NULL, NULL);
+    F[0].uploads = 0;
+    r = run(6, "add", args);
+    CHECK(r.ok && F[0].uploads == 0 && F[1].uploads == 1 && r.index == 0);
+    // and if B fails then, A's (older) copy stays
+    reset_ports();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    link_upload(LINK_PORT_A, s_wrom + WROM_HEADER, K512, NULL, NULL);
+    F[1].fail_upload = LINK_E_SPACE;
+    r = run(6, "add", args);
+    CHECK(!r.ok && F[0].deletes == 0 && F[0].list.count == 1);
+    CHECK_STR(r.error, "no room");
+}
+
+static void test_remove(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    put_image(LINK_PORT_A, K256, 1);
+    put_image(LINK_PORT_B, K256, 1);
+    uint32_t c = put_image(LINK_PORT_A, K512, 2);
+    put_image(LINK_PORT_B, K512, 2);
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":524288}", c);
+    rc_job_result_t r = run(9, "remove", args);
+    CHECK(r.ok && r.index < 0);
+    CHECK(F[0].deletes == 1 && F[0].last_delete == 1 && F[1].deletes == 1 && F[1].last_delete == 1);
+    CHECK(F[0].list.count == 1 && F[1].list.count == 1);
+    // gone already: done, nothing deleted
+    r = run(10, "remove", args);
+    CHECK(r.ok && F[0].deletes == 1 && F[1].deletes == 1);
+    // the adapter refuses (the image it runs)
+    uint32_t c1 = F[0].list.img[0].crc32;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c1);
+    F[0].fail_delete = LINK_E_ARGS;
+    r = run(11, "remove", args);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "refused");
+}
+
+static void test_arrange(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    rc_job_result_t r = run(12, "arrange",
+                            "{\"order\":[{\"crc\":\"00000002\",\"size\":524288},{\"crc\":\"00000001\",\"size\":262144}],"
+                            "\"default\":{\"crc\":\"00000001\",\"size\":262144}}");
+    CHECK(r.ok && r.index < 0);
+    for (int p = 0; p < 2; p++) {
+        CHECK(F[p].arranges == 1 && F[p].arr_n == 2 && F[p].arr_has_def);
+        CHECK(F[p].arr_order[0].crc == 2 && F[p].arr_order[0].size == K512);
+        CHECK(F[p].arr_order[1].crc == 1 && F[p].arr_order[1].size == K256);
+        CHECK(F[p].arr_def.crc == 1 && F[p].arr_def.size == K256);
+    }
+    // the default null: no default sent
+    r = run(13, "arrange", "{\"order\":[],\"default\":null}");
+    CHECK(r.ok && F[0].arranges == 2 && !F[0].arr_has_def && F[0].arr_n == 0);
+    // one half refuses
+    F[1].fail_arrange = LINK_E_ARGS;
+    r = run(14, "arrange", "{\"order\":[],\"default\":null}");
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "refused");
+    // args that don't parse: refused before the link
+    r = run(15, "arrange", "{\"order\":[{}],\"default\":null}");
+    CHECK(!r.ok && F[0].arranges == 3);
+    CHECK_STR(r.error, "bad job");
+}
+
+static void test_restart(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    put_image(LINK_PORT_A, K256, 1);
+    uint32_t c = put_image(LINK_PORT_A, K512, 2);
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":524288}", c);
+    rc_job_result_t r = run(20, "restart", args);
+    CHECK(r.ok && F[0].restarts == 1 && F[0].last_restart == 1);
+    r = run(21, "restart", "{\"menu\":true}");
+    CHECK(r.ok && F[0].restarts == 2 && F[0].last_restart == -1);
+    r = run(22, "restart", "{\"crc\":\"12345678\",\"size\":524288}");
+    CHECK(!r.ok && F[0].restarts == 2);
+    CHECK_STR(r.error, "not found");
+    // a pair: never restarted from here
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    r = run(23, "restart", "{\"menu\":true}");
+    CHECK(!r.ok && F[0].restarts == 0 && F[1].restarts == 0);
+    CHECK_STR(r.error, "not on 32-bit");
+}
+
+static void test_fetch(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    put_image(LINK_PORT_A, 1048576, 4);
+    uint32_t c = put_image(LINK_PORT_A, K256, 5);
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    rc_job_result_t r = run(30, "fetch", args);
+    CHECK(r.ok && r.index == 0);   // the image's place in the reported list
+    CHECK(s_uploads == 1 && s_uploaded_len == WROM_HEADER + K256);
+    CHECK(le32(s_uploaded) == WROM_MAGIC && le32(s_uploaded + 4) == WROM_VERSION);
+    CHECK(le32(s_uploaded + 8) == K256 && le32(s_uploaded + 12) == c);
+    CHECK(memcmp(s_uploaded + WROM_HEADER, F[0].bytes[1], K256) == 0);
+    CHECK(F[0].max_read == LINK_READ_MAX && F[0].reads == (int)(K256 / LINK_READ_MAX));
+    // the upload failed
+    s_upload_ok = false;
+    r = run(31, "fetch", args);
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "upload failed");
+    // a read failed
+    s_upload_ok = true;
+    F[0].fail_read = LINK_E_TIMEOUT;
+    r = run(32, "fetch", args);
+    CHECK(!r.ok && s_uploads == 2);
+    CHECK_STR(r.error, "no answer");
+    // not there
+    F[0].fail_read = LINK_OK;
+    r = run(33, "fetch", "{\"crc\":\"12345678\",\"size\":262144}");
+    CHECK_STR(r.error, "not found");
+    // the bytes read back don't match the crc they're filed under
+    F[0].bytes[1][5] ^= 0x40;
+    r = run(34, "fetch", args);
+    CHECK(!r.ok && s_uploads == 2);
+    CHECK_STR(r.error, "crc mismatch");
+    // a pair: from port A
+    reset_all();
+    adapter(LINK_PORT_A, 1, 1u << 20);
+    adapter(LINK_PORT_B, 2, 1u << 20);
+    c = put_image(LINK_PORT_A, K256, 6);
+    put_image(LINK_PORT_B, K256, 6);
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    r = run(35, "fetch", args);
+    CHECK(r.ok && F[0].reads > 0 && F[1].reads == 0);
+}
+
+static void test_bad_job(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    rc_job_result_t r = run(40, "", "");   // rc_poll: a job whose kind/args didn't parse
+    CHECK(r.seq == 40 && !r.ok && r.index < 0);
+    CHECK_STR(r.error, "bad job");
+    r = run(41, "format", "{}");
+    CHECK_STR(r.error, "bad job");
+}
+
+static void test_list_find_and_index(void) {
+    link_list_t l;
+    memset(&l, 0, sizeof l);
+    l.count = 3;
+    l.img[0] = (link_image_t){.size = 1048576, .crc32 = 1};
+    l.img[1] = (link_image_t){.size = K512, .crc32 = 2};
+    l.img[2] = (link_image_t){.size = K256, .crc32 = 2};
+    CHECK(rom_list_find(&l, (link_ref_t){2, K256}) == 2);
+    CHECK(rom_list_find(&l, (link_ref_t){2, K512}) == 1);
+    CHECK(rom_list_find(&l, (link_ref_t){3, K512}) == -1);
+    CHECK(rom_reported_index(&l, 0) == -1);   // an odd size isn't reported
+    CHECK(rom_reported_index(&l, 1) == 0);
+    CHECK(rom_reported_index(&l, 2) == 1);
+}
+
+// The frames as the adapter parses them (link.c): ARRANGE n u8, n x {crc u32, size u32}, has_default u8,
+// {crc u32, size u32}; READ crc u32, size u32, pos u32, len u16. Little-endian.
+static void test_frames(void) {
+    uint8_t f[LINK_ARRANGE_FRAME_MAX];
+    link_ref_t order[2] = {{0x9a15519d, K512}, {0x0000beef, K256}};
+    link_ref_t def = {0x0000beef, K256};
+    size_t n = link_frame_arrange(f, order, 2, &def);
+    static const uint8_t want_arr[] = {
+        0x08, 2,
+        0x9d, 0x51, 0x15, 0x9a, 0x00, 0x00, 0x08, 0x00,
+        0xef, 0xbe, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+        1,
+        0xef, 0xbe, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+    };
+    CHECK(n == sizeof want_arr && memcmp(f, want_arr, n) == 0);
+    n = link_frame_arrange(f, order, 1, NULL);
+    static const uint8_t want_nodef[] = {0x08, 1, 0x9d, 0x51, 0x15, 0x9a, 0x00, 0x00, 0x08, 0x00, 0};
+    CHECK(n == sizeof want_nodef && memcmp(f, want_nodef, n) == 0);
+    n = link_frame_arrange(f, NULL, 0, NULL);
+    CHECK(n == 3 && f[0] == 0x08 && f[1] == 0 && f[2] == 0);
+    static link_ref_t many[LINK_MAX_IMAGES + 1];
+    CHECK(link_frame_arrange(f, many, LINK_MAX_IMAGES, many) == LINK_ARRANGE_FRAME_MAX);
+    CHECK(link_frame_arrange(f, many, LINK_MAX_IMAGES + 1, NULL) == 0);
+    CHECK(link_frame_arrange(f, many, -1, NULL) == 0);
+
+    uint8_t r[LINK_READ_FRAME];
+    n = link_frame_read(r, (link_ref_t){0x9a15519d, K512}, 0x0007fe00, 512);
+    static const uint8_t want_read[] = {
+        0x09,
+        0x9d, 0x51, 0x15, 0x9a,
+        0x00, 0x00, 0x08, 0x00,
+        0x00, 0xfe, 0x07, 0x00,
+        0x00, 0x02,
+    };
+    CHECK(n == sizeof want_read && memcmp(r, want_read, n) == 0);
+}
+
+int main(void) {
+    test_parse();
+    test_targets();
+    test_words();
+    test_list_find_and_index();
+    test_add_16();
+    test_add_checks();
+    test_add_32();
+    test_remove();
+    test_arrange();
+    test_restart();
+    test_fetch();
+    test_bad_job();
+    test_frames();
+    reset_ports();
+    if (failures) { printf("%d failure(s)\n", failures); return 1; }
+    printf("all passed\n");
+    return 0;
+}

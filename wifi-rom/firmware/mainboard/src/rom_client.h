@@ -14,8 +14,8 @@
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
 // images is ~1.2 KB of it, hence 1536 (not 1024).
 typedef struct {
-    int seq;              // > 0 when a job came; -1: one came that didn't parse; 0: none
-    char kind[8];         // add | remove | arrange | restart | fetch
+    int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
+    char kind[8];         // add | remove | arrange | restart | fetch; "" when kind or args didn't parse
     char args[1536];
 } rc_job_t;
 
@@ -46,6 +46,13 @@ rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *f
 // job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
 // A hook installed on the transport (t->interrupted) can end the hold: RC_INTERRUPTED, the connection dropped.
 rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, rc_job_t *job);
+
+// GET /api/device/rom/<sha256>: the WROM container streamed into buf (up to cap bytes; more is refused). RC_OK
+// with *len on a whole 200.
+rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
+                       uint32_t *len);
+// POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
+rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
 
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
 #define RC_STATUS_MAX 3072

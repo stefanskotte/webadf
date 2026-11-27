@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "crc32.h"
+#include "link_frames.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
@@ -115,15 +116,31 @@ static bool wait_ready(const port_pins_t *q, bool level, uint32_t ms) {
     return true;
 }
 
-static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+// A response the adapter raised READY for that nobody read (an exchange given up on after its timeout, the adapter
+// answering late) holds READY high until it is read: read it now, so the adapter starts over (link.c idle()).
+static void drain_stale(const port_pins_t *q) {
+    gpio_put(q->ncs, 0);
+    spi_read_blocking(q->spi, 0, resp, 2);
+    uint32_t len = resp[0] | resp[1] << 8;
+    spi_read_blocking(q->spi, 0, resp + 2, len > RESP_MAX ? RESP_MAX : len);
+    gpio_put(q->ncs, 1);
+    wait_ready(q, false, 200);
+}
+
+// ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
+// question (the watch's HELLO and LIST) so a dead adapter can't hold the caller long.
+static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                                 uint32_t ready_ms) {
     const port_pins_t *q = &PORTS[port];
     if (!link_powered(port)) { port_pins(port, false); return LINK_E_UNPOWERED; }
     port_pins(port, true);
-    if (!wait_ready(q, false, 3000)) return LINK_E_TIMEOUT;   // still busy with the last one (a restart)
+    if (gpio_get(q->ready)) drain_stale(q);
+    // Still busy with the last one (a restart).
+    if (!wait_ready(q, false, ready_ms < 3000 ? ready_ms : 3000)) return LINK_E_TIMEOUT;
     gpio_put(q->ncs, 0);
     spi_write_blocking(q->spi, req, n);
     gpio_put(q->ncs, 1);
-    if (!wait_ready(q, true, 20000)) return LINK_E_TIMEOUT;  // erases and CRCs over flash take a while
+    if (!wait_ready(q, true, ready_ms)) return LINK_E_TIMEOUT;  // erases and CRCs over flash take a while
     gpio_put(q->ncs, 0);
     spi_read_blocking(q->spi, 0, resp, 2);
     uint32_t len = resp[0] | resp[1] << 8;
@@ -141,23 +158,31 @@ static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t
     return LINK_OK;
 }
 
-link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                             uint32_t ready_ms) {
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
     link_lock(UINT32_MAX);
-    link_status_t s = call_locked(port, req, n, out, max, got);
+    link_status_t s = call_locked(port, req, n, out, max, got, ready_ms);
     link_unlock();
     return s;
+}
+
+link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    return call_ms(port, req, n, out, max, got, LINK_WAIT_LONG);
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
-link_status_t link_hello(int port, link_hello_t *h) {
+link_status_t link_hello(int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_LONG); }
+link_status_t link_list(int port, link_list_t *l) { return link_list_ms(port, l, LINK_WAIT_LONG); }
+
+link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms) {
     uint8_t c = 0x01, b[96];
     size_t n;
-    link_status_t s = link_call(port, &c, 1, b, sizeof b, &n);
+    link_status_t s = call_ms(port, &c, 1, b, sizeof b, &n, ready_ms);
     if (s) return s;
     if (n < 26) return LINK_E_PROTOCOL;
     memset(h, 0, sizeof *h);
@@ -170,10 +195,10 @@ link_status_t link_hello(int port, link_hello_t *h) {
     return LINK_OK;
 }
 
-link_status_t link_list(int port, link_list_t *l) {
+link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms) {
     uint8_t c = 0x02, b[3 + 17 * LINK_MAX_IMAGES];
     size_t n;
-    link_status_t s = link_call(port, &c, 1, b, sizeof b, &n);
+    link_status_t s = call_ms(port, &c, 1, b, sizeof b, &n, ready_ms);
     if (s) return s;
     if (n < 3 || n < 3 + 17u * b[0] || b[0] > LINK_MAX_IMAGES) return LINK_E_PROTOCOL;
     l->count = b[0]; l->selected = (int8_t)b[1]; l->current = (int8_t)b[2];
@@ -207,27 +232,17 @@ link_status_t link_log(int port, char *buf, size_t max, size_t *got) {
 }
 
 link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_ref_t *def) {
-    if (n < 0 || n > LINK_MAX_IMAGES) return LINK_E_ARGS;
-    uint8_t r[2 + 8 * LINK_MAX_IMAGES + 9], *p = r;
-    *p++ = 0x08;
-    *p++ = (uint8_t)n;
-    for (int i = 0; i < n; i++) { put32(p, order[i].crc); put32(p + 4, order[i].size); p += 8; }
-    *p++ = def != NULL;
-    if (def) { put32(p, def->crc); put32(p + 4, def->size); p += 8; }
-    return link_call(port, r, (size_t)(p - r), NULL, 0, NULL);
+    uint8_t r[LINK_ARRANGE_FRAME_MAX];
+    size_t k = link_frame_arrange(r, order, n, def);
+    if (!k) return LINK_E_ARGS;
+    return link_call(port, r, k, NULL, 0, NULL);
 }
 
 link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len) {
     if (len == 0 || len > LINK_READ_MAX) return LINK_E_ARGS;
-    uint8_t r[15];
-    r[0] = 0x09;
-    put32(r + 1, img.crc);
-    put32(r + 5, img.size);
-    put32(r + 9, pos);
-    r[13] = (uint8_t)len;
-    r[14] = (uint8_t)(len >> 8);
+    uint8_t r[LINK_READ_FRAME];
     size_t got;
-    link_status_t s = link_call(port, r, sizeof r, buf, len, &got);
+    link_status_t s = link_call(port, r, link_frame_read(r, img, pos, len), buf, len, &got);
     if (s) return s;
     return got == len ? LINK_OK : LINK_E_PROTOCOL;
 }
