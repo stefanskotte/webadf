@@ -51,7 +51,7 @@ beforeAll(async () => {
     dev('boff', { lastSeenAt: new Date(NOW.getTime() - 120_000) }),
     dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
-    dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'),
+    dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'),
     { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
   ]);
   await db.insert(blobs).values([
@@ -142,6 +142,16 @@ describe('nextRomJob', () => {
     expect((await nextRomJob('bq', 1, NOW))?.seq).toBe(2);
     expect((await nextRomJob('bq', 3, NOW))?.seq).toBe(4);
     expect(await nextRomJob('bq', 4, NOW)).toBeNull();
+  });
+  it('delivers a restart once only: a sent restart is not sent again, the next job is', async () => {
+    expect((await create('brs', 'restart', { menu: true })).ok).toBe(true);
+    await create('brs', 'arrange', { order: [], default: null });
+    expect(await nextRomJob('brs', 0, NOW)).toMatchObject({ seq: 1, kind: 'restart' });
+    // The board rebooted before acking: the restart stays sent, never delivered again.
+    expect(await nextRomJob('brs', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });
+    expect(await nextRomJob('brs', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });   // a sent non-restart is
+    const rows = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'brs'));
+    expect(rows.find((r) => r.seq === 1)?.state).toBe('sent');
   });
   it('does not deliver a settled job', async () => {
     await getDb().update(romJobs).set({ state: 'done' }).where(eq(romJobs.deviceId, 'bq'));

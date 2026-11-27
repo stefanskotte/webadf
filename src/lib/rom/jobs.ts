@@ -1,6 +1,6 @@
 // The ROM boards' job queue: create (with the refusals), deliver in the poll, list. (Imports @/db: never from a
 // client component.)
-import { and, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { romJobs, roms } from '@/db/schema/roms';
@@ -78,7 +78,8 @@ export async function createRomJob(
 
 /**
  * The job the poll should deliver: expire what is older than 5 minutes (pending or sent), then the lowest
- * pending/sent job above `romAck`, marked sent when first delivered.
+ * pending/sent job above `romAck`, marked sent when first delivered. A restart goes out once only: a board that
+ * rebooted before acking it must not restart the Amiga a second time (it expires if never reported).
  */
 export async function nextRomJob(
   deviceId: string, romAck: number, now: Date = new Date(),
@@ -90,7 +91,10 @@ export async function nextRomJob(
       lt(romJobs.createdAt, new Date(now.getTime() - ROM_JOB_EXPIRY_MS)),
     ));
   const [row] = await db.select().from(romJobs)
-    .where(and(eq(romJobs.deviceId, deviceId), inArray(romJobs.state, ['pending', 'sent']), gt(romJobs.seq, romAck)))
+    .where(and(
+      eq(romJobs.deviceId, deviceId), gt(romJobs.seq, romAck),
+      or(eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), ne(romJobs.kind, 'restart'))),
+    ))
     .orderBy(romJobs.seq).limit(1);
   if (!row) return null;
   if (row.state === 'pending') {
