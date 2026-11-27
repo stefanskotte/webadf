@@ -29,7 +29,7 @@ static uint64_t now_us;
 static uint32_t reads, last_idx;
 uint64_t time_us_64(void) { return now_us; }
 uint32_t wifirom_sim_fine_us(void) { return (uint32_t)now_us; }
-void wifirom_sim_spike_event(int ev) { (void)ev; }
+void wifirom_sim_menu_event(int ev) { (void)ev; }
 uint32_t rom_bus_reads(void) { return reads; }
 uint32_t rom_bus_last_word_index(void) { return last_idx; }
 uint32_t rom_bus_late(void) { return 0; }
@@ -206,10 +206,18 @@ static run_t run(const ev_t *ev, int nev) {
         o.result = final_loop() ? 'H' : 'L';
         return o;
     }
-    if (P(MP_STATUS) == MENU_ST_RESTORE) {   // started again by a reset after the confirm: restore only
+    // started again by a reset after the confirm (RESTORE), or by one the adapter didn't see (MP_ACK not 0) with the
+    // backup confirmed: restore only. Unseen, not confirmed: leave.
+    if (P(MP_STATUS) == MENU_ST_RESTORE ||
+        (P(MP_ACK) && (P(MP_STATUS) == MENU_ST_OK || P(MP_STATUS) == MENU_ST_DONE))) {
         c.crc = P32(MP_CRC);
         c.n = P(MP_ACK);
         o.result = restore_and_leave(&c);
+        return o;
+    }
+    if (P(MP_ACK)) {
+        snapshot();
+        o.result = final_loop() ? 'H' : 'L';
         return o;
     }
     uint32_t crc = 0;
@@ -324,11 +332,18 @@ static void open_banner(unsigned seed) {
     CHECK(sw.phase == ROMSWITCH_SHOWING && sw.next == 1);
 }
 
-// A key (or BANNER_KEY_RMB) on the banner: its key word read twice, or BANNER_MENU_READS times for the menu's.
-static void banner_key(uint8_t code) {
-    int n = code == BANNER_KEY_HELP || code == BANNER_KEY_RMB ? BANNER_MENU_READS : 2;
-    for (int i = 0; i < n; i++) bus(KEYS_IDX + code);
+// A key (or BANNER_KEY_RMB) on the banner: its key word read BANNER_KEY_READS times, or BANNER_MENU_READS times for
+// the menu's. The adapter misses reads [miss_from, miss_from + miss_n) (away from the bus: a link frame).
+static void banner_key_missing(uint8_t code, int miss_from, int miss_n) {
+    int n = code == BANNER_KEY_HELP || code == BANNER_KEY_RMB ? BANNER_MENU_READS : BANNER_KEY_READS;
+    for (int i = 0; i < n; i++) {
+        bool away = i >= miss_from && i < miss_from + miss_n;
+        dead = away;
+        bus(KEYS_IDX + code);
+    }
+    dead = false;
 }
+static void banner_key(uint8_t code) { banner_key_missing(code, 0, 0); }
 
 // The banner's last loop: it polls MAGIC until the adapter releases it, then RESET + JMP $F80002 (word 1) and on.
 static void banner_final(void) {
@@ -713,6 +728,39 @@ static void t_right_button_opens_menu(void) {
     CHECK(serving(2));
 }
 
+static void t_banner_key_survives_a_gap_in_sampling(void) {
+    // The adapter is away from the bus for a link frame (~100 us: 50 of the host's 2 us reads) while the banner reads
+    // a key: it still acts on it, once.
+    open_banner(37);
+    uint32_t keys = sw.keys;
+    banner_key_missing(0x4d, 0, 50);   // Down, the first 50 reads missed
+    CHECK(sw.next == 2 && sw.keys == keys + 1);
+    banner_key_missing(0x4c, 40, 60);  // Up, a gap in the middle: acted on once (not twice)
+    CHECK(sw.next == 1 && sw.keys == keys + 2);
+    banner_key_missing(0x45, 0, 100);  // Esc, most of it missed: still the current image, not the one shown
+    banner_final();
+    bus(4);
+    CHECK(serving(0) && rom_store_selected(sw.entries, sw.count) == 0 && sw.cancels == 1);
+    open_banner(38);
+    banner_key_missing(0x03, 64, 64);  // the 3 key, its second half missed
+    CHECK(sw.next == 2);
+}
+
+static void t_unseen_reset(void) {
+    // A reset too short for the adapter to see: MP_STATUS is the old one, MP_ACK not 0.
+    open_menu(39, 0);
+    cpu_t c = {0};
+    for (uint32_t i = 0; i < 5000; i++) send(&c, ram[i]);
+    run_t o = run(NULL, 0);   // started again, in the backup: leaves, RAM untouched
+    CHECK(o.result == 'H' && !memcmp(ram, orig, MENU_LEN) && serving(0));
+
+    open_menu(40, 0);   // while shown: restores, and the menu ends as a Cancel
+    CHECK(run((ev_t[]){KEY(0x4d), RESET}, 2).result == 'X');
+    run_t o2 = run(NULL, 0);
+    CHECK(o2.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+    CHECK(snap.action == MA_CANCEL && snap.lost);
+}
+
 // ---- the link while the menu (or the banner) shows
 
 static link_buf_t lb;
@@ -805,6 +853,8 @@ int main(void) {
         {"menu run: Help on the banner opens the menu on the banner's image", t_help_in_banner_opens_menu_on_banner_rom},
         {"menu run: the right button on the banner opens the menu", t_right_button_opens_menu},
         {"menu run: the link answers while the menu or the banner shows (BUSY for changes)", t_link_answers_while_menu_shows},
+        {"menu run: a banner key survives a gap in the adapter's sampling, acted on once", t_banner_key_survives_a_gap_in_sampling},
+        {"menu run: a reset the adapter didn't see: leave or restore", t_unseen_reset},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

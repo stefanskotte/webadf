@@ -26,6 +26,19 @@
 #define BANNER_KEY_RMB    0x7F      // not a key: the right mouse button was pressed (also the boot menu)
 #define BANNER_MENU_READS 1000      // Help / the right button: the banner reads the key word this often (~3 ms)
 
+#define BANNER_KEY_READS  128       // any other key: read this often (~0.4 ms), longer than the adapter is ever away
+                                    // from the bus (a link frame): it can't miss it, and acts once per press
+
+#ifndef __ASSEMBLER__
+#include <stdbool.h>
+#include <stdint.h>
+// The table words the banner's (and the menu's) last loop runs on, word index: the FINAL loop and the MAGIC it polls.
+// They stay in place while a 68000 sits in that loop.
+static inline bool banner_in_hold(uint32_t w) {
+    return (w >= BANNER_FINAL / 2 && w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2) || w == BANNER_MAGIC / 2;
+}
+#endif
+
 // Parameters (all 16-bit words, at BANNER_PARAMS + offset)
 #define BP_COLOR_BG       0x00      // COLOR00
 #define BP_COLOR_TEXT     0x02      // sprite colour 1 (COLOR17/21/25/29)

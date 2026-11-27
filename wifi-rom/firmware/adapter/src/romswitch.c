@@ -16,11 +16,11 @@
 
 #ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
 uint32_t wifirom_sim_fine_us(void);
-void wifirom_sim_spike_event(int ev);   // 0: the boot menu starts, 1: it hands back (the model dumps chip RAM)
+void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands back (the model dumps chip RAM)
 #define fine_us() wifirom_sim_fine_us()
 #else
 #define fine_us() time_us_32()
-#define wifirom_sim_spike_event(ev) ((void)0)
+#define wifirom_sim_menu_event(ev) ((void)0)
 #endif
 
 #define MENU_IDLE_US 15000000u   // SW_MENU: leave after this long with no byte accepted
@@ -146,9 +146,6 @@ static void put_entry_range(const rom_entry_t *e, uint32_t from, uint32_t n) {
     for (uint32_t i = from; i < from + n; i++) rom_table_put(i, rom_entry_word(e, i));
 }
 
-static bool in_hold(uint32_t idx) {
-    return (idx >= FINAL_IDX && idx < FINAL_IDX + FINAL_WORDS) || idx == MAGIC_IDX;
-}
 
 // ---------------------------------------------------------------------------------------------------
 // Banner text, in Topaz 8 taken from a Kickstart image in the store (never shipped with the firmware).
@@ -372,7 +369,7 @@ static void on_key(romswitch_t *s, uint8_t code) {
 static void hand_over(romswitch_t *s) {
     const rom_entry_t *e = &s->entries[s->next];
     for (uint32_t i = 0; i < ROM_TABLE_WORDS; i++)
-        if (!in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
+        if (!banner_in_hold(i)) rom_table_put(i, rom_entry_word(e, i));
     uint16_t m = rom_entry_word(e, MAGIC_IDX);
     rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
     s->phase = SW_RELEASING;
@@ -394,7 +391,7 @@ static void hand_over(romswitch_t *s) {
 static bool trap_kept(const romswitch_t *s, uint32_t i) {
     if (i < TRAP_VECTORS) return true;
     if (s->trap_banner) return i >= BLOCK_IDX;
-    return in_hold(i);
+    return banner_in_hold(i);
 }
 
 // The CPU loops at word x (bra.s *): write the catch code beside it, then turn the loop into a branch to it.
@@ -500,7 +497,7 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
 // anything else goes back to the running image.
 static void menu_hand_over(romswitch_t *s) {
     menu_run_t *r = menu_run_state();
-    wifirom_sim_spike_event(1);
+    wifirom_sim_menu_event(1);
     s->shown_ms = now_ms() - s->phase_since;
     menu_run_log(r);
     int i;
@@ -530,7 +527,7 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
     // At the menu program's entry: it runs from here. Any fetch in its code counts (on the adapter, sampling may miss
     // the single fetch of the entry word; the emulator sees it).
     if (s->trap_prog == PROG_MENU && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
-        wifirom_sim_spike_event(0);
+        wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
         s->prog_in_reset = false;
         topaz_t t;
@@ -595,7 +592,7 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
         } else if (!banner_word(idx)) {
             finish(s, RUN_NOT_BANNER);
         }
-    } else if (s->phase == SW_RELEASING && !in_hold(idx)) {
+    } else if (s->phase == SW_RELEASING && !banner_in_hold(idx)) {
         // The CPU did RESET and jumped through the new ROM's $F80002: fill in the loop's words too.
         const rom_entry_t *e = &s->entries[s->next];
         put_entry_range(e, FINAL_IDX, FINAL_WORDS);

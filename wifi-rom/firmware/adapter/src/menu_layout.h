@@ -69,6 +69,12 @@
  *     MP_CRC (it has lost its own), then FINAL: the running image (or the chosen one) boots.
  *   - not confirmed (backing up, or BAD): LEAVE. RAM was never written: straight to FINAL, back to the running image.
  * Every reset while it runs is a Cancel, however long or however many (a long Ctrl+Amiga+Amiga too).
+ * A reset too short for the adapter to see (under ROMSWITCH_ARM_MS of quiet; a keyboard reset is at least 500 ms, so
+ * only a glitch) leaves the old status. The program tells by MP_ACK: 0 only before its first byte (installed, or after
+ * LEAVE / a fresh start). Not 0 with STATUS OK or DONE: it restores as for RESTORE (its 'R', a control byte, ends a
+ * menu still showing as a Cancel); not 0 otherwise (backing up, BAD): it leaves, RAM untouched. (MP_ACK is 16 bits:
+ * it is 0 again after 65,536 bytes, i.e. after some 32,800 ticks, about 90 minutes shown; an unseen reset exactly
+ * then would back up again over the menu's RAM. Not guarded.)
  *
  * A CHIP RESET with the 68000 running on (the main board pulling /RST; a 68000's RESET line resets only the chips)
  * resets CIA-A, which turns OVL on again: chip RAM reads then return ROM, and writes may be lost. The program clears

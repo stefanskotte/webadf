@@ -25,10 +25,6 @@ _Static_assert(MENU_STACK - MENU_REGION == MENU_LEN, "everything the 68000 write
 static void put16(uint32_t off, uint16_t v) { rom_table_put(P_IDX + off / 2, v); }
 static void put32(uint32_t off, uint32_t v) { put16(off, (uint16_t)(v >> 16)); put16(off + 2, (uint16_t)v); }
 
-// The words the banner's (and the menu's) last loop runs on: the FINAL loop and the MAGIC it polls.
-static bool in_hold(uint32_t w) {
-    return (w >= BANNER_FINAL / 2 && w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2) || w == BANNER_MAGIC / 2;
-}
 static uint16_t block_word(uint32_t w) { return menu_block[w - BANNER_BLOCK / 2]; }
 
 // The clock, only to time the renders (the adapter's us timer; on the host and in the model their stand-ins).
@@ -45,7 +41,7 @@ static uint16_t *screen(void) { return (uint16_t *)(uintptr_t)ROM_TABLE + MENU_S
 void menu_run_install(bool around_final) {
     for (uint32_t i = 0; i < 4; i++) rom_table_put(i, menu_head[i]);
     for (uint32_t w = BANNER_BLOCK / 2; w < (BANNER_BLOCK + BANNER_BLOCK_SIZE) / 2; w++)
-        if (!around_final || !in_hold(w)) rom_table_put(w, block_word(w));
+        if (!around_final || !banner_in_hold(w)) rom_table_put(w, block_word(w));
     for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
 }
 

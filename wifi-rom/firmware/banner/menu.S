@@ -139,8 +139,17 @@ entry:
     | Started again by a reset after the backup was confirmed: RAM may hold the menu, the adapter still has
     | the copy. Restore only, against the adapter's CRC (ours is lost).
     cmp.w   #MENU_ST_RESTORE,MP_STATUS(%a5)
-    bne.s   backup
-    move.l  MP_CRC(%a5),%d6
+    beq.s   2f
+    | A reset the adapter didn't see (shorter than ROMSWITCH_ARM_MS): bytes were taken already (MP_ACK not 0), but
+    | the status is the old one. Confirmed (OK, DONE): restore as after a reset, its 'R' ends the menu as a Cancel.
+    | Not confirmed: leave, RAM untouched.
+    tst.w   MP_ACK(%a5)
+    beq.s   backup
+    cmp.w   #MENU_ST_OK,MP_STATUS(%a5)
+    beq.s   2f
+    cmp.w   #MENU_ST_DONE,MP_STATUS(%a5)
+    bne     leave
+2:  move.l  MP_CRC(%a5),%d6
     move.w  MP_ACK(%a5),%d5         | the byte count the adapter is at (parity and low 16 bits are all send needs)
     bra     restore
 

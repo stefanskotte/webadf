@@ -57,10 +57,10 @@ uint64_t time_us_64(void) { return now_us; }
 // The emulator can give the time to the CPU cycle (for the boot menu's timings) and wants to hear when the menu
 // program starts and hands back (to dump chip RAM). Set by WinUAE (logical_hooks.cpp); both optional.
 static uint64_t (*host_us)(void);
-static void (*host_spike)(int ev);
-void wifirom_sim_set_host(uint64_t (*us)(void), void (*spike)(int ev)) { host_us = us; host_spike = spike; }
+static void (*host_menu)(int ev);
+void wifirom_sim_set_host(uint64_t (*us)(void), void (*menu)(int ev)) { host_us = us; host_menu = menu; }
 uint32_t wifirom_sim_fine_us(void) { return (uint32_t)(host_us ? host_us() : now_us); }
-void wifirom_sim_spike_event(int ev) { if (host_spike) host_spike(ev); }
+void wifirom_sim_menu_event(int ev) { if (host_menu) host_menu(ev); }
 uint32_t rom_bus_reads(void) { return cur->reads; }
 uint32_t rom_bus_last_word_index(void) { return cur->last_idx; }
 uint32_t rom_bus_late(void) { return 0; }

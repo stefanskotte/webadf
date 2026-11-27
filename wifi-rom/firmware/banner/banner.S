@@ -11,7 +11,7 @@
  * as the beam reaches it, so nothing is ever written to chip or fast RAM.
  *
  * Keys: once a frame the banner checks CIA-A for a key from the keyboard (doing the handshake itself),
- * and reads the word at BANNER_KEYS + 2 * raw key code: the adapter sees that read and acts on it
+ * and reads the word at BANNER_KEYS + 2 * raw key code (BANNER_KEY_READS times): the adapter sees that read and acts on it
  * (step, pick a number), redrawing the text in the table. Every key restarts the countdown; Return,
  * Enter and Esc end it at once (for Esc the adapter has put the current image back as the choice).
  *
@@ -126,8 +126,9 @@ row:
     beq.s   menu
     move.w  %d2,%d3
     add.w   %d3,%d3
-    tst.w   0(%a4,%d3.w)            | tell the adapter (read twice: it samples the bus)
-    tst.w   0(%a4,%d3.w)
+    move.w  #BANNER_KEY_READS-1,%d0 | tell the adapter: it samples the bus, and may be away for a link frame meanwhile
+6:  tst.w   0(%a4,%d3.w)            | (it acts once per press)
+    dbf     %d0,6b
     move.w  BP_FRAMES(%a5),%d7      | restart the countdown
     cmp.b   #0x44,%d2               | Return
     beq.s   go
