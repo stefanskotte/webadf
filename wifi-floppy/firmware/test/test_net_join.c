@@ -22,6 +22,8 @@ typedef struct {
     // what the loop did
     int        joins, drops, settles;
     bool       use_settle;         // the ops carry settle (the fix); false models 3bf330b2
+    bool       use_grace;          // the ops carry grace (issue #20): grace_waits more waits, once
+    int        grace_waits, graces;
     bool       drop_broken;        // a drop that clears nothing (belt and braces)
     // Bench 2026-11-15: a leave on a station that held nothing still produced
     // a DISASSOC event, processed after the next join had set the join state
@@ -82,13 +84,22 @@ static void f_settle(void *v) {
     if (f->late_disassoc) { f->late_disassoc = false; f->join_state = NET_LINK_DOWN; }
 }
 
+// net_radio_cyw43.c j_grace: the deadline moves on by grace_waits.
+static bool f_grace(void *v) {
+    fake_t *f = v;
+    f->graces++;
+    f->max_waits = f->waits + f->grace_waits;
+    return true;
+}
+
 static net_join_t run(fake_t *f, const ev_t *script, int n) {
     memcpy(f->script, script, sizeof(ev_t) * (size_t)n);
     f->n_script = n;
     f->step = 0;
     f->waits = 0;
     if (!f->max_waits) f->max_waits = 30;
-    const net_join_ops_t ops = { f, f_status, f_join, f_held, f_drop, f_time_up, f_wait, f->use_settle ? f_settle : NULL };
+    const net_join_ops_t ops = { f, f_status, f_join, f_held, f_drop, f_time_up, f_wait,
+                                 f->use_settle ? f_settle : NULL, f->use_grace ? f_grace : NULL };
     return net_join_run(&ops);
 }
 
@@ -209,7 +220,88 @@ static void test_a_wrong_password_then_home_joins_at_once(void) {
     CHECK(run(&g, home, 3) != NET_JOIN_OK, "the bug, modelled: the late DISASSOC kills the next join");
 }
 
+// Issue #20 (wifirom main board): a router whose DHCP answers late. The window ends with the link up and no address:
+// the attempt waits the grace out without a drop (a drop restarts DHCP from scratch), and the lease landing in it is a
+// join.
+static void test_a_slow_lease_lands_in_the_grace(void) {
+    fake_t f = {0};
+    f.use_grace = true;
+    f.grace_waits = 10;
+    f.max_waits = 5;
+    const ev_t s[] = { EV_NONE, EV_ASSOC, EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_LEASE };
+    CHECK_EQ_INT(run(&f, s, 9), NET_JOIN_OK);
+    CHECK_EQ_INT(f.graces, 1);
+    CHECK_EQ_INT(f.drops, 0);   // DHCP was never restarted under the lease
+    CHECK(f.link_up && f.has_ip, "joined");
+}
+
+// No lease even then: NO_ADDRESS, after exactly one grace, and what was held is dropped as before.
+static void test_the_grace_is_given_once(void) {
+    fake_t f = {0};
+    f.use_grace = true;
+    f.grace_waits = 4;
+    f.max_waits = 3;
+    const ev_t s[] = { EV_ASSOC };
+    CHECK_EQ_INT(run(&f, s, 1), NET_JOIN_NO_ADDRESS);
+    CHECK_EQ_INT(f.graces, 1);
+    CHECK_EQ_INT(f.waits, 7);   // the window, then the grace: no more
+    CHECK_EQ_INT(f.drops, 1);
+    CHECK(!f.link_up && !f.has_ip, "dropped after the grace");
+}
+
+// Only for the link up without an address: a join still under way at the deadline (no link), or no network, gets no
+// grace -- those end as they did.
+static void test_no_grace_without_the_link(void) {
+    fake_t f = {0};
+    f.use_grace = true;
+    f.grace_waits = 10;
+    f.max_waits = 3;
+    const ev_t slow[] = { EV_NONE };
+    CHECK_EQ_INT(run(&f, slow, 1), NET_JOIN_TIMEOUT);
+    CHECK_EQ_INT(f.graces, 0);
+    fake_t g = {0};
+    g.use_grace = true;
+    g.grace_waits = 10;
+    g.max_waits = 3;
+    const ev_t nonet[] = { EV_NONET, EV_NONET, EV_NONET };
+    CHECK_EQ_INT(run(&g, nonet, 3), NET_JOIN_NOT_FOUND);
+    CHECK_EQ_INT(g.graces, 0);
+}
+
+// A stale UP (the last network's lease) at the deadline is not this attempt's link: no grace on it.
+static void test_no_grace_on_a_stale_up(void) {
+    fake_t f = {0};
+    f.use_grace = true;
+    f.grace_waits = 10;
+    f.drop_broken = true;
+    f.link_up = true;
+    f.has_ip = true;
+    f.max_waits = 3;
+    const ev_t none[] = { EV_NONE };
+    CHECK(run(&f, none, 1) != NET_JOIN_OK, "a stale UP is not a join");
+    CHECK_EQ_INT(f.graces, 0);
+}
+
+// The grace op declining (net_radio_cyw43.c: the attempt gives way to a reboot) is NO_ADDRESS at once.
+static bool f_no_grace(void *v) { ((fake_t *)v)->graces++; return false; }
+static void test_a_declined_grace_is_no_address_now(void) {
+    fake_t f = {0};
+    f.max_waits = 3;
+    const ev_t s[] = { EV_ASSOC };
+    memcpy(f.script, s, sizeof s);
+    f.n_script = 1;
+    const net_join_ops_t ops = { &f, f_status, f_join, f_held, f_drop, f_time_up, f_wait, NULL, f_no_grace };
+    CHECK_EQ_INT(net_join_run(&ops), NET_JOIN_NO_ADDRESS);
+    CHECK_EQ_INT(f.graces, 1);
+    CHECK_EQ_INT(f.waits, 3);
+}
+
 int main(void) {
+    RUN(test_a_slow_lease_lands_in_the_grace);
+    RUN(test_the_grace_is_given_once);
+    RUN(test_no_grace_without_the_link);
+    RUN(test_no_grace_on_a_stale_up);
+    RUN(test_a_declined_grace_is_no_address_now);
     RUN(test_a_wrong_password_then_home_joins_at_once);
     RUN(test_a_clean_join);
     RUN(test_the_first_join_after_power_on_drops_nothing);

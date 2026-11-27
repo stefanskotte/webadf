@@ -31,7 +31,20 @@ typedef struct {
     const char     *ssid, *pass;
     absolute_time_t until;
     absolute_time_t start;
+    int32_t         link_up_ms;   // ms into the attempt the link first read up (NOIP or UP); -1: not yet
 } join_ctx_t;
+
+static bool (*s_join_abort)(void);
+void net_radio_set_join_abort(bool (*fn)(void)) { s_join_abort = fn; }
+static uint32_t s_last_took_ms;
+static int32_t  s_last_link_up_ms = -1;
+void net_radio_last_join(uint32_t *took_ms, int32_t *link_up_ms) {
+    if (took_ms) *took_ms = s_last_took_ms;
+    if (link_up_ms) *link_up_ms = s_last_link_up_ms;
+}
+static int32_t join_ms(const join_ctx_t *c) {
+    return (int32_t)(absolute_time_diff_us(c->start, get_absolute_time()) / 1000);
+}
 
 // The driver's join-state bits (cyw43_ctrl.c, cyw43-driver in pico-sdk 2.3.0,
 // WIFI_JOIN_STATE_*): AUTH 0x0200, LINK 0x0400, KEYED 0x0800 are set by the
@@ -88,8 +101,11 @@ static void jtrace(const join_ctx_t *c, const char *what) {
 #endif
 
 static net_link_t j_status(void *vc) {
-    JTRACE((join_ctx_t *)vc, NULL);
-    switch (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA)) {
+    join_ctx_t *c = vc;
+    JTRACE(c, NULL);
+    const int ls = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+    if (c->link_up_ms < 0 && (ls == CYW43_LINK_NOIP || ls == CYW43_LINK_UP)) c->link_up_ms = join_ms(c);
+    switch (ls) {
     case CYW43_LINK_UP:      return NET_LINK_UP;
     case CYW43_LINK_NOIP:    return NET_LINK_NOIP;
     case CYW43_LINK_JOIN:    return NET_LINK_JOIN;
@@ -285,19 +301,37 @@ int net_radio_scan_names(const char *const *names, int n, uint32_t timeout_ms, i
 bool net_radio_scan_active(void) { return cyw43_wifi_scan_active(&cyw43_state); }
 
 static bool j_time_up(void *vc) {
+    if (s_join_abort && s_join_abort()) return true;
     return time_reached(((join_ctx_t *)vc)->until);
 }
 
+// With a give-way set, never waits past 100 ms at a time: it is asked on every pass (j_time_up).
 static void j_wait(void *vc) {
+    absolute_time_t until = ((join_ctx_t *)vc)->until;
+    if (s_join_abort) {
+        const absolute_time_t soon = make_timeout_time_ms(100);
+        if (absolute_time_diff_us(soon, until) > 0) until = soon;
+    }
     cyw43_arch_poll();
-    cyw43_arch_wait_for_work_until(((join_ctx_t *)vc)->until);
+    cyw43_arch_wait_for_work_until(until);
+}
+
+// net_join.h's `grace`: the link is up, DHCP not done -- NET_JOIN_DHCP_GRACE_MS more, unless the attempt gives way.
+static bool j_grace(void *vc) {
+    join_ctx_t *c = vc;
+    if (s_join_abort && s_join_abort()) return false;
+    c->until = make_timeout_time_ms(NET_JOIN_DHCP_GRACE_MS);
+    JTRACE(c, "grace: link up, no address yet");
+    return true;
 }
 
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms) {
-    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time() };
-    const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle };
+    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1 };
+    const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle, j_grace };
     JTRACE(&c, "start");
     net_join_t r = net_join_run(&ops);
+    s_last_took_ms = (uint32_t)join_ms(&c);
+    s_last_link_up_ms = c.link_up_ms;
 #if WF_JOIN_TRACE
     jtrace(&c, r == NET_JOIN_OK ? "end ok" : "end fail");
     wf_logf(WF_INFO, "jtrace result %d", (int)r);

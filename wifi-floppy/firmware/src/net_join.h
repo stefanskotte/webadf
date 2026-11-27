@@ -57,7 +57,15 @@ typedef struct {
     // EV_DISASSOC to land. Landing during the NEXT attempt it would zero that join's state: the bench's 1.25.0
     // failure, reached this time by the online page's "check, then go back" (review of 3bf330b2, I2). NULL: none.
     void       (*settle)(void *ctx);
+    // The window has ended with the link up and no address yet (NOIP): DHCP is under way, merely slow (issue #20:
+    // a router whose DHCP answered ~25 s after power-on). Called at most once per attempt; true when it moved the
+    // deadline on (net_radio_cyw43.c: NET_JOIN_DHCP_GRACE_MS more) and the attempt keeps waiting -- without a drop,
+    // so the DHCP client's DISCOVERs so far still count. False (or NULL): NO_ADDRESS now, as before.
+    bool       (*grace)(void *ctx);
 } net_join_ops_t;
+
+// How much longer an attempt waits for its address once the window ends with the link up (`grace`).
+#define NET_JOIN_DHCP_GRACE_MS 15000u
 
 net_join_t net_join_run(const net_join_ops_t *ops);
 

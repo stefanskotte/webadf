@@ -25,6 +25,7 @@ net_join_t net_join_run(const net_join_ops_t *ops) {
     bool saw_nonet = false;
     bool saw_progress = false;   // JOIN or NOIP read during THIS attempt
     net_link_t last = NET_LINK_DOWN;
+    bool graced = false;         // the DHCP grace (ops->grace) was given
     for (;;) {
         net_link_t s = ops->status(ops->ctx);
         if (s == NET_LINK_UP && saw_progress) return NET_JOIN_OK;
@@ -40,7 +41,14 @@ net_join_t net_join_run(const net_join_ops_t *ops) {
         // A stale UP (never preceded by this attempt's own progress) is not
         // remembered as a state: it says nothing about this network.
         if (s != NET_LINK_UP) last = s;
-        if (ops->time_up(ops->ctx)) break;
+        if (ops->time_up(ops->ctx)) {
+            // Associated, the address on its way: once, more time rather than a drop that restarts DHCP.
+            if (s == NET_LINK_NOIP && saw_progress && !graced && ops->grace && ops->grace(ops->ctx)) {
+                graced = true;
+                continue;
+            }
+            break;
+        }
         ops->wait(ops->ctx);
     }
     if (last == NET_LINK_NOIP) return finish(ops, NET_JOIN_NO_ADDRESS);

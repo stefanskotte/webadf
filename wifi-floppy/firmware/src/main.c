@@ -1904,7 +1904,8 @@ static void wifi_online_close(const char *why) {
 }
 
 // One join attempt while online, with the heartbeat either side: a join is up
-// to 15 s, and core1 supervision judges the poll loop (core1_wd.h).
+// to 15 s (30 s when the link came up and DHCP is slow: net_join.h's grace),
+// and core1 supervision judges the poll loop (core1_wd.h).
 static net_join_t online_join(void *ctx, const char *ssid, const char *pass) {
     (void)ctx;
     bt_hw_tick(1);

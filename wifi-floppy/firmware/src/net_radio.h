@@ -32,6 +32,13 @@ typedef enum {
 
 // Associate with a WPA2-PSK network, waiting up to timeout_ms. Core1 only.
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms);
+// An attempt that ends with the link up and no address yet waits NET_JOIN_DHCP_GRACE_MS more (net_join.h, `grace`).
+// The give-way (the wifirom main board, issue #20: a reboot asked for on its console): once set, asked at least every
+// 100 ms while an attempt waits; true ends the attempt as its deadline would, with no DHCP grace. NULL (the default,
+// the floppy's): none.
+void net_radio_set_join_abort(bool (*fn)(void));
+// The last net_radio_sta_connect: how long it took, and how far into it the link first came up (-1: never).
+void net_radio_last_join(uint32_t *took_ms, int32_t *link_up_ms);
 /** Start / stop the WPA2-PSK access point the setup portal serves on. */
 void net_radio_ap_start(const char *ssid, const char *pass);
 void net_radio_ap_stop(void);
