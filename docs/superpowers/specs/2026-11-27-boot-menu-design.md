@@ -169,6 +169,16 @@ Cancel.
   a hand is needed (a RAD: disk check). If the backup can't be made bit-exact, work stops and the user decides
   (approach B or not at all) before phases 2-5.
 
+## Start-up hotkey (added 2026-11-27)
+
+The user asked for a way to open the menu during boot. Holding the **right mouse button** (default) or **Help**
+while the Amiga powers on or resets opens the full menu. The trigger is set from webadf under Boot menu:
+*Right mouse button held* (default) / *Help key held* / *Either* / *Off*. The adapter serves a tiny check program
+first on every boot (when the trigger isn't Off). It writes no RAM, reads the mouse button at once (a few ms
+added), and waits for the keyboard's power-up key stream only when Help is enabled. Then it opens the menu or
+hands over to the default image. The quick switch (long Ctrl+Amiga+Amiga) keeps priority. Any failure falls
+through to a normal boot.
+
 ## Left to the builder
 
 The chip RAM region, the handshake protocol and its timing, the screen layout in pixels, the settings encoding and
