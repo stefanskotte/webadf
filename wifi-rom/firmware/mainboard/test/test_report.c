@@ -225,7 +225,42 @@ static void test_full_board_fits_and_overflow(void) {
     CHECK(rom_report_json(out, 10, &b, 0, NULL) == -1);
 }
 
+// The watch LISTs only when HELLO says the list may have changed (LIST walks the store: ~0.5 s+ on real flash).
+static void test_list_needed(void) {
+    rom_port_t last;
+    adapter(&last, 0, 7340032, 1, 0);
+    two_images(&last.list);
+    last.hello.count = 2;
+    last.hello.current = 0;
+    last.hello.selected = 1;
+    last.hello.serving_crc = 0x9a15519d;
+    link_hello_t h = last.hello;
+    CHECK(!rom_list_needed(&last, &h));
+    // counters and the firmware string don't matter
+    h.reads += 1000; h.late = 3; h.switches = 9; h.phase = 2; h.fw[0] = 'x';
+    CHECK(!rom_list_needed(&last, &h));
+    // each field that goes with a list change does
+    h = last.hello; h.count = 3;                 CHECK(rom_list_needed(&last, &h));   // an add
+    h = last.hello; h.free -= 262144;            CHECK(rom_list_needed(&last, &h));   // an add or a remove
+    h = last.hello; h.selected = 0;              CHECK(rom_list_needed(&last, &h));   // a default from the menu
+    h = last.hello; h.current = 1;               CHECK(rom_list_needed(&last, &h));   // a restart
+    h = last.hello; h.serving_crc = 1;           CHECK(rom_list_needed(&last, &h));
+    h = last.hello; h.role = 1;                  CHECK(rom_list_needed(&last, &h));
+    h = last.hello; h.proto = LINK_PROTO + 1;    CHECK(rom_list_needed(&last, &h));
+    // no good list yet
+    h = last.hello;
+    last.list_st = LINK_E_TIMEOUT;
+    CHECK(rom_list_needed(&last, &h));
+    last.list_st = LINK_OK;
+    last.hello_st = LINK_E_TIMEOUT;
+    CHECK(rom_list_needed(&last, &h));
+    last.hello_st = LINK_OK;
+    last.powered = false;
+    CHECK(rom_list_needed(&last, &h));
+}
+
 int main(void) {
+    test_list_needed();
     test_16bit_board();
     test_16bit_on_port_b();
     test_empty_board();

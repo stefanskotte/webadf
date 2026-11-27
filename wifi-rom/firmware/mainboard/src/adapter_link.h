@@ -79,6 +79,7 @@ link_status_t link_list(int port, link_list_t *l);
 // with LINK_WAIT_QUICK, so a dead or wedged adapter can't hold a poll past its read timeout.
 #define LINK_WAIT_LONG  20000
 #define LINK_WAIT_QUICK 500
+#define LINK_WAIT_LIST  3000   // LIST walks the store: hundreds of ms on real flash (bench 2026-11-27)
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms);
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms);
 link_status_t link_select(int port, int i);

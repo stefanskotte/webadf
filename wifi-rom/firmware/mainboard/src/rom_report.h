@@ -41,6 +41,12 @@ typedef struct {
 // The index among the reported images (sizes the web can't name left out) of adapter-list index i; -1 for none.
 int rom_reported_index(const link_list_t *l, int i);
 
+// The watch's question: does a port whose last answers were `last` need a LIST again, now that HELLO answered h?
+// Yes if there is no good list yet, or h differs in anything that goes with a change of the list (count, current,
+// selected, serving crc, free, protocol, role). LIST walks the adapter's store (hundreds of ms on real flash);
+// HELLO is ~1 ms.
+bool rom_list_needed(const rom_port_t *last, const link_hello_t *h);
+
 // 16 or 32, by the roles of the adapters that answered (else last_bus, else 16).
 int rom_board_bus(const rom_board_t *b);
 

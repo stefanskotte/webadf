@@ -12,6 +12,13 @@ static const char *const A_NAME[] = {"ok", "absent", "unpowered", "error"};
 static bool usable(const rom_port_t *p) { return p->powered && p->hello_st == LINK_OK && p->list_st == LINK_OK; }
 static bool role32(const rom_port_t *p) { return p->hello.role == 1 || p->hello.role == 2; }
 
+bool rom_list_needed(const rom_port_t *last, const link_hello_t *h) {
+    if (!usable(last)) return true;
+    const link_hello_t *o = &last->hello;
+    return o->count != h->count || o->current != h->current || o->selected != h->selected ||
+           o->serving_crc != h->serving_crc || o->free != h->free || o->proto != h->proto || o->role != h->role;
+}
+
 int rom_board_bus(const rom_board_t *b) {
     bool any = false;
     for (int i = 0; i < LINK_PORTS; i++) {

@@ -53,7 +53,7 @@ volatile uint32_t g_net_step;      // how far the network's start-up got (the co
 volatile int g_net_job;            // the last job the server delivered (0: none yet)
 
 #define WATCH_MS       5000    // the adapter watch's period
-// A port whose adapter didn't answer within LINK_WAIT_QUICK (it may just be busy: writing its settings after a
+// A port whose adapter didn't answer in time (HELLO within LINK_WAIT_QUICK, LIST within LINK_WAIT_LIST) (it may just be busy: writing its settings after a
 // default chosen on the Amiga's menu) is asked again at the next watch, its last answer standing meanwhile. Only
 // after PORT_MISSES misses in a row is it reported as it is, and asked only every PORT_RETRY_MS.
 #define PORT_MISSES    3
@@ -165,8 +165,9 @@ static void run_portal(const char *last_error) {
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-// HELLO + LIST of both ports into s_board. Skipped if the console holds the link (an upload) past lock_ms: next round.
-static void board_scan(uint32_t lock_ms) {
+// HELLO of both ports into s_board, and LIST where the HELLO says the list may have changed (rom_list_needed), or
+// every port when force (after a job). Skipped if the console holds the link (an upload) past lock_ms: next round.
+static void board_scan(uint32_t lock_ms, bool force) {
     if (!link_lock(lock_ms)) return;
     for (int p = 0; p < LINK_PORTS; p++) {
         rom_port_t *q = &s_board.port[p];
@@ -181,7 +182,14 @@ static void board_scan(uint32_t lock_ms) {
         memset(&n, 0, sizeof n);
         n.powered = true;
         n.hello_st = link_hello_ms(p, &n.hello, LINK_WAIT_QUICK);
-        n.list_st = n.hello_st ? n.hello_st : link_list_ms(p, &n.list, LINK_WAIT_QUICK);
+        if (n.hello_st) {
+            n.list_st = n.hello_st;
+        } else if (force || rom_list_needed(q, &n.hello)) {
+            n.list_st = link_list_ms(p, &n.list, force ? LINK_WAIT_LONG : LINK_WAIT_LIST);
+        } else {
+            n.list = q->list;   // the same HELLO: the same list
+            n.list_st = LINK_OK;
+        }
         bool missed = n.hello_st == LINK_E_TIMEOUT || n.list_st == LINK_E_TIMEOUT;
         s_port_miss[p] = missed ? (uint8_t)(s_port_miss[p] < 255 ? s_port_miss[p] + 1 : 255) : 0;
         bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
@@ -199,15 +207,15 @@ static void board_scan(uint32_t lock_ms) {
 }
 
 // Scans the adapters and rebuilds the `rom` object. True if it differs from the last one sent.
-static bool watch_ms(uint32_t lock_ms) {
+static bool watch_ms(uint32_t lock_ms, bool force) {
     s_watch_at = now_ms();
-    board_scan(lock_ms);
+    board_scan(lock_ms, force);
     if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
         s_rom_json[0] = 0;
     return strcmp(s_rom_json, s_rom_sent) != 0;
 }
 
-static bool watch(void) { return watch_ms(0); }
+static bool watch(void) { return watch_ms(0, false); }
 
 // The poll's interrupted() hook: the watch, when due. True (end the hold) when the adapters changed.
 static bool watch_hook(void *ctx) {
@@ -297,7 +305,7 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     // against this list.
     memset(s_port_wait, 0, sizeof s_port_wait);
     memset(s_port_miss, 0, sizeof s_port_miss);
-    watch_ms(5000);
+    watch_ms(5000, true);
     // The result must be in before the ack: keep at it.
     for (uint32_t backoff = 1000;;) {
         rc_result_t r = report_status(c, token);
