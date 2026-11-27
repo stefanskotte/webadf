@@ -42,6 +42,14 @@
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy compacting (ask again).
  */
+/*
+ * ALIGNMENT. The frames (L->rx, L->tx) and the rest of link_buf_t live in the USB controller's RAM (DPRAM), which
+ * is device memory: an unaligned halfword or word access there HARD-FAULTS (a request's fields sit at odd offsets).
+ * So every multi-byte field is read and written byte by byte through volatile (get16/get32/put16/put32), never by
+ * casting or by an expression like `a[12] | a[13] << 8` the compiler may merge into one ldrh; and link.c is built
+ * with -mno-unaligned-access (CMakeLists.txt), so GCC never emits an unaligned access here even where it merges.
+ * Host tests can't catch this (x86/arm64 allow unaligned access).
+ */
 #include "link.h"
 
 #include <stdio.h>
@@ -163,6 +171,7 @@ static uint32_t get32(const uint8_t *p) {
     const volatile uint8_t *q = p;
     return q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24;
 }
+static uint32_t get16(const uint8_t *p) { const volatile uint8_t *q = p; return (uint32_t)(q[0] | q[1] << 8); }
 
 static void flash_program_page(uint32_t addr, const uint8_t *page) {
     uint32_t irq = save_and_disable_interrupts();
@@ -333,7 +342,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         rescan();
         if (na != 14) return ST_ARGS;
         int i = find_image(get32(a), get32(a + 4));
-        uint32_t pos = get32(a + 8), len = (uint32_t)(a[12] | a[13] << 8);
+        uint32_t pos = get32(a + 8), len = get16(a + 12);
         if (i < 0 || !rom_store_read(&SW->entries[i], pos, len, p)) return ST_ARGS;
         p += len;
         break;

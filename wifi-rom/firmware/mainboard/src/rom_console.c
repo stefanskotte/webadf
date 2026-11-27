@@ -94,6 +94,27 @@ bool rom_console_line(const char *line) {
     int port = port_of(&p);
     int n = 0;
     link_status_t s;
+    if (!strncmp(p, "readtest", 8)) {   // bench: read image n over the link in 512-byte pieces, as a fetch does
+        p += 8;
+        int n = 0;
+        number(&p, &n);
+        static link_list_t l; static uint8_t buf[LINK_READ_MAX];
+        link_status_t s = link_list(port, &l);
+        if (s || n < 0 || n >= l.count) { printf("rom %c: readtest: list %d\n", 'A' + port, (int)s); return true; }
+        link_ref_t r = {l.img[n].crc32, l.img[n].size};
+        uint64_t t0 = time_us_64(), worst = 0;
+        uint32_t pos = 0;
+        for (; pos < r.size; pos += LINK_READ_MAX) {
+            uint64_t a = time_us_64();
+            s = link_read(port, r, pos, buf, LINK_READ_MAX);
+            uint64_t d = time_us_64() - a;
+            if (d > worst) worst = d;
+            if (s) break;
+        }
+        printf("rom %c: readtest image %d: %s at %lu of %lu, %lu ms total, worst piece %lu us\n", 'A' + port, n,
+               s ? link_status_str(s) : "ok", (unsigned long)pos, (unsigned long)r.size,
+               (unsigned long)((time_us_64() - t0) / 1000), (unsigned long)worst);
+    } else
     if (!strncmp(p, "quick", 5)) {   // bench: the watch's calls (HELLO + LIST with the 500 ms READY wait), timed
         static link_hello_t h; static link_list_t l;
         uint64_t t0 = time_us_64();
