@@ -12,7 +12,7 @@ import { getDb } from '@/db';
 import { failWritesWhenOff, recordSendRx } from '@/lib/transfers';
 import { PAULANET_NEXT, driverDiskFor, netApplied, netKeepsDriverDisk } from '@/lib/paulanet-disk';
 import { parseBoot } from '@/lib/boot-disk';
-import { nextRomJob } from '@/lib/rom/jobs';
+import { nextRomJob, ROM_BOOT_RE } from '@/lib/rom/jobs';
 import { buildRomJob } from '@/lib/rom/job-wire';
 import type { RomJobKind } from '@/lib/rom/types';
 
@@ -190,6 +190,10 @@ export async function GET(request: Request) {
     : /^\d+$/.test(romAckRaw) && Number.isSafeInteger(Number(romAckRaw))
       ? Number(romAckRaw)
       : 0;
+  // romBoot (2026-11-27): the board's per-boot id (8 lowercase hex), so a restart it never read (its watch ended the poll
+  // first) goes out again to the same boot, never to a rebooted board (nextRomJob). Anything else reads as none.
+  const romBootRaw = new URL(request.url).searchParams.get('romBoot');
+  const romBoot = romBootRaw !== null && ROM_BOOT_RE.test(romBootRaw) ? romBootRaw : null;
   // The job-queue version this request has already looked at (undefined: not yet). A job is looked for on the first
   // tick and again whenever the version moves, so the hold wakes when one is created and never loops on none.
   let romSeen: number | undefined;
@@ -260,7 +264,7 @@ export async function GET(request: Request) {
     let romJob: { seq: number; kind: RomJobKind; args: object } | null = null;
     if (romAck !== null && tick.romJobVersion !== romSeen) {
       romSeen = tick.romJobVersion;
-      romJob = await nextRomJob(device.deviceId, romAck);
+      romJob = await nextRomJob(device.deviceId, romAck, new Date(), romBoot);
     }
 
     const clampedFrom = Math.min(from, version);

@@ -59,8 +59,11 @@ vi.mock('@/lib/transfers', () => ({
   recordSendRx: (...a: unknown[]) => recordSendRx(...(a as [])),
   failWritesWhenOff: (...a: unknown[]) => failWritesWhenOff(...(a as [])),
 }));
-const nextRomJob = vi.fn<(deviceId: string, romAck: number) => Promise<{ seq: number; kind: string; args: object } | null>>(async () => null);
-vi.mock('@/lib/rom/jobs', () => ({ nextRomJob: (d: string, a: number) => nextRomJob(d, a) }));
+const nextRomJob = vi.fn<(deviceId: string, romAck: number, now: Date, romBoot: string | null) => Promise<{ seq: number; kind: string; args: object } | null>>(async () => null);
+vi.mock('@/lib/rom/jobs', () => ({
+  nextRomJob: (d: string, a: number, n: Date, b: string | null) => nextRomJob(d, a, n, b),
+  ROM_BOOT_RE: /^[0-9a-f]{8}$/,
+}));
 vi.mock('@/db', () => ({ getDb: () => ({}) }));
 
 const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
@@ -935,7 +938,19 @@ describe('GET /api/device/poll -- the boot', () => {
       const res = await GET(get('?since=1&romAck=2'));
       expect(res.status).toBe(200);
       expect((await res.json()).romJob).toEqual(job);
-      expect(nextRomJob).toHaveBeenCalledWith('dev-1', 2);
+      expect(nextRomJob).toHaveBeenCalledWith('dev-1', 2, expect.any(Date), null);
+    });
+
+    it('passes the board\'s boot id (romBoot) on; a garbled one reads as none', async () => {
+      const { GET } = await import('./route');
+      readPollTick.mockResolvedValue(baseTick({ version: 1, romJobVersion: 5 }));
+      nextRomJob.mockResolvedValue(job);
+      expect((await GET(get('?since=1&romAck=2&romBoot=0a1b2c3d'))).status).toBe(200);
+      expect(nextRomJob).toHaveBeenLastCalledWith('dev-1', 2, expect.any(Date), '0a1b2c3d');
+      for (const bad of ['0A1B2C3D', '0a1b2c3', '0a1b2c3d0', 'zzzzzzzz', '']) {
+        expect((await GET(get(`?since=1&romAck=2&romBoot=${bad}`))).status).toBe(200);
+        expect(nextRomJob).toHaveBeenLastCalledWith('dev-1', 2, expect.any(Date), null);
+      }
     });
 
     it('never looks for a job or sends romJob without romAck', async () => {

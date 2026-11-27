@@ -54,7 +54,7 @@ beforeAll(async () => {
     dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('berror', { romState: state({ adapters: ['error'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
-    dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'),
+    dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'), dev('bboot'), dev('bnob'), dev('bkind'),
     { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
   ]);
   await db.insert(blobs).values([
@@ -163,6 +163,40 @@ describe('nextRomJob', () => {
     expect(await nextRomJob('brs', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });   // a sent non-restart is
     const rows = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'brs'));
     expect(rows.find((r) => r.seq === 1)?.state).toBe('sent');
+  });
+  it('a sent restart goes out again to the same boot (the board never read it), never to another boot or none', async () => {
+    expect((await create('bboot', 'restart', { menu: true })).ok).toBe(true);
+    await create('bboot', 'arrange', { order: [], default: null });
+    expect(await nextRomJob('bboot', 0, NOW, '0a1b2c3d')).toMatchObject({ seq: 1, kind: 'restart' });
+    const [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bboot'));
+    expect(row).toMatchObject({ seq: 1, state: 'sent', result: { sentBoot: '0a1b2c3d' } });
+    // Same boot polling again with romAck below it: the watch ended the poll before the answer was read.
+    expect(await nextRomJob('bboot', 0, NOW, '0a1b2c3d')).toMatchObject({ seq: 1, kind: 'restart' });
+    // A rebooted board (another boot id), none, or a garbled one: never restarted twice; the next job goes out.
+    expect(await nextRomJob('bboot', 0, NOW, 'ffffffff')).toMatchObject({ seq: 2, kind: 'arrange' });
+    expect(await nextRomJob('bboot', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });
+    expect(await nextRomJob('bboot', 0, NOW, '0A1B2C3D')).toMatchObject({ seq: 2, kind: 'arrange' });
+    // Acked: the same boot moves on.
+    expect(await nextRomJob('bboot', 1, NOW, '0a1b2c3d')).toMatchObject({ seq: 2, kind: 'arrange' });
+  });
+  it('a restart first sent without a boot id is never sent again, even to a board that now sends one', async () => {
+    expect((await create('bnob', 'restart', { menu: true })).ok).toBe(true);
+    expect(await nextRomJob('bnob', 0, NOW)).toMatchObject({ seq: 1, kind: 'restart' });
+    const [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bnob'));
+    expect(row.result).toBeNull();
+    expect(await nextRomJob('bnob', 0, NOW, '0a1b2c3d')).toBeNull();
+  });
+  it('other kinds are unchanged: a sent job goes out again to any boot, or none', async () => {
+    await create('bkind', 'arrange', { order: [], default: null });
+    expect(await nextRomJob('bkind', 0, NOW, '11111111')).toMatchObject({ seq: 1, kind: 'arrange' });
+    expect(await nextRomJob('bkind', 0, NOW, '22222222')).toMatchObject({ seq: 1, kind: 'arrange' });
+    expect(await nextRomJob('bkind', 0, NOW)).toMatchObject({ seq: 1, kind: 'arrange' });
+  });
+  it('settling keeps sentBoot (the result merges)', async () => {
+    const { recordRomState } = await import('./board');
+    await recordRomState('bkind', state({ jobAck: 1, job: { seq: 1, ok: true, index: 0 } }) as never, NOW);
+    const [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bkind'));
+    expect(row).toMatchObject({ state: 'done', result: { sentBoot: '11111111', index: 0 } });
   });
   it('does not deliver a settled job', async () => {
     await getDb().update(romJobs).set({ state: 'done' }).where(eq(romJobs.deviceId, 'bq'));

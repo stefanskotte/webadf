@@ -76,30 +76,50 @@ export async function createRomJob(
   return { ok: true, job: toView(job) };
 }
 
+/** A board's per-boot id as the poll carries it (`romBoot`): 8 lowercase hex digits. */
+export const ROM_BOOT_RE = /^[0-9a-f]{8}$/;
+
 /**
  * The job the poll should deliver: expire what is older than 5 minutes (pending or sent), then the lowest
- * pending/sent job above `romAck`, marked sent when first delivered. A restart goes out once only: a board that
- * rebooted before acking it must not restart the Amiga a second time (it expires if never reported).
+ * pending/sent job above `romAck`, marked sent when first delivered, with the boot id it went to (result.sentBoot).
+ *
+ * A restart goes out again only to the SAME boot it was sent to: a board that rebooted before acking it must not
+ * restart the Amiga a second time (its romAck is in RAM, 0 after a reboot; the restart expires if never reported).
+ * The same boot polling again with romAck below the restart's seq never read it (the board reports every job before
+ * it polls again; its watch can end a poll before the answer is read), so it gets it again. A board that sends no
+ * romBoot (or a garbled one) never gets a sent restart again.
  */
 export async function nextRomJob(
-  deviceId: string, romAck: number, now: Date = new Date(),
+  deviceId: string, romAck: number, now: Date = new Date(), romBoot: string | null = null,
 ): Promise<{ seq: number; kind: RomJobKind; args: object } | null> {
   const db = getDb();
+  const boot = romBoot !== null && ROM_BOOT_RE.test(romBoot) ? romBoot : null;
   await db.update(romJobs).set({ state: 'expired', doneAt: now })
     .where(and(
       eq(romJobs.deviceId, deviceId), inArray(romJobs.state, ['pending', 'sent']),
       lt(romJobs.createdAt, new Date(now.getTime() - ROM_JOB_EXPIRY_MS)),
     ));
+  const sentRestartToThisBoot = boot !== null
+    ? and(eq(romJobs.state, 'sent'), eq(romJobs.kind, 'restart'), sql`${romJobs.result}->>'sentBoot' = ${boot}`)
+    : undefined;
   const [row] = await db.select().from(romJobs)
     .where(and(
       eq(romJobs.deviceId, deviceId), gt(romJobs.seq, romAck),
-      or(eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), ne(romJobs.kind, 'restart'))),
+      or(
+        eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), ne(romJobs.kind, 'restart')),
+        sentRestartToThisBoot,
+      ),
     ))
     .orderBy(romJobs.seq).limit(1);
   if (!row) return null;
   if (row.state === 'pending') {
-    await db.update(romJobs).set({ state: 'sent', sentAt: now })
-      .where(and(eq(romJobs.id, row.id), eq(romJobs.state, 'pending')));
+    // Merged, never replaced (recordRomState and the copy-back upload merge into result too).
+    await db.update(romJobs).set({
+      state: 'sent', sentAt: now,
+      ...(boot !== null
+        ? { result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || ${JSON.stringify({ sentBoot: boot })}::jsonb` }
+        : {}),
+    }).where(and(eq(romJobs.id, row.id), eq(romJobs.state, 'pending')));
   }
   return { seq: row.seq, kind: row.kind as RomJobKind, args: row.args as object };
 }
