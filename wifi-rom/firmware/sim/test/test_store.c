@@ -162,6 +162,40 @@ static void test_cut_during_select(void) {
     }
 }
 
+// READ's core: payload bytes [pos, pos+len) of a live image, never the header; refused outside it.
+static void test_read_bounds(void) {
+    host_reset_flash();
+    uint32_t offs[3];
+    add3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3);
+    static uint8_t out[2048];
+    CHECK(rom_store_read(&e[1], 0, 512, out) && memcmp(out, img[1], 512) == 0);          // the first byte is payload, not header
+    CHECK(rom_store_read(&e[1], 12345, 500, out) && memcmp(out, img[1] + 12345, 500) == 0);
+    CHECK(rom_store_read(&e[2], K256 - 512, 512, out) && memcmp(out, img[2] + K256 - 512, 512) == 0);   // exactly the end
+    CHECK(rom_store_read(&e[0], K256, 0, out));                                            // empty, at the end
+    CHECK(!rom_store_read(&e[0], K256 - 511, 512, out));                                  // one byte past
+    CHECK(!rom_store_read(&e[0], K256 + 1, 0, out));
+    CHECK(!rom_store_read(&e[0], 0xfffffff0u, 0x20, out));                                  // pos + len wraps
+    CHECK(!rom_store_read(&e[0], 0, 513, out));                                            // over the link's cap
+    CHECK(!rom_store_read(NULL, 0, 4, out));
+}
+
+// An image that was deleted is no longer live: a rescan doesn't list it, so READ (which looks it up) can't find it.
+static void test_read_deleted(void) {
+    host_reset_flash();
+    uint32_t offs[3];
+    add3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    rom_store_scan(e, ROM_STORE_MAX);
+    rom_entry_t gone = e[1];
+    CHECK(rom_store_delete(&gone));
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 2);
+    for (int i = 0; i < n; i++) CHECK(e[i].crc32 != gone.crc32);
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"scan of 3 added images", test_scan_three},
@@ -169,6 +203,8 @@ int main(void) {
         {"delete hides one", test_delete_hides},
         {"select + rescan keeps the selection", test_select_survives_rescan},
         {"cut during add (all ops x tear lengths)", test_cut_during_add},
+        {"read bounds", test_read_bounds},
+        {"read: a deleted image is gone", test_read_deleted},
         {"cut during the third select (older sector rewritten)", test_cut_during_select},
     };
     return run_tests(t, sizeof t / sizeof *t);

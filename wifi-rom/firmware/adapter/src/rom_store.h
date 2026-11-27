@@ -69,6 +69,12 @@ static inline uint16_t rom_entry_word(const rom_entry_t *e, uint32_t idx) {
     return (uint16_t)(p[0] << 8 | p[1]);
 }
 
+// Copies payload bytes [pos, pos+len) of a live image (never its header) to out, byte by byte (out may be in
+// device memory). False, copying nothing, if e is NULL, len > ROM_READ_MAX or the range isn't inside the image.
+// Reads flash through XIP; never touches the table being served.
+#define ROM_READ_MAX 512u   // what the link's 600-byte answer buffer (USB RAM budget) can carry
+bool rom_store_read(const rom_entry_t *e, uint32_t pos, uint32_t len, uint8_t *out);
+
 // Which image boots. Returns the index into e[] of the selected one, or of the first servable image
 // if nothing valid is selected, or -1 if none can be served.
 int rom_store_selected(const rom_entry_t *e, int n);

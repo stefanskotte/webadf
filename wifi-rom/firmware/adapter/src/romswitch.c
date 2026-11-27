@@ -313,9 +313,16 @@ static void finish(romswitch_t *s, run_result_t r) {
         s->serving_crc = s->entries[next].crc32;
         s->pending = -1;
         s->switches++;
-        bool saved = rom_store_select(&s->entries[next]);
-        printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
-               (unsigned long)s->shown_ms);
+        // A RESTART (the link, or the web) only changes what runs now: the default is left alone, so the next
+        // power-on or reset boots what it did before. The banner's hand-over is the Amiga's own choice: saved.
+        if (restarting) {
+            printf("switch    now serving entry %d, restarted (default unchanged; banner ran %lu ms)\n", next,
+                   (unsigned long)s->shown_ms);
+        } else {
+            bool saved = rom_store_select(&s->entries[next]);
+            printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
+                   (unsigned long)s->shown_ms);
+        }
     } else {
         remove_banner(s);   // not a reset after all (or the banner never finished): back to the image it had
         s->aborts++;

@@ -14,6 +14,14 @@ const uint8_t *rom_entry_data(const rom_entry_t *e) {
     return (const uint8_t *)(XIP_BASE + e->offset + 16);
 }
 
+bool rom_store_read(const rom_entry_t *e, uint32_t pos, uint32_t len, uint8_t *out) {
+    if (!e || len > ROM_READ_MAX || pos > e->size || len > e->size - pos) return false;
+    const uint8_t *src = rom_entry_data(e) + pos;
+    volatile uint8_t *dst = out;
+    for (uint32_t i = 0; i < len; i++) dst[i] = src[i];
+    return true;
+}
+
 int rom_store_scan(rom_entry_t *e, int max) {
     // The store may have been rewritten behind the XIP cache (over SWD, while this firmware ran).
     xip_cache_invalidate_all();

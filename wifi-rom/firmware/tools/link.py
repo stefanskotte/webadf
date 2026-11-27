@@ -11,7 +11,8 @@
                                   (with no order given, the current one is kept)
     link.py upload <rom> [<rom2>] any Kickstart dump (see romslot.py); added to the store
     link.py log [-f]              the adapter's log (-f: keep following)
-    link.py restart <n>           restart the running Amiga into image n now (it becomes the default)
+    link.py read <n> <file>       copy image n's payload back out of the adapter's flash (512 bytes at a time)
+    link.py restart <n>           restart the running Amiga into image n now (the default is left alone)
     link.py menu                  restart the running Amiga into the ROM banner (pick with the keys)
       Both need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
@@ -126,6 +127,28 @@ def list_images(l):
     return [struct.unpack_from("<3I", b, 3 + 17 * i) for i in range(count)]   # (offset, size, crc)
 
 
+READ_MAX = 512
+
+
+def cmd_read(l, idx, path):
+    imgs = list_images(l)
+    if not 0 <= idx < len(imgs):
+        sys.exit(f"read: no image {idx} (list shows {len(imgs)})")
+    _, size, crc = imgs[idx]
+    got = bytearray()
+    with open(path, "wb") as f:
+        while len(got) < size:
+            n = min(READ_MAX, size - len(got))
+            got += l.call(0x09, struct.pack("<3IH", crc, size, len(got), n))
+            if len(got) % (64 * 1024) == 0:
+                print(f"\r{len(got) // 1024} / {size // 1024} KB", end="", flush=True)
+        f.write(got)
+    ok = zlib.crc32(bytes(got)) == crc
+    print(f"\r{size // 1024} KB written to {path}; crc32 {zlib.crc32(bytes(got)):08x} {'matches' if ok else 'DOES NOT MATCH'} the image's {crc:08x}")
+    if not ok:
+        sys.exit(1)
+
+
 def cmd_arrange(l, idx, default):
     imgs = list_images(l)
     for i in idx + ([default] if default is not None else []):
@@ -181,7 +204,7 @@ def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
     ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
-                                    "arrange",
+                                    "arrange", "read",
                                     "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--restart", action="store_true", help="with select: restart the Amiga into it")
@@ -230,6 +253,10 @@ def main():
             print(f"deleted {a.args[0]}")
         elif a.cmd == "upload":
             cmd_upload(l, a.args)
+        elif a.cmd == "read":
+            if len(a.args) != 2:
+                sys.exit("read: link.py read <n> <file>")
+            cmd_read(l, int(a.args[0]), a.args[1])
         elif a.cmd == "arrange":
             if not a.args and a.default is None:
                 sys.exit("arrange: give the order (indices from list) and/or --default <i>")

@@ -27,6 +27,9 @@
  *                     settings write. Bad arguments if an image isn't in the store, is named twice, or the
  *                     default can't be served in this role. (The default's 8 bytes may be left out when
  *                     has_default is 0.)
+ *   0x09 READ         crc u32, size u32, pos u32, len u16 (len <= 512) -> payload bytes [pos, pos+len) of the
+ *                     live image {crc, size} (never the header), read from flash. Bad arguments if there is no
+ *                     such image or the range isn't inside it. For copy-back, a piece at a time.
  *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
  *   0x11 WRITE_DATA  pos u32, data (up to 1024 bytes, pos = bytes sent so far)
  *   0x12 WRITE_END                          -> index i8 of the new image
@@ -296,6 +299,15 @@ static int handle(uint32_t n, uint32_t *plen) {
         if (!rom_store_arrange(offs, (int)cnt, def)) return ST_FLASH;
         rescan();
         printf("link      arrange: %lu named%s\n", (unsigned long)cnt, def ? ", new default" : "");
+        break;
+    }
+    case 0x09: {   // READ crc size pos len
+        rescan();
+        if (na != 14) return ST_ARGS;
+        int i = find_image(get32(a), get32(a + 4));
+        uint32_t pos = get32(a + 8), len = (uint32_t)(a[12] | a[13] << 8);
+        if (i < 0 || !rom_store_read(&SW->entries[i], pos, len, p)) return ST_ARGS;
+        p += len;
         break;
     }
     case 0x10: {   // WRITE_BEGIN size crc
