@@ -1,0 +1,161 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Client } from 'pg';
+
+// A database of its own (the shared one is the live one).
+const base = process.env.TEST_DATABASE_URL!;
+const DB = 'webadf_rom_jobs_test';
+const url = new URL(base);
+url.pathname = `/${DB}`;
+process.env.DATABASE_URL = url.toString();
+
+async function admin(stmt: string) {
+  const c = new Client({ connectionString: base });
+  await c.connect();
+  try { await c.query(stmt); } finally { await c.end(); }
+}
+
+const { getDb, closeDb } = await import('@/db');
+const { migrate } = await import('drizzle-orm/node-postgres/migrator');
+const { eq } = await import('drizzle-orm');
+const { organization } = await import('@/db/schema/auth');
+const { devices } = await import('@/db/schema/devices');
+const { blobs } = await import('@/db/schema/catalog');
+const { roms, romJobs } = await import('@/db/schema/roms');
+const { hashDeviceToken } = await import('@/lib/device-token');
+const { createRomJob, nextRomJob, listRomJobs } = await import('./jobs');
+
+const NOW = new Date('2026-11-27T10:00:00Z');
+const state = (over: Record<string, unknown> = {}) => ({
+  bus: 16, adapters: ['ok'], free: 600000, running: 0, default: 0,
+  images: [{ size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 262144, crc: 'bbbbbbbb', ver: 37, rev: 175 }],
+  jobAck: 0, job: null, ...over,
+});
+const dev = (id: string, over: Record<string, unknown> = {}) => ({
+  id, orgId: 'jo1', name: id, tokenHash: hashDeviceToken(`tok-${id}`), kind: 'rom',
+  lastSeenAt: NOW, romState: state(), romStateAt: NOW, ...over,
+}) as typeof devices.$inferInsert;
+const version = async (id: string) => (await getDb().select().from(devices).where(eq(devices.id, id)))[0].romJobVersion;
+const sha = (c: string) => c.repeat(64);
+
+beforeAll(async () => {
+  await admin(`drop database if exists ${DB} with (force)`);
+  await admin(`create database ${DB}`);
+  await migrate(getDb(), { migrationsFolder: 'drizzle' });
+  const db = getDb();
+  await db.insert(organization).values([
+    { id: 'jo1', name: 'jo1', slug: 'jo1', createdAt: new Date() },
+    { id: 'jo2', name: 'jo2', slug: 'jo2', createdAt: new Date() },
+  ]);
+  await db.insert(devices).values([
+    dev('b16'), dev('b32', { romState: state({ bus: 32 }) }),
+    dev('boff', { lastSeenAt: new Date(NOW.getTime() - 120_000) }),
+    dev('bamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
+    dev('bfull', { romState: state({ free: 1000 }) }),
+    dev('bseq'), dev('bq'), dev('bexp'),
+    { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
+  ]);
+  await db.insert(blobs).values([
+    { sha256: sha('a'), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'a' },
+    { sha256: sha('b'), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'b' },
+  ]);
+  await db.insert(roms).values([
+    { id: 'r16', orgId: 'jo1', sha256: sha('a'), name: 'k16', kind: 'kickstart', size: 524288, bus: 16, crc32: 'cccccccc' },
+    { id: 'r32', orgId: 'jo1', sha256: sha('b'), name: 'k32', kind: 'kickstart', size: 524288, bus: 32, crc32: 'dddddddd' },
+  ]);
+});
+afterAll(async () => {
+  await closeDb();
+  await admin(`drop database if exists ${DB} with (force)`);
+});
+
+const add16 = { sha256: sha('a'), size: 524288, bus: 16 };
+const create = (dev: string, kind: Parameters<typeof createRomJob>[3], args: unknown, org = 'jo1') =>
+  createRomJob(org, 'u1', dev, kind, args, NOW);
+
+describe('createRomJob refusals', () => {
+  it('unknown board, another org, and a floppy board', async () => {
+    expect(await create('nope', 'restart', { menu: true })).toEqual({ ok: false, reason: 'not_found' });
+    expect(await create('b16', 'restart', { menu: true }, 'jo2')).toEqual({ ok: false, reason: 'not_found' });
+    expect(await create('floppy1', 'restart', { menu: true })).toEqual({ ok: false, reason: 'not_rom' });
+  });
+  it('offline and amiga_off', async () => {
+    expect(await create('boff', 'add', add16)).toEqual({ ok: false, reason: 'offline' });
+    expect(await create('bamiga', 'add', add16)).toEqual({ ok: false, reason: 'amiga_off' });
+  });
+  it('bad args', async () => {
+    expect(await create('b16', 'add', { sha256: 'x' })).toEqual({ ok: false, reason: 'bad_args' });
+    expect(await create('b16', 'restart', {})).toEqual({ ok: false, reason: 'bad_args' });
+    expect(await create('b16', 'remove', { crc: 'zz', size: 1 })).toEqual({ ok: false, reason: 'bad_args' });
+  });
+  it('bus mismatch both ways', async () => {
+    expect(await create('b16', 'add', { sha256: sha('b'), size: 524288, bus: 32 })).toEqual({ ok: false, reason: 'bus_mismatch' });
+    expect(await create('b32', 'add', add16)).toEqual({ ok: false, reason: 'bus_mismatch' });
+  });
+  it('no room', async () => {
+    expect(await create('bfull', 'add', add16)).toEqual({ ok: false, reason: 'no_room' });
+  });
+  it('removing the running image', async () => {
+    expect(await create('b16', 'remove', { crc: 'aaaaaaaa', size: 524288 })).toEqual({ ok: false, reason: 'running' });
+    expect((await create('b16', 'remove', { crc: 'bbbbbbbb', size: 262144 })).ok).toBe(true);
+  });
+  it('restart on a 32-bit board', async () => {
+    expect(await create('b32', 'restart', { menu: true })).toEqual({ ok: false, reason: 'restart_32_later' });
+    expect((await create('b32', 'fetch', { crc: 'aaaaaaaa', size: 524288 })).ok).toBe(true);
+  });
+  it('refusals leave no row and no version bump', async () => {
+    expect(await listRomJobs('jo1', 'boff')).toHaveLength(0);
+    expect(await version('boff')).toBe(0);
+  });
+});
+
+describe('createRomJob', () => {
+  it('numbers jobs per device, bumps the version, stores {} for no args', async () => {
+    const a = await create('bseq', 'restart', { menu: true });
+    const b = await create('bseq', 'add', add16);
+    const c = await create('bq', 'arrange', { order: [{ crc: 'aaaaaaaa', size: 524288 }], default: null });
+    expect(a.ok && a.job.seq).toBe(1);
+    expect(b.ok && b.job.seq).toBe(2);
+    expect(c.ok && c.job.seq).toBe(1);
+    expect(await version('bseq')).toBe(2);
+    expect(b.ok && b.job).toMatchObject({ kind: 'add', state: 'pending', args: add16, error: null, result: null, doneAt: null });
+    const rows = await listRomJobs('jo1', 'bseq');
+    expect(rows.map((r) => r.seq)).toEqual([2, 1]);
+    expect(await listRomJobs('jo2', 'bseq')).toEqual([]);
+  });
+  it('stores args as {} when a kind has none (restart menu keeps its own arg)', async () => {
+    const rows = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bseq'));
+    expect(rows.every((r) => r.args !== null)).toBe(true);
+  });
+});
+
+describe('nextRomJob', () => {
+  it('returns jobs in order, one at a time, marks sent, skips <= romAck', async () => {
+    for (const n of [1, 2, 3]) await create('bq', 'restart', { menu: true });
+    // bq has seq 1 (arrange) already, so seqs 1..4
+    const first = await nextRomJob('bq', 0, NOW);
+    expect(first).toMatchObject({ seq: 1, kind: 'arrange' });
+    const [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bq'));
+    expect(row.state).toBe('sent');
+    expect(row.sentAt?.toISOString()).toBe(NOW.toISOString());
+    // not acked: delivered again, still seq 1
+    expect((await nextRomJob('bq', 0, NOW))?.seq).toBe(1);
+    expect((await nextRomJob('bq', 1, NOW))?.seq).toBe(2);
+    expect((await nextRomJob('bq', 3, NOW))?.seq).toBe(4);
+    expect(await nextRomJob('bq', 4, NOW)).toBeNull();
+  });
+  it('does not deliver a settled job', async () => {
+    await getDb().update(romJobs).set({ state: 'done' }).where(eq(romJobs.deviceId, 'bq'));
+    expect(await nextRomJob('bq', 0, NOW)).toBeNull();
+  });
+  it('expires a 6-minute-old pending job and does not deliver it', async () => {
+    const made = await create('bexp', 'restart', { menu: true });
+    expect(made.ok).toBe(true);
+    const later = new Date(NOW.getTime() + 6 * 60_000);
+    await getDb().update(romJobs).set({ createdAt: NOW }).where(eq(romJobs.deviceId, 'bexp'));
+    expect(await nextRomJob('bexp', 0, later)).toBeNull();
+    const [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bexp'));
+    expect(row.state).toBe('expired');
+    const views = await listRomJobs('jo1', 'bexp');
+    expect(views[0].state).toBe('expired');
+  });
+});

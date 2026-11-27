@@ -59,6 +59,8 @@ vi.mock('@/lib/transfers', () => ({
   recordSendRx: (...a: unknown[]) => recordSendRx(...(a as [])),
   failWritesWhenOff: (...a: unknown[]) => failWritesWhenOff(...(a as [])),
 }));
+const nextRomJob = vi.fn<(deviceId: string, romAck: number) => Promise<{ seq: number; kind: string; args: object } | null>>(async () => null);
+vi.mock('@/lib/rom/jobs', () => ({ nextRomJob: (d: string, a: number) => nextRomJob(d, a) }));
 vi.mock('@/db', () => ({ getDb: () => ({}) }));
 
 const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
@@ -66,7 +68,7 @@ const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
 const baseTick = (over: Partial<PollTick> = {}): PollTick => ({
   version: 1, instructionVersion: 0, instructionAck: 0, nfcWriteSeq: 0, displayVersion: 0, secondDriveVersion: 0, secondDrive: 'off',
   secondDriveReported: null, secondDriveAppliedVersion: null, netNextSentVersion: null,
-  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, ...over,
+  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, ...over,
 });
 
 beforeEach(() => {
@@ -921,5 +923,57 @@ describe('GET /api/device/poll -- the boot', () => {
     expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', { id: 'deadbeef', ota: true });
     await GET(get('?since=0'));
     expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null);
+  });
+
+  describe('ROM jobs (romAck)', () => {
+    const job = { seq: 3, kind: 'restart', args: { menu: true } };
+
+    it('delivers a waiting job at once, and acks the cursor it was sent for', async () => {
+      const { GET } = await import('./route');
+      readPollTick.mockResolvedValue(baseTick({ version: 1, romJobVersion: 5 }));
+      nextRomJob.mockResolvedValue(job);
+      const res = await GET(get('?since=1&romAck=2'));
+      expect(res.status).toBe(200);
+      expect((await res.json()).romJob).toEqual(job);
+      expect(nextRomJob).toHaveBeenCalledWith('dev-1', 2);
+    });
+
+    it('never looks for a job or sends romJob without romAck', async () => {
+      const { GET } = await import('./route');
+      readPollTick.mockResolvedValue(baseTick({ version: 2, romJobVersion: 5 }));
+      nextRomJob.mockResolvedValue(job);
+      const res = await GET(get('?since=1'));
+      expect(res.status).toBe(200);
+      expect('romJob' in (await res.json())).toBe(false);
+      expect(nextRomJob).not.toHaveBeenCalled();
+    });
+
+    it('holds when no job waits (no spurious wake from the version alone)', async () => {
+      const { GET } = await import('./route');
+      vi.useFakeTimers();
+      try {
+        readPollTick.mockResolvedValue(baseTick({ version: 1, romJobVersion: 5 }));
+        nextRomJob.mockResolvedValue(null);
+        const p = GET(get('?since=1&romAck=2'));
+        await vi.advanceTimersByTimeAsync(26_000);
+        expect((await p).status).toBe(204);
+        expect(nextRomJob).toHaveBeenCalledTimes(1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('wakes when the job version moves during the hold', async () => {
+      const { GET } = await import('./route');
+      vi.useFakeTimers();
+      try {
+        readPollTick.mockResolvedValueOnce(baseTick({ version: 1, romJobVersion: 5 }));
+        readPollTick.mockResolvedValue(baseTick({ version: 1, romJobVersion: 6 }));
+        nextRomJob.mockResolvedValueOnce(null).mockResolvedValue(job);
+        const p = GET(get('?since=1&romAck=2'));
+        await vi.advanceTimersByTimeAsync(1_500);
+        const res = await p;
+        expect(res.status).toBe(200);
+        expect((await res.json()).romJob).toEqual(job);
+      } finally { vi.useRealTimers(); }
+    });
   });
 });

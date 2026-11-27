@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DC_TITLE_MAX, DC_LABEL_MAX } from './device-limits';
 import { FIRMWARE_VERSION_MAX } from './firmware-version';
 import { buildXfer, buildReq } from './xfer-wire';
+import { buildRomJob } from './rom/job-wire';
 
 const header = readFileSync('wifi-floppy/firmware/src/device_client.h', 'utf8');
 const define = (name: string): number => {
@@ -126,5 +127,17 @@ describe('the firmware bounds the server respects', () => {
     expect(Buffer.byteLength(obj, 'utf8') + 1).toBeLessThanOrEqual(48);
     expect(JSON.parse(obj)).toEqual({ v: 4294967295, ip: '255.255.255.255' });
     expect(buildXfer(3, null)).toEqual({ v: 3 });
+  });
+
+  // ROM boards (2026-11-27): `romJob` rides the poll of a board that sends romAck. The main board's poll buffer is
+  // 4096 bytes (rom_client.c BODY_MAX); an arrange of 32 images, each {crc, size}, plus the default and the cursor
+  // fields every ROM board body carries must fit it.
+  it('fits a 32-entry arrange job inside the ROM board 4096-byte poll buffer', () => {
+    const img = { crc: 'abcdef01', size: 524288 };
+    const body = JSON.stringify({
+      version: 4294967295, desired: null, instructionVersion: 4294967295,
+      romJob: buildRomJob({ seq: 4294967295, kind: 'arrange', args: { order: Array.from({ length: 32 }, () => img), default: img } }),
+    });
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThan(4096);
   });
 });

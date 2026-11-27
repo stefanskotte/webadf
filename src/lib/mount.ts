@@ -177,6 +177,8 @@ export interface PollTick {
   /** The Original drive setting cursor and value (rev C, 2026-11-19): compared against the board's ?origAck=. */
   origDriveVersion: number;
   origDrive: OrigDriveMode;
+  /** The ROM job queue's cursor (bumped on every job insert): wakes the hold of a board that sent ?romAck=. */
+  romJobVersion: number;
   /** The Amiga's last address (R17): sent as xfer.ip. */
   netAmigaIpLast: string | null;
   /** What DF1 holds and when the Amiga's driver last read: driverDiskFor's inputs (plan 2026-10-17 R16). */
@@ -209,6 +211,7 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
       sendVersion: devices.sendVersion,
       reqVersion: devices.reqVersion,
       wifiSeq: devices.wifiSeq,
+      romJobVersion: devices.romJobVersion,
       origDriveVersion: devices.origDriveVersion,
       origDrive: devices.origDrive,
       netAmigaIpLast: devices.netAmigaIpLast,

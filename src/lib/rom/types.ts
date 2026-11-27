@@ -12,3 +12,18 @@ export type RomRow = {
   sha256: string;
   createdAt: string;
 };
+
+export type RomJobKind = 'add' | 'remove' | 'arrange' | 'restart' | 'fetch';
+export type RomJobState = 'pending' | 'sent' | 'done' | 'failed' | 'expired';
+
+export type RomJobView = {
+  id: string;
+  seq: number;
+  kind: RomJobKind;
+  args: unknown;
+  state: RomJobState;
+  error: string | null;
+  result: unknown;
+  createdAt: string;
+  doneAt: string | null;
+};

@@ -12,6 +12,9 @@ import { getDb } from '@/db';
 import { failWritesWhenOff, recordSendRx } from '@/lib/transfers';
 import { PAULANET_NEXT, driverDiskFor, netApplied, netKeepsDriverDisk } from '@/lib/paulanet-disk';
 import { parseBoot } from '@/lib/boot-disk';
+import { nextRomJob } from '@/lib/rom/jobs';
+import { buildRomJob } from '@/lib/rom/job-wire';
+import type { RomJobKind } from '@/lib/rom/types';
 
 // Holds up to 25 s. maxDuration covers the hold plus slack; the platform
 // default would cut the connection mid-hold.
@@ -179,6 +182,18 @@ export async function GET(request: Request) {
       ? Number(wifiAckRaw)
       : 0;
 
+  // romAck (ROM boards, 2026-11-27, src/lib/rom/jobs.ts): the last job seq the board finished. ABSENT means a board
+  // that cannot do jobs -- never woken for one, never sent `romJob`. Parsed like wifiAck.
+  const romAckRaw = new URL(request.url).searchParams.get('romAck');
+  const romAck = romAckRaw === null
+    ? null
+    : /^\d+$/.test(romAckRaw) && Number.isSafeInteger(Number(romAckRaw))
+      ? Number(romAckRaw)
+      : 0;
+  // The job-queue version this request has already looked at (undefined: not yet). A job is looked for on the first
+  // tick and again whenever the version moves, so the hold wakes when one is created and never loops on none.
+  let romSeen: number | undefined;
+
   const deadline = Date.now() + HOLD_MS;
   for (;;) {
     // Cheap single-column read per tick. The three-table join runs only when
@@ -242,6 +257,12 @@ export async function GET(request: Request) {
     const netNow = driveAck !== null && netApplied(tick);
     const netNextMoved = netNow && tick.netNextSentVersion !== tick.secondDriveVersion;
 
+    let romJob: { seq: number; kind: RomJobKind; args: object } | null = null;
+    if (romAck !== null && tick.romJobVersion !== romSeen) {
+      romSeen = tick.romJobVersion;
+      romJob = await nextRomJob(device.deviceId, romAck);
+    }
+
     const clampedFrom = Math.min(from, version);
     // A firmware instruction the device has not acknowledged releases the
     // hold. It is a CURSOR comparison, like every other wake on this route --
@@ -252,7 +273,7 @@ export async function GET(request: Request) {
     // device echoes it back as mountedVersion and the server reads that for an
     // upload's not_mounted/behind verdict (HANDOFF 4g), so bumping it could
     // strand an Amiga write that was mid-session. See spec 4.2.
-    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved) {
+    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || romJob !== null) {
       const state = await readDesired(device.deviceId);
       if (!state) return notFound();
       // Multi-disk spec §3.3 / plan R1: the disk the board should preload.
@@ -353,6 +374,8 @@ export async function GET(request: Request) {
           // The Wi-Fi instruction cursor: on every body to a board that sent wifiAck. Only the cursor -- the
           // instruction (a name) does not fit the board's poll buffer (device-limits.test.ts).
           ...(wifiAck !== null ? { wifi: { v: tick.wifiSeq } } : {}),
+          // The job a ROM board should do next (one at a time); the key is absent when none waits.
+          ...(romJob ? { romJob: buildRomJob(romJob) } : {}),
           ...(nfc
             ? {
                 nfcWrite: {
