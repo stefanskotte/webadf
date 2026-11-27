@@ -1037,7 +1037,7 @@ void portal_open(const char *err, portal_view_t *view, portal_forget_fn forget, 
     uint8_t mac[6] = {0};
     net_radio_mac(mac);
     char ssid[24];
-    snprintf(ssid, sizeof ssid, "wifi-floppy-%02X%02X", mac[4], mac[5]);
+    snprintf(ssid, sizeof ssid, PORTAL_AP_PREFIX "%02X%02X", mac[4], mac[5]);
 
     if (keep_sta) {
         // Opened on request (2026-11-15): bringing the AP up makes it lwIP's

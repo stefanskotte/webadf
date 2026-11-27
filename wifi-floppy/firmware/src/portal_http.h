@@ -20,6 +20,15 @@ typedef enum {
     PORTAL_ACT_DONE,     // POST /done: close the setup page (opened on request only)
 } portal_action_t;
 
+// The product's name on the setup page and its access point, so another board built from these sources
+// (wifi-rom's main board) can carry its own. Defaults: the floppy's.
+#ifndef PORTAL_TITLE
+#define PORTAL_TITLE "WiFi Floppy Setup"
+#endif
+#ifndef PORTAL_AP_PREFIX
+#define PORTAL_AP_PREFIX "wifi-floppy-"   // + the last two MAC octets in hex
+#endif
+
 typedef struct {
     portal_action_t action;
     setup_form_t    submitted;   // valid only when action == PORTAL_ACT_SUBMIT

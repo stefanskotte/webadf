@@ -430,7 +430,7 @@ static void sb_head(sb_t *b) {
     "\r\n"
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-    "<title>WiFi Floppy Setup</title>"
+    "<title>" PORTAL_TITLE "</title>"
     "<style>"
     "body{font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em;}"
     "input{width:100%;padding:.5em;margin:.3em 0 1em;box-sizing:border-box;"
@@ -459,8 +459,8 @@ static void sb_head(sb_t *b) {
 static void ap_name(const char *mac_str, char out[24]) {
     out[0] = '\0';
     if (!mac_str || strlen(mac_str) != 17) return;
-    snprintf(out, 24, "wifi-floppy-%c%c%c%c", mac_str[12], mac_str[13], mac_str[15], mac_str[16]);
-    for (char *p = out + 12; *p; p++)
+    snprintf(out, 24, PORTAL_AP_PREFIX "%c%c%c%c", mac_str[12], mac_str[13], mac_str[15], mac_str[16]);
+    for (char *p = out + strlen(PORTAL_AP_PREFIX); *p; p++)
         if (*p >= 'a' && *p <= 'f') *p = (char)(*p - 'a' + 'A');
 }
 
@@ -476,7 +476,7 @@ static void render_form(sb_t *bp, const char *mac_str, const char *err,
     const bool on_known = view->last >= 0 && view->last < n;
     sb_t b = *bp;
     sb_head(&b);
-    sb_raw(&b, "<h1>WiFi Floppy Setup</h1><p class=\"mac\">Board ");
+    sb_raw(&b, "<h1>" PORTAL_TITLE "</h1><p class=\"mac\">Board ");
     sb_html(&b, mac_str, false);
     sb_raw(&b, "</p>");
     if (online) {
