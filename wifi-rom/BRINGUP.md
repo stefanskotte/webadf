@@ -223,3 +223,11 @@ the adapter's link idle() dropped READY before re-arming SPI/RX, losing a reques
 each port's last HELLO/LIST status. Open: the main board twice failed to get a DHCP address from the Wi-Fi
 (join code 4, NET_JOIN_NO_ADDRESS) and fell back to its setup page; a reboot fixed it each time.
 
+**Compaction on real flash, with a power cut (2026-11-27, A500+).** Store filled with copies of a 512 KB Kickstart
+until WRITE_BEGIN answered no space (30 images, 131 KB at the end); one image near the start removed; an upload then
+had to slide about 20 images down. The Amiga (and so the adapter) was switched off while the adapter was compacting
+(the upload had not got past WRITE_BEGIN). After power-on: the same 29 images as before the cut (same count of each
+CRC, none lost, none doubled), the default (3.1) served and the Amiga booted; the next upload finished the compaction
+and landed (image 29, 11.9 s); a moved image read back over the link with a matching CRC. An earlier run with three
+removed images compacted in ~1 s, too fast to cut. Test copies removed afterwards (back to the 6 Kickstarts).
+
