@@ -74,7 +74,7 @@ const romVer = (e: FsEntry) => (e.rom && e.rom.ver !== null && e.rom.rev !== nul
 /** The marks a ROM row draws as ★ and a tag rather than as a pill (wifirom-driver.ts listBoard). */
 const ROM_OWN_MARKS = new Set(['running', 'default']);
 /** What a board row's mark says (wifirom-driver.ts boardMarks). */
-const ROM_BOARD_MARK: Record<string, string> = { offline: 'Board is offline', 'amiga-off': 'Amiga is off' };
+const ROM_BOARD_MARK: Record<string, string> = { offline: 'Board is offline', 'no-report': "Board hasn't reported its ROMs yet", 'amiga-off': 'Amiga is off' };
 
 /**
  * The marks a row shows as pills: a ROM row's ★ and running are drawn on their own; a ROM: row says which boards hold

@@ -65,7 +65,7 @@ export function RomBoardCard({ device, now }: { device: DeviceListItem; now: num
   const status = romBoardStatus(device.lastSeenAt, st, now);
   return (
     <div className="mx-3 mb-3 flex flex-col gap-3" data-testid={`rom-card-${device.id}`}>
-      {!status.ok && (
+      {!status.ok && status.reason !== 'no_report' && (
         <div className="rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }} data-testid={`rom-offline-${device.id}`}>
           <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{status.words}</p>
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>

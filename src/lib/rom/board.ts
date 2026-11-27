@@ -32,15 +32,17 @@ export async function recordRomState(deviceId: string, state: RomState, now: Dat
     .where(and(waiting, gte(romJobs.createdAt, cutoff)));
 }
 
-export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'amiga_off' };
+export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'no_report' | 'amiga_off' };
 
 export function romBoardOnline(
   row: { lastSeenAt: Date | null; romState: RomState | null },
   now: Date = new Date(),
 ): RomBoardOnline {
   if (!row.lastSeenAt || now.getTime() - row.lastSeenAt.getTime() > ROM_ONLINE_MS) return { ok: false, reason: 'offline' };
-  // No report yet, or an empty adapter list, is as good as the Amiga being off: nothing can be written.
-  const a = row.romState?.adapters;
-  if (!a || a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off' };
+  // Online but no status report yet (a freshly paired board): not "Amiga is off", just nothing known to act on.
+  if (!row.romState) return { ok: false, reason: 'no_report' };
+  // An empty adapter list is as good as the Amiga being off: nothing can be written.
+  const a = row.romState.adapters;
+  if (a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off' };
   return { ok: true };
 }

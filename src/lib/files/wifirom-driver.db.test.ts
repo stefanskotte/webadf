@@ -58,6 +58,7 @@ beforeAll(async () => {
     { id: 'w1', name: 'w1', slug: 'w1', createdAt: new Date() }, { id: 'w2', name: 'w2', slug: 'w2', createdAt: new Date() }]);
   await db.insert(devices).values([
     dev('wb'), dev('woff', { lastSeenAt: new Date(NOW.getTime() - 5 * 60_000) }),
+    dev('wnoreport', { romState: null, romStateAt: null }),
     dev('wamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('w32', { romState: state({ bus: 32, images: [] }) }),
     dev('wother', { orgId: 'w2' }),
@@ -76,10 +77,11 @@ describe('WIFIROM: listing', () => {
   it('lists only the org rom boards, with offline and Amiga-off marks', async () => {
     const l = (await wifiromDriver.list(ctx, P('WIFIROM:')))!;
     const by = new Map(l.entries.map((e) => [e.path, e]));
-    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/woff']);
+    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/wnoreport', 'WIFIROM:/woff']);
     expect(by.get('WIFIROM:/wb')).toMatchObject({ kind: 'romboard', name: 'Board wb', marks: [] });
     expect(by.get('WIFIROM:/woff')!.marks).toEqual(['offline']);
     expect(by.get('WIFIROM:/wamiga')!.marks).toEqual(['amiga-off']);
+    expect(by.get('WIFIROM:/wnoreport')!.marks).toEqual(['no-report']);
   });
 
   it('lists a board images in menu order with running, default and known', async () => {
