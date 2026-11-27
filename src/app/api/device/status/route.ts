@@ -6,6 +6,11 @@ import { updateStateSchema, updateProtocolSchema } from '@/lib/firmware-update-s
 import { i2cAddrsSchema } from '@/lib/i2c-scan';
 import { lastBootSchema } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
+import { romStateSchema } from '@/lib/rom/state';
+import { recordRomState } from '@/lib/rom/board';
+import { getDb } from '@/db';
+import { devices } from '@/db/schema/devices';
+import { eq } from 'drizzle-orm';
 import { WIFI_HEX_RE, WIFI_NETS_MAX } from '@/lib/wifi-networks';
 
 export const maxDuration = 60;
@@ -113,6 +118,9 @@ const statusBody = z.object({
     present: z.boolean(),
     active: z.boolean(),
   }).optional().catch(undefined),
+  // ROM board report (src/lib/rom/state.ts): only kept for a kind='rom' device. Dropped whole when malformed -- the
+  // telemetry rule above.
+  rom: romStateSchema.optional().catch(undefined),
   error: z.string().max(500).nullable().optional(),
   psramFree: z.number().int().nonnegative().nullable().optional(),
   // Real WiFi RSSI ranges roughly -100..0 dBm, but a marginal link can report
@@ -199,6 +207,12 @@ export async function POST(request: Request) {
     wifi: parsed.data.wifi,
     origDrive: parsed.data.origDrive,
   });
+
+  if (parsed.data.rom) {
+    // A floppy board's rom field is ignored: only a board registered as 'rom' has ROM state.
+    const [d] = await getDb().select({ kind: devices.kind }).from(devices).where(eq(devices.id, device.deviceId)).limit(1);
+    if (d?.kind === 'rom') await recordRomState(device.deviceId, parsed.data.rom);
+  }
 
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
 }

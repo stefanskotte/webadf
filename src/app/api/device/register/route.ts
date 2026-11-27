@@ -21,6 +21,8 @@ const registerBody = z.object({
   firmwareVersion: firmwareVersionSchema,
   updateProtocol: updateProtocolSchema.optional(),
   macAddress: z.string().regex(MAC_RE),
+  // ROM boards say so once, here; absent means a floppy board (the column default).
+  kind: z.enum(['floppy', 'rom']).optional(),
 });
 
 async function readJsonBody(request: Request): Promise<unknown | null> {
@@ -91,6 +93,7 @@ export async function POST(request: Request) {
     firmwareVersion: parsed.data.firmwareVersion,
     updateProtocol: parsed.data.updateProtocol,
     macAddress: parsed.data.macAddress,
+    kind: parsed.data.kind,
   });
 
   return Response.json({ token: plaintext, deviceId, name });
