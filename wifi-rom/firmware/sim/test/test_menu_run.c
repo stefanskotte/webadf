@@ -1176,6 +1176,32 @@ static void t_peek_failures_boot_the_image(void) {
     CHECK(sw.peek == PEEK_NONE);
 }
 
+static void t_peek_late_park_store(void) {
+    // The adapter sees the vector fetch but its bra.s * lands after the CPU fetched the original word at the reset PC
+    // (the 1.5 us race lost): the CPU runs the image's own code on, reading pc, pc+1 (as a parked CPU would), then pc+2
+    // and beyond. The adapter must not take that for a parked CPU: no check in the block, the word put back, a plain boot.
+    start_reset(96, -1);
+    auto_poll = false;
+    dead = true;   // the adapter's sampling is late: it hasn't reacted to the vector fetch yet
+    fetch(0); fetch(1); fetch(2); fetch(3);
+    dead = false;
+    uint16_t got = table[PC_IDX];              // the CPU's fetch of its reset PC: still the image's own word
+    CHECK(got == rom_entry_word(&sw.entries[0], PC_IDX));
+    romswitch_read(&sw, 3);                    // ...and only now the adapter sees word 3: the park store lands late
+    CHECK(sw.peek == PEEK_PARKED && table[PC_IDX] == 0x60fe);
+    bus(PC_IDX); bus(PC_IDX + 1);              // samples of the CPU's reads there (instruction, prefetch)
+    for (uint32_t k = 2; k < 40; k++) bus(PC_IDX + k);   // it runs on, linearly
+    CHECK(sw.peek == PEEK_NONE && sw.phase == ROMSWITCH_IDLE);
+    CHECK(serving(0));                         // the reset PC's word back, the block never touched
+    // A parked CPU, on the other hand, is confirmed and checked as ever.
+    auto_poll = false;
+    amiga_runs(4000);
+    held_in_reset(600);
+    auto_poll = true;
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M' && parked_seen);
+}
+
 static void t_peek_quiet_without_a_reset(void) {
     // A program running from RAM (the OS off) reads no ROM for a while, then carries on with a ROM call: the first
     // read after the quiet isn't the vector fetch, so nothing happens, and the table was never touched.
@@ -1246,6 +1272,7 @@ int main(void) {
         {"start-up: at power-on", t_peek_power_on},
         {"start-up: any failure boots the image", t_peek_failures_boot_the_image},
         {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
+        {"start-up: a park store that lands late: no check, a plain boot", t_peek_late_park_store},
         {"start-up: the link answers while it watches; busy while it runs", t_peek_link_answers},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);

@@ -591,8 +591,15 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 //   MAGIC (no menu) -> RELEASING   the image back around FINAL; the CPU leaves it: done, it boots
 // Any other first read, or the CPU not at its reset PC next: nothing done (the loop's word put back). A reset while it
 // runs: dropped, the image whole again. No answer in PEEK_TIMEOUT_MS: handed over regardless, and no more checks.
+//
+// WATCH holds romswitch_poll in its follow loop (interrupts off) for as long as the bus stays quiet after 300 ms of
+// quiet: a reset held, the Amiga switched off with the adapter powered, or a program running from RAM with the OS
+// off, for minutes or hours. The link and the LED are served from the loop every ms (romswitch_busy_ms), so the link
+// answers everything as ever (phase 0); only romserve's own main loop (its 2 s status report) waits meanwhile. The
+// boot menu and the banner have held it the same way.
 
 #define PEEK_TIMEOUT_MS (PEEK_KEY_WAIT_MS + 1000)   // the check's longest run (the key wait, the ack), with room
+#define PEEK_TURNS      3   // turns of the loop to see (pc again after pc+1) before the CPU counts as parked
 #define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
 
 // While the machine is quiet (after at_reset, or at power-on): watch for the reset's vector fetch, if the config asks
@@ -634,6 +641,8 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
     rom_table_put(s->peek_pc, TRAP_LOOP);
     wifirom_sim_menu_event(2);
     s->peek = PEEK_PARKED;
+    s->peek_idx = idx;
+    s->peek_said = 0;   // (while PARKED: the loop's turns seen)
     s->peek_t0 = fine_us();
     s->peek_reads = rom_bus_reads();
     s->phase = SW_PEEK;
@@ -654,6 +663,7 @@ static void peek_start(romswitch_t *s) {
     rom_table_put(s->peek_pc + 4, peek_head[3]);
     rom_table_put(s->peek_pc, 0x6002);       // bra.s *+4: to the jmp
     s->peek = PEEK_RUNNING;
+    s->peek_said = 0;
 }
 
 // The check sits in its FINAL loop: the image back around it, MAGIC released. It does RESET + JMP $F80002: the image
@@ -663,7 +673,7 @@ static void peek_release(romswitch_t *s) {
     uint16_t m = rom_entry_word(&s->entries[s->current], MAGIC_IDX);
     rom_table_put(MAGIC_IDX, m == BANNER_MARKER ? (uint16_t)~BANNER_MARKER : m);
     s->next = s->current;
-    s->peek = PEEK_RUNNING;   // (RELEASING with peek set: the check's hand-over, not the banner's)
+    s->peek = PEEK_RELEASING;
     s->phase = SW_RELEASING;
     s->phase_since = now_ms();
 }
@@ -679,8 +689,16 @@ static void peek_finish(romswitch_t *s) {
 
 static void peek_read(romswitch_t *s, uint32_t idx) {
     if (s->peek == PEEK_PARKED) {
-        if (idx < 4) return;   // still the vectors
-        if (idx == s->peek_pc || idx == s->peek_pc + 1) { peek_start(s); return; }   // it loops there: in
+        // Reads at pc and pc+1 alone prove nothing: a CPU that fetched the image's own word before the loop went in
+        // reads them too (the instruction, the prefetch), then runs on. Only a loop comes back: pc again after pc+1,
+        // PEEK_TURNS times (a few us), with nothing else read meanwhile. A CPU running the original code reads pc+2
+        // within about 1.2 us. Until then nothing but the loop's word has been touched.
+        if (idx < 4) { s->peek_idx = idx; return; }   // still the vectors (or a stale sample of them)
+        if (idx == s->peek_pc || idx == s->peek_pc + 1) {
+            if (idx == s->peek_pc && s->peek_idx == s->peek_pc + 1 && ++s->peek_said >= PEEK_TURNS) peek_start(s);
+            else s->peek_idx = idx;
+            return;
+        }
         // Anywhere else: no reset after all (a program read the ROM's first words), or the loop went in too late and the
         // CPU runs the image's own code. Its word goes back; nothing else was touched.
         peek_restore(s, false, false);
@@ -744,7 +762,7 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
         const rom_entry_t *e = &s->entries[s->next];
         put_entry_range(e, FINAL_IDX, FINAL_WORDS);
         rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
-        if (s->peek) peek_finish(s);
+        if (s->peek == PEEK_RELEASING) peek_finish(s);
         else finish(s, RUN_SWITCHED);
     }
 }
@@ -807,10 +825,14 @@ static void poll_core(romswitch_t *s) {
         } else if (quiet >= ROMSWITCH_ARM_MS) {
             // A reset while it runs (the second of a pair; a long Ctrl+Amiga+Amiga while it waits for the keyboard):
             // dropped, the image whole again, and the reset handled as any other, below (the banner, or a check).
-            peek_restore(s, s->peek != PEEK_PARKED, false);
+            bool parked = s->peek == PEEK_PARKED;
+            peek_restore(s, !parked, false);
             s->peek = PEEK_NONE;
             s->phase = SW_IDLE;
-            printf("switch    start-up check: a reset while it ran: dropped\n");
+            // PARKED: words 0-3 were read, then nothing: a reset in the vector fetch, or a program (the OS off) that
+            // read the ROM's first words and went quiet again. Either way only the loop's word was touched.
+            printf(parked ? "switch    start-up check: the bus went quiet before the CPU reached its reset PC: left alone\n"
+                          : "switch    start-up check: a reset while it ran: dropped\n");
         }
         if (s->phase == SW_PEEK && t - s->phase_since > PEEK_TIMEOUT_MS) {
             // Never got to FINAL (or its MAGIC read was never seen): hand over regardless. A check that can't finish
@@ -874,7 +896,7 @@ static void poll_core(romswitch_t *s) {
         return;
     }
     if (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
-        if (moved && s->peek) {
+        if (moved && s->peek == PEEK_RELEASING) {
             reads_again(s, reads, t, quiet);   // the start-up check's hand-over: the reset that began it counts
         } else if (moved) {
             s->last_reads = reads;
@@ -895,7 +917,7 @@ static void poll_core(romswitch_t *s) {
             const rom_entry_t *e = &s->entries[s->next];
             put_entry_range(e, FINAL_IDX, FINAL_WORDS);
             rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
-            if (s->peek) peek_finish(s);
+            if (s->peek == PEEK_RELEASING) peek_finish(s);
             else finish(s, RUN_SWITCHED);
         }
         return;

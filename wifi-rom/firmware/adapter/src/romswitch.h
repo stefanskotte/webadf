@@ -67,7 +67,8 @@ typedef struct {
     union {   // the trap's state, or the start-up check's: never both at once
         struct { uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads; };
         // peek_pc: word index of the image's reset PC; peek_idx: the bus's last word when the watch began (on the
-        // adapter, sampling: the first read after the quiet is the first index that differs); peek_t0: fine us at the
+        // adapter, sampling: the first read after the quiet is the first index that differs), then while PARKED the
+        // last read seen (with peek_said counting the turns of the loop seen: see romswitch.c); peek_t0: fine us at the
         // vector fetch; peek_trigger: MENU_TRIGGER_*; peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads:
         // rom_bus_reads() at the vector fetch (the log: how many reads the check took)
         struct { uint32_t peek_pc, peek_idx, peek_t0, peek_trigger, peek_said, peek_reads; };
@@ -79,9 +80,10 @@ typedef struct {
 enum {
     PEEK_NONE = 0,     // not served (or done)
     PEEK_WATCH = 1,    // the machine is quiet: the next read decides (the vector fetch: the check runs); table untouched
-    PEEK_PARKED = 2,   // the vector fetch seen: bra.s * at the reset PC, the CPU about to loop there
-    PEEK_RUNNING = 3,  // the check runs (and, with phase RELEASING, its hand-over to the image)
+    PEEK_PARKED = 2,   // the vector fetch seen: bra.s * at the reset PC; the CPU looping there is being confirmed
+    PEEK_RUNNING = 3,  // the check runs
     PEEK_MENU = 4,     // it asked for the boot menu: the menu goes in at its MAGIC read
+    PEEK_RELEASING = 5,  // (phase RELEASING) the check's hand-over to the image, not the banner's
 };
 
 // Scans the store and picks the selected image (not loaded yet). Returns false if there is nothing to serve.
