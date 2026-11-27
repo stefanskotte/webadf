@@ -259,7 +259,21 @@ static void test_list_needed(void) {
     CHECK(rom_list_needed(&last, &h));
 }
 
+static void test_poll_path(void) {
+    char p[96];
+    CHECK(rom_poll_path(p, sizeof p, 7, 3, 0x0a1b2c3du) > 0);
+    CHECK_STR(p, "/api/device/poll?since=7&romAck=3&romBoot=0a1b2c3d");
+    // the largest: still fits the 96 bytes rc_poll gives it; zero-padded, lowercase (the server's /^[0-9a-f]{8}$/)
+    int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967295u, 0xABCDEF01u);
+    CHECK_STR(p, "/api/device/poll?since=4294967295&romAck=4294967295&romBoot=abcdef01");
+    CHECK(n == (int)strlen(p));
+    rom_poll_path(p, sizeof p, 0, 0, 0);
+    CHECK_STR(p, "/api/device/poll?since=0&romAck=0&romBoot=00000000");
+    CHECK(rom_poll_path(p, 20, 0, 0, 0) == -1);
+}
+
 int main(void) {
+    test_poll_path();
     test_list_needed();
     test_16bit_board();
     test_16bit_on_port_b();

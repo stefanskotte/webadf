@@ -50,6 +50,12 @@ bool rom_list_needed(const rom_port_t *last, const link_hello_t *h);
 // 16 or 32, by the roles of the adapters that answered (else last_bus, else 16).
 int rom_board_bus(const rom_board_t *b);
 
+// The poll's path: /api/device/poll?since=<since>&romAck=<rom_ack>&romBoot=<boot as 8 lowercase hex>. The boot id is
+// random per boot (net_main.c): the server sends a restart it marked sent again only to the boot it went to, so one
+// the watch cut off half-read is not lost, and a rebooted board never restarts the Amiga twice. Returns its length,
+// -1 if it doesn't fit in cap.
+int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot);
+
 // Writes the `rom` object (JSON, NUL-terminated) to out; res NULL: "job":null. Returns its length, -1 if it
 // doesn't fit in cap.
 int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, const rc_job_result_t *res);

@@ -42,12 +42,12 @@ void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, c
 // POST /api/device/register; on success the token is saved (token_store).
 rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac);
 
-// GET /api/device/poll?since=<since>&romAck=<rom_ack>. On RC_OK, c->version holds the answer's version and
+// GET /api/device/poll?since=<since>&romAck=<rom_ack>&romBoot=<boot> (rom_poll_path). On RC_OK, c->version holds the answer's version and
 // job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
 // A hook installed on the transport (t->interrupted) can end the hold: RC_INTERRUPTED, the connection dropped.
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, rc_job_t *job);
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot, rc_job_t *job);
 // True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
-// server may already have marked a job in it as sent, and a restart is delivered once).
+// server may already have marked a job in it as sent; a restart comes again only to the same boot id).
 bool rc_answer_started(void);
 
 // GET /api/device/rom/<sha256>: the WROM container streamed into buf (up to cap bytes; more is refused). RC_OK

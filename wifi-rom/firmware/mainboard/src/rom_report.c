@@ -147,3 +147,9 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
     put(&o, "}");
     return o.over ? -1 : cap - o.left;
 }
+
+int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot) {
+    int n = snprintf(out, (size_t)cap, "/api/device/poll?since=%lu&romAck=%lu&romBoot=%08lx", (unsigned long)since,
+                     (unsigned long)rom_ack, (unsigned long)boot);
+    return n < 0 || n >= cap ? -1 : n;
+}

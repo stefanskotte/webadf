@@ -5,6 +5,7 @@
 #include <string.h>
 #include "http.h"
 #include "json_scan.h"
+#include "rom_report.h"
 #include "token_store.h"
 #include "wf_log.h"
 
@@ -132,10 +133,10 @@ static rc_result_t common_status(int status, const char *body) {
     return RC_RETRY;
 }
 
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, rc_job_t *job) {
-    char path[80];
-    snprintf(path, sizeof path, "/api/device/poll?since=%lu&romAck=%lu", (unsigned long)since, (unsigned long)rom_ack);
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot, rc_job_t *job) {
+    char path[96];
     memset(job, 0, sizeof *job);
+    if (rom_poll_path(path, sizeof path, since, rom_ack, boot) < 0) return RC_RETRY;
     int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
     if (n < 0) return RC_RETRY;
     if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;

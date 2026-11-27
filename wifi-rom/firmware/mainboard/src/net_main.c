@@ -31,6 +31,7 @@
 #include "net_radio.h"
 #include "override_store.h"
 #include "pico/flash.h"
+#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "portal_net.h"
 #include "provisioning.h"
@@ -68,6 +69,7 @@ static uint32_t s_port_retry_at[LINK_PORTS];
 static uint32_t s_watch_at;
 static bool s_scanned;
 static uint32_t s_rom_ack;            // the last job finished (0: none since boot)
+static uint32_t s_boot_id;            // random per boot, sent as romBoot on every poll (rom_poll_path)
 static rc_job_result_t s_job_res;     // its result, reported with every status from then on (settling is idempotent)
 static bool s_have_res;
 // The image an add downloads (the WROM container) or a fetch reads back: PSRAM, which the SDK brings up at boot.
@@ -219,14 +221,15 @@ static bool watch(void) { return watch_ms(0, false); }
 
 /*
  * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
- * answer has started to arrive: the server marks a job sent as it answers, and a restart is never delivered again,
- * so an answer abandoned half-read can lose one. Two parts close that window:
+ * answer has started to arrive: the server marks a job sent as it answers. Two parts narrow that window:
  *   - once any byte of the answer has been read (rc_answer_started), the hook never ends the poll;
  *   - a change the watch finds doesn't end the poll in the same call: s_hold_end is set and the NEXT call ends it.
  *     The transport asks the hook only while nothing is buffered (tls_read hands over what has arrived first), so
  *     an answer that came in during the watch's own link calls (up to seconds) is read, not dropped.
- * What remains is an answer still on the wire when the hold ends (network latency, not the watch's time). The poll
- * loop reports the change after the poll however it ended (s_hold_end).
+ * What remains is an answer still on the wire when the hold ends (network latency, not the watch's time). That one
+ * isn't lost: every poll carries this boot's id (s_boot_id), and the server sends a restart it marked sent again to
+ * the same boot (any other job comes again anyway). The poll loop reports the change after the poll however it
+ * ended (s_hold_end).
  */
 static bool s_hold_end;
 static bool watch_hook(void *ctx) {
@@ -351,7 +354,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
         t->interrupted = watch_hook;
         t->interrupt_ctx = NULL;
         s_hold_end = false;
-        rc_result_t r = rc_poll(c, token, since, s_rom_ack, &job);
+        rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, &job);
         t->interrupted = NULL;
         owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
         tls_release_if_unreusable();
@@ -387,6 +390,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
 
 void net_run(void) {
     g_net_step = 2;
+    s_boot_id = get_rand_32();
     if (net_radio_init()) {
         wf_logf(WF_ERR, "radio init failed");
         g_net_state = NET_FAILED;
