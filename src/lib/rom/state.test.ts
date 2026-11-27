@@ -22,6 +22,11 @@ describe('romStateSchema', () => {
   it('accepts no job', () => {
     expect(romStateSchema.parse({ ...good, job: null }).job).toBeNull();
   });
+  it('takes an empty board: -1 for running and default', () => {
+    const empty = { ...good, images: [], running: -1, default: -1, job: { seq: 5, ok: true, error: null, index: null } };
+    expect(romStateSchema.parse(empty)).toEqual(empty);
+    expect(romStateSchema.safeParse({ ...good, running: -2 }).success).toBe(false);
+  });
   it('rejects more than 32 images', () => {
     const images = Array.from({ length: 33 }, () => ({ size: 262144, crc: 'abcdef01', ver: null, rev: null }));
     expect(romStateSchema.safeParse({ ...good, images }).success).toBe(false);

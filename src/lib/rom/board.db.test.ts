@@ -32,8 +32,8 @@ const stateOf = (over: Record<string, unknown> = {}) => ({
 });
 const row = async (id: string) => (await getDb().select().from(devices).where(eq(devices.id, id)))[0];
 const job = async (id: string) => (await getDb().select().from(romJobs).where(eq(romJobs.id, id)))[0];
-const mkJob = (id: string, deviceId: string, seq: number, state: string, result: unknown = null) =>
-  getDb().insert(romJobs).values({ id, orgId: 'ro1', deviceId, seq, kind: 'restart', args: {}, state, result });
+const mkJob = (id: string, deviceId: string, seq: number, state: string, result: unknown = null, createdAt = new Date()) =>
+  getDb().insert(romJobs).values({ id, orgId: 'ro1', deviceId, seq, kind: 'restart', args: {}, state, result, createdAt });
 const regBody = (code: string, extra: Record<string, unknown> = {}) => new Request('http://x/api/device/register', {
   method: 'POST', headers: { 'content-type': 'application/json' },
   body: JSON.stringify({ pairingCode: code, firmwareVersion: '1.0.0', macAddress: 'AA:BB:CC:DD:EE:FF', ...extra }),
@@ -105,6 +105,15 @@ describe('recordRomState', () => {
     expect((await job('j-exp')).state).toBe('expired');
     await recordRomState('rb1', romStateSchema.parse(stateOf({ job: { seq: 99, ok: true, error: null, index: 0 } })));
   });
+  it('expires a late result for a job older than the expiry instead of settling it', async () => {
+    const now = new Date();
+    await mkJob('j-late', 'rb1', 5, 'sent', null, new Date(now.getTime() - 6 * 60_000));
+    const { romStateSchema } = await import('./state');
+    await recordRomState('rb1', romStateSchema.parse(stateOf({ job: { seq: 5, ok: true, error: null, index: 0 } })), now);
+    const j = await job('j-late');
+    expect(j.state).toBe('expired');
+    expect(j.result).toBeNull();
+  });
   it('does not touch another device\'s job of the same seq', async () => {
     await mkJob('j-other', 'rf1', 1, 'sent');
     const { romStateSchema } = await import('./state');
@@ -120,6 +129,17 @@ describe('status route', () => {
     expect(res.status).toBe(204);
     expect((await row('rb1')).romState?.job?.seq).toBe(4);
     expect((await job('j-route')).state).toBe('done');
+  });
+  it('stores an empty board (running and default -1) and settles the job it reports', async () => {
+    await mkJob('j-empty', 'rb1', 6, 'sent');
+    const res = await report('rom-tok', { mountedSha256: null,
+      rom: stateOf({ images: [], running: -1, default: -1, jobAck: 6, job: { seq: 6, ok: true, error: null, index: null } }) });
+    expect(res.status).toBe(204);
+    const d = await row('rb1');
+    expect(d.romState?.images).toEqual([]);
+    expect(d.romState?.running).toBe(-1);
+    expect(d.romState?.default).toBe(-1);
+    expect((await job('j-empty')).state).toBe('done');
   });
   it('ignores rom from a floppy device', async () => {
     const res = await report('flop-tok', { mountedSha256: null, rom: stateOf() });

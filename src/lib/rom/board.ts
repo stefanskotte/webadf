@@ -1,10 +1,11 @@
 // Server side of a ROM board's status report: store its state, settle the job it answered, and say whether it can
 // take jobs now. (Imports @/db: never from a client component.)
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { romJobs } from '@/db/schema/roms';
 import type { RomState } from './state';
+import { ROM_JOB_EXPIRY_MS } from './types';
 
 /** A board counts as online when it polled within this long. */
 export const ROM_ONLINE_MS = 60_000;
@@ -15,8 +16,12 @@ export async function recordRomState(deviceId: string, state: RomState, now: Dat
 
   const j = state.job;
   if (!j) return;
-  // Only a job still waiting on the board; an expired or already settled one stays as it is. The result is
-  // merged, never replaced: a fetch job may already carry {romId} from the copy-back upload.
+  // Only a job still waiting on the board; an expired or already settled one stays as it is. One older than the expiry
+  // is expired now rather than settled (no poll may have run since it ran out), as listRomJobs already shows it.
+  const cutoff = new Date(now.getTime() - ROM_JOB_EXPIRY_MS);
+  const waiting = and(eq(romJobs.deviceId, deviceId), eq(romJobs.seq, j.seq), inArray(romJobs.state, ['sent', 'pending']));
+  await db.update(romJobs).set({ state: 'expired', doneAt: now }).where(and(waiting, lt(romJobs.createdAt, cutoff)));
+  // The result is merged, never replaced: a fetch job may already carry {romId} from the copy-back upload.
   await db.update(romJobs)
     .set({
       state: j.ok ? 'done' : 'failed',
@@ -24,7 +29,7 @@ export async function recordRomState(deviceId: string, state: RomState, now: Dat
       result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || ${JSON.stringify({ index: j.index })}::jsonb`,
       doneAt: now,
     })
-    .where(and(eq(romJobs.deviceId, deviceId), eq(romJobs.seq, j.seq), inArray(romJobs.state, ['sent', 'pending'])));
+    .where(and(waiting, gte(romJobs.createdAt, cutoff)));
 }
 
 export type RomBoardOnline = { ok: true } | { ok: false; reason: 'offline' | 'amiga_off' };

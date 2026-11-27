@@ -13,8 +13,9 @@ export const romStateSchema = z.object({
   bus: z.union([z.literal(16), z.literal(32)]),
   adapters: z.array(z.enum(['ok', 'absent', 'unpowered', 'error'])),
   free: z.number().int().nonnegative(),
-  running: z.number().int().nonnegative(),
-  default: z.number().int().nonnegative(),
+  // -1: running not known (no adapter answered), no default (an empty board). An index past the list reads as none.
+  running: z.number().int().min(-1),
+  default: z.number().int().min(-1),
   images: z.array(romImageSchema).max(32),
   jobAck: z.number().int().nonnegative(),
   job: z.object({
