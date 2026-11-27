@@ -1,18 +1,24 @@
-// Server side of the ROM library: register an uploaded canonical image, list, rename, delete. (Imports @/db: never
-// from a client component.) The bytes live in diskStore with blobs + entitlements rows, exactly as disks do.
+// Server side of the ROM library: add a ROM from its bytes, list, rename, delete. (Imports @/db: never from a client
+// component.) The bytes live in diskStore with blobs + entitlements rows, exactly as disks do. A ROM is only ever added
+// from bytes the caller sent: they are normalised HERE (whatever the browser did) and stored under the canonical
+// image's sha256, so an organisation can never claim another's ROM by naming its hash (spec anti-goal: ROM files
+// leaking between organisations).
+import { gzipSync } from 'node:zlib';
 import { and, desc, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { blobs, disks, entitlements } from '@/db/schema/catalog';
 import { roms } from '@/db/schema/roms';
+import { contentHashes } from '@/lib/content-hashes';
+import { storeSendBytes } from '@/lib/send-http';
 import { diskStore } from '@/lib/storage';
 import { stableId } from '@/lib/ingest';
-import { verify } from '@/lib/ingest-complete';
-import { crc32, recogniseRom } from './recognise';
+import { normaliseRom, type RomInput } from './layout';
+import { recogniseRom } from './recognise';
 import type { RomRow } from './types';
 
 export const ROM_SIZES = [262144, 524288];
 
-export type RomRegisterErrorCode = 'size_not_rom' | 'not-stored' | 'size-mismatch' | 'digest-mismatch';
+export type RomRegisterErrorCode = 'size_not_rom' | 'blob_unavailable';
 
 export class RomRegisterError extends Error {
   constructor(readonly code: RomRegisterErrorCode) {
@@ -36,57 +42,66 @@ function defaultName(sourceName: string): string {
   return (base || 'ROM').slice(0, 64);
 }
 
+/**
+ * Add a ROM to the org's library from its file(s): one image in any layout, or the two files of a split pair.
+ * Normalised to the canonical image (RomLayoutError when that fails: a single file that is no Kickstart in any layout
+ * is refused unless `lenient`, which only the board's copy-back sets -- the board already runs it), stored by its
+ * sha256, then blobs + entitlement + roms. `existed`: the org had it already.
+ */
 export async function registerRom(
-  orgId: string, userId: string | null, f: { sha256: string; size: number; sourceName: string },
-): Promise<{ rom: RomRow; existed: boolean }> {
-  if (!ROM_SIZES.includes(f.size)) throw new RomRegisterError('size_not_rom');
+  orgId: string, userId: string | null, f: { files: RomInput[]; sourceName: string; lenient?: boolean },
+): Promise<{ rom: RomRow; existed: boolean; warnings: string[] }> {
+  const { image, warnings } = normaliseRom(f.files, { strict: !f.lenient });
+  if (!ROM_SIZES.includes(image.length)) throw new RomRegisterError('size_not_rom');
   const db = getDb();
 
-  const [known] = await db.select({ sha256: blobs.sha256 }).from(blobs).where(eq(blobs.sha256, f.sha256));
-  const v = await verify(f.sha256, f.size, !!known, true);
-  if (!v.ok) throw new RomRegisterError(v.reason === 'hfe-refused' ? 'not-stored' : v.reason);
-  if (!ROM_SIZES.includes(v.sizeBytes)) throw new RomRegisterError('size_not_rom');
-
-  const bytes = v.bytes ?? await diskStore.read(f.sha256);
-  const info = recogniseRom(bytes);
+  let sha256: string;
+  try {
+    // Content-addressed: bytes already at the key are kept only when they hash right; otherwise overwritten.
+    sha256 = await storeSendBytes(image);
+  } catch {
+    throw new RomRegisterError('blob_unavailable');
+  }
+  const info = recogniseRom(image);
+  const h = contentHashes(image);
 
   await db.insert(blobs).values({
-    sha256: f.sha256,
-    sizeBytes: v.sizeBytes,
-    gzipSizeBytes: v.gzipSizeBytes,
-    storageKey: diskStore.storageKey(f.sha256),
-    crc32: v.hashes?.crc32 ?? null,
-    md5: v.hashes?.md5 ?? null,
-    sha1: v.hashes?.sha1 ?? null,
-    hashedAt: v.hashes ? new Date() : null,
+    sha256,
+    sizeBytes: image.length,
+    gzipSizeBytes: gzipSync(image).byteLength,
+    storageKey: diskStore.storageKey(sha256),
+    crc32: h.crc32,
+    md5: h.md5,
+    sha1: h.sha1,
+    hashedAt: new Date(),
   }).onConflictDoNothing();
   await db.insert(entitlements)
-    .values({ orgId, sha256: f.sha256, sourceFilename: f.sourceName })
+    .values({ orgId, sha256, sourceFilename: f.sourceName })
     .onConflictDoNothing();
 
-  const live = and(eq(roms.orgId, orgId), eq(roms.sha256, f.sha256));
-  const [have] = await db.select().from(roms).where(live);
-  if (have) return { rom: toRow(have), existed: true };
+  const mine = and(eq(roms.orgId, orgId), eq(roms.sha256, sha256));
+  const [have] = await db.select().from(roms).where(mine);
+  if (have) return { rom: toRow(have), existed: true, warnings };
 
   const inserted = await db.insert(roms).values({
-    id: stableId('rom', orgId, f.sha256, crypto.randomUUID()),
+    id: stableId('rom', orgId, sha256, crypto.randomUUID()),
     orgId,
-    sha256: f.sha256,
+    sha256,
     name: info.name ?? defaultName(f.sourceName),
     detectedName: info.name,
     kind: info.kind,
     ver: info.ver,
     rev: info.rev,
-    size: bytes.length,
+    size: image.length,
     bus: info.bus,
-    crc32: crc32(bytes),
+    crc32: h.crc32,
     sourceName: f.sourceName,
     createdBy: userId,
   }).onConflictDoNothing().returning();
-  if (inserted[0]) return { rom: toRow(inserted[0]), existed: false };
+  if (inserted[0]) return { rom: toRow(inserted[0]), existed: false, warnings };
   // Lost a race with a concurrent registration of the same image.
-  const [won] = await db.select().from(roms).where(live);
-  return { rom: toRow(won), existed: true };
+  const [won] = await db.select().from(roms).where(mine);
+  return { rom: toRow(won), existed: true, warnings };
 }
 
 export async function listRoms(orgId: string): Promise<RomRow[]> {

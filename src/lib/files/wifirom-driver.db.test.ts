@@ -46,8 +46,7 @@ const dev = (id: string, over: Record<string, unknown> = {}) => ({
 const ids: Record<string, string> = {};
 
 async function addRom(orgId: string, bytes: Uint8Array, sourceName: string) {
-  const s = sha(bytes); await diskStore.put(s, bytes);
-  return (await registerRom(orgId, 'u1', { sha256: s, size: bytes.length, sourceName })).rom;
+  return (await registerRom(orgId, 'u1', { files: [{ name: sourceName, bytes }], sourceName })).rom;
 }
 
 beforeAll(async () => {

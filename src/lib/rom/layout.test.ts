@@ -86,6 +86,20 @@ describe('normaliseRom', () => {
     expect(r.warnings.length).toBe(1);
   });
 
+  it('strict: refuses an unrecognisable single file, and a lone half of a split pair, with the reason', () => {
+    expect(() => normaliseRom([{ name: 'dir/j.bin', bytes: pseudoRandom(262144, 7) }], { strict: true }))
+      .toThrow(/^j\.bin: not a Kickstart image on its own — if it is one half of a split ROM, copy both halves together$/);
+    const [hi] = splitWords(rom);   // a 256 KB half of a 512 KB ROM
+    expect(() => normaliseRom([{ name: 'hi.bin', bytes: hi }], { strict: true })).toThrow(RomLayoutError);
+    // A good image is not affected.
+    expect(normaliseRom([{ name: 'k', bytes: rom }], { strict: true }).image).toEqual(rom);
+  });
+
+  it('says a 128 KB file is one half of a split ROM', () => {
+    const [hi] = splitWords(makeTestRom({ ver: 40, rev: 63, size: 262144 }));
+    expect(() => normaliseRom([{ name: 'hi.bin', bytes: hi }])).toThrow(/half of a split ROM/);
+  });
+
   it('warns for Kickstart older than 1.3', () => {
     const old = makeTestRom({ ver: 33, rev: 180, size: 262144 });
     const r = normaliseRom([{ name: 'k', bytes: old }]);

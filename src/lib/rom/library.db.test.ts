@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client } from 'pg';
 
 const base = process.env.TEST_DATABASE_URL!;
@@ -6,6 +6,8 @@ const DB = 'webadf_rom_library_test';
 const url = new URL(base); url.pathname = `/${DB}`; process.env.DATABASE_URL = url.toString();
 process.env.STORAGE_DIR ??= (await import('node:fs')).mkdtempSync('/tmp/webadf-rom-lib-');
 process.env.BLOB_READ_WRITE_TOKEN = '';
+let session = { orgId: 'o1', userId: 'u1', email: 'a@b.test' };
+vi.mock('@/lib/session', () => ({ requireOrg: async () => session }));
 async function admin(stmt: string) { const c = new Client({ connectionString: base }); await c.connect(); try { await c.query(stmt); } finally { await c.end(); } }
 
 const { getDb, closeDb } = await import('@/db');
@@ -20,10 +22,12 @@ const { join } = await import('node:path');
 const { roms } = await import('@/db/schema/roms');
 const { diskStore } = await import('@/lib/storage');
 const { registerRom, listRoms, renameRom, deleteRom } = await import('./library');
-const { makeTestRom, pseudoRandom } = await import('./test-rom');
+const { makeTestRom, pseudoRandom, swap16, splitWords } = await import('./test-rom');
+const { RomLayoutError } = await import('./layout');
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
-async function store(b: Uint8Array) { const s = sha(b); await diskStore.put(s, b); return s; }
+const add = (org: string, bytes: Uint8Array, name: string) => registerRom(org, 'u1', { files: [{ name, bytes }], sourceName: name });
+const { POST: postRom } = await import('@/app/api/roms/route');
 
 beforeAll(async () => {
   await admin(`drop database if exists ${DB} with (force)`);
@@ -36,42 +40,57 @@ afterAll(async () => { await closeDb(); await admin(`drop database if exists ${D
 describe('ROM library', () => {
   const rom = makeTestRom({ ver: 47, rev: 111, size: 524288 });
 
-  it('registering the same sha twice returns existed and keeps one row', async () => {
-    const s = await store(rom);
-    const a = await registerRom('o1', 'u1', { sha256: s, size: rom.length, sourceName: 'k.rom' });
-    const b = await registerRom('o1', 'u1', { sha256: s, size: rom.length, sourceName: 'k.rom' });
+  it('registering the same image twice returns existed and keeps one row; stores the bytes itself', async () => {
+    const a = await add('o1', rom, 'k.rom');
+    const b = await add('o1', rom, 'k.rom');
     expect(a.existed).toBe(false);
     expect(b.existed).toBe(true);
     expect(b.rom.id).toBe(a.rom.id);
     expect((await listRoms('o1')).length).toBe(1);
+    expect(a.rom.sha256).toBe(sha(rom));
+    expect(await diskStore.read(sha(rom))).toEqual(rom);
+    const [blob] = await getDb().select().from(blobs).where(eq(blobs.sha256, sha(rom)));
+    expect(blob).toMatchObject({ sizeBytes: rom.length, crc32: a.rom.crc32 });
+  });
+
+  it('normalises on the server: a byte-swapped dump and a split pair are the same canonical ROM', async () => {
+    const r = makeTestRom({ ver: 40, rev: 70, size: 524288 });
+    const one = await add('o2', swap16(r), 'swapped.bin');
+    expect(one.rom.sha256).toBe(sha(r));
+    const [hi, lo] = splitWords(r);
+    const two = await registerRom('o2', 'u1', { files: [{ name: 'hi', bytes: hi }, { name: 'lo', bytes: lo }], sourceName: 'hi + lo' });
+    expect(two).toMatchObject({ existed: true, rom: { id: one.rom.id } });
   });
 
   it('recognises from the bytes, whatever the client says', async () => {
     const r = makeTestRom({ ver: 40, rev: 68, size: 262144 });
-    const s = await store(r);
-    const { rom: row } = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'Kickstart 3.1 (claimed).rom' });
+    const { rom: row } = await add('o1', r, 'Kickstart 3.1 (claimed).rom');
     expect(row.kind).toBe('kickstart');
     expect(row.ver).toBe(40);
     expect(row.rev).toBe(68);
     expect(row.size).toBe(262144);
   });
 
-  it('refuses a 1 MB blob', async () => {
+  it('refuses a 1 MB file and a lone file that is no Kickstart, storing nothing', async () => {
     const big = pseudoRandom(1 << 20);
-    const s = await store(big);
-    await expect(registerRom('o1', 'u1', { sha256: s, size: big.length, sourceName: 'big.rom' })).rejects.toMatchObject({ code: 'size_not_rom' });
-    expect((await getDb().select().from(roms).where(eq(roms.sha256, s))).length).toBe(0);
+    await expect(add('o1', big, 'big.rom')).rejects.toBeInstanceOf(RomLayoutError);
+    const junk = pseudoRandom(262144, 99);
+    await expect(add('o1', junk, 'half.bin')).rejects.toThrow(/not a Kickstart image on its own/);
+    expect(await diskStore.stat(sha(junk))).toBeNull();
+    expect((await getDb().select().from(roms).where(eq(roms.sha256, sha(junk)))).length).toBe(0);
   });
 
-  it('refuses a blob that is not stored or has the wrong digest size', async () => {
-    const r = makeTestRom({ ver: 33, rev: 180, size: 262144 });
-    await expect(registerRom('o1', 'u1', { sha256: sha(r), size: r.length, sourceName: 'x' })).rejects.toMatchObject({ code: 'not-stored' });
-    const s = await store(r);
-    await expect(registerRom('o2', 'u1', { sha256: s, size: 524288, sourceName: 'x' })).rejects.toMatchObject({ code: 'size-mismatch' });
+  it('listRoms shows an org its own ROMs only', async () => {
+    const own = makeTestRom({ ver: 45, rev: 57, size: 524288 });
+    await add('o2', own, 'mine-o2.rom');
+    expect((await listRoms('o1')).some((r) => r.sha256 === sha(own))).toBe(false);
+    expect((await listRoms('o2')).some((r) => r.sha256 === sha(own))).toBe(true);
+    const o1 = new Set((await listRoms('o1')).map((r) => r.id));
+    expect((await listRoms('o2')).some((r) => o1.has(r.id))).toBe(false);
   });
 
   it('rename trims and bounds; other orgs cannot rename or delete', async () => {
-    const [mine] = await listRoms('o1');
+    const mine = (await listRoms('o1')).find((r) => r.sha256 === sha(rom))!;
     expect((await renameRom('o1', mine.id, '  My ROM  '))!.name).toBe('My ROM');
     expect(await renameRom('o1', mine.id, '   ')).toBeNull();
     expect(await renameRom('o1', mine.id, 'x'.repeat(65))).toBeNull();
@@ -81,13 +100,13 @@ describe('ROM library', () => {
   });
 
   it('delete removes the row, drops the entitlement, and a re-upload creates a fresh row', async () => {
-    const [mine] = await listRoms('o1');
+    const mine = (await listRoms('o1')).find((r) => r.sha256 === sha(rom))!;
     const s = mine.sha256;
     expect(await deleteRom('o1', mine.id)).toBe(true);
     expect(await deleteRom('o1', mine.id)).toBe(false);
     expect((await listRoms('o1')).find((x) => x.id === mine.id)).toBeUndefined();
     expect(await getDb().select().from(entitlements).where(and(eq(entitlements.orgId, 'o1'), eq(entitlements.sha256, s)))).toHaveLength(0);
-    const again = await registerRom('o1', 'u1', { sha256: s, size: mine.size, sourceName: 'k.rom' });
+    const again = await add('o1', rom, 'k.rom');
     expect(again.existed).toBe(false);
     expect(again.rom.id).not.toBe(mine.id);
     expect(await getDb().select().from(entitlements).where(and(eq(entitlements.orgId, 'o1'), eq(entitlements.sha256, s)))).toHaveLength(1);
@@ -95,8 +114,8 @@ describe('ROM library', () => {
 
   it('keeps the entitlement when a disk of the same org has the same sha', async () => {
     const r = makeTestRom({ ver: 37, rev: 175, size: 262144 });
-    const s = await store(r);
-    const { rom: row } = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'shared.rom' });
+    const { rom: row } = await add('o1', r, 'shared.rom');
+    const s = row.sha256;
     await getDb().insert(games).values({ id: 'g-shared', orgId: 'o1', title: 'T', sortTitle: 'T' });
     await getDb().insert(disks).values({ id: 'd-shared', gameId: 'g-shared', orgId: 'o1', diskNo: 1, sha256: s, sizeBytes: r.length });
     expect(await deleteRom('o1', row.id)).toBe(true);
@@ -105,8 +124,8 @@ describe('ROM library', () => {
 
   it('blob GC after a delete leaves no blobs row without bytes, and a re-upload succeeds', async () => {
     const r = makeTestRom({ ver: 39, rev: 106, size: 524288 });
-    const s = await store(r);
-    const { rom: row } = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'gc.rom' });
+    const { rom: row } = await add('o1', r, 'gc.rom');
+    const s = row.sha256;
     const old = new Date('2026-01-01T00:00:00Z');
     const age = async () => {
       await getDb().update(blobs).set({ createdAt: old }).where(eq(blobs.sha256, s));
@@ -126,9 +145,51 @@ describe('ROM library', () => {
     await runBlobGc({ dryRun: false });
     expect(await hasBlob()).toBe(await hasBytes());   // never a row over missing bytes
 
-    // The client's /check says "missing" if the row is gone, so it PUTs the bytes again; either way registering works.
-    if (!(await hasBytes())) await diskStore.put(s, r);
-    const again = await registerRom('o1', 'u1', { sha256: s, size: r.length, sourceName: 'gc.rom' });
+    // A re-upload always carries the bytes, so it works whatever the GC took.
+    const again = await add('o1', r, 'gc.rom');
     expect(again.existed).toBe(false);
+    expect(await hasBytes()).toBe(true);
+  });
+});
+
+describe('POST /api/roms', () => {
+  const post = (org: string, body: BodyInit | null, opts: { type?: string; name?: string; len?: string } = {}) => {
+    session = { orgId: org, userId: `u-${org}`, email: 'a@b.test' };
+    const headers: Record<string, string> = { 'content-type': opts.type ?? 'application/octet-stream' };
+    if (opts.len) headers['content-length'] = opts.len;
+    return postRom(new Request(`http://x/api/roms?name=${encodeURIComponent(opts.name ?? 'k.rom')}`, { method: 'POST', headers, body }));
+  };
+
+  it('adds a ROM from the bytes sent, normalised', async () => {
+    const r = makeTestRom({ ver: 40, rev: 72, size: 262144 });
+    const res = await post('o1', swap16(r) as unknown as BodyInit, { name: 'swapped.rom' });
+    expect(res.status).toBe(200);
+    const j = await res.json();
+    expect(j).toMatchObject({ existed: false, rom: { sha256: sha(r), ver: 40, rev: 72 } });
+    expect(Array.isArray(j.warnings)).toBe(true);
+  });
+
+  it("a sha org A has cannot be claimed by org B without sending the bytes", async () => {
+    const r = makeTestRom({ ver: 46, rev: 143, size: 524288 });
+    expect((await post('o1', r as unknown as BodyInit)).status).toBe(200);
+    // The old JSON claim by hash is refused, and grants nothing.
+    const claim = await post('o2', JSON.stringify({ sha256: sha(r), size: r.length, sourceName: 'stolen.rom' }), { type: 'application/json' });
+    expect(claim.status).toBe(415);
+    // Bytes that are not the ROM (its hash as text, an empty body) add nothing either.
+    expect((await post('o2', sha(r))).status).toBe(400);
+    expect((await post('o2', null)).status).toBe(400);
+    expect(await getDb().select().from(entitlements).where(and(eq(entitlements.orgId, 'o2'), eq(entitlements.sha256, sha(r))))).toHaveLength(0);
+    expect((await listRoms('o2')).some((x) => x.sha256 === sha(r))).toBe(false);
+    // Sending the bytes is what makes it org B's too.
+    expect((await post('o2', r as unknown as BodyInit)).status).toBe(200);
+    expect((await listRoms('o2')).some((x) => x.sha256 === sha(r))).toBe(true);
+  });
+
+  it('refuses a body over 600 KB, a lone half with the reason, and a missing name', async () => {
+    expect((await post('o1', new Uint8Array(700 * 1024) as unknown as BodyInit)).status).toBe(413);
+    const half = await post('o1', pseudoRandom(262144, 5) as unknown as BodyInit, { name: 'hi.bin' });
+    expect(half.status).toBe(400);
+    expect(await half.json()).toMatchObject({ error: 'not_a_rom', detail: expect.stringMatching(/^hi\.bin: not a Kickstart image on its own/) });
+    expect((await post('o1', makeTestRom({ ver: 40, rev: 68, size: 262144 }) as unknown as BodyInit, { name: '' })).status).toBe(400);
   });
 });

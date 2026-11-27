@@ -107,7 +107,15 @@ function baseName(n: string): string {
 
 type Candidate = { score: number; desc: string; img: Uint8Array };
 
-export function normaliseRom(inputs: RomInput[]): { image: Uint8Array; layout: string; warnings: string[] } {
+/** What a single file that is no Kickstart in any layout says when it is refused (`strict`). */
+export const notAKickstartAlone = (name: string) =>
+  `${baseName(name)}: not a Kickstart image on its own — if it is one half of a split ROM, copy both halves together`;
+
+/**
+ * `strict` (every way into the library but the board's copy-back): a single file that scores 0 in every layout is
+ * refused (notAKickstartAlone) rather than kept as is -- a lone half of a split pair is the usual case.
+ */
+export function normaliseRom(inputs: RomInput[], opts: { strict?: boolean } = {}): { image: Uint8Array; layout: string; warnings: string[] } {
   for (const f of inputs) {
     if (isEncrypted(f.bytes)) throw new RomLayoutError('Encrypted Amiga Forever ROM: decrypt it first');
   }
@@ -118,7 +126,8 @@ export function normaliseRom(inputs: RomInput[]): { image: Uint8Array; layout: s
     if (!SIZES.includes(bytes.length)) {
       throw new RomLayoutError(
         `${name}: ${bytes.length} bytes; only 256 KB and 512 KB images are supported` +
-          (bytes.length === 1 << 20 ? ' (1 MB images are for 32-bit machines with extended ROMs)' : ''),
+          (bytes.length === 1 << 20 ? ' (1 MB images are for 32-bit machines with extended ROMs)'
+            : bytes.length === 128 * 1024 ? ' (a 128 KB file is one half of a split ROM: copy both halves together)' : ''),
       );
     }
     for (const [desc, f] of SINGLE_LAYOUTS) {
@@ -165,6 +174,7 @@ export function normaliseRom(inputs: RomInput[]): { image: Uint8Array; layout: s
 
   if (best.score === 0) {
     if (inputs.length === 1) {
+      if (opts.strict) throw new RomLayoutError(notAKickstartAlone(inputs[0].name));
       return {
         image: inputs[0].bytes,
         layout: 'as is',

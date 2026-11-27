@@ -1,14 +1,14 @@
-import { createHash } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { romJobs } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
-import { diskStore } from '@/lib/storage';
 import { decodeWrom } from '@/lib/rom/wrom';
 import { registerRom, RomRegisterError } from '@/lib/rom/library';
+import { RomLayoutError } from '@/lib/rom/layout';
+import { readCapped, ROM_BODY_MAX } from '@/lib/rom/read-capped';
 
-const MAX_BODY = 600 * 1024;
+const MAX_BODY = ROM_BODY_MAX;
 
 // A ROM board copies a ROM back from the Amiga: the body is a WROM container.
 export async function POST(request: Request) {
@@ -25,32 +25,9 @@ export async function POST(request: Request) {
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
 
-  // A missing content-length is fine (chunked); a malformed one is a bad request. Either way the cap is enforced
-  // on the bytes actually read, never on the header alone.
-  const hdr = request.headers.get('content-length');
-  if (hdr !== null) {
-    const declared = Number(hdr);
-    if (!Number.isFinite(declared) || declared < 0) return Response.json({ error: 'bad_content_length' }, { status: 400 });
-    if (declared > MAX_BODY) return Response.json({ error: 'too_large' }, { status: 413 });
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  if (request.body) {
-    const reader = request.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > MAX_BODY) {
-        await reader.cancel().catch(() => {});
-        return Response.json({ error: 'too_large' }, { status: 413 });
-      }
-      chunks.push(value);
-    }
-  }
-  const body = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { body.set(c, off); off += c.length; }
+  const read = await readCapped(request, MAX_BODY);
+  if (!read.ok) return read.res;
+  const body = read.bytes;
 
   let payload: Uint8Array;
   try {
@@ -61,19 +38,13 @@ export async function POST(request: Request) {
 
   if (payload.length !== 262144 && payload.length !== 524288) return Response.json({ error: 'size_not_rom' }, { status: 400 });
 
-  const sha256 = createHash('sha256').update(payload).digest('hex');
-  try {
-    // Content-addressed: put is a no-op when the object is already there.
-    if (!(await diskStore.stat(sha256))) await diskStore.put(sha256, payload);
-  } catch {
-    return Response.json({ error: 'blob_unavailable' }, { status: 503 });
-  }
-
   let out;
   try {
-    out = await registerRom(device.orgId, null, { sha256, size: payload.length, sourceName: `From ${dev.name}` });
+    // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not).
+    out = await registerRom(device.orgId, null, { files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true });
   } catch (e) {
-    if (e instanceof RomRegisterError) return Response.json({ error: e.code }, { status: 400 });
+    if (e instanceof RomLayoutError) return Response.json({ error: 'not_a_rom', detail: e.message }, { status: 400 });
+    if (e instanceof RomRegisterError) return Response.json({ error: e.code }, { status: e.code === 'blob_unavailable' ? 503 : 400 });
     throw e;
   }
 

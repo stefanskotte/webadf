@@ -18,7 +18,7 @@ const { romJobs } = await import('@/db/schema/roms');
 const { hashDeviceToken } = await import('@/lib/device-token');
 const { diskStore } = await import('@/lib/storage');
 const { registerRom, listRoms, deleteRom } = await import('./library');
-const { makeTestRom } = await import('./test-rom');
+const { makeTestRom, swap16 } = await import('./test-rom');
 const { encodeWrom, decodeWrom } = await import('./wrom');
 const { GET } = await import('@/app/api/device/rom/[sha256]/route');
 const { POST } = await import('@/app/api/device/rom-upload/route');
@@ -44,8 +44,7 @@ beforeAll(async () => {
     { id: 'b2', orgId: 'd2', name: 'Other', tokenHash: hashDeviceToken('t-b2'), kind: 'rom' },
     { id: 'f1', orgId: 'd1', name: 'Floppy', tokenHash: hashDeviceToken('t-f1') },
   ]);
-  await diskStore.put(s, rom);
-  await registerRom('d1', null, { sha256: s, size: rom.length, sourceName: 'k.rom' });
+  await registerRom('d1', null, { files: [{ name: 'k.rom', bytes: rom }], sourceName: 'k.rom' });
 });
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
@@ -69,8 +68,8 @@ describe('GET /api/device/rom/[sha256]', () => {
   it('404 for an unknown sha', async () => { expect((await get('t-b1', 'a'.repeat(64))).status).toBe(404); });
   it('404 once the ROM is deleted', async () => {
     const r2 = makeTestRom({ ver: 40, rev: 68, size: 262144 });
-    const s2 = sha(r2); await diskStore.put(s2, r2);
-    const { rom: row } = await registerRom('d1', null, { sha256: s2, size: r2.length, sourceName: 'x.rom' });
+    const s2 = sha(r2);
+    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'x.rom', bytes: r2 }], sourceName: 'x.rom' });
     expect((await get('t-b1', s2)).status).toBe(200);
     await deleteRom('d1', row.id);
     expect((await get('t-b1', s2)).status).toBe(404);
@@ -91,6 +90,15 @@ describe('POST /api/device/rom-upload', () => {
     expect(rows.length).toBe(1);
     expect(rows[0].id).toBe(aj.romId);
     expect((await diskStore.stat(s3))?.sizeBytes).toBe(r3.length);
+  });
+  it('normalises the copy-back: a byte-swapped image is stored as the canonical one', async () => {
+    const r5 = makeTestRom({ ver: 40, rev: 70, size: 262144 });
+    const res = await up('t-b1', encodeWrom(swap16(r5)));
+    expect(res.status).toBe(200);
+    const { romId } = await res.json();
+    const row = (await listRoms('d1')).find((x) => x.id === romId)!;
+    expect(row.sha256).toBe(sha(r5));
+    expect(await diskStore.stat(sha(swap16(r5)))).toBeNull();
   });
   it('records the source as the board name', async () => {
     const { roms } = await import('@/db/schema/roms');
