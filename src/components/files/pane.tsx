@@ -75,8 +75,10 @@ function glyphOf(e: FsEntry): { label: string; bg: string; fg: string } {
   if (e.kind === 'disk') return { label: 'DSK', bg: 'var(--dir-bg)', fg: 'var(--accent-blue)' };   // not drawn: DiskRowName
   // A board under NET: opens as its queue, so it is a folder here too (increment 3).
   if (e.kind === 'board') return { label: 'BRD', bg: 'var(--dir-bg)', fg: 'var(--accent-blue)' };
+  // ROM boards (ROM:/WIFIROM:): a board is a folder; a ROM image is a file (its .rom name picks the glyph).
+  if (e.kind === 'romboard') return { label: 'BRD', bg: 'var(--dir-bg)', fg: 'var(--accent-blue)' };
   // An archive is a file to the glyph (its name picks it: LHA, ZIP) and to the row's look (ruling 7); its Open says more.
-  return entryGlyph({ kind: e.kind === 'archive' ? 'file' : e.kind, name: e.name });
+  return entryGlyph({ kind: e.kind === 'archive' || e.kind === 'rom' ? 'file' : e.kind, name: e.name });
 }
 
 /**

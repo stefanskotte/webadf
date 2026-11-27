@@ -17,7 +17,7 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
     id: devices.id, name: devices.name, macAddress: devices.macAddress, firmwareVersion: devices.firmwareVersion,
     lastSeenAt: devices.lastSeenAt, secondDriveReported: devices.secondDriveReported,
     sendRx: devices.sendRx, sendRxAt: devices.sendRxAt, rxProto: devices.rxProto, browseOn: devices.browseOn, writeOn: devices.writeOn,
-  }).from(devices).where(eq(devices.orgId, orgId)).orderBy(asc(devices.name), asc(devices.id));
+  }).from(devices).where(and(eq(devices.orgId, orgId), eq(devices.kind, 'floppy'))).orderBy(asc(devices.name), asc(devices.id));
   return orderTargets(rows.filter((r) => firmwareAtLeast(r.firmwareVersion, XFER_FW)).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,

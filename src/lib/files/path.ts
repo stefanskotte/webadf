@@ -3,14 +3,14 @@
 // disk, AmigaDOS names. STASH:/<folder>/<file>: by name (increment 2). NET:/<deviceId>/Queue/<transferId>: boards and
 // their queue rows by id (increment 3, R1); NET:/<deviceId>/<Volume>/<drawer>/…: the Amiga's volumes (spec 2026-10-30).
 
-export type Device = 'STASH' | 'NET' | 'LIBRARY';
+export type Device = 'STASH' | 'NET' | 'LIBRARY' | 'ROM' | 'WIFIROM';
 export type FsPath = { device: Device; segments: string[] };
 
 export const AMIGA_NAME_MAX = 30;
 export const AMIGA_COMMENT_MAX = 79;
 const SEGMENT_MAX = 255;
 const DEPTH_MAX = 40;
-const DEVICES: readonly Device[] = ['STASH', 'NET', 'LIBRARY'];
+const DEVICES: readonly Device[] = ['STASH', 'NET', 'LIBRARY', 'ROM', 'WIFIROM'];
 const CONTROL = /[\u0000-\u001f\u007f]/;
 // C1 controls: in Latin-1 they are code points 0x80-0x9F, which AmigaDOS would store as invisible junk.
 const C1 = /[\u0080-\u009f]/;
@@ -35,8 +35,8 @@ export function formatPath(p: FsPath): string {
   return p.segments.length ? `${p.device}:/${p.segments.join('/')}` : `${p.device}:`;
 }
 
-/** The devices the panes show, in the device column's order (Files 2 R12): STASH:, LIBRARY:, NET:. */
-export const PANE_DEVICES: readonly Device[] = ['STASH', 'LIBRARY', 'NET'];
+/** The devices the panes show, in the device column's order (Files 2 R12): STASH:, LIBRARY:, NET:, ROM:, WIFIROM:. */
+export const PANE_DEVICES: readonly Device[] = ['STASH', 'LIBRARY', 'NET', 'ROM', 'WIFIROM'];
 /** Where the panes start when the URL names no place (increment 2, R1). */
 export const DEFAULT_LEFT = 'STASH:';
 export const DEFAULT_RIGHT = 'LIBRARY:';

@@ -42,7 +42,7 @@ describe('ButtonBank (Files 2 §2.3)', () => {
   });
   it('the device column: STASH:, LIBRARY:, NET:, the source pane\'s pressed', () => {
     const html = render({});
-    expect([...html.matchAll(/data-testid="files-dev-([A-Z]+)"/g)].map((m) => m[1])).toEqual(['STASH', 'LIBRARY', 'NET']);
+    expect([...html.matchAll(/data-testid="files-dev-([A-Z]+)"/g)].map((m) => m[1])).toEqual(['STASH', 'LIBRARY', 'NET', 'ROM', 'WIFIROM']);
     expect(attr(tagOf(html, 'files-dev-LIBRARY')!, 'aria-pressed')).toBe('true');
   });
   it('Show .info looks pressed when .info files are shown, like the device column\'s pressed button', () => {

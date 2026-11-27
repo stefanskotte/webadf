@@ -233,7 +233,7 @@ describe('Pane (Files increment 1, Task 7)', () => {
   it('the STASH:, LIBRARY: and NET: device chips, the one shown pressed, below lg only (increment 2 R1, Files 2 R12)', () => {
     const html = render();
     const devs = [...html.matchAll(/data-testid="pane-left-dev-([^"]+)"/g)].map((m) => m[1]);
-    expect(devs).toEqual(['STASH', 'LIBRARY', 'NET']);
+    expect(devs).toEqual(['STASH', 'LIBRARY', 'NET', 'ROM', 'WIFIROM']);
     expect(tagOf(html, 'pane-left-dev-LIBRARY')).toMatch(/lg:hidden/);
     expect(attr(tagOf(html, 'pane-left-dev-LIBRARY')!, 'aria-pressed')).toBe('true');
     expect(attr(tagOf(html, 'pane-left-dev-STASH')!, 'aria-pressed')).toBe('false');

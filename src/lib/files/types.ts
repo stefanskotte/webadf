@@ -7,9 +7,10 @@ import type { ExistingEntry } from '@/lib/staging';
 /**
  * 'archive': a .lha/.lzh/.zip in STASH:, a file that also opens as a read-only folder. 'board': a board under NET:.
  * 'collection': a Library collection under LIBRARY:, a folder of titles (Files 2). 'volume': a volume of a board's Amiga
- * under NET:/<board> (NET: volumes, spec 2026-10-30), opened like a folder.
+ * under NET:/<board> (NET: volumes, spec 2026-10-30), opened like a folder. 'rom': a Kickstart image under ROM: (or one a
+ * board under WIFIROM: holds); 'romboard': a ROM board under WIFIROM:.
  */
-export type EntryKind = 'title' | 'disk' | 'dir' | 'file' | 'archive' | 'board' | 'collection' | 'volume';
+export type EntryKind = 'title' | 'disk' | 'dir' | 'file' | 'archive' | 'board' | 'collection' | 'volume' | 'rom' | 'romboard';
 export type FsEntry = {
   name: string; kind: EntryKind; path: string;
   size: number | null; date: string | null; protection: string | null; comment: string | null;
@@ -24,6 +25,8 @@ export type FsEntry = {
   sizeText?: string;
   /** A disk row (a title's disk): what its image is, so the row reads "Disk 1 · ADF, 880 KB" (disk-row.ts). */
   imageFormat?: 'adf' | 'hfe';
+  /** A 'rom' row: what the image is, and where it is. `known`: matched to a ROM: row (a board's image may be unknown). */
+  rom?: { ver: number | null; rev: number | null; bus: 16 | 32; running?: boolean; isDefault?: boolean; onBoards?: string[]; known: boolean };
 };
 export type DiskInfo = {
   diskId: string; gameId: string; title: string; label: string; filesystem: 'OFS' | 'FFS' | null; hd: boolean;
