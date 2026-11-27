@@ -7,6 +7,16 @@
 #include "hardware/sync.h"
 #include "pico/time.h"
 #include "rom_bus.h"
+#include "spike_layout.h"
+
+#ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
+uint32_t wifirom_sim_fine_us(void);
+void wifirom_sim_spike_event(int ev);   // 0: the spike starts, 1: it hands back
+#define fine_us() wifirom_sim_fine_us()
+#else
+#define fine_us() time_us_32()
+#define wifirom_sim_spike_event(ev) ((void)0)
+#endif
 
 #define BLOCK_IDX   (BANNER_BLOCK / 2)
 #define BLOCK_WORDS (BANNER_BLOCK_SIZE / 2)
@@ -292,7 +302,7 @@ static void remove_banner(const romswitch_t *s) {
 //   SHOWING -> RELEASING  it read MAGIC from its last loop: the new image goes in around that loop
 //   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
-enum { SW_IDLE, SW_ARMED, SW_SHOWING, SW_RELEASING, SW_TRAP };
+enum { SW_IDLE, SW_ARMED, SW_SHOWING, SW_RELEASING, SW_TRAP, SW_SPIKE };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
 static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS); }
@@ -390,7 +400,7 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
                                                             //   violation, whose handler is in ROM: caught again)
     if (s->trap_banner) {
         code[n++] = 0x4e70;                                 // reset             (the chips, as at power-on)
-        code[n++] = 0x4ef9; code[n++] = banner_head[2]; code[n++] = banner_head[3];   // jmp banner entry
+        code[n++] = 0x4ef9; code[n++] = banner_head[2]; code[n++] = banner_head[3];   // jmp banner entry (the spike's too)
     } else {
         uint32_t final = BANNER_ROM_BASE + BANNER_FINAL;
         code[n++] = 0x41f9; code[n++] = 0x00f8; code[n++] = 0x0002;                       // lea $F80002,a0
@@ -421,6 +431,7 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
         return false;
     }
     s->trap_banner = banner;
+    s->trap_spike = false;
     s->restarting = !banner;
     s->next = i;
     // The field. The vector table points into it too: once the chips are reset (OVL set) the vectors are
@@ -443,10 +454,39 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
     return true;
 }
 
+bool romswitch_spike(romswitch_t *s) {
+    if (s->phase != SW_IDLE || s->current < 0 || rom_role_is_32(rom_role())) return false;
+    s->trap_banner = true;   // the same catch: RESET, then JMP to the block's entry
+    s->trap_spike = true;
+    s->restarting = true;    // back to the image that runs now, default untouched
+    s->next = s->current;
+    for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
+    for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
+    spike_install(&s->spike);
+    s->trap_n = 0;
+    s->trap_at = s->trap_lo = s->trap_hi = ~0u;
+    s->trap_reads = rom_bus_reads();
+    s->traps++;
+    s->phase = SW_TRAP;
+    s->phase_since = now_ms();
+    printf("switch    trap: restarting into the spike (chip RAM backup test), then entry %d\n", s->current);
+    return true;
+}
+
 static void trap_read(romswitch_t *s, uint32_t idx) {
     if (!s->trap_banner && idx == MAGIC_IDX) {          // in the last loop, in supervisor mode: hand over
         s->shown_ms = now_ms() - s->phase_since;
         hand_over(s);
+        return;
+    }
+    // At the spike's entry: it runs from here. Any fetch in its code counts (on the adapter, sampling may miss
+    // the single fetch of the entry word; the emulator sees it).
+    if (s->trap_spike && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+        wifirom_sim_spike_event(0);
+        s->phase = SW_SPIKE;
+        s->phase_since = now_ms();
+        s->spike.runs = 1;
+        s->spike_in_reset = false;
         return;
     }
     if (s->trap_banner && idx == BLOCK_IDX) {           // at the banner's entry: it runs from here
@@ -479,6 +519,17 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 
 void romswitch_read(romswitch_t *s, uint32_t idx) {
     if (s->phase == SW_TRAP) { trap_read(s, idx); return; }
+    if (s->phase == SW_SPIKE) {
+        if (idx == MAGIC_IDX) {   // in its last loop: the image goes back in around it, as after the banner
+            wifirom_sim_spike_event(1);
+            s->shown_ms = now_ms() - s->phase_since;
+            spike_log(&s->spike);
+            hand_over(s);
+        } else if (idx - SPIKE_CHAN / 2 < SPIKE_CHAN_WORDS) {   // only channel reads need the time
+            spike_read(&s->spike, idx, fine_us());
+        }
+        return;
+    }
     if (s->phase == SW_SHOWING && !s->banner_in_reset && idx >= KEYS_IDX && idx < KEYS_IDX + 128) {
         // The banner reads the key's word twice, with instruction fetches between: act once per press.
         uint32_t t = now_ms();
@@ -553,6 +604,27 @@ static void poll_core(romswitch_t *s) {
                                                             : "lost the CPU: reset the Amiga", (unsigned long)s->catches);
             s->last_reads = reads;
             s->quiet_since = t;
+        }
+        return;
+    }
+    if (s->phase == SW_SPIKE) {
+        if (moved) {
+            s->last_reads = reads;
+            s->quiet_since = t;
+            if (s->spike_in_reset) { s->spike_in_reset = false; s->spike.runs++; }
+        } else if (!s->spike_in_reset && quiet >= ROMSWITCH_ARM_MS) {
+            s->spike_in_reset = true;   // a reset while it runs: it starts again from the spike's own vectors
+            spike_reset(&s->spike);
+            printf("switch    spike: reset while it ran: %s\n", s->spike.status == SPIKE_ST_CONFIRMED
+                   ? "backup confirmed, it will restore from the adapter's copy" : "not confirmed, it backs up again");
+        }
+        if (t - s->phase_since > 60000) {   // never handed back: put the image back (the CPU is lost anyway)
+            spike_log(&s->spike);
+            romswitch_load(s, s->current);
+            s->phase = SW_IDLE;
+            s->restarting = false;
+            s->aborts++;
+            printf("switch    spike: timed out, image %d back in the table\n", s->current);
         }
         return;
     }
@@ -646,10 +718,10 @@ void romswitch_poll(romswitch_t *s) {
 #ifndef WIFIROM_SIM
     // On the adapter, follow the banner closely: sample the DMA's last address in a tight loop (interrupts
     // off; the bus itself needs no CPU), keeping time every millisecond.
-    if (s->phase != SW_SHOWING && s->phase != SW_RELEASING && s->phase != SW_TRAP) return;
+    if (s->phase != SW_SHOWING && s->phase != SW_RELEASING && s->phase != SW_TRAP && s->phase != SW_SPIKE) return;
     uint32_t irq = save_and_disable_interrupts();
     uint64_t tick = time_us_64();
-    while (s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP) {
+    while (s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP || s->phase == SW_SPIKE) {
         romswitch_read(s, rom_bus_last_word_index());
         uint64_t now = time_us_64();
         if (now - tick >= 1000) { tick = now; poll_core(s); romswitch_busy_ms(s); }

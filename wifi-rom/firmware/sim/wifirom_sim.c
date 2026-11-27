@@ -53,6 +53,14 @@ static void select_adapter(adapter_t *a) {
 }
 
 uint64_t time_us_64(void) { return now_us; }
+
+// SPIKE: the emulator can give the time to the CPU cycle (for the spike's timings) and wants to hear when the
+// spike starts and hands back (to dump chip RAM). Set by WinUAE (logical_hooks.cpp); both optional.
+static uint64_t (*host_us)(void);
+static void (*host_spike)(int ev);
+void wifirom_sim_set_host(uint64_t (*us)(void), void (*spike)(int ev)) { host_us = us; host_spike = spike; }
+uint32_t wifirom_sim_fine_us(void) { return (uint32_t)(host_us ? host_us() : now_us); }
+void wifirom_sim_spike_event(int ev) { if (host_spike) host_spike(ev); }
 uint32_t rom_bus_reads(void) { return cur->reads; }
 uint32_t rom_bus_last_word_index(void) { return cur->last_idx; }
 uint32_t rom_bus_late(void) { return 0; }
@@ -188,12 +196,13 @@ void wifirom_sim_set_role(int k, int role) {
     if (keep) select_adapter(keep);
 }
 
-// As the link's RESTART: restart the running machine into image i, or into the banner (i < 0).
+// As the link's RESTART: restart the running machine into image i, or into the banner (i == -1), or into the
+// SPIKE (i == -2, RESTART 0xfe).
 int wifirom_sim_restart(int i) {
     int ok = 1;
     for (int k = 0; k < n_ad; k++) {
         select_adapter(&ad[k]);
-        ok &= romswitch_trap(&ad[k].sw, i, i < 0);
+        ok &= i == -2 ? romswitch_spike(&ad[k].sw) : romswitch_trap(&ad[k].sw, i, i < 0);
     }
     return ok;
 }

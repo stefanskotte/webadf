@@ -20,7 +20,8 @@
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
- *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner), with no reset
+ *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the banner; 0xfe: SPIKE, the chip RAM
+ *                     backup test, banner/spike.S, then back to the running image), with no reset
  *                     line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once; the
  *                     restart takes a frame or two, and the link is busy until it is done.
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
@@ -314,6 +315,7 @@ static int handle(uint32_t n, uint32_t *plen) {
     case 0x07:   // RESTART i (0xff: into the banner): restart the running Amiga, see romswitch_trap
         rescan();
         if (na != 1) return ST_ARGS;
+        if (a[0] == 0xfe) { if (!romswitch_spike(SW)) return ST_ARGS; break; }   // SPIKE: chip RAM backup test
         if (!romswitch_trap(SW, a[0] == 0xff ? -1 : a[0], a[0] == 0xff)) return ST_ARGS;
         break;
     case 0x08: {   // ARRANGE n {crc size}*n has_default {crc size}

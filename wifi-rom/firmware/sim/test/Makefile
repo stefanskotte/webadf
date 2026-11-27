@@ -12,6 +12,10 @@ test: $(TESTS)
 test_%: test_%.c $(COMMON) $(DEPS)
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON)
 
+# SPIKE (boot menu phase 1): spike.c reads and writes the ROM table, the model's buffer under WIFIROM_SIM.
+test_spike: test_spike.c $(COMMON) $(DEPS) $(SRC)/spike.c $(SRC)/spike.h $(SRC)/spike_layout.h $(SRC)/spike_rom.h
+	$(CC) $(CFLAGS) -DWIFIROM_SIM -o $@ $< $(COMMON) $(SRC)/spike.c
+
 clean:
 	rm -rf $(TESTS) *.dSYM
 

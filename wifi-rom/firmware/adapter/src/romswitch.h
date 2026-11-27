@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "rom_store.h"
+#include "spike.h"
 
 /*
  * ROM switching. Rule: the table the Amiga reads never changes while it runs. A new image is only
@@ -48,6 +49,9 @@ typedef struct {
     uint32_t last_key, key_at;   // banner key window: the last key read and when
     // trap (romswitch_trap): catching a running CPU in the ROM
     bool trap_banner, restarting;
+    // SPIKE (boot menu phase 1): the chip RAM backup test program, see spike.h
+    bool trap_spike, spike_in_reset;
+    spike_t spike;
     uint32_t trap_x, trap_n, trap_at, trap_lo, trap_hi, trap_reads, traps, catches;
 } romswitch_t;
 
@@ -73,6 +77,10 @@ void romswitch_read(romswitch_t *s, uint32_t idx);
 // it (issue #14). RAM is left as it was, apart from an exception frame or two on the supervisor stack.
 // Returns false if it can't (32-bit pair, no such image, already switching).
 bool romswitch_trap(romswitch_t *s, int i, bool banner);
+
+// SPIKE: as romswitch_trap, into the chip RAM backup test program (banner/spike.S), then back to the image
+// that was running. Link RESTART 0xfe.
+bool romswitch_spike(romswitch_t *s);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);
