@@ -134,6 +134,24 @@ const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32
     return NULL;
 }
 
+bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, uint32_t size) {
+    if (!blob || len < 4 + 2 + 1 + 1 + 1 + 4 || len > MENU_BLOB_MAX) return false;
+    rd_t r = {blob, len - 4, 0, true};
+    if (rd32(&r) != MENU_MAGIC) return false;
+    r.pos += 2 + 1;   // total length, countdown
+    rd_str(&r, NULL, MENU_TITLE_MAX);
+    uint32_t n = rd8(&r);
+    if (n > MENU_ITEMS_MAX) return false;
+    bool found = false, hidden = false;
+    for (uint32_t i = 0; i < n && r.ok; i++) {
+        uint32_t icrc = rd32(&r), isize = rd32(&r), flags = rd8(&r);
+        rd_str(&r, NULL, MENU_NAME_MAX);
+        rd_str(&r, NULL, MENU_NOTE_MAX);
+        if (r.ok && !found && icrc == crc && isize == size) { found = true; hidden = flags & MENU_FLAG_HIDDEN; }
+    }
+    return r.ok && r.pos == r.len && hidden;   // the whole body walked: a cut-short blob says nothing
+}
+
 #ifndef MENU_CONFIG_NO_FLASH
 // ---- the flash record (design at the top)
 

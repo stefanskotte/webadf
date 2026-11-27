@@ -11,7 +11,8 @@
  *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS: serve the banner (banner_layout.h) for one boot,
  *     showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.)
  *     On the banner: left/right (up/down) step, 1-9 pick, Return/Enter boot it now, Esc keeps the current. Each further reset while it shows
- *     steps to the next image (round to the current one, which cancels). Left alone for 8 s, the
+ *     steps to the next image (round to the current one, which cancels). Images the boot menu's config hides
+ *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default. Left alone for 8 s, the
  *     banner hands over to the image shown, which becomes the default. Works from a real keyboard and from a PiKVM, which can only tap the keys.
  *   - At every ordinary reset (ROMSWITCH_RESET_MS of quiet) the store is read again, so an image
  *     written or selected meanwhile (over SWD now, from the main board later) is put in place then,

@@ -7,6 +7,8 @@
 #include "hardware/sync.h"
 #include "pico/time.h"
 #include "rom_bus.h"
+#include "rom_step.h"
+#include "menu_config.h"
 #include "spike_layout.h"
 
 #ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
@@ -52,18 +54,36 @@ int romswitch_position(const romswitch_t *s, int i) {
     return n;
 }
 
+// Hidden in the boot menu's config (read in place from flash: no RAM for a copy), unless it is the default: that one
+// can't be hidden.
+static bool is_hidden(const romswitch_t *s, int i) {
+    uint32_t len;
+    const uint8_t *blob = menu_config_blob(&len);
+    if (!blob || !menu_config_blob_hidden(blob, len, s->entries[i].crc32, s->entries[i].size)) return false;
+    return i != rom_store_selected(s->entries, s->count);
+}
+
+// What the banner counts and numbers: the images it can show, hidden ones left out.
+static int listed_count(const romswitch_t *s) {
+    int n = 0;
+    for (int i = 0; i < s->count; i++) n += rom_entry_servable(&s->entries[i]) && !is_hidden(s, i);
+    return n;
+}
+static int listed_position(const romswitch_t *s, int i) {
+    int n = 0;
+    for (int j = 0; j <= i && j < s->count; j++) n += rom_entry_servable(&s->entries[j]) && !is_hidden(s, j);
+    return n ? n : 1;
+}
+
+// The current image stays steppable even if hidden (stepping round to it cancels); the rest must be listed.
 static bool usable(romswitch_t *s, int i) {
-    return rom_entry_servable(&s->entries[i]) && (i == s->current || info_for(s, i)->crc_ok);
+    if (!rom_entry_servable(&s->entries[i])) return false;
+    return i == s->current || (info_for(s, i)->crc_ok && !is_hidden(s, i));
 }
 
 // The next (dir 1) or previous (dir -1) usable image after `from`, wrapping round, possibly to `from`.
-static int step_servable(romswitch_t *s, int from, int dir) {
-    for (int k = 1; k <= s->count; k++) {
-        int i = ((from + dir * k) % s->count + s->count) % s->count;
-        if (usable(s, i)) return i;
-    }
-    return from;
-}
+static bool usable_cb(void *s, int i) { return usable((romswitch_t *)s, i); }
+static int step_servable(romswitch_t *s, int from, int dir) { return rom_step(s->count, from, dir, usable_cb, s); }
 static int next_servable(romswitch_t *s, int from) { return step_servable(s, from, 1); }
 
 bool romswitch_init(romswitch_t *s) {
@@ -253,7 +273,7 @@ static void install_banner(romswitch_t *s, int next) {
     topaz_t t;
     bool font = find_topaz(s, next, &t) || (s->current >= 0 && find_topaz(s, s->current, &t));
     const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;
-    int pos = romswitch_position(s, next), total = romswitch_servable_count(s);
+    int pos = listed_position(s, next), total = listed_count(s);
     if (font) {
         snprintf(lines[0], sizeof lines[0], "ROM %d of %d", pos, total);
         snprintf(lines[1], sizeof lines[1], "%s", name ? name : (e->kick ? "Kickstart" : "ROM image"));
@@ -354,9 +374,9 @@ static void on_key(romswitch_t *s, uint8_t code) {
     else if (code == 0x45) to = s->current;                                     // Esc: keep the current one
     else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
     else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
-    if (n > 0)   // the n-th image this adapter can serve, in menu order (entries are sorted: rom_store_order)
+    if (n > 0)   // the n-th image the banner lists (servable, not hidden), in menu order (rom_store_order)
         for (int i = 0, pos = 0; i < s->count; i++)
-            if (rom_entry_servable(&s->entries[i]) && ++pos == n) { if (usable(s, i)) to = i; break; }
+            if (rom_entry_servable(&s->entries[i]) && !is_hidden(s, i) && ++pos == n) { if (usable(s, i)) to = i; break; }
     if (to < 0 || to == s->next) return;
     s->next = to;
     install_banner(s, to);

@@ -48,6 +48,11 @@ void menu_config_defaults(menu_config_t *out);
 // The first item naming {crc, size}, or NULL.
 const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32_t size);
 
+// Whether the first item naming {crc, size} in blob[0..len) is hidden, read in place with no menu_config_t (the
+// adapter has no RAM for one): false if there is none, or the blob's body isn't well formed (its CRC isn't
+// re-checked: menu_config_save already did).
+bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, uint32_t size);
+
 #ifndef MENU_CONFIG_NO_FLASH
 // The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.
 bool menu_config_load(menu_config_t *out);

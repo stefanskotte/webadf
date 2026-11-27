@@ -16,6 +16,10 @@ test_%: test_%.c $(COMMON) $(DEPS)
 test_spike: test_spike.c $(COMMON) $(DEPS) $(SRC)/spike.c $(SRC)/spike.h $(SRC)/spike_layout.h $(SRC)/spike_rom.h
 	$(CC) $(CFLAGS) -DWIFIROM_SIM -o $@ $< $(COMMON) $(SRC)/spike.c
 
+# The boot menu's model: pure logic, on top of the config and the store's names.
+test_menu_model: test_menu_model.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_geometry.h $(SRC)/rom_step.h
+	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c
+
 # The main board builds menu_config.c too, without the adapter's flash: it must compile with no SDK headers at all.
 menu_config_pure.o: $(SRC)/menu_config.c $(SRC)/menu_config.h $(SRC)/crc32.h
 	$(CC) -std=c11 -Wall -Wextra -Werror -DMENU_CONFIG_NO_FLASH -I$(SRC) -c -o $@ $<

@@ -1,0 +1,64 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "menu_config.h"
+#include "rom_store.h"
+
+/*
+ * The boot menu's logic, pure (no flash, no SDK, no table): which rows show, the highlight, scrolling, keys, mouse
+ * clicks, the countdown and the action the menu ends with. The renderer (Task 3) draws it, the ROM-side code feeds
+ * it keys and clicks. It lives in an unused part of the ROM table at run time, so it is small and copies nothing:
+ * rows are entry indices and the names are read through the accessors, from the config and rom_kickstart_name.
+ *
+ * Rows: the entries (rom_store_order) this adapter can serve (rom_entry_servable), minus the ones the config hides
+ * (MENU_FLAG_HIDDEN) unless it is the default: the default can't be hidden. Config items naming no entry are ignored.
+ *
+ * Keys (raw Amiga codes, key-down only; a key-up, bit 7, is ignored and doesn't stop the countdown, so releasing
+ * the key that opened the menu does nothing): Up $4C and Down $4D (also the cursor Left $4F / Right $4E) move the
+ * highlight, wrapping; 1-9 (and 0 = tenth, the keypad digits) pick the n-th row; Return $44 and keypad Enter $43
+ * boot; Esc $45 cancels; D $22 sets the default; anything else, Help $5F included, only stops the countdown.
+ * Mouse (menu_geometry.h): a click on a row highlights it, a second click on the same row within MENU_DOUBLE_MS
+ * boots it; the Boot, Set default and Cancel buttons do what they say.
+ *
+ * Countdown: the config's (0 = off, else 3..60 s; no config = 10 s) boots the highlighted image when it runs out.
+ * Any key or click stops it for good. Boot and the countdown are boot-once (the default does not move); only
+ * MA_SET_DEFAULT moves it, and the caller then boots that image too.
+ */
+#define MENU_DOUBLE_MS 400
+
+typedef enum { MA_NONE, MA_REDRAW, MA_BOOT, MA_SET_DEFAULT, MA_CANCEL } menu_action_t;
+
+typedef struct {
+    const rom_entry_t *e;      // the entries, in menu order
+    const menu_config_t *c;    // the config, or NULL (defaults)
+    uint32_t tick_ms, click_ms;
+    uint16_t remaining_ms;     // countdown left while `counting`
+    int8_t default_idx, running_idx;   // entry indices, -1 for none
+    uint8_t nrows, hl, top;    // rows shown, the highlighted row, the first row on screen
+    int8_t click_row;          // row of the last click, -1 for none
+    bool counting, ticking;    // the countdown runs; menu_tick has a baseline
+    uint8_t row[ROM_STORE_MAX];   // row -> entry index
+} menu_t;
+
+/*
+ * e[0..n) in menu order, c the config (NULL = defaults, and then no name or note overrides), default_idx and
+ * running_idx entry indices (or -1), start_idx the entry to highlight first (the banner's image, or the running
+ * one for a RESTART): if it isn't a row, the default's row, else the first. The countdown starts at the first
+ * menu_tick.
+ */
+void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,
+               int start_idx);
+menu_action_t menu_key(menu_t *m, uint8_t raw);
+menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms);
+menu_action_t menu_tick(menu_t *m, uint32_t now_ms);
+
+// The entry index MA_BOOT / MA_SET_DEFAULT act on (the highlighted row's), -1 if there are no rows.
+int menu_chosen(const menu_t *m);
+
+// For the renderer. row is 0..nrows-1 (the list), the visible ones being top..top+MENU_ROWS_VISIBLE-1.
+const char *menu_row_name(const menu_t *m, int row);   // the config's name, else what the banner shows
+const char *menu_row_note(const menu_t *m, int row);   // the config's note, else ""
+bool menu_row_is_default(const menu_t *m, int row);
+bool menu_row_is_running(const menu_t *m, int row);
+// Seconds the countdown has left, rounded up, or 0 if it isn't running.
+int menu_countdown_secs(const menu_t *m);

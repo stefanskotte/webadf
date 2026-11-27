@@ -1,0 +1,134 @@
+#include "menu_model.h"
+#include <string.h>
+#include "menu_geometry.h"
+
+// Amiga raw key codes.
+#define K_RETURN 0x44
+#define K_ENTER  0x43
+#define K_ESC    0x45
+#define K_UP     0x4c
+#define K_DOWN   0x4d
+#define K_RIGHT  0x4e
+#define K_LEFT   0x4f
+#define K_D      0x22
+
+static const menu_item_t *item_of(const menu_t *m, int idx) {
+    return m->c ? menu_config_find(m->c, m->e[idx].crc32, m->e[idx].size) : NULL;
+}
+
+static bool hidden(const menu_t *m, int idx) {
+    const menu_item_t *it = item_of(m, idx);
+    return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx;
+}
+
+void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,
+               int start_idx) {
+    memset(m, 0, sizeof *m);
+    m->e = e;
+    m->c = c;
+    m->default_idx = (int8_t)(default_idx >= 0 && default_idx < n ? default_idx : -1);
+    m->running_idx = (int8_t)(running_idx >= 0 && running_idx < n ? running_idx : -1);
+    m->click_row = -1;
+    if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
+    for (int i = 0; i < n; i++)
+        if (rom_entry_servable(&e[i]) && !hidden(m, i)) m->row[m->nrows++] = (uint8_t)i;
+    int hl = -1, def = -1;
+    for (int r = 0; r < m->nrows; r++) {
+        if (m->row[r] == start_idx) hl = r;
+        if (m->row[r] == m->default_idx) def = r;
+    }
+    m->hl = (uint8_t)(hl >= 0 ? hl : def >= 0 ? def : 0);
+    m->top = m->hl >= MENU_ROWS_VISIBLE ? (uint8_t)(m->hl - MENU_ROWS_VISIBLE + 1) : 0;
+    unsigned secs = c ? c->countdown : MENU_COUNTDOWN_DEF;
+    m->remaining_ms = (uint16_t)(secs * 1000u);
+    m->counting = secs > 0 && m->nrows > 0;
+}
+
+int menu_chosen(const menu_t *m) { return m->nrows ? m->row[m->hl] : -1; }
+
+const char *menu_row_name(const menu_t *m, int row) {
+    int idx = m->row[row];
+    const menu_item_t *it = item_of(m, idx);
+    if (it && it->name[0]) return it->name;
+    const rom_entry_t *e = &m->e[idx];
+    const char *k = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;   // as the banner shows it
+    return k ? k : (e->kick ? "Kickstart" : "ROM image");
+}
+const char *menu_row_note(const menu_t *m, int row) {
+    const menu_item_t *it = item_of(m, m->row[row]);
+    return it ? it->note : "";
+}
+bool menu_row_is_default(const menu_t *m, int row) { return m->row[row] == m->default_idx; }
+bool menu_row_is_running(const menu_t *m, int row) { return m->row[row] == m->running_idx; }
+
+int menu_countdown_secs(const menu_t *m) { return m->counting ? (m->remaining_ms + 999) / 1000 : 0; }
+
+// Stops the countdown; true if it was running (the status line changes).
+static bool stop(menu_t *m) {
+    bool was = m->counting;
+    m->counting = false;
+    return was;
+}
+
+static void show_hl(menu_t *m) {
+    if (m->hl < m->top) m->top = m->hl;
+    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint8_t)(m->hl - MENU_ROWS_VISIBLE + 1);
+}
+
+// Highlights row r: REDRAW if that changed anything on screen.
+static menu_action_t go(menu_t *m, int r, bool stopped) {
+    uint8_t hl = m->hl, top = m->top;
+    m->hl = (uint8_t)r;
+    show_hl(m);
+    return stopped || hl != m->hl || top != m->top ? MA_REDRAW : MA_NONE;
+}
+
+menu_action_t menu_key(menu_t *m, uint8_t raw) {
+    static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
+    if (raw & 0x80) return MA_NONE;   // a key-up
+    bool stopped = stop(m);
+    int n = -1;
+    switch (raw) {
+    case K_ESC: return MA_CANCEL;
+    case K_RETURN: case K_ENTER: return m->nrows ? MA_BOOT : (stopped ? MA_REDRAW : MA_NONE);
+    case K_D: return m->nrows ? MA_SET_DEFAULT : (stopped ? MA_REDRAW : MA_NONE);
+    case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : (stopped ? MA_REDRAW : MA_NONE);
+    case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : (stopped ? MA_REDRAW : MA_NONE);
+    default:
+        if (raw >= 0x01 && raw <= 0x0a) n = raw == 0x0a ? 10 : raw;   // 1-9, 0 = 10
+        else for (int d = 0; d < 10; d++) if (pad[d] == raw) n = d ? d : 10;
+    }
+    if (n > 0 && n <= m->nrows) return go(m, n - 1, stopped);
+    return stopped ? MA_REDRAW : MA_NONE;
+}
+
+menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
+    bool stopped = stop(m);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return m->nrows ? MA_BOOT : (stopped ? MA_REDRAW : MA_NONE);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return m->nrows ? MA_SET_DEFAULT : (stopped ? MA_REDRAW : MA_NONE);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return MA_CANCEL;
+    if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H)) {
+        int r = m->top + (y - MENU_ROW_Y) / MENU_ROW_H;
+        if (r < m->nrows) {
+            bool dbl = m->click_row == r && now_ms - m->click_ms <= MENU_DOUBLE_MS;   // uint32 arithmetic: wraps right
+            m->click_row = -1;
+            if (dbl) { m->hl = (uint8_t)r; return MA_BOOT; }
+            m->click_row = (int8_t)r;
+            m->click_ms = now_ms;
+            return go(m, r, stopped);
+        }
+    }
+    m->click_row = -1;   // a click elsewhere breaks a double click
+    return stopped ? MA_REDRAW : MA_NONE;
+}
+
+menu_action_t menu_tick(menu_t *m, uint32_t now_ms) {
+    if (!m->ticking) { m->ticking = true; m->tick_ms = now_ms; return MA_NONE; }
+    uint32_t dt = now_ms - m->tick_ms;
+    m->tick_ms = now_ms;
+    if (!m->counting || dt == 0) return MA_NONE;
+    int before = menu_countdown_secs(m);
+    if (dt >= m->remaining_ms) { m->remaining_ms = 0; m->counting = false; return MA_BOOT; }
+    m->remaining_ms = (uint16_t)(m->remaining_ms - dt);
+    return menu_countdown_secs(m) != before ? MA_REDRAW : MA_NONE;
+}
