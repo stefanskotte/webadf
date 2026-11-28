@@ -128,6 +128,10 @@ static void settle(menu_t *m) {
     else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1);
 }
 
+void menu_lib_total(menu_t *m, int total) {
+    m->lib_total = (uint16_t)(total < 0 ? 0 : total > 0xffff ? 0xffff : total);
+}
+
 void menu_lib_update(menu_t *m, int n, bool more) {
     if (!m->lib) return;
     if (n < 0) n = 0;
@@ -187,6 +191,27 @@ bool menu_row_is_running(const menu_t *m, int row) { int i = row_entry(m, row); 
 bool menu_more_above(const menu_t *m) { return m->top > 0; }
 bool menu_more_below(const menu_t *m) { return m->top + MENU_ROWS_VISIBLE < m->nrows; }
 
+int menu_extent(const menu_t *m) {
+    // In the folder while pages are still coming: Back plus the whole library (an entry this adapter can't serve is
+    // skipped, so the end may come a little short: then the rows loaded are the extent).
+    if (m->in_folder && m->lib_more && 1 + m->lib_total > m->nrows) return 1 + m->lib_total;
+    return m->nrows;
+}
+
+bool menu_scrollable(const menu_t *m) { return menu_extent(m) > MENU_ROWS_VISIBLE; }
+
+void menu_slider(const menu_t *m, int *knob_y, int *knob_h) {
+    int ext = menu_extent(m), h = MENU_SLIDER_H, y = MENU_SLIDER_Y;
+    if (ext > MENU_ROWS_VISIBLE) {
+        h = MENU_SLIDER_H * MENU_ROWS_VISIBLE / ext;
+        if (h < MENU_KNOB_MIN) h = MENU_KNOB_MIN;
+        int span = ext - MENU_ROWS_VISIBLE, top = m->top < span ? m->top : span;
+        y += (MENU_SLIDER_H - h) * top / span;
+    }
+    *knob_y = y;
+    *knob_h = h;
+}
+
 int menu_countdown_secs(const menu_t *m) { return m->counting ? (m->remaining_ms + 999) / 1000 : 0; }
 
 // ---- input
@@ -213,10 +238,16 @@ static menu_action_t go(menu_t *m, int r, bool stopped) {
 
 static menu_action_t nothing(bool stopped) { return stopped ? MA_REDRAW : MA_NONE; }
 
-// Up (dir -1) or Down (+1), wrapping, past rows that can't be selected; Down doesn't wrap while more is coming.
+// Up (dir -1) or Down (+1), past rows that can't be selected. In the folder it stops at the ends (a long list: the
+// slider shows where you are); at the top level it wraps, but Down doesn't wrap while more is coming.
 static menu_action_t step(menu_t *m, int dir, bool stopped) {
     if (!m->nrows) return nothing(stopped);
     int r = m->hl + dir;
+    if (m->in_folder) {
+        if (dir > 0 && (r >= m->nrows || !selectable(m, r))) return nothing(stopped);
+        if (r < 0) return nothing(stopped);
+        return go(m, r, stopped);
+    }
     if (dir > 0 && (r >= m->nrows || !selectable(m, r))) {
         int t = m->in_folder ? menu_lib_tail(m) : MENU_TAIL_NONE;
         if (t == MENU_TAIL_LOADING || t == MENU_TAIL_END) return nothing(stopped);
@@ -316,7 +347,17 @@ menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return cancel(m);
     int scroll = MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_UP_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_above(m) ? -1
                : MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_DOWN_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_below(m) ? 1 : 0;
-    if (scroll) {   // a row up or down; the highlight stays on screen (and on a row it can be on)
+    if (!scroll && menu_scrollable(m) && MENU_IN(x, y, MENU_ARROW_X, MENU_SLIDER_Y, MENU_ARROW_W, MENU_SLIDER_H)) {
+        int ky, kh;   // the track: above the knob a page up, below it a page down (as far as the rows loaded go)
+        menu_slider(m, &ky, &kh);
+        if (y < ky && menu_more_above(m)) scroll = m->top < MENU_ROWS_VISIBLE ? -(int)m->top : -MENU_ROWS_VISIBLE;
+        else if (y >= ky + kh && menu_more_below(m)) {
+            int room = m->nrows - MENU_ROWS_VISIBLE - m->top;
+            scroll = room < MENU_ROWS_VISIBLE ? room : MENU_ROWS_VISIBLE;
+        }
+        if (!scroll) return nothing(stopped);
+    }
+    if (scroll) {   // rows up or down; the highlight stays on screen (and on a row it can be on)
         m->click_row = -1;
         m->top = (uint16_t)(m->top + scroll);
         if (m->hl < m->top) m->hl = m->top;

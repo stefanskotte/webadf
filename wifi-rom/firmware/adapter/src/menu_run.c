@@ -259,7 +259,9 @@ static menu_action_t lib_step(menu_run_t *r) {
         failed = true;
     }
     bool more = lib_more(r);
-    if (r->l_n == r->m.lib_n && more == r->m.lib_more && !failed) return MA_NONE;
+    int total = r->l_known ? (int)(r->l_total > 0xffffu ? 0xffffu : r->l_total) : 0;
+    if (r->l_n == r->m.lib_n && more == r->m.lib_more && total == r->m.lib_total && !failed) return MA_NONE;
+    menu_lib_total(&r->m, total);
     menu_lib_update(&r->m, r->l_n, more);
     return MA_REDRAW;
 }

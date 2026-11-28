@@ -44,6 +44,10 @@
 #define MENU_ARROW_H       20
 #define MENU_ARROW_UP_Y    (MENU_ROW_Y)
 #define MENU_ARROW_DOWN_Y  (MENU_ROW_Y + MENU_ROWS_VISIBLE * MENU_ROW_H - MENU_ARROW_H)
+// The slider's track, between the arrows; its knob is at least MENU_KNOB_MIN tall. A click above/below it pages.
+#define MENU_SLIDER_Y      (MENU_ARROW_UP_Y + MENU_ARROW_H)
+#define MENU_SLIDER_H      (MENU_ARROW_DOWN_Y - MENU_SLIDER_Y)
+#define MENU_KNOB_MIN      8
 
 // Buttons, in the order Boot, Set default, Cancel.
 #define MENU_BTN_X         504

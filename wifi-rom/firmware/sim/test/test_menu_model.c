@@ -328,13 +328,16 @@ static void test_folder_enter_back(void) {
     enter();
     CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_REDRAW && !m.in_folder && m.hl == 2);
     CHECK(menu_key(&m, K_ESC) == MA_CANCEL);
-    // All loaded: no tail, Down wraps.
+    // All loaded: no tail; the folder doesn't wrap: Down stops at the last entry, Up at Back.
     enter();
     menu_lib_update(&m, 3, false);
     CHECK(m.nrows == 4 && menu_lib_tail(&m) == MENU_TAIL_NONE);
     m.hl = 3;
-    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 0);
-    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 3);
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 3);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 2);
+    m.hl = 0;
+    CHECK(menu_key(&m, K_UP) == MA_NONE && m.hl == 0);
+    m.hl = 3;
     // A long list scrolls; the scroll arrow never leaves the highlight on Loading...
     menu_lib_update(&m, 30, true);
     CHECK(m.nrows == 32);
@@ -419,7 +422,7 @@ static void test_folder_tail(void) {
     enter();
     menu_lib_failed(&m);
     CHECK(m.nrows == 2 && menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 1);
-    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 0);   // wraps: nothing is coming
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 1);     // the end: no wrap in the folder
     CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.lib_failed);
     enter();
     CHECK(!m.lib_failed && menu_lib_tail(&m) == MENU_TAIL_LOADING);
@@ -571,6 +574,47 @@ static void test_scroll_arrows(void) {
     CHECK(menu_click(&m, ax, uy, 100) == MA_NONE);
 }
 
+// The slider: sized from the library's total before every page is in; the knob moves with the list; a click on the
+// track pages; the top level shows it only when its rows don't fit.
+static void test_folder_slider(void) {
+    folder_menu(0);
+    enter();
+    CHECK(!menu_scrollable(&m));                    // nothing known yet: Back and Loading...
+    menu_lib_total(&m, 40);
+    menu_lib_update(&m, 20, true);                  // the first page of 40
+    CHECK(menu_extent(&m) == 41 && menu_scrollable(&m));
+    int y, h;
+    menu_slider(&m, &y, &h);
+    CHECK(y == MENU_SLIDER_Y && h == MENU_SLIDER_H * MENU_ROWS_VISIBLE / 41 && h >= MENU_KNOB_MIN);
+    // A click below the knob: a page down, as far as the rows loaded go; the highlight comes along.
+    CHECK(menu_click(&m, MENU_ARROW_X + 5, MENU_SLIDER_Y + MENU_SLIDER_H - 2, 0) == MA_REDRAW);
+    CHECK(m.nrows == 22 && m.top == 22 - MENU_ROWS_VISIBLE && m.hl >= m.top);   // Back, 20 loaded, Loading...
+    int y2, h2;
+    menu_slider(&m, &y2, &h2);
+    CHECK(y2 > y && h2 == h);
+    CHECK(menu_click(&m, MENU_ARROW_X + 5, MENU_SLIDER_Y + 1, 0) == MA_REDRAW && m.top == 0);   // above: a page up
+    // All in: the extent is the rows; at the end the knob touches the bottom of the track.
+    menu_lib_update(&m, 40, false);
+    CHECK(menu_extent(&m) == 41);
+    m.hl = 39;
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 40);
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 40 && m.top == 41 - MENU_ROWS_VISIBLE);   // stops at the end
+    menu_slider(&m, &y, &h);
+    CHECK(y + h == MENU_SLIDER_Y + MENU_SLIDER_H);
+    // Fewer came than the total said (entries this adapter can't serve): the rows are the extent once it ends.
+    folder_menu(0);
+    enter();
+    menu_lib_total(&m, 40);
+    menu_lib_update(&m, 30, false);
+    CHECK(menu_extent(&m) == 31);
+    // A short folder: no slider.
+    folder_menu(0);
+    enter();
+    menu_lib_total(&m, 5);
+    menu_lib_update(&m, 5, false);
+    CHECK(!menu_scrollable(&m));
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -596,6 +640,7 @@ int main(void) {
         {"32 rows, size", test_sizes},
         {"folder: the ROM: row after the board's; older library items ignored", test_folder_row},
         {"folder: enter, Back, Esc, Cancel; Loading... not selectable; Down doesn't wrap while more comes", test_folder_enter_back},
+        {"folder: the slider (sized from the total, moves, track clicks page) and no wrap at the ends", test_folder_slider},
         {"folder: on-board entries boot (and Set default); others fetch; Esc/Cancel cancel the fetch first", test_folder_on_board},
         {"folder: Couldn't load ROM: (retry), the cache full (...)", test_folder_tail},
         {"folder: the countdown never enters it (on the ROM: row it only stops)", test_countdown_never_fetches},

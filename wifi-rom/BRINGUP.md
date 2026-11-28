@@ -292,3 +292,10 @@ grace window): `F1 held: entry 3 boots once (the default stays)`, the 1.3 screen
 Trigger Left mouse button: held through a reset -> the menu (check 3.6 ms). Trigger Del: pressed after the reset ->
 the menu (check 1.25 s). Settings put back afterwards (right mouse button, no keys). The main board's console now
 prints the trigger bit set and each item's key.
+
+**Boot menu slider, no wrap in ROM: (2026-11-28, A500+).** While the list is longer than the screen: both arrows and a
+sunken track between them with a raised knob, sized from the library's total (the first page says it) so it doesn't
+jump as pages load; a click on the track pages. In the ROM: folder Up stops at Back and Down at the last ROM (the top
+level still wraps). On the bench: ROM: with 15 library ROMs (16 rows) showed the knob at the top on Back, Up there did
+nothing, 20 x Down stopped on the last ROM with the knob at the bottom; Esc, Esc restarted 3.1. Golden render CRC
+unchanged (8 rows, no slider).

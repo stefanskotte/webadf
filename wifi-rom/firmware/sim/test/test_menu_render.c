@@ -435,32 +435,38 @@ static void test_golden_folder(void) {
 }
 
 static void test_scroll_arrows(void) {
-    // An arrow is drawn (black on grey, in a raised bevel) only when rows are off screen on its side.
+    // While the rows don't fit: both arrows (black triangles in raised bevels) and the slider between them, its
+    // raised knob at the top, moving down with the list, touching the bottom at the end. All on screen: none of it.
     int aw = MENU_ARROW_W, ah = MENU_ARROW_H;
-    make(20, 0, 0, -1, 0);   // top 0: more below only
+    make(20, 0, 0, -1, 0);   // top 0
     menu_render_full(&m, NULL, NULL, pl);
-    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 0) == aw * ah);
-    CHECK(count(pl, MENU_ARROW_X + 2, MENU_ARROW_DOWN_Y + 2, aw - 4, ah - 4, 1) > 10);   // the triangle
+    CHECK(count(pl, MENU_ARROW_X + 2, MENU_ARROW_UP_Y + 2, aw - 4, ah - 4, 1) > 10);     // the up triangle
+    CHECK(count(pl, MENU_ARROW_X + 2, MENU_ARROW_DOWN_Y + 2, aw - 4, ah - 4, 1) > 10);   // the down triangle
     CHECK(px(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y) == 2 && px(pl, MENU_ARROW_X + aw - 1, MENU_ARROW_DOWN_Y + ah - 1) == 1);
-    int down = count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1);
-    make(20, 0, 0, -1, 19);   // the end: more above only, the same arrow upside down
+    int up = count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1), down = count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1);
+    int ky, kh;
+    menu_slider(&m, &ky, &kh);
+    CHECK(ky == MENU_SLIDER_Y && kh == MENU_SLIDER_H * MENU_ROWS_VISIBLE / 20);
+    CHECK(px(pl, MENU_ARROW_X, MENU_SLIDER_Y + MENU_SLIDER_H / 2) == 1);                 // the track: black left edge
+    CHECK(px(pl, MENU_ARROW_X + aw - 1, MENU_SLIDER_Y + MENU_SLIDER_H / 2) == 2);        // ... white right edge
+    CHECK(px(pl, MENU_ARROW_X + 2, ky + 3) == 2 && px(pl, MENU_ARROW_X + aw - 3, ky + 3) == 1);   // the raised knob
+    CHECK(px(pl, MENU_ARROW_X + 2, MENU_SLIDER_Y + MENU_SLIDER_H - 4) != 2);            // nothing raised at the bottom
+    make(20, 0, 0, -1, 19);   // the end: the knob at the bottom, the arrows the same
     menu_render_full(&m, NULL, NULL, pl);
-    CHECK(m.top == 8 && count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 0) == aw * ah);
-    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1) == down);
-    make(20, 0, 0, -1, 10);   // in the middle: both
-    m.top = 4;
-    menu_render_full(&m, NULL, NULL, pl);
-    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1) == down && count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1) == down);
+    menu_slider(&m, &ky, &kh);
+    CHECK(m.top == 8 && ky + kh == MENU_SLIDER_Y + MENU_SLIDER_H);
+    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1) == up && count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1) == down);
+    CHECK(px(pl, MENU_ARROW_X + 2, MENU_SLIDER_Y + MENU_SLIDER_H - 4) == 2);
     make(12, 0, 0, -1, 11);   // all on screen: none
     menu_render_full(&m, NULL, NULL, pl);
     CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, MENU_ARROW_DOWN_Y + ah - MENU_ARROW_UP_Y, 0) ==
           aw * (MENU_ARROW_DOWN_Y + ah - MENU_ARROW_UP_Y));
-    // the dirty range covers an arrow coming and going (scrolling from the top, to the end)
+    // the dirty range covers the knob moving (scrolling off the top, to the end)
     for (int step = 0; step < 2; step++) {
         make(20, 0, 0, -1, step ? 18 : 11);
         m2 = m;
         menu_key(&m2, 0x4d);
-        CHECK(menu_more_above(&m) != menu_more_above(&m2) || menu_more_below(&m) != menu_more_below(&m2));
+        CHECK(m.top != m2.top);
         menu_lines_t d = menu_render_dirty(&m, &m2);
         menu_render_full(&m, NULL, NULL, pl);
         menu_render_full(&m2, NULL, NULL, pl2);

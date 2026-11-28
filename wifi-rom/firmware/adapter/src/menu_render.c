@@ -116,6 +116,22 @@ static void draw_arrow(ctx_t *c, int y, bool up) {
     }
 }
 
+// While the list is longer than the screen: both arrows, and between them a sunken track (black top and left, white
+// bottom and right) holding a raised knob whose size and place show the part of the list on screen.
+static void draw_scroller(ctx_t *c, const menu_t *m) {
+    draw_arrow(c, MENU_ARROW_UP_Y, true);
+    draw_arrow(c, MENU_ARROW_DOWN_Y, false);
+    fill(c, MENU_ARROW_X, MENU_SLIDER_Y, MENU_ARROW_W, 1, MENU_COL_BLACK);
+    fill(c, MENU_ARROW_X, MENU_SLIDER_Y, 1, MENU_SLIDER_H, MENU_COL_BLACK);
+    fill(c, MENU_ARROW_X, MENU_SLIDER_Y + MENU_SLIDER_H - 1, MENU_ARROW_W, 1, MENU_COL_WHITE);
+    fill(c, MENU_ARROW_X + MENU_ARROW_W - 1, MENU_SLIDER_Y, 1, MENU_SLIDER_H, MENU_COL_WHITE);
+    int ky, kh;
+    menu_slider(m, &ky, &kh);
+    int y0 = ky < MENU_SLIDER_Y + 1 ? MENU_SLIDER_Y + 1 : ky, y1 = ky + kh > MENU_SLIDER_Y + MENU_SLIDER_H - 1
+                                                                   ? MENU_SLIDER_Y + MENU_SLIDER_H - 1 : ky + kh;
+    bevel(c, MENU_ARROW_X + 2, y0, MENU_ARROW_W - 4, y1 - y0, 2);
+}
+
 static void draw_button(ctx_t *c, int y, const char *label) {
     bevel(c, MENU_BTN_X, y, MENU_BTN_W, MENU_BTN_H, 2);
     int n = str_len(label, 14);
@@ -192,8 +208,7 @@ void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, u
 
     bevel(c, MENU_LIST_X, MENU_LIST_Y, MENU_LIST_W, MENU_LIST_H, 2);
     for (int r = 0; r < MENU_ROWS_VISIBLE && m->top + r < m->nrows; r++) draw_row(c, m, r, m->top + r);
-    if (menu_more_above(m)) draw_arrow(c, MENU_ARROW_UP_Y, true);
-    if (menu_more_below(m)) draw_arrow(c, MENU_ARROW_DOWN_Y, false);
+    if (menu_scrollable(m)) draw_scroller(c, m);
 
     draw_button(c, MENU_BTN_BOOT_Y, "Boot");
     draw_button(c, MENU_BTN_DEFAULT_Y, "Set default");
@@ -220,8 +235,11 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     if (a->e != b->e || a->c != b->c || a->lib != b->lib) return (menu_lines_t){0, MENU_SCREEN_H - 1};   // names or notes may differ
     for (int r = 0; r < MENU_ROWS_VISIBLE; r++)
         if (row_differs(a, b, r)) ADD(MENU_ROW_Y + r * MENU_ROW_H, MENU_ROW_H);
-    if (menu_more_above(a) != menu_more_above(b)) ADD(MENU_ARROW_UP_Y, MENU_ARROW_H);
-    if (menu_more_below(a) != menu_more_below(b)) ADD(MENU_ARROW_DOWN_Y, MENU_ARROW_H);
+    int ay, ah, by, bh;   // the arrows and the slider come and go together; the knob moves or resizes
+    menu_slider(a, &ay, &ah);
+    menu_slider(b, &by, &bh);
+    if (menu_scrollable(a) != menu_scrollable(b) || (menu_scrollable(a) && (ay != by || ah != bh)))
+        ADD(MENU_ARROW_UP_Y, MENU_ARROW_DOWN_Y + MENU_ARROW_H - MENU_ARROW_UP_Y);
     if (menu_countdown_secs(a) != menu_countdown_secs(b) || a->fetch != b->fetch || a->fetch_pct != b->fetch_pct ||
         a->fetch_failed != b->fetch_failed || a->in_folder != b->in_folder)
         ADD(MENU_STATUS_Y, MENU_STATUS_H);

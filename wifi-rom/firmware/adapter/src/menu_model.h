@@ -27,7 +27,8 @@
  * Boot on it boots that entry (MA_BOOT, as its board row would), Set default makes that entry the default. Boot on
  * another entry fetches it (below); Set default on it does nothing. Back (Boot on it), Esc and the Cancel button go
  * back to the top level, the highlight on the ROM: row; while a fetch runs, Esc / Cancel cancel the fetch first (a
- * second one goes back). Up/Down skip a row that isn't selectable, and Down on the last entry doesn't wrap while the
+ * second one goes back). Up/Down skip a row that isn't selectable; in the folder they don't wrap (Down stops at the
+ * last entry, Up at Back); at the top level they wrap, but Down on the last entry doesn't wrap while the
  * tail says more is coming. Entering again keeps what was loaded (a failed load is retried).
  *
  * Keys (raw Amiga codes, key-down only; a key-up, bit 7, is ignored and doesn't stop the countdown, so releasing
@@ -77,6 +78,7 @@ typedef struct {
     bool lib_more;             // more library entries than lib_n exist (or how many isn't known yet)
     bool lib_failed;           // a page request made no progress: the tail says so
     uint16_t lib_n, lib_cap;   // entries loaded (menu_lib_update); the cache's room
+    uint16_t lib_total;        // the library's size as the server said (menu_lib_total), 0 = not known yet
     int16_t fetch;             // the cache entry being fetched, -1 for none
     int8_t fetch_pct;          // its progress, 0-100, or -1 before the first bytes
     bool fetch_failed;         // the last fetch failed: the status line says so until the next key or click
@@ -109,6 +111,8 @@ int menu_lib_on_board(const menu_t *m, int k);
 int menu_lib_tail(const menu_t *m);
 // The cache now holds n entries; more: more exist (or the total isn't known yet). Called between events only.
 void menu_lib_update(menu_t *m, int n, bool more);
+// The library's size (the first page says it): sizes the slider before every page is in.
+void menu_lib_total(menu_t *m, int total);
 // The page request made no progress: the tail becomes "Couldn't load ROM:" (Boot on it, or entering again, retries).
 void menu_lib_failed(menu_t *m);
 // The fetch's progress (0-100) / its failure (the fetch ends: back to choosing, "Fetch failed"). No-ops with no fetch.
@@ -130,5 +134,11 @@ uint32_t menu_row_id(const menu_t *m, int row);
 // Rows off screen above the first one shown / below the last one: the renderer's scroll arrows.
 bool menu_more_above(const menu_t *m);
 bool menu_more_below(const menu_t *m);
+// The slider beside the rows (shown, with both arrows, while the list is longer than the screen): the rows the list
+// has or will have (in the folder, from the library's size before every page is in), and the knob's place in the
+// track between the arrows (MENU_SLIDER_Y, MENU_SLIDER_H).
+int menu_extent(const menu_t *m);
+bool menu_scrollable(const menu_t *m);
+void menu_slider(const menu_t *m, int *knob_y, int *knob_h);
 // Seconds the countdown has left, rounded up, or 0 if it isn't running.
 int menu_countdown_secs(const menu_t *m);

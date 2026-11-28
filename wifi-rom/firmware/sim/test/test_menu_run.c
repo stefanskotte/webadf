@@ -2027,8 +2027,9 @@ static void t_folder_pages(void) {
     CHECK(R()->l_n == 19 && R()->m.lib_n == 0);      // into the model at the next event
     lines = ev_tick(&c, 160);
     CHECK(R()->m.lib_n == 19 && R()->m.nrows == 21 && lines > 0);
-    CHECK(copied_first == MENU_ROW_Y + MENU_ROW_H && copied_last == MENU_ARROW_DOWN_Y + MENU_ARROW_H - 1);   // the rows from
-                                                     // Loading... on, the scroll arrow
+    CHECK(copied_first == MENU_ROW_Y && copied_last == MENU_ARROW_DOWN_Y + MENU_ARROW_H - 1);   // the rows from Loading...
+                                                     // on, and the arrows and slider (the column from the top row)
+    CHECK(R()->m.lib_total == 45 && menu_extent(&R()->m) == 46);   // sized from the total (45) before it's all in
     CHECK(!strcmp(menu_row_name(&R()->m, 1), "Kickstart 3.1") && !strcmp(menu_row_note(&R()->m, 3), "on board"));
     CHECK(!strcmp(menu_row_name(&R()->m, 4), "lib 04"));   // srv[3] (1 MB) skipped
     // Paging: a request only when the highlight is within 5 rows of the last loaded entry (row 19).
@@ -2051,7 +2052,7 @@ static void t_folder_pages(void) {
     CHECK(R()->m.lib_n == 44 && R()->m.nrows == 45 && !R()->m.lib_more && menu_lib_tail(&R()->m) == MENU_TAIL_NONE);
     CHECK(hello(&a, &b) == 0 && R()->pages == 3);
     for (int k = 0; k < 11; k++) ev_key(&c, 0x4d);
-    CHECK(R()->m.hl == 0);                           // wrapped: all loaded
+    CHECK(R()->m.hl == 44);                          // the end: the folder doesn't wrap
     CHECK(hello(&a, &b) == 0);
     // Back, and out.
     ev_key(&c, 0x45);
