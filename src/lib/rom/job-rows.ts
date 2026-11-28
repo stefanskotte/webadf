@@ -25,6 +25,8 @@ export type WatchedRomJob = {
 };
 
 const SETTLED = new Set(['done', 'failed', 'expired']);
+/** Which of several Boot onces of one ROM: row (on different boards) its row says: a failure first, then one on its way. */
+const BOOT_RANK: Partial<Record<RomRowJob['state'], number>> = { failed: 3, booting: 2, booted: 1 };
 const isSettled = (w: WatchedRomJob, now: number) => SETTLED.has(jobState(w.job, now));
 
 /** The boards with a watched job still waiting or on its way: the ones to keep asking (every 3 s, as the card does). */
@@ -55,7 +57,7 @@ export function settle(watched: WatchedRomJob[], views: RomJobView[], now: numbe
 /** "Failed: <why>" for a watched job that failed or expired; null for one that did not (yet). */
 export function romJobFailedWords(w: WatchedRomJob, now: number): string | null {
   const s = jobState(w.job, now);
-  return s === 'failed' || s === 'expired' ? failedWords(jobFailure(s, w.job.error)) : null;
+  return s === 'failed' || s === 'expired' ? failedWords(jobFailure(s, w.job.error, w.job.kind)) : null;
 }
 
 /** How long a done job is kept after it settled: the panes have read its place again by then. */
@@ -116,12 +118,23 @@ export function romJobRows(l: Listing | null, watched: WatchedRomJob[], listedAt
   const entries = [...l.entries];
   let changed = false;
   let menu = Math.max(0, ...entries.map((e) => e.rom?.menu ?? 0));
+  const marked = new Set<number>();   // rows a watched job marked in this pass
   for (const w of here) {
     const k = entries.findIndex((e) => entryKey(e) === keyOf(w.crc, w.size));
     const upToDate = listedAt !== undefined && w.settledSeenAt !== null && listedAt >= w.settledSeenAt;
     const job = rowJob(w, k >= 0, upToDate, now);
     if (!job) continue;
     changed = true;
+    if (w.job.kind === 'boot') {
+      // Boot onces of one ROM on several boards: each board's button waits while its own is on its way; the row says
+      // the one that matters most (a failure, to try again), never dropping it for a later one.
+      const e = entries[k];
+      const booting = job.state === 'booting' ? [...(e.romBooting ?? []), w.boardId] : e.romBooting;
+      const keep = marked.has(k) && e.romJob && (BOOT_RANK[e.romJob.state] ?? 0) >= (BOOT_RANK[job.state] ?? 0);
+      entries[k] = { ...e, ...(keep ? {} : { romJob: job }), ...(booting ? { romBooting: booting } : {}) };
+      marked.add(k);
+      continue;
+    }
     if (!job.placeholder) { entries[k] = { ...entries[k], romJob: job }; continue; }
     entries.push({
       name: w.name, kind: 'rom', path: formatPath({ device: p.device, segments: [...p.segments, `job-${w.job.id}`] }),

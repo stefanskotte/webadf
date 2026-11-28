@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath, romPlace, romBoardOfOp } from './pane-rules';
+import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath, romPlace, romBoardOfOp, bootOnceButtons } from './pane-rules';
 import { NET_OPEN_VOLUME, NET_READ_ONLY } from './net-rules';
 import type { FsEntry, Listing } from './types';
 
@@ -311,5 +311,24 @@ describe('ROM: and WIFIROM: (rom boards)', () => {
     expect(deleteWhere(L('WIFIROM:/b1'))).toBe('WIFIROM:');
     expect(deleteText([E('Kick 3.1', 'rom')], 'ROM:')).toBe('Delete “Kick 3.1” from ROM:? Copies on boards stay. This cannot be undone.');
     expect(deleteText([E('Kick 3.1', 'rom'), E('Kick 1.3', 'rom')], 'WIFIROM:')).toBe('Remove 2 ROMs from the board? The board does it when it can; ROM: keeps any copy it has.');
+  });
+});
+
+describe('bootOnceButtons: a ROM: row\'s Boot once on <board>', () => {
+  const L = (path: string): Listing => ({ path, crumbs: [], entries: [], writable: true, readOnlyReason: null, disk: null, meta: '' });
+  const boards = [{ id: 'b1', name: 'A500' }, { id: 'b2', name: 'A600' }];
+  const e = (o: Partial<FsEntry> = {}): FsEntry => ({
+    name: 'Kick', kind: 'rom', path: 'ROM:/r1', size: 524288, date: null, protection: null, comment: null, marks: [],
+    rom: { ver: 47, rev: 111, bus: 16, known: true, crc: 'aaaaaaaa', bootOn: boards }, ...o,
+  });
+  it('one per board the listing offers, in ROM: only', () => {
+    expect(bootOnceButtons(L('ROM:'), e())).toEqual(boards);
+    expect(bootOnceButtons(L('WIFIROM:/b1'), e())).toEqual([]);
+    expect(bootOnceButtons(L('STASH:'), e())).toEqual([]);
+    expect(bootOnceButtons(L('ROM:'), e({ rom: { ver: 47, rev: 111, bus: 16, known: true } }))).toEqual([]);
+  });
+  it('only the board a Boot once is on its way to waits; none on a stand-in row', () => {
+    expect(bootOnceButtons(L('ROM:'), e({ romBooting: ['b1'] }))).toEqual([{ id: 'b2', name: 'A600' }]);
+    expect(bootOnceButtons(L('ROM:'), e({ romJob: { id: 'j', state: 'fetching', words: '', placeholder: true } }))).toEqual([]);
   });
 });

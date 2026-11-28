@@ -1153,7 +1153,8 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     const job = await requestRomJob(boardId, 'boot', args, `${e.name} cannot boot on ${board.name} now`);
     if (!job || !alive.current) return;
     const w: WatchedRomJob = { job, boardId, boardName: board.name, name: e.name, crc: e.rom.crc, size: e.size, bus: e.rom.bus, settledSeenAt: null };
-    setRomWatch((cur) => [...pruneDone(cur, Date.now()).filter((x) => !(x.job.kind === 'boot' && x.crc === w.crc && x.size === w.size)), w]);
+    // A new Boot once of this ROM on this board follows the new job; one on another board keeps its own row and toast.
+    setRomWatch((cur) => [...pruneDone(cur, Date.now()).filter((x) => !(x.job.kind === 'boot' && x.boardId === boardId && x.crc === w.crc && x.size === w.size)), w]);
   }
 
   /** Dismiss on a failed row: the row goes (a remove's row stays listed, without the words). */

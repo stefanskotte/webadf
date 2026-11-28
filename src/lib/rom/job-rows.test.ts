@@ -193,6 +193,17 @@ describe('romJobRows: a Boot once from ROM:', () => {
     const expired = watched('boot', 'sent', {}, { createdAt: new Date(NOW - 6 * 60_000).toISOString() });
     expect(jobsOf(romJobRows(rom, [expired], 0, NOW))[0]).toMatchObject({ state: 'failed', words: 'Failed: the board did not answer within 5 minutes' });
   });
+  it('on two boards: each board\'s button waits for its own; a failure on one is not dropped for the other', () => {
+    const one = watched('boot', 'pending', { boardId: 'b1' }, { id: 'j1' });
+    const two = watched('boot', 'pending', { boardId: 'b2' }, { id: 'j2' });
+    const both = romJobRows(rom, [one, two], 0, NOW)!.entries[1];
+    expect(both.romBooting).toEqual(['b1', 'b2']);
+    const failed = watched('boot', 'failed', { boardId: 'b1' }, { id: 'j1', error: 'no room' });
+    const row = romJobRows(rom, [failed, two], 0, NOW)!.entries[1];
+    expect(row.romJob).toMatchObject({ id: 'j1', state: 'failed' });
+    expect(row.romBooting).toEqual(['b2']);
+    expect(romJobRows(rom, [two, failed], 0, NOW)!.entries[1].romJob).toMatchObject({ id: 'j1', state: 'failed' });
+  });
   it('says nothing on the board\'s own listing, nor when the ROM left ROM:', () => {
     expect(jobsOf(romJobRows(boardListing([A, D]), [watched('boot', 'pending')], 0, NOW))).toEqual([]);
     expect(romJobRows(romListing([A]), [watched('boot', 'pending')], 0, NOW)!.entries).toHaveLength(1);

@@ -524,3 +524,25 @@ describe('ROM: and WIFIROM: rows (rom boards)', () => {
     expect(marks('no-report')).toContain('The board hasn&#x27;t reported its ROMs yet');
   });
 });
+
+describe('Pane: Boot once on a ROM: row (rom boards)', () => {
+  const kick = (o: Partial<FsEntry> = {}): FsEntry => ({
+    name: 'Kick 3.2', kind: 'rom', path: 'ROM:/r1', size: 524288, date: null, protection: null, comment: null, marks: [],
+    rom: { ver: 47, rev: 111, bus: 16, known: true, crc: 'aaaaaaaa', bootOn: [{ id: 'b1', name: 'A500' }, { id: 'b2', name: 'A600' }] }, ...o,
+  });
+  const romL = (entries: FsEntry[]): Listing => ({
+    path: 'ROM:', crumbs: [{ label: 'ROM:', path: 'ROM:' }], entries, writable: true, readOnlyReason: null, disk: null, meta: '1 ROM',
+  });
+  const boots = (html: string) => [...html.matchAll(/<button\b[^>]*data-testid="pane-rom-boot"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
+  it('one button per board it can boot on', () => {
+    expect(boots(render({ listing: romL([kick()]) }))).toEqual(['Boot once on A500', 'Boot once on A600']);
+  });
+  it('hides only the board whose Boot once is on its way, and says how it goes', () => {
+    const html = render({ listing: romL([kick({ romBooting: ['b1'], romJob: { id: 'j1', state: 'booting', words: 'Booting Kick 3.2 once…', placeholder: false } })]) });
+    expect(boots(html)).toEqual(['Boot once on A600']);
+    expect(html).toContain('Booting Kick 3.2 once…');
+  });
+  it('no buttons when no board fits', () => {
+    expect(boots(render({ listing: romL([kick({ rom: { ver: 47, rev: 111, bus: 32, known: true, crc: 'aaaaaaaa', bootOn: [] } })]) }))).toEqual([]);
+  });
+});

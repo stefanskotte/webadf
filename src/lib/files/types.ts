@@ -44,6 +44,8 @@ export type FsEntry = {
    * again), and whether the row stands in for one not listed yet (nothing to pick, drag or open).
    */
   romJob?: RomRowJob;
+  /** A ROM: row: the boards a Boot once of it is on its way to (job-rows.ts): their Boot once button waits. */
+  romBooting?: string[];
 };
 export type DiskInfo = {
   diskId: string; gameId: string; title: string; label: string; filesystem: 'OFS' | 'FFS' | null; hd: boolean;

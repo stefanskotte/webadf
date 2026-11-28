@@ -12,7 +12,7 @@ import { paneRows, paneFoot, viewCounts, type PaneView } from '@/lib/files/view'
 import type { HelpTopicId } from '@/lib/help/topics';
 import { HelpTip } from '@/components/help/help-tip';
 import { Switch } from '@/components/ui/switch';
-import { acceptsCopies, addToLibraryReason, holdsFiles, isDiskCrumb, netBoardOf, romPlace, upCrumb } from '@/lib/files/pane-rules';
+import { acceptsCopies, addToLibraryReason, bootOnceButtons, holdsFiles, isDiskCrumb, netBoardOf, romPlace, upCrumb } from '@/lib/files/pane-rules';
 import { DiskCrumbGlyph } from './disk-crumb-glyph';
 import { listsDisks, shelfOf } from '@/lib/files/shelf-rules';
 import { isNetVolume, netTitle, readAgo } from '@/lib/files/net-rules';
@@ -520,7 +520,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                                   className={rowAct} style={{ color: 'var(--accent-blue)' }}>Open</button>
                         )}
                         {/* A ROM: row (rom boards): Boot once on each board of its bus that can restart into it now. */}
-                        {rom === 'rom' && !standIn && e.romJob?.state !== 'booting' && e.rom?.bootOn?.map((b) => (
+                        {bootOnceButtons(listing, e).map((b) => (
                           <button key={b.id} type="button" data-testid="pane-rom-boot" data-board={b.id} aria-label={`Boot ${e.name} once on ${b.name}`}
                                   title="The Amiga restarts into it now; the next reset boots the default again"
                                   onClick={(ev) => { ev.stopPropagation(); p.onBootOnce?.(i, b.id); }} onDoubleClick={(ev) => ev.stopPropagation()}

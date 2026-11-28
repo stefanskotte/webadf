@@ -134,7 +134,7 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
     boot: `Booting ${jobName(newest, library)} once`,
   }[newest.kind];
-  const why = jobFailure(s, newest.error);
+  const why = jobFailure(s, newest.error, newest.kind);
   if (newest.kind === 'menu' && newest.auto) return { job: newest, words: `The new ROM's name didn't reach the Amiga's boot menu: ${why}.` };
   return { job: newest, words: `${what} did not work: ${why}.` };
 }
@@ -185,15 +185,31 @@ export function describeDraft(d: ArrangeDraft, state: RomState, library: RomRow[
   return parts.join(' · ');
 }
 
+/** The most images an adapter holds (adapter_link.h LINK_MAX_IMAGES). */
+const MAX_IMAGES = 32;
+
+/**
+ * Whether a once image of `size` fits, as the main board decides it (rom_jobs.c has_room): free room first; else the
+ * room of the once images the adapter deletes before a once upload (every one but the running one). With the table full
+ * `free` says nothing about the space, so the board is left to decide (it answers "no room" if need be).
+ */
+export function bootFits(state: RomState, size: number): boolean {
+  if (state.free >= size) return true;
+  const dropped = state.images.filter((im, i) => im.once && i !== state.running);
+  if (dropped.length === 0) return false;
+  return state.images.length >= MAX_IMAGES || state.free + dropped.reduce((n, im) => n + im.size, 0) >= size;
+}
+
 /**
  * The Add from ROM: picker: every ROM: entry for this board's bus (a ROM for the other width is not shown), whether the
- * board holds it already (no Add then), and whether it fits for an Add. Boot once is offered on each (16-bit boards).
+ * board holds it already (no Add then), whether an Add fits, and whether a Boot once fits (one the board holds just
+ * restarts into it). Boot once is offered on each (16-bit boards).
  */
-export function pickerRoms(state: RomState, library: RomRow[]): { rom: RomRow; onBoard: boolean; fits: boolean }[] {
+export function pickerRoms(state: RomState, library: RomRow[]): { rom: RomRow; onBoard: boolean; fits: boolean; bootFits: boolean }[] {
   const on = new Set(state.images.map(key));
   return library.filter((r) => r.bus === state.bus).map((rom) => {
     const onBoard = on.has(`${rom.crc32}-${rom.size}`);
-    return { rom, onBoard, fits: onBoard || rom.size <= state.free };
+    return { rom, onBoard, fits: onBoard || rom.size <= state.free, bootFits: onBoard || bootFits(state, rom.size) };
   });
 }
 

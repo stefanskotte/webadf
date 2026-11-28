@@ -17,6 +17,7 @@ import { MENU_ITEM } from '@/components/ui/menu-item-look';
 import { Modal } from '@/components/ui/modal';
 import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
 import { requestRomJob, saveRomMenu } from './rom-board-actions';
+import { JOB_WORDS } from '@/lib/rom/job-words';
 import { DEFAULT_MENU, MENU_NAME_MAX, MENU_NOTE_MAX, isDefaultImage, menuKey, menuName, type RomMenuItem } from '@/lib/rom/menu-config';
 
 /** While a job is on its way the card reads the page again this often (the page's own cadence otherwise). */
@@ -426,18 +427,19 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-[300px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0" style={MENU_STYLE}>
             {/* Only ROMs for this board's bus. Each: Add (not when the board holds it) and, on a 16-bit board, Boot once. */}
-            {picker.map(({ rom, onBoard: has, fits }) => (
+            {picker.map(({ rom, onBoard: has, fits, bootFits: bootRoom }) => (
               <div key={rom.id} className="flex items-center gap-1 pl-2.5" data-testid="rom-pick">
                 <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--ink)' }}>{rom.name}</span>
                 {has ? (
                   <span className="shrink-0 px-1 text-[11px]" style={{ color: 'var(--muted-2)' }}>on the board</span>
                 ) : (
                   <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} disabled={!fits} data-testid="rom-add-pick"
+                                    title={fits ? undefined : JOB_WORDS.no_room}
                                     onClick={() => void addRom(rom)}>{fits ? 'Add' : 'no room'}</DropdownMenuItem>
                 )}
                 {!is32 && (
-                  <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} data-testid="rom-boot-pick"
-                                    title="The Amiga restarts into it now; the next reset boots the default again"
+                  <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} data-testid="rom-boot-pick" disabled={!bootRoom}
+                                    title={bootRoom ? 'The Amiga restarts into it now; the next reset boots the default again' : JOB_WORDS.no_room}
                                     onClick={() => void bootRom(rom)}>Boot once</DropdownMenuItem>
                 )}
               </div>

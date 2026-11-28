@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  activeJobs, bootDone, bootOnceBoards, describeDraft, freeWords, jobDoing, jobProblem, jobState, ONCE_TAG, pickerEmptyWords,
+  activeJobs, bootDone, bootFits, bootOnceBoards, describeDraft, freeWords, jobDoing, jobProblem, jobState, ONCE_TAG, pickerEmptyWords,
   pickerRoms, romBoardStatus, romHeaderLine, romImageName, restartOffer,
 } from './card-look';
 import { draftFrom, makeDefault, moveTo } from './arrange';
@@ -155,6 +155,35 @@ describe('Boot once', () => {
     ['busy: the adapter is busy, try again', 'The adapter is busy: try again in a moment'],
   ])('the main board says %s', (error, words) => {
     expect(refusalWords(error)).toBe(words);
+  });
+  it('a main board too old for Boot once answers "bad job": say to update it (other kinds keep the words)', () => {
+    const failed = boot({ state: 'failed', error: 'bad job', doneAt: new Date(NOW - 1000).toISOString() });
+    expect(jobProblem([failed], LIB, NOW)?.words).toBe("Booting Lib d once did not work: Update the main board's firmware to use Boot once.");
+    const add = job(7, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'failed', error: 'bad job', doneAt: new Date(NOW - 1000).toISOString() });
+    expect(jobProblem([add], LIB, NOW)?.words).toBe('Adding Lib d did not work: bad job.');
+    expect(refusalWords('not found')).toBe('That ROM is no longer on the board');
+  });
+  it('bootFits: as the main board counts room (rom_jobs.c has_room)', () => {
+    const once = (crc: string, size: 262144 | 524288 = 524288) => ({ ...img(crc, null, null, size), once: true as const });
+    // Free room is enough.
+    expect(bootFits(state({ free: 524288 }), 524288)).toBe(true);
+    // Short, no once image to drop.
+    expect(bootFits(state({ free: 1000 }), 524288)).toBe(false);
+    // Short, but a once image (not the running one) is dropped first.
+    expect(bootFits(state({ free: 1000, images: [img('aaaaaaaa'), once('eeeeeeee')] }), 524288)).toBe(true);
+    expect(bootFits(state({ free: 1000, images: [img('aaaaaaaa'), once('eeeeeeee', 262144)] }), 524288)).toBe(false);
+    // The running once image stays: no room from it.
+    expect(bootFits(state({ free: 1000, running: 1, images: [img('aaaaaaaa'), once('eeeeeeee')] }), 524288)).toBe(false);
+    // Table full (32 images) with a once image to drop: free says nothing, the board decides.
+    const full = [...Array.from({ length: 31 }, (_, i) => img(i.toString(16).padStart(8, '0'), null, null, 262144)), once('eeeeeeee', 262144)];
+    expect(bootFits(state({ free: 0, running: 0, images: full }), 524288)).toBe(true);
+    expect(bootFits(state({ free: 0, running: 31, images: full }), 524288)).toBe(false);
+  });
+  it('the picker greys Boot once when it cannot fit, as Add; one on the board always boots', () => {
+    const p = pickerRoms(state({ free: 1000 }), LIB);
+    expect(p.map((x) => [x.rom.id, x.fits, x.bootFits])).toEqual([['a', true, true], ['d', false, false]]);
+    const withOnce = pickerRoms(state({ free: 1000, images: [img('aaaaaaaa'), { ...img('eeeeeeee'), once: true }] }), LIB);
+    expect(withOnce.find((x) => x.rom.id === 'd')).toMatchObject({ fits: false, bootFits: true });
   });
   it('the once tag', () => {
     expect(ONCE_TAG).toBe('once · gone at next reset');

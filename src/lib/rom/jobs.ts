@@ -6,6 +6,7 @@ import { devices } from '@/db/schema/devices';
 import { romJobs, roms } from '@/db/schema/roms';
 import { stableId } from '@/lib/ingest';
 import { romBoardOnline } from './board';
+import { bootFits } from './card-look';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomJobRefusal } from './job-words';
 import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
@@ -76,10 +77,9 @@ export async function createRomJob(
     if (!rom || rom.size !== a.size || (a.crc !== undefined && a.crc !== rom.crc32)) return { ok: false, reason: 'bad_args' };
     if (rom.bus !== st.bus || a.bus !== st.bus) return { ok: false, reason: 'bus_mismatch' };
     if (st.bus === 32) return { ok: false, reason: 'restart_32_later' };
-    // Not on the board: it needs the room, counting the once images the adapter drops first (all but the running one).
+    // Not on the board: it needs the room, as the main board counts it (bootFits: the once images it drops first).
     const on = st.images.some((im) => im.crc === rom.crc32 && im.size === rom.size);
-    const dropped = st.images.reduce((n, im, i) => n + (im.once && i !== st.running ? im.size : 0), 0);
-    if (!on && rom.size > st.free + dropped) return { ok: false, reason: 'no_room' };
+    if (!on && !bootFits(st, rom.size)) return { ok: false, reason: 'no_room' };
     // The board is always told the crc: one that holds the image restarts into it without downloading.
     out = { ...(parsed.data as object), crc: rom.crc32 };
   }

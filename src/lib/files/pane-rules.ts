@@ -50,6 +50,16 @@ export function romPlace(l: Listing | null): 'rom' | 'boards' | 'board' | null {
   return null;
 }
 
+/**
+ * The Boot once on <board> buttons a ROM: row shows (rom boards): one per board it can boot on now (the listing's
+ * `rom.bootOn`), less the boards a Boot once of it is on its way to; none on a stand-in row or anywhere but ROM:.
+ */
+export function bootOnceButtons(l: Listing | null, e: FsEntry): { id: string; name: string }[] {
+  if (romPlace(l) !== 'rom' || e.romJob?.placeholder) return [];
+  const busy = new Set(e.romBooting ?? []);
+  return (e.rom?.bootOn ?? []).filter((b) => !busy.has(b.id));
+}
+
 /** A ROM board's image has no bytes here: only ROM: takes a copy of it (a fetch job); anywhere else says this. */
 export const ROM_COPY_TO_ROM_FIRST = 'Copy it to ROM: first';
 

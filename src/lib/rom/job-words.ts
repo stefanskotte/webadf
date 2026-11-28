@@ -32,7 +32,11 @@ export const BOARD_ERROR_WORDS: Record<string, string> = {
   'crc mismatch': 'The ROM arrived damaged: try again',
   'no room': JOB_WORDS.no_room,
   'wrong bus': 'The board is now a different bus width than this ROM',
+  'not found': 'That ROM is no longer on the board',
 };
+
+/** A main board from before Boot once answers a boot job "bad job" (it does not know the kind). */
+export const BOOT_OLD_MAIN_BOARD = "Update the main board's firmware to use Boot once";
 
 /** A refusal code from the jobs route in words; anything unknown as itself. */
 export function refusalWords(reason: string): string {
@@ -53,9 +57,13 @@ export const bootedWords = (name: string) => `Booted ${name} once`;
 /** A board image on its way to ROM: (a fetch job). */
 export const fetchingWords = (board: string) => `Fetching from ${board}…`;
 
-/** Why a job did not work: the 5-minute expiry, the board's own error in words, or that it said so. */
-export function jobFailure(state: 'failed' | 'expired', error: string | null): string {
+/**
+ * Why a job did not work: the 5-minute expiry, the board's own error in words, or that it said so. `kind`: a boot job's
+ * "bad job" is a main board too old for Boot once (other kinds keep the board's words).
+ */
+export function jobFailure(state: 'failed' | 'expired', error: string | null, kind?: string): string {
   if (state === 'expired') return 'the board did not answer within 5 minutes';
+  if (kind === 'boot' && error === 'bad job') return BOOT_OLD_MAIN_BOARD;
   return error ? refusalWords(error) : 'the board said it failed';
 }
 

@@ -130,7 +130,10 @@ describe('createRomJob boot (Boot once)', () => {
     const r = await create('bonce', 'boot', boot16);
     expect(r.ok && r.job).toMatchObject({ kind: 'boot', state: 'pending', args: { ...boot16, crc: 'cccccccc' } });
     // The crc sent along must be the library's; upper case reads as lower.
-    expect((await create('bonce', 'boot', { ...boot16, crc: 'CCCCCCCC' })).ok).toBe(true);
+    const upper = await create('bonce', 'boot', { ...boot16, crc: 'CCCCCCCC' });
+    expect(upper.ok && upper.job.args).toEqual({ ...boot16, crc: 'cccccccc' });
+    const [stored] = await getDb().select().from(romJobs).where(eq(romJobs.id, upper.ok ? upper.job.id : ''));
+    expect(stored.args).toEqual({ ...boot16, crc: 'cccccccc' });
     expect(await create('bonce', 'boot', { ...boot16, crc: 'deadbeef' })).toEqual({ ok: false, reason: 'bad_args' });
   });
   it('not in the library (or another org\'s), or the wrong size: bad_args', async () => {
@@ -159,6 +162,11 @@ describe('createRomJob boot (Boot once)', () => {
       { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 524288, crc: 'eeeeeeee', ver: null, rev: null, once: true },
     ] }) as never }).where(eq(devices.id, 'bonce2'));
     expect(await create('bonce2', 'boot', boot16)).toEqual({ ok: false, reason: 'no_room' });
+    // A full table (32 images) with a once image to drop: free says nothing, the board decides (as rom_jobs.c has_room).
+    const full = [...Array.from({ length: 31 }, (_, i) => ({ size: 262144, crc: `f${i.toString(16).padStart(7, '0')}`, ver: null, rev: null })),
+      { size: 262144, crc: 'eeeeeeee', ver: null, rev: null, once: true }];
+    await getDb().update(devices).set({ romState: state({ free: 0, images: full }) as never }).where(eq(devices.id, 'bonce2'));
+    expect((await create('bonce2', 'boot', boot16)).ok).toBe(true);
     // On the board already: it just restarts into it, nothing to fit.
     await getDb().update(devices).set({ romState: state({ free: 0, images: [{ size: 524288, crc: 'cccccccc', ver: 47, rev: 111 }] }) as never })
       .where(eq(devices.id, 'bonce2'));
