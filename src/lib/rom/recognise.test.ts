@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KNOWN_ROMS } from './known-roms';
-import { crc32, recogniseRom } from './recognise';
+import { busFromName, crc32, recogniseRom } from './recognise';
 import { makeTestRom, pseudoRandom } from './test-rom';
 
 describe('recogniseRom', () => {
@@ -17,6 +17,26 @@ describe('recogniseRom', () => {
     } finally {
       delete KNOWN_ROMS[crc32(img)];
     }
+  });
+
+  it('knows the official 32-bit Kickstarts (WinUAE list) and the 16-bit ones', () => {
+    expect(KNOWN_ROMS['6c9b07d2']).toEqual({ name: 'Kickstart 3.0 (A1200)', bus: 32 });   // 3.0 A1200
+    expect(KNOWN_ROMS['2b653371'].bus).toBe(32);                                            // 3.2.1 A1200
+    expect(KNOWN_ROMS['1e62d4a5'].bus).toBe(32);                                            // CD32 3.1
+    expect(KNOWN_ROMS['e0f37258'].bus).toBe(32);                                            // 1.3 A3000 (SK)
+    expect(KNOWN_ROMS['43b0df7b'].bus).toBe(16);                                            // 2.05 A600HD
+    expect(KNOWN_ROMS['fc24ae0d']).toEqual({ name: 'Kickstart 3.1 (A500/A600/A2000)', bus: 16 });
+  });
+
+  it('takes an unknown ROM\'s bus from its file name, else 16', () => {
+    const img = makeTestRom({ ver: 46, rev: 143, size: 524288 });
+    expect(recogniseRom(img, 'kick.a1200.46.rom').bus).toBe(32);
+    expect(recogniseRom(img, 'Kickstart v3.1 rev 40.70 (1993)(Commodore)(A4000T).rom').bus).toBe(32);
+    expect(recogniseRom(img, 'cd32-kick.rom').bus).toBe(32);
+    expect(recogniseRom(img, 'my-a500-build.rom').bus).toBe(16);
+    expect(recogniseRom(img).bus).toBe(16);
+    expect(busFromName('A12000')).toBeNull();          // a whole token only
+    expect(busFromName('xa4000y')).toBeNull();
   });
 
   it('is kind other without the reset signature', () => {

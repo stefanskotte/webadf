@@ -75,7 +75,7 @@ export async function registerRom(
   } catch {
     throw new RomRegisterError('blob_unavailable');
   }
-  const info = recogniseRom(image);
+  const info = recogniseRom(image, f.sourceName);
   const h = contentHashes(image);
 
   await db.insert(blobs).values({
