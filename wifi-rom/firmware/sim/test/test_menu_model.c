@@ -615,6 +615,28 @@ static void test_folder_slider(void) {
     CHECK(!menu_scrollable(&m));
 }
 
+// K: only on a ROM: entry not on the board; Return there fetches once; K on a board entry, the Back row or at the top
+// level does nothing.
+static void test_folder_keep_key(void) {
+    folder_menu(0);
+    CHECK(menu_key(&m, 0x27) == MA_NONE || !m.fetch_keep);   // the top level: nothing to keep
+    enter();
+    menu_lib_update(&m, 3, false);
+    CHECK(!menu_row_fetchable(&m));                 // Back
+    CHECK(menu_key(&m, 0x27) == MA_NONE && m.fetch < 0);
+    for (int r = 1; r < m.nrows; r++) {
+        m.hl = (uint16_t)r;
+        bool on = menu_lib_on_board(&m, r - 1) >= 0;
+        CHECK(menu_row_fetchable(&m) == !on);
+        if (on) { CHECK(menu_key(&m, 0x27) == MA_NONE && m.fetch < 0); continue; }
+        CHECK(menu_key(&m, 0x27) == MA_REDRAW && m.fetch == r - 1 && m.fetch_keep && !menu_row_fetchable(&m));
+        CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.fetch < 0 && !m.fetch_keep);
+        CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.fetch == r - 1 && !m.fetch_keep);   // Return: once
+        menu_fetch_failed(&m);
+        CHECK(!m.fetch_keep);
+    }
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -640,6 +662,7 @@ int main(void) {
         {"32 rows, size", test_sizes},
         {"folder: the ROM: row after the board's; older library items ignored", test_folder_row},
         {"folder: enter, Back, Esc, Cancel; Loading... not selectable; Down doesn't wrap while more comes", test_folder_enter_back},
+        {"folder: K keeps a fetched ROM, Return fetches it once", test_folder_keep_key},
         {"folder: the slider (sized from the total, moves, track clicks page) and no wrap at the ends", test_folder_slider},
         {"folder: on-board entries boot (and Set default); others fetch; Esc/Cancel cancel the fetch first", test_folder_on_board},
         {"folder: Couldn't load ROM: (retry), the cache full (...)", test_folder_tail},

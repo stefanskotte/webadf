@@ -121,6 +121,9 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen);
 
 // The default the menu set (Set default), an entry index, or -1 if it set none (or never showed): romswitch saves it at
 // the hand-over, whatever the outcome.
+// The entry fetched with K (keep it on the board), as the menu ends booting it; else -1. The caller keeps it
+// (rom_store_keep) at the hand-over, as it saves a new default.
+int menu_run_keep(const menu_run_t *r);
 int menu_run_new_default(const menu_run_t *r);
 
 /*

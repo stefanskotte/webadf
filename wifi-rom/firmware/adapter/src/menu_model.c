@@ -11,6 +11,7 @@
 #define K_RIGHT  0x4e
 #define K_LEFT   0x4f
 #define K_D      0x22
+#define K_K      0x27
 
 // The config's item for entry idx: library items (older webadf's) never name an entry.
 static const menu_item_t *item_of(const menu_t *m, int idx) {
@@ -154,6 +155,7 @@ void menu_fetch_failed(menu_t *m) {
     if (m->fetch < 0) return;
     m->fetch = -1;
     m->fetch_pct = -1;
+    m->fetch_keep = false;
     m->fetch_failed = true;
 }
 
@@ -284,8 +286,22 @@ static menu_action_t boot(menu_t *m, bool stopped) {
         if (menu_lib_on_board(m, m->hl - 1) >= 0) return MA_BOOT;
         m->fetch = (int16_t)(m->hl - 1);
         m->fetch_pct = -1;
+        m->fetch_keep = false;   // Return, Boot, a double click: once (K keeps)
         return MA_REDRAW;
     }
+}
+
+bool menu_row_fetchable(const menu_t *m) {
+    return m->in_folder && m->fetch < 0 && m->hl < m->nrows && menu_row_kind(m, m->hl) == MENU_RK_LIB &&
+           menu_lib_on_board(m, m->hl - 1) < 0;
+}
+
+// K: fetch the highlighted ROM: entry and keep it on the board. Only on an entry that isn't on the board.
+static menu_action_t keep(menu_t *m, bool stopped) {
+    if (!menu_row_fetchable(m)) return nothing(stopped);
+    menu_action_t a = boot(m, stopped);
+    m->fetch_keep = true;
+    return a;
 }
 
 // Esc, the Cancel button: a fetch running is cancelled (the menu stays); else in the folder, back to the top level;
@@ -294,6 +310,7 @@ static menu_action_t cancel(menu_t *m) {
     if (m->fetch >= 0) {
         m->fetch = -1;
         m->fetch_pct = -1;
+        m->fetch_keep = false;
         return MA_REDRAW;
     }
     if (m->in_folder) return leave_folder(m);
@@ -318,6 +335,7 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     case K_ESC: return cancel(m);
     case K_RETURN: case K_ENTER: return boot(m, stopped);
     case K_D: return set_default(m, stopped);
+    case K_K: return keep(m, stopped);
     case K_DOWN: case K_RIGHT: return step(m, 1, stopped);
     case K_UP: case K_LEFT: return step(m, -1, stopped);
     default:

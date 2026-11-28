@@ -2230,6 +2230,44 @@ static void t_fetch_boots_once(void) {
     CHECK(stored(libimg[0], NULL) < 0 && sw.count == 3 && serving(1));
 }
 
+// K instead of Return: the same fetch (a once upload), the status line says "to keep", and at the hand-over the image
+// is kept on the board: a reset no longer deletes it, the default still boots.
+static void t_fetch_keep(void) {
+    lib_setup(80, 0);
+    cpu_t c = {0};
+    backup(&c);
+    folder(&c);
+    ev_key(&c, 0x4d);                                // the library's 3.1, not on the board
+    CHECK(menu_row_fetchable(&R()->m));
+    CHECK(ev_key(&c, 0x27) > 0 && R()->m.fetch == 0 && R()->m.fetch_keep);
+    uint32_t wc, ws;
+    hello_want(&wc, &ws);
+    CHECK(wc == setup_lib[0].crc && ws == K256);     // wanted as for Return
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[0], 0, K256) == 0);
+    int idx = -1;
+    CHECK(write_end(&idx) == 0 && idx == 3);
+    ev_tick(&c, 160);
+    CHECK(R()->action == MA_BOOT && R()->chosen == 3 && menu_run_keep(R()) == 3);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS);
+    CHECK(serving(3) && !sw.entries[3].once && sw.entries[3].crc32 == setup_lib[0].crc);   // kept
+    amiga_runs(100);
+    held_in_reset(600);
+    CHECK(stored(libimg[0], NULL) >= 0 && sw.count == 4 && serving(rom_store_selected(sw.entries, sw.count)));
+}
+
+// Esc during a K fetch clears the keep: a Return afterwards is a once fetch again.
+static void t_fetch_keep_esc(void) {
+    lib_setup(80, 0);
+    cpu_t c = {0};
+    backup(&c);
+    folder(&c);
+    ev_key(&c, 0x4d);
+    ev_key(&c, 0x27);
+    CHECK(R()->m.fetch_keep && ev_key(&c, 0x45) > 0 && R()->m.fetch < 0 && !R()->m.fetch_keep);
+    ev_key(&c, 0x44);
+    CHECK(R()->m.fetch == 0 && !R()->m.fetch_keep);
+}
+
 static void t_fetch_waits_page(void) {
     // A page request and a fetch at once: HELLO wants the fetch; the page's 60 s wait for it; then the page again.
     lib_setup(88, 0);
@@ -2559,6 +2597,8 @@ int main(void) {
         {"folder: an entry on the board boots it (and Set default), no fetch", t_folder_on_board_boots},
         {"folder: none on a 32-bit board", t_folder_32bit_none},
         {"folder: a reset with a page request out: restore, Cancel, the want gone", t_folder_reset},
+        {"fetch: keep with K (kept at the hand-over, survives a reset)", t_fetch_keep},
+        {"fetch: Esc during a K fetch clears the keep", t_fetch_keep_esc},
         {"fetch: a folder entry fetched over the link while the menu shows, booted once, gone at the reset", t_fetch_boots_once},
         {"fetch: HELLO wants the fetch first, the page request waits (its clock too)", t_fetch_waits_page},
         {"fetch: Esc cancels it (the upload BUSY again), back to choosing; a second Esc goes back", t_fetch_cancel},

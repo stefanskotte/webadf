@@ -33,7 +33,8 @@
  * Keys (raw Amiga codes, key-down only; a key-up, bit 7, is ignored and doesn't stop the countdown, so releasing
  * the key that opened the menu does nothing): Up $4C and Down $4D (also the cursor Left $4F / Right $4E) move the
  * highlight, stopping at the ends; 1-9 (and 0 = tenth, the keypad digits) pick the n-th row (if selectable); Return $44 and keypad
- * Enter $43 boot; Esc $45 cancels; D $22 sets the default; anything else, Help $5F included, only stops the countdown.
+ * Enter $43 boot; K $27 on a ROM: entry not on the board fetches it to keep (Return fetches it once); Esc $45
+ * cancels; D $22 sets the default; anything else, Help $5F included, only stops the countdown.
  * Mouse (menu_geometry.h): a click on a row highlights it, a second click on the same row within MENU_DOUBLE_MS
  * boots it; the Boot, Set default and Cancel buttons do what they say; a scroll arrow (shown while rows are off screen
  * that way: menu_more_above/below) scrolls the list a row, the highlight pushed along if it would leave the screen.
@@ -80,6 +81,7 @@ typedef struct {
     uint16_t lib_total;        // the library's size as the server said (menu_lib_total), 0 = not known yet
     int16_t fetch;             // the cache entry being fetched, -1 for none
     int8_t fetch_pct;          // its progress, 0-100, or -1 before the first bytes
+    bool fetch_keep;           // K started it: the image stays on the board (else a once image, gone at the next reset)
     bool fetch_failed;         // the last fetch failed: the status line says so until the next key or click
     uint8_t row[ROM_STORE_MAX + 1];   // top-level row -> entry index, or MENU_ROW_FOLDER
 } menu_t;
@@ -114,6 +116,8 @@ void menu_lib_update(menu_t *m, int n, bool more);
 void menu_lib_total(menu_t *m, int total);
 // The page request made no progress: the tail becomes "Couldn't load ROM:" (Boot on it, or entering again, retries).
 void menu_lib_failed(menu_t *m);
+// The highlighted row is a ROM: entry not on the board, nothing fetching: Return boots it once, K keeps it.
+bool menu_row_fetchable(const menu_t *m);
 // The fetch's progress (0-100) / its failure (the fetch ends: back to choosing, "Fetch failed"). No-ops with no fetch.
 void menu_fetch_progress(menu_t *m, int pct);
 void menu_fetch_failed(menu_t *m);

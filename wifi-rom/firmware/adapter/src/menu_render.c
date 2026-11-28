@@ -144,7 +144,8 @@ static void draw_fetch(ctx_t *c, const menu_t *m, int x, int y) {
     const char *name = m->lib ? m->lib[m->fetch].name : "";
     x = line_text(c, x, y, "Fetching ", 9, MENU_COL_BLACK);
     x = line_text(c, x, y, name[0] ? name : "Kickstart", MENU_NAME_MAX, MENU_COL_BLACK);
-    x = line_text(c, x, y, " over Wi-Fi...", 14, MENU_COL_BLACK);
+    x = m->fetch_keep ? line_text(c, x, y, " to keep...", 11, MENU_COL_BLACK)
+                      : line_text(c, x, y, " over Wi-Fi...", 14, MENU_COL_BLACK);
     if (m->fetch_pct >= 0) {
         char d[5] = {' '};
         int n = 1, p = m->fetch_pct;
@@ -177,6 +178,7 @@ static void draw_status(ctx_t *c, const menu_t *m) {
         x = line_text(c, x, y, "Waiting", 7, MENU_COL_BLACK);
     }
     x = line_text(c, x, y, " \xb7 Up/Down choose \xb7 Return boot", 40, MENU_COL_BLACK);
+    if (menu_row_fetchable(m)) x = line_text(c, x, y, " once \xb7 K keep", 15, MENU_COL_BLACK);   // the choice: once or kept
     if (m->in_folder) line_text(c, x, y, " \xb7 Esc back", 11, MENU_COL_BLACK);
 }
 
@@ -241,7 +243,7 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     if (menu_scrollable(a) != menu_scrollable(b) || (menu_scrollable(a) && (ay != by || ah != bh)))
         ADD(MENU_ARROW_UP_Y, MENU_ARROW_DOWN_Y + MENU_ARROW_H - MENU_ARROW_UP_Y);
     if (menu_countdown_secs(a) != menu_countdown_secs(b) || a->fetch != b->fetch || a->fetch_pct != b->fetch_pct ||
-        a->fetch_failed != b->fetch_failed || a->in_folder != b->in_folder)
+        a->fetch_failed != b->fetch_failed || a->in_folder != b->in_folder || menu_row_fetchable(a) != menu_row_fetchable(b))
         ADD(MENU_STATUS_Y, MENU_STATUS_H);
     if (a->running_idx != b->running_idx) ADD(MENU_HINT_Y, MENU_HINT_H);
     if (d.last < d.first) return (menu_lines_t){0, -1};

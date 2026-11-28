@@ -368,7 +368,7 @@ static void finish(romswitch_t *s, run_result_t r) {
         if (restarting) {   // (a default set in the boot menu was saved at its hand-over)
             bool def = rom_store_selected(s->entries, s->count) == next;
             printf("switch    now serving entry %d, restarted (%s; ran %lu ms)\n", next,
-                   def ? "it is the default" : "boot once, the default stays", (unsigned long)s->shown_ms);
+                   def ? "it is the default" : "just this time, the default stays", (unsigned long)s->shown_ms);
         } else {
             bool saved = rom_store_select(&s->entries[next]);
             printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
@@ -588,6 +588,13 @@ static void menu_hand_over(romswitch_t *s) {
         int j = menu_entry_now(s, r, d);
         bool ok = j >= 0 && rom_store_select(&s->entries[j]);
         printf("switch    menu: entry %d %s\n", j, ok ? "saved as the default" : "NOT saved as the default");
+    }
+    int k = menu_run_keep(r);
+    if (k >= 0) {   // fetched with K: kept on the board (no erase), not deleted at the next reset
+        int j = menu_entry_now(s, r, k);
+        bool ok = j >= 0 && rom_store_keep(&s->entries[j]);
+        if (ok) s->entries[j].once = false;
+        printf("switch    menu: entry %d %s\n", j, ok ? "kept on the board" : "NOT kept (stays a once image)");
     }
     int i;
     menu_action_t a = menu_run_outcome(r, &i);

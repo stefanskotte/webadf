@@ -405,7 +405,7 @@ describe('Kickstart ROM help (2026-11-28)', () => {
   it('boot-menu names the ROM: folder: 16-bit boards, pages as you scroll, on board at once, others fetched, Esc back then out (2026-11-28)', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ');
     for (const w of ['The ROM: folder', 'On a 16-bit board', 'pages loading as you scroll', 'marked on board', 'boot at once',
-      'fetched over Wi-Fi', 'Esc or Cancel goes back out of the folder', 'again leaves the menu'])
+      'fetched over Wi-Fi', 'boot once (K keeps one)', 'Esc or Cancel goes back out of the folder', 'again leaves the menu'])
       expect(b).toContain(w);
     // The inline library rows are gone.
     expect(b).not.toContain('stops on a ROM: row');

@@ -307,3 +307,9 @@ banner's stepping, a different screen, still goes round.)
 is opened over a running 1.3; the real A500+ doesn't: 1.3 as default, booted, two quick resets, Help in the banner ->
 the menu ("Running: Kickstart 1.3 (A500)"), Esc -> restore PASS, 1.3's hand-and-disk screen, no further resets.
 A model-only problem (not chased). Also: a cancelled fetch now logs "cancelled (N of M bytes)" (it said "N of 0").
+
+**Keep a ROM fetched in the boot menu: K (2026-11-28, A500+; wifirom#24).** In ROM:, on an entry not on the board, the
+status line reads "Return boot once · K keep · Esc back"; Return fetches it as a once image (as before), K fetches it the
+same way ("Fetching ... to keep...") and at the hand-over the adapter keeps it (rom_store_keep: the header's once word
+programmed to 1, no erase). Bench: K on Kickstart 1.2 (33.180) -> "entry 7 kept on the board", 1.2 booted; a reset
+booted the default 3.1 and entry 7 stayed. The default answer stays "no" (Return).

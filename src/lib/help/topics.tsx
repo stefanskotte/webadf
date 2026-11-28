@@ -308,9 +308,9 @@ export const HELP_TOPICS = {
           moves ★ and the menu stays. Esc or a reset goes back. The countdown boots the highlighted ROM; a key stops it.
         </p>
         <p>
-          <strong>The ROM: folder.</strong> On a 16-bit board, the last row, ROM:, lists your library, pages
-          loading as you scroll. Entries marked <em>on board</em> boot at once; others are fetched over Wi-Fi.
-          Esc or <em>Cancel</em> goes back out of the folder, and again leaves the menu.
+          <strong>The ROM: folder.</strong> On a 16-bit board, ROM: lists your library, pages loading as you
+          scroll. Those marked <em>on board</em> boot at once; others are fetched over Wi-Fi to boot once (K keeps
+          one). Esc or <em>Cancel</em> goes back out of the folder; again leaves the menu.
         </p>
         <p>
           <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and countdown (off, or

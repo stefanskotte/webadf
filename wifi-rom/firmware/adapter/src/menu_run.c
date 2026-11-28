@@ -297,7 +297,8 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
     // whatever the event, the time has passed.
     menu_action_t f = fetch_step(r);
     if (f == MA_BOOT) {
-        printf("switch    menu: fetched %08lx: entry %d, booting it once\n", (unsigned long)r->f_crc, r->f_idx);
+        printf("switch    menu: fetched %08lx: entry %d, booting it %s\n", (unsigned long)r->f_crc, r->f_idx,
+               r->m.fetch_keep ? "(kept on the board)" : "once");
         end(r, MA_BOOT, r->f_idx, us);
         return;
     }
@@ -414,6 +415,11 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen) {
     if (r->status != MR_DONE || r->action == MA_CANCEL || r->chosen < 0) return MA_CANCEL;
     *chosen = r->chosen;
     return (menu_action_t)r->action;
+}
+
+int menu_run_keep(const menu_run_t *r) {
+    return r->status == MR_DONE && r->action == MA_BOOT && r->m.fetch_keep && r->f_idx >= 0 && r->chosen == r->f_idx
+               ? r->f_idx : -1;
 }
 
 int menu_run_new_default(const menu_run_t *r) {
