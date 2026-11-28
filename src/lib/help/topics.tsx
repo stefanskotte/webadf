@@ -84,7 +84,7 @@ export const HELP_TOPICS = {
   // src/lib/files/disks-as-folders.ts (no title drawer, no drawer icon, what is refused), COPY_MAX_DISKS.
   files: {
     title: 'Files',
-    short: 'Two panes for every file that is not a whole disk: STASH:, NET: and LIBRARY:. Pick files in the source pane and copy or move them to the other.',
+    short: 'Two panes for every file that is not a whole disk: STASH:, NET: and LIBRARY:, plus ROM: and WIFIROM: for Kickstarts. Pick files in the source pane and copy or move them to the other.',
     body: (
       <>
         <p>
@@ -215,27 +215,59 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>The card.</strong> <em>ROMs on the board</em> lists every Kickstart in the board&apos;s order:{' '}
-          <em>running</em> marks the one the Amiga uses now and ★ the default, the one it boots at power-on.{' '}
-          <em>not in ROM:</em> means the board holds the only copy. Jobs reach the board while it is online and
-          the Amiga is on.
+          <strong>Pairing.</strong> As for a floppy board: <em>Pair a device</em> gives a code, then join the
+          board&apos;s network <em>wifirom-…</em> (password <em>wifirom-setup</em>) and enter your Wi-Fi and the code.
         </p>
         <p>
-          <strong>Each ROM&apos;s ⋯ menu.</strong> <em>Restart into it now</em> restarts the Amiga into it once;{' '}
-          <em>★ Make default</em> and <em>Move to top</em> wait in a bar until you press <em>Save to adapter</em>,
-          as <em>Arrange</em> does for dragging. <em>Download</em> (or <em>Copy to ROM:</em>), <em>Remove from
-          board</em>, and the boot menu&apos;s <em>Name on the Amiga…</em> and <em>Hide from the Amiga&apos;s menu</em>.
+          <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is the one
+          in use, ★ the default it boots at power-on; <em>not in ROM:</em> means the board holds the only copy. Each
+          ⋯ menu has <em>Restart into it now</em>, <em>★ Make default</em>, <em>Move to top</em>, <em>Download</em> (or{' '}
+          <em>Copy to ROM:</em>), <em>Remove from board</em> and the boot menu&apos;s name and hiding. Order and default
+          changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> puts
+          one of your ROMs on it without affecting the Amiga.
         </p>
         <p>
-          <strong>Adding.</strong> <em>Add from ROM:</em> puts a Kickstart from your ROM: folder on the board; you can
-          add ROMs without affecting the Amiga, and the card then offers to restart into it.
+          <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
+          <em>The board hasn&apos;t reported its ROMs yet</em>, <em>Amiga is off</em> (the adapter needs the Amiga&apos;s
+          power), or <em>An adapter isn&apos;t answering properly</em>.
         </p>
         <p>
-          <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM.
-          Each further reset or the arrow keys step on, 1-9 picks, Return boots it, Esc keeps the current one. Left
-          alone for 8 s it boots the ROM shown and makes it the default. Help or the right mouse button opens the{' '}
+          <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM. Further
+          resets or the arrow keys step on, 1-9 picks, Return boots, Esc keeps the current one; left alone for 8 s it
+          boots the ROM shown and makes it the default. Help or the right mouse button opens the{' '}
           <a className="underline" href="/help#boot-menu">Boot menu</a>.
         </p>
+      </>
+    ),
+  },
+
+  // Sources: lib/files/rom-driver.ts (ROM: lists the org's ROMs with the boards holding each; a file copied in is
+  // normalised by rom/layout.ts, so any dump layout is one ROM; rename at most 64 characters; delete; download
+  // <name>.rom; copies only, never moves; a copy from a board queues a fetch job), wifirom-driver.ts (WIFIROM: lists the
+  // ROM boards, each its images in menu order with running/default marks; a copy in is an add job, a delete a remove
+  // job; a board that can't take jobs is marked and refuses them, rom-files.ts boardMarks / job-words.ts).
+  'rom-files': {
+    title: 'ROM: and WIFIROM:',
+    short:
+      'In Files, ROM: holds your Kickstart files and WIFIROM: shows what each ROM board holds. Copying between them puts a ROM on a board or brings one back.',
+    body: (
+      <>
+        <p>
+          <strong>ROM:</strong> is your Kickstart library. Drop a Kickstart on it from your computer or copy one in from
+          another place in Files; any dump layout is recognised, so a byte-swapped file becomes one ROM, and so do the two
+          halves of a split pair copied together. Each row says which boards hold it. Rename, delete or download one (as a
+          .rom file) here.
+        </p>
+        <p>
+          <strong>WIFIROM:</strong> lists your ROM boards; open one to see its ROMs in menu order, marked running and
+          default. Copy a ROM from ROM: onto a board to add it; delete one to take it off the board. Copy one from a board
+          to ROM: and the board sends it back, so it arrives a little later.
+        </p>
+        <GoodToKnow items={[
+          'ROMs are always copied, never moved: ROM: keeps your copy when a board gets one.',
+          'Changes to a board wait until it can take them; a board that can’t is marked in the list, with the reason.',
+          'A 16-bit board takes only 16-bit ROMs, and a 32-bit pair only 32-bit ones.',
+        ]} />
       </>
     ),
   },
@@ -1089,7 +1121,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'next-disk', 'nfc', 'write-protect'] },
-  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'rom-files'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },
