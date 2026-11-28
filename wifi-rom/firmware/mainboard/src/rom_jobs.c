@@ -258,6 +258,17 @@ bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
         if (!json_u32_strict(args, "bus", &bus) || (bus != 16 && bus != 32)) return false;
         a->size = size;
         a->bus = (int)bus;
+        if (a->kind == RJ_BOOT && json_has(args, "crc")) {   // optional: the image's crc32, 8 lower-case hex digits
+            char crc[16];
+            if (!json_str(args, "crc", crc, sizeof crc) || strlen(crc) != 8) return false;
+            uint32_t v = 0;
+            for (int i = 0; i < 8; i++) {
+                if (hexval(crc[i]) < 0 || (crc[i] >= 'A' && crc[i] <= 'F')) return false;
+                v = v << 4 | (uint32_t)hexval(crc[i]);
+            }
+            a->has_crc = true;
+            a->ref = (link_ref_t){v, size};
+        }
         return true;
     }
     if (!strcmp(kind, "remove")) { a->kind = RJ_REMOVE; return parse_ref(args, &a->ref); }
@@ -366,6 +377,21 @@ static const char *boot_refused(int bus, const int *ports) {
     return NULL;
 }
 
+// Can a port take an upload of size? HELLO's free (the largest image it can add, 0 with its table full). A once upload
+// also gets the room of the once images the adapter deletes first (all but the running one: link.c WRITE_BEGIN, which
+// deletes them before its full and space checks); with the table full, free says nothing about the space, so the
+// adapter decides then (no space: "no room").
+static bool has_room(const rom_port_t *q, uint32_t size, uint8_t flags) {
+    if (q->hello.free >= size) return true;
+    if (!(flags & LINK_UPLOAD_ONCE)) return false;
+    uint32_t dropped = 0;
+    int n = 0;
+    for (int i = 0; i < q->list.count; i++)
+        if (q->list.img[i].once && i != q->list.current) { dropped += q->list.img[i].size; n++; }
+    if (!n) return false;
+    return q->list.count >= LINK_MAX_IMAGES || (uint64_t)q->hello.free + dropped >= size;
+}
+
 // The download took a while: look again. A port that holds it already (the job came again after a reboot that beat
 // the ack) is left alone; every other one needs the room before anything is written.
 //
@@ -382,7 +408,7 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
     for (int k = 0; k < n; k++) {
         const rom_port_t *q = &s_scan.port[ports[k]];
         need[k] = rom_list_find(&q->list, ref) < 0;
-        if (need[k] && q->hello.free < a->size) return ERR_NO_ROOM;
+        if (need[k] && !has_room(q, a->size, flags)) return ERR_NO_ROOM;
     }
     int at[LINK_PORTS] = {-1, -1};   // where each upload landed (WRITE_END)
     for (int k = 0; k < n; k++) {
@@ -449,9 +475,9 @@ static const char *boot_restart(link_ref_t ref, int *index) {
 }
 
 // add (flags 0) and boot (LINK_UPLOAD_ONCE): a first look at the board (so a job that can't be done isn't downloaded
-// for nothing), the download and its checks, then the write (add_write looks again). *ref: the image's identity.
-static const char *add_image(const rom_job_args_t *a, const rom_job_env_t *env, uint8_t flags, link_ref_t *ref,
-                             int *index) {
+// for nothing), the download and its checks, then the write (add_write looks again). A boot job given its crc that
+// finds the image there already only restarts into it: no download.
+static const char *add_image(const rom_job_args_t *a, const rom_job_env_t *env, uint8_t flags, int *index) {
     if (!env->buf || env->cap < ROM_WROM_MAX) return ERR_NO_MEMORY;
     int bus, ports[LINK_PORTS], n;
     const char *why;
@@ -459,27 +485,35 @@ static const char *add_image(const rom_job_args_t *a, const rom_job_env_t *env, 
     if (!(n = rom_job_targets(&s_scan, &bus, ports, &why))) return why;
     if ((flags & LINK_UPLOAD_ONCE) && (why = boot_refused(bus, ports))) return why;
     if (bus != a->bus) return ERR_WRONG_BUS;
-    if ((why = download_checked(a, env, ref))) return why;
+    const char *err;
+    if (a->has_crc && rom_list_find(&s_scan.port[ports[0]].list, a->ref) >= 0) {
+        link_lock(UINT32_MAX);
+        err = boot_restart(a->ref, index);   // a fresh LIST: not there any more is "not found"
+        link_unlock();
+        if (err) *index = -1;
+        return err;
+    }
+    link_ref_t ref;
+    if ((why = download_checked(a, env, &ref))) return why;
+    if (a->has_crc && ref.crc != a->ref.crc) return ERR_CRC;   // the web's crc isn't the ROM's
 
     link_lock(UINT32_MAX);   // from the look below to the last write (boot: the restart): the console waits
-    const char *err = add_write(a, env, env->buf + WROM_HEADER, *ref, flags, index);
-    if (!err && (flags & LINK_UPLOAD_ONCE)) err = boot_restart(*ref, index);
+    err = add_write(a, env, env->buf + WROM_HEADER, ref, flags, index);
+    if (!err && (flags & LINK_UPLOAD_ONCE)) err = boot_restart(ref, index);
     link_unlock();
     if (err) *index = -1;
     return err;
 }
 
 static const char *job_add(const rom_job_args_t *a, const rom_job_env_t *env, int *index) {
-    link_ref_t ref;
-    return add_image(a, env, 0, &ref, index);
+    return add_image(a, env, 0, index);
 }
 
 // Boot once: the ROM onto the board's one adapter as a once image unless it holds it already (once or kept: then
-// nothing is written), then the Amiga restarted into it (boot_restart). The crc comes with the download (the args name
-// the ROM by sha256), so an image already there is still downloaded, then left alone.
+// nothing is written), then the Amiga restarted into it (boot_restart). With the optional crc arg an image already
+// there is found without the download; without it the crc comes with the download (then left alone if there).
 static const char *job_boot(const rom_job_args_t *a, const rom_job_env_t *env, int *index) {
-    link_ref_t ref;
-    return add_image(a, env, LINK_UPLOAD_ONCE, &ref, index);
+    return add_image(a, env, LINK_UPLOAD_ONCE, index);
 }
 
 static const char *job_remove(const rom_job_args_t *a, int n, const int *ports) {

@@ -10,10 +10,11 @@
  *   remove  {crc, size}          DELETE on each adapter holding it (none holding it: done already).
  *   arrange {order[], default}   ARRANGE on each adapter.
  *   restart {crc, size}|{menu}   RESTART on the one adapter of a 16-bit board (a pair is refused).
- *   boot    {sha256, size, bus}  Boot once: as add, but onto a 16-bit board only (a pair: "restart on 32-bit boards
+ *   boot    {sha256, size, bus, crc?}  Boot once: as add, but onto a 16-bit board only (a pair: "restart on 32-bit boards
  *                                comes later"), an adapter of link proto 3 ("... too old for Boot once"), as a once
  *                                image (gone at the next reset), unless it is there already (once or kept); then
- *                                RESTART into it. index: where it is in the next reported list.
+ *                                RESTART into it. With crc (8 lower-case hex) an image already there is restarted into
+ *                                without the download. index: where it is in the next reported list.
  *   fetch   {crc, size}          READ the image from the first adapter, POST it as a WROM container (rom-upload).
  *   menu    {t, c, k, i:[{c,s,n,o,h}]}  the boot menu's settings (title, countdown, start-up trigger, per image crc,
  *                                size, name, note, hidden): encoded into menu_config.h's blob (the adapter's own
@@ -54,7 +55,8 @@ typedef struct {
     char sha256[65];             // add, boot
     uint32_t size;               // add, boot
     int bus;                     // add, boot
-    link_ref_t ref;              // remove, restart (unless menu), fetch
+    link_ref_t ref;              // remove, restart (unless menu), fetch; boot when has_crc
+    bool has_crc;                // boot: the optional crc was given (ref = {crc, size})
     bool menu;                   // restart into the banner
     link_ref_t order[LINK_MAX_IMAGES];   // arrange
     int n_order;

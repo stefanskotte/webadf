@@ -31,6 +31,7 @@ typedef struct {
     link_status_t fail_list_after;   // set as fail_list on the other port when this port's upload fails
     int uploads, deletes, arranges, restarts, reads;
     uint8_t last_flags;   // the last upload's WRITE_BEGIN flags
+    uint32_t store_room;  // the store's space while its table is full (HELLO's free is 0 then)
     int last_delete, last_restart;
     link_ref_t arr_order[LINK_MAX_IMAGES];
     int arr_n;
@@ -121,14 +122,16 @@ link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uin
         if (p->fail_list_after) F[1 - port].fail_list = p->fail_list_after;
         return p->fail_upload;
     }
-    if (p->hello.free < size) return LINK_E_SPACE;
+    uint32_t room = p->list.count >= LINK_MAX_IMAGES ? p->store_room : p->hello.free;
     if (flags & LINK_UPLOAD_ONCE)
         for (int k = p->list.count - 1; k >= 0; k--)
             if (p->list.img[k].once && k != p->list.current) {
+                room += p->list.img[k].size;
                 list_remove(p, k);
                 if (p->list.current > k) p->list.current--;
                 if (p->list.selected > k) p->list.selected--;
             }
+    if (p->list.count >= LINK_MAX_IMAGES || room < size) return LINK_E_SPACE;
     int i = p->list.count++;
     link_image_t *m = &p->list.img[i];
     memset(m, 0, sizeof *m);
@@ -639,6 +642,19 @@ static void test_boot_parse(void) {
     CHECK(!rom_job_parse("boot", args, &a));
     CHECK(!rom_job_parse("boot", "{\"crc\":\"9a15519d\",\"size\":524288}", &a));
     CHECK(!rom_job_parse("boot", "{}", &a));
+    CHECK(!a.has_crc);
+    // the optional crc: 8 lower-case hex digits
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16,\"crc\":\"9a15519d\"}", sha);
+    CHECK(rom_job_parse("boot", args, &a) && a.has_crc && a.ref.crc == 0x9a15519d && a.ref.size == K256);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    CHECK(rom_job_parse("boot", args, &a) && !a.has_crc);
+    const char *bad[] = {"9A15519D", "9a15519", "9a15519dd", "9a15519x", ""};
+    for (int i = 0; i < 5; i++) {
+        snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16,\"crc\":\"%s\"}", sha, bad[i]);
+        CHECK(!rom_job_parse("boot", args, &a));
+    }
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16,\"crc\":12}", sha);
+    CHECK(!rom_job_parse("boot", args, &a));
     // and add is still add
     snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
     CHECK(rom_job_parse("add", args, &a) && a.kind == RJ_ADD);
@@ -723,6 +739,128 @@ static void test_boot_present(void) {
         CHECK(F[0].uploads == 0 && F[0].deletes == 0 && F[0].list.count == 3);
         CHECK(F[0].restarts == 1 && F[0].last_restart == 1);
     }
+}
+
+// With the crc arg: an image there (kept or once) is restarted into with no download; one not there is downloaded and
+// uploaded as before; a crc that isn't the downloaded ROM's is refused before anything is written.
+static void test_boot_crc_arg(void) {
+    char sha[65];
+    for (int once = 0; once < 2; once++) {
+        reset_all();
+        adapter(LINK_PORT_A, 0, 4u << 20);
+        F[0].hello.proto = LINK_PROTO_ONCE;
+        put_image(LINK_PORT_A, K256, 1);
+        uint32_t c = put_image(LINK_PORT_A, K512, 2);
+        F[0].list.img[1].once = once;
+        snprintf(args, sizeof args, "{\"sha256\":\"%064x\",\"size\":524288,\"bus\":16,\"crc\":\"%08x\"}", 7, c);
+        rc_job_result_t r = run(60 + once, "boot", args);
+        CHECK(r.ok && r.index == 1 && s_downloads == 0);
+        CHECK(F[0].uploads == 0 && F[0].restarts == 1 && F[0].last_restart == 1);
+    }
+    // not there: downloaded, uploaded once, restarted into
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    uint32_t crc = serve(K256, 3, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16,\"crc\":\"%08x\"}", sha, crc);
+    rc_job_result_t r = run(62, "boot", args);
+    CHECK(r.ok && r.index == 0 && s_downloads == 1 && F[0].uploads == 1 && F[0].last_flags == LINK_UPLOAD_ONCE);
+    CHECK(F[0].restarts == 1 && F[0].last_restart == 0);
+    // the crc given isn't the served ROM's
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    crc = serve(K256, 3, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16,\"crc\":\"%08x\"}", sha, crc ^ 1);
+    r = run(63, "boot", args);
+    CHECK(!r.ok && s_downloads == 1 && F[0].uploads == 0 && F[0].restarts == 0);
+    CHECK_STR(r.error, "crc mismatch");
+    // the refusals still come first: an image there on a proto-2 adapter
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K512, 2);
+    snprintf(args, sizeof args, "{\"sha256\":\"%064x\",\"size\":524288,\"bus\":16,\"crc\":\"%08x\"}", 7, c);
+    r = run(64, "boot", args);
+    CHECK(!r.ok && F[0].restarts == 0);
+    CHECK_STR(r.error, "the adapter's firmware is too old for Boot once");
+}
+
+// A once upload gets the room of the once images the adapter deletes first (not the running one); add doesn't.
+static void test_boot_room(void) {
+    char sha[65];
+    // free 300 KB, an older once image of 256 KB not running: a 512 KB boot fits once that goes
+    reset_all();
+    adapter(LINK_PORT_A, 0, 300u << 10);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    put_image(LINK_PORT_A, K256, 1);
+    F[0].list.img[0].once = true;
+    serve(K512, 8, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    rc_job_result_t r = run(70, "boot", args);
+    CHECK(r.ok && F[0].uploads == 1 && F[0].list.count == 1 && F[0].list.img[0].once && F[0].restarts == 1);
+    // ... but not if that once image is the running one (it stays until the next reset)
+    reset_all();
+    adapter(LINK_PORT_A, 0, 300u << 10);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    put_image(LINK_PORT_A, K256, 1);
+    F[0].list.img[0].once = true;
+    F[0].list.current = 0;
+    serve(K512, 8, sha);
+    r = run(71, "boot", args);
+    CHECK(!r.ok && F[0].uploads == 0 && F[0].restarts == 0);
+    CHECK_STR(r.error, "no room");
+    // ... and add never counts it
+    reset_all();
+    adapter(LINK_PORT_A, 0, 300u << 10);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    put_image(LINK_PORT_A, K256, 1);
+    F[0].list.img[0].once = true;
+    serve(K512, 8, sha);
+    r = run(72, "add", args);
+    CHECK(!r.ok && F[0].uploads == 0);
+    CHECK_STR(r.error, "no room");
+    // too little even with it: refused here, nothing deleted
+    reset_all();
+    adapter(LINK_PORT_A, 0, 100u << 10);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    put_image(LINK_PORT_A, K256, 1);
+    F[0].list.img[0].once = true;
+    serve(K512, 8, sha);
+    r = run(73, "boot", args);
+    CHECK(!r.ok && F[0].uploads == 0 && F[0].list.count == 1);
+    CHECK_STR(r.error, "no room");
+
+    // The table full (32 images, HELLO free 0) with a once image not running: the adapter frees its slot.
+    reset_all();
+    adapter(LINK_PORT_A, 0, 0);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    F[0].store_room = 1u << 20;
+    for (int i = 0; i < LINK_MAX_IMAGES; i++) put_image(LINK_PORT_A, K256, (uint8_t)i);
+    F[0].list.img[5].once = true;
+    serve(K512, 8, sha);
+    r = run(74, "boot", args);
+    CHECK(r.ok && F[0].uploads == 1 && F[0].list.count == LINK_MAX_IMAGES);
+    CHECK(F[0].list.img[LINK_MAX_IMAGES - 1].once && F[0].list.img[LINK_MAX_IMAGES - 1].size == K512);
+    CHECK(F[0].restarts == 1 && F[0].last_restart == LINK_MAX_IMAGES - 1);
+    // ... the adapter still finds no space: its answer, "no room" (the old once image is gone: it was going anyway)
+    reset_all();
+    adapter(LINK_PORT_A, 0, 0);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    for (int i = 0; i < LINK_MAX_IMAGES; i++) put_image(LINK_PORT_A, K256, (uint8_t)i);
+    F[0].list.img[5].once = true;
+    serve(K512, 8, sha);
+    r = run(75, "boot", args);
+    CHECK(!r.ok && F[0].uploads == 1 && F[0].restarts == 0);
+    CHECK_STR(r.error, "no room");
+    // ... the table full and no once image: refused here
+    reset_all();
+    adapter(LINK_PORT_A, 0, 0);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    for (int i = 0; i < LINK_MAX_IMAGES; i++) put_image(LINK_PORT_A, K256, (uint8_t)i);
+    serve(K512, 8, sha);
+    r = run(76, "boot", args);
+    CHECK(!r.ok && F[0].uploads == 0);
+    CHECK_STR(r.error, "no room");
 }
 
 static void test_boot_refused(void) {
@@ -1161,6 +1299,8 @@ int main(void) {
     test_boot_absent();
     test_boot_present();
     test_boot_refused();
+    test_boot_crc_arg();
+    test_boot_room();
     test_fetch();
     test_bad_job();
     test_frames();
