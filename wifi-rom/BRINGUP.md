@@ -267,3 +267,12 @@ the default; a reset (PiKVM Ctrl+Alt+Del) booted 3.1. The card said "Booted … 
 again". *Boot once* on Kickstart 1.3, already on the board: restart only (no upload), ★ stayed on 3.1, and the next
 reset booted 3.1 with 1.3 still on the board. Also found: the boot menu took Topaz from the running image and a faulty
 one garbled it; the menu now always uses its built-in font.
+
+**Boot from ROM: in the boot menu (2026-11-28, A500+).** The menu lists the ROM: library's 16-bit Kickstarts that are
+not on the board after the board's own, noted `from ROM:` (here 37.210). Choosing it (7, Return): "Fetching Kickstart
+2.05 (37.210) over Wi-Fi… · Esc cancel"; the main board saw the request, downloaded it by crc+size and uploaded it as a
+once image while the menu stayed up (`menu: 1 fetch, the last arrived (524288 of 524288 bytes)`, ~23 s from the choice;
+longest time off the bus 142 ms, a flash erase, which the 68000's channel rides out), restore PASS, booted once. It dies
+on this machine; a reset served 3.1 and deleted the once image (11999 KB free again). Esc during a fetch, with the
+upload already started: `fetch of 4c0c1603 cancelled`, nothing added, the menu stays. The settings' library list was
+sent by saving Board settings (the re-send on a library change covers it from now on).
