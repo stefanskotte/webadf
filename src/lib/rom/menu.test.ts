@@ -1,3 +1,4 @@
+import { startupSummary } from '@/lib/rom/menu-config';
 import { keyMark, startupKeyOf } from '@/lib/files/rom-files';
 import { describe, it, expect } from 'vitest';
 import {
@@ -172,6 +173,13 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     expect(startupKeyOf({ ...b, romMenu: null }, img('aaaaaaaa'))).toBeNull();
     expect(startupKeyOf({ ...b, romState: null }, img('aaaaaaaa'))).toBeNull();
     expect(keyMark(10)).toBe('F10');
+  });
+  it('startupSummary: the card says what opens the menu at start-up and which F-keys are set', () => {
+    expect(startupSummary(1)).toBe('Hold the right mouse button at start-up');
+    expect(startupSummary(3)).toBe('Hold the right mouse button or Help at start-up');
+    expect(startupSummary(4)).toBe('Hold the left mouse button at start-up');
+    expect(startupSummary(8, [3, 1])).toBe('Hold Del at start-up · F1, F3 set');
+    expect(startupSummary(0, [10])).toBe('Not opened at start-up · F10 set');
   });
   it('settleKeys: refuses a key another ROM on the board holds, moves one only an absent ROM holds, never checks a kept key', () => {
     const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';

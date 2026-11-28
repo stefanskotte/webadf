@@ -20,6 +20,7 @@ import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
 import { RomBoardCard, RomChipTile } from './rom-board-card';
 import { romHeaderLine } from '@/lib/rom/card-look';
+import { DEFAULT_MENU, boardKeys, startupSummary } from '@/lib/rom/menu-config';
 
 /**
  * The Devices card (spec §2, simplified 2026-11-12 so a new user grasps it at once): the drive tile and the info
@@ -182,6 +183,17 @@ export function DeviceCard(
                 <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Last seen</dt>
                 <dd className="text-[13px]" style={{ color: 'var(--ink)' }} data-testid={`device-seen-${device.id}`}>
                   {relative(device.lastSeenAt, now)}
+                </dd>
+              </div>
+            )}
+            {rom && (
+              <div className="col-span-2 min-w-0">
+                <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Boot menu</dt>
+                <dd className="text-[13px]" style={{ color: 'var(--ink)' }} data-testid={`rom-startup-${device.id}`}>
+                  {/* What opens the Amiga's boot menu at start-up and which F-keys are handed out (Board settings and a
+                      ROM's Start-up key… set them). */}
+                  {startupSummary((device.romMenu ?? DEFAULT_MENU).startup,
+                    device.romState ? boardKeys(device.romState, device.romMenu).values() : [])}
                 </dd>
               </div>
             )}
