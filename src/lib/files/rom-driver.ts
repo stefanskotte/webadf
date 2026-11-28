@@ -5,7 +5,7 @@
 // board sends the image back and it arrives in the library later. Per organisation: nothing of another's is found.
 // SERVER ONLY.
 import { diskStore } from '@/lib/storage';
-import { deleteRom, listRoms, registerRom, renameRom, RomRegisterError } from '@/lib/rom/library';
+import { deleteRom, libraryChanged, listRoms, registerRom, renameRom, RomRegisterError } from '@/lib/rom/library';
 import { normaliseRom, RomLayoutError } from '@/lib/rom/layout';
 import { createRomJob } from '@/lib/rom/jobs';
 import { bootOnceBoards } from '@/lib/rom/card-look';
@@ -92,7 +92,8 @@ function added(source: string, existed: boolean, warnings: string[]): OpItem {
 /** Files brought into the library: normalised here (registerRom), stored by the canonical hash, registered. */
 async function addFiles(ctx: FsCtx, sources: string[], files: RomFile[]): Promise<OpItem[]> {
   try {
-    const { existed, warnings } = await registerRom(ctx.orgId, ctx.userId, { files, sourceName: files.map((f) => f.name).join(' + ') });
+    // notify: false -- write() sends the boot menus once for the whole operation.
+    const { existed, warnings } = await registerRom(ctx.orgId, ctx.userId, { files, sourceName: files.map((f) => f.name).join(' + '), notify: false });
     return sources.map((s) => added(s, existed, warnings));
   } catch (e) {
     if (e instanceof Refused) return sources.map((source) => ({ source, ok: false, refusal: e.refusal }));
@@ -162,6 +163,8 @@ async function write(ctx: OpCtx, dir: FsPath, tops: IncomingTop[], _onClash: OnC
     } else items.push(byFile.get(top.source)!);
   }
   const written = items.filter((i) => i.ok && !('skipped' in i && i.skipped)).map((i) => i.source);
+  // ROMs new to the library (not board fetches: those arrive later, through the copy-back): one menu re-send per board.
+  if (items.some((i, n) => !fromBoard(tops[n]) && i.ok && !('skipped' in i && i.skipped))) await libraryChanged(ctx.orgId);
   return { kind: 'done', items, written, ...(jobId ? { job: { id: jobId, files: jobs, writes: 0 } } : {}) };
 }
 
@@ -171,8 +174,9 @@ async function remove(ctx: OpCtx, sources: string[]): Promise<Outcome> {
     const p = parsePath(source);
     const rom = p ? await romOf(ctx, p) : null;
     if (!rom) { items.push({ source, ok: false, refusal: { code: 'not_found' } }); continue; }
-    items.push(await deleteRom(ctx.orgId, rom.id) ? { source, ok: true } : { source, ok: false, refusal: { code: 'not_found' } });
+    items.push(await deleteRom(ctx.orgId, rom.id, { notify: false }) ? { source, ok: true } : { source, ok: false, refusal: { code: 'not_found' } });
   }
+  if (items.some((i) => i.ok)) await libraryChanged(ctx.orgId);   // once for the whole operation
   return { kind: 'done', items };
 }
 

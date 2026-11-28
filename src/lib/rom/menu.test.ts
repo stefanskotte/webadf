@@ -116,6 +116,14 @@ describe('buildMenuArgs: ROM: library items (boot menu fetch, 2026-11-28)', () =
     expect(buildMenuArgs(full, many, null).i.some((x) => x.l)).toBe(false);
     expect(romJobArgsSchemas.menu.safeParse(a).success).toBe(true);
   });
+  it('leaves out one that cannot fit, as the Boot once picker does (free room, else the once images dropped first)', () => {
+    const library = [row('11111111'), row('22222222', { size: 262144 })];
+    expect(buildMenuArgs(st({ free: 300000 }), library, null).i.filter((x) => x.l).map((x) => x.c)).toEqual(['22222222']);
+    expect(buildMenuArgs(st({ free: 100000 }), library, null).i.some((x) => x.l)).toBe(false);
+    // A once image (not running) the adapter drops before the upload makes the room.
+    const withOnce = st({ free: 100000, images: [img('aaaaaaaa'), { ...img('bbbbbbbb'), once: true }] });
+    expect(buildMenuArgs(withOnce, library, null).i.filter((x) => x.l).map((x) => x.c)).toEqual(['11111111', '22222222']);
+  });
   it('the job schema takes l: 1 only', () => {
     const it0 = { c: 'abcdef01', s: 262144, n: 'n', o: '', h: 0 };
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 1 }] }).success).toBe(true);

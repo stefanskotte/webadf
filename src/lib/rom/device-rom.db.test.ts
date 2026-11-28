@@ -203,6 +203,21 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
     expect((await getRef('t-r16', 'eeeeeeee-524288')).status).toBe(404);
     expect((await getRef('t-r32', 'eeeeeeee-524288')).status).toBe(404);
   });
+  it('the oldest of two ROMs sharing a crc + size wins', async () => {
+    const row = await crcOf(s);
+    const r7 = makeTestRom({ ver: 42, rev: 7, size: 524288 });
+    await registerRom('d1', null, { files: [{ name: 'z.rom', bytes: r7 }], sourceName: 'z.rom' });
+    const s7 = sha(r7);
+    // Pretend a collision: the second row takes the first one's crc, created later, then earlier.
+    await getDb().update(roms).set({ crc32: row.crc32, createdAt: new Date(row.createdAt.getTime() + 60_000) }).where(eq(roms.sha256, s7));
+    const ref = `${row.crc32}-${row.size}`;
+    expect((await getRef('t-r16', ref)).headers.get('x-rom-sha256')).toBe(s);
+    await getDb().update(roms).set({ createdAt: new Date(row.createdAt.getTime() - 60_000) }).where(eq(roms.sha256, s7));
+    const r = await getRef('t-r16', ref);
+    expect(r.headers.get('x-rom-sha256')).toBe(s7);
+    expect(decodeWrom(new Uint8Array(await r.arrayBuffer())).payload).toEqual(r7);
+    await getDb().delete(roms).where(eq(roms.sha256, s7));
+  });
   it('404 once the ROM is deleted', async () => {
     const r6 = makeTestRom({ ver: 41, rev: 1, size: 262144 });
     const { rom: row } = await registerRom('d1', null, { files: [{ name: 'y.rom', bytes: r6 }], sourceName: 'y.rom' });

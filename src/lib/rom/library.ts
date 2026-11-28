@@ -40,8 +40,10 @@ function toRow(r: Row): RomRow {
 /**
  * The library changed: every ROM board of the org that can take jobs gets its boot menu again (menu.ts; its library
  * items and names come from here). Imported lazily: menu.ts reads the library through this module. Never throws.
+ * registerRom/renameRom/deleteRom call it themselves unless told `notify: false` (a caller doing several in one
+ * operation, the ROM: driver, calls it once at the end instead).
  */
-async function libraryChanged(orgId: string): Promise<void> {
+export async function libraryChanged(orgId: string): Promise<void> {
   try {
     const { resendMenusAfterLibraryChange } = await import('./menu');
     await resendMenusAfterLibraryChange(orgId);
@@ -60,7 +62,7 @@ function defaultName(sourceName: string): string {
  * sha256, then blobs + entitlement + roms. `existed`: the org had it already.
  */
 export async function registerRom(
-  orgId: string, userId: string | null, f: { files: RomInput[]; sourceName: string; lenient?: boolean },
+  orgId: string, userId: string | null, f: { files: RomInput[]; sourceName: string; lenient?: boolean; notify?: boolean },
 ): Promise<{ rom: RomRow; existed: boolean; warnings: string[] }> {
   const { image, warnings } = normaliseRom(f.files, { strict: !f.lenient });
   if (!ROM_SIZES.includes(image.length)) throw new RomRegisterError('size_not_rom');
@@ -110,7 +112,7 @@ export async function registerRom(
     createdBy: userId,
   }).onConflictDoNothing().returning();
   if (inserted[0]) {
-    await libraryChanged(orgId);
+    if (f.notify !== false) await libraryChanged(orgId);
     return { rom: toRow(inserted[0]), existed: false, warnings };
   }
   // Lost a race with a concurrent registration of the same image.
@@ -125,17 +127,19 @@ export async function listRoms(orgId: string): Promise<RomRow[]> {
   return rows.map(toRow);
 }
 
-export async function renameRom(orgId: string, id: string, name: string): Promise<RomRow | null> {
+export type LibraryOpts = { notify?: boolean };
+
+export async function renameRom(orgId: string, id: string, name: string, opts: LibraryOpts = {}): Promise<RomRow | null> {
   const n = name.trim();
   if (n.length < 1 || n.length > 64) return null;
   const [r] = await getDb().update(roms).set({ name: n })
     .where(and(eq(roms.id, id), eq(roms.orgId, orgId))).returning();
   if (!r) return null;
-  await libraryChanged(orgId);
+  if (opts.notify !== false) await libraryChanged(orgId);
   return toRow(r);
 }
 
-export async function deleteRom(orgId: string, id: string): Promise<boolean> {
+export async function deleteRom(orgId: string, id: string, opts: LibraryOpts = {}): Promise<boolean> {
   const db = getDb();
   // A hard delete: the blob GC must be able to remove the blobs row (roms.sha256 has an FK to it).
   const [r] = await db.delete(roms).where(and(eq(roms.id, id), eq(roms.orgId, orgId))).returning();
@@ -148,6 +152,6 @@ export async function deleteRom(orgId: string, id: string): Promise<boolean> {
   if (!otherRom && !disk) {
     await db.delete(entitlements).where(and(eq(entitlements.orgId, orgId), eq(entitlements.sha256, r.sha256)));
   }
-  await libraryChanged(orgId);
+  if (opts.notify !== false) await libraryChanged(orgId);
   return true;
 }

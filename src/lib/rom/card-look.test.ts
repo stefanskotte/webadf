@@ -227,11 +227,27 @@ describe('the menu re-send after an add', () => {
   it.each(['pending', 'done'] as const)('does not hide the restart offer (menu job %s)', (s) => {
     expect(restartOffer([addDone, auto(s)], st2, LIB, NOW)?.job.id).toBe('j1');
   });
-  it('a failed re-send gives the restart offer and its own problem', () => {
+  it('a failed re-send gives the restart offer and no problem of its own', () => {
     const jobs = [addDone, auto('failed', { error: 'busy: the adapter is busy, try again' })];
     expect(restartOffer(jobs, st2, LIB, NOW)?.job.id).toBe('j1');
-    expect(jobProblem(jobs, LIB, NOW)?.words)
-      .toBe("The new ROM's name didn't reach the Amiga's boot menu: The adapter is busy: try again in a moment.");
+    expect(jobProblem(jobs, LIB, NOW)).toBeNull();
+  });
+  // A ROM: add, rename or delete re-sends the menu to every board of the org (boot menu fetch, 2026-11-28).
+  it('a library re-send after a failed job does not hide it', () => {
+    const failed = job(1, 'remove', { crc: 'aaaaaaaa', size: 524288 }, { state: 'failed', error: 'nope', doneAt: new Date(NOW - 60_000).toISOString() });
+    for (const s of ['pending', 'sent', 'done'] as const) {
+      expect(jobProblem([failed, auto(s)], LIB, NOW)?.job.id).toBe('j1');
+    }
+  });
+  it('a library re-send that failed or expired shows no problem on a board nobody touched', () => {
+    const ok = job(1, 'arrange', {}, { state: 'done', doneAt: new Date(NOW - 60_000).toISOString() });
+    expect(jobProblem([ok, auto('failed', { error: 'busy: the adapter is busy, try again' })], LIB, NOW)).toBeNull();
+    expect(jobProblem([ok, auto('expired')], LIB, NOW)).toBeNull();
+    expect(jobProblem([auto('failed', { error: 'x' })], LIB, NOW)).toBeNull();
+    expect(jobProblem([ok, auto('pending', { createdAt: new Date(NOW - 6 * 60_000).toISOString() })], LIB, NOW)).toBeNull();
+  });
+  it('a menu save a person asked for that failed is still shown', () => {
+    expect(jobProblem([auto('failed', { auto: false, error: 'nope' })], LIB, NOW)?.words).toBe('Saving the boot menu did not work: nope.');
   });
   it('a menu job a person asked for still counts as the newest job', () => {
     expect(restartOffer([addDone, auto('done', { auto: false })], st2, LIB, NOW)).toBeNull();

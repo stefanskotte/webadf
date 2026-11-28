@@ -42,7 +42,7 @@ beforeAll(async () => {
   await admin(`drop database if exists ${DB} with (force)`);
   await admin(`create database ${DB}`);
   await migrate(getDb(), { migrationsFolder: 'drizzle' });
-  await getDb().insert(organization).values(['lo1', 'lo2'].map((id) => ({ id, name: id, slug: id, createdAt: new Date() })));
+  await getDb().insert(organization).values(['lo1', 'lo2', 'lo3'].map((id) => ({ id, name: id, slug: id, createdAt: new Date() })));
   await getDb().insert(devices).values([
     dev('b16', 'lo1'), dev('b32', 'lo1', { romState: state(32) }),
     dev('boff', 'lo1', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
@@ -50,6 +50,8 @@ beforeAll(async () => {
     dev('bnone', 'lo1', { romState: null }),
     dev('fl', 'lo1', { kind: 'floppy', romState: null }),
     dev('other', 'lo2'),
+    // lo3: a board whose stored report is broken (no images: building its menu throws) beside a good one.
+    dev('broken', 'lo3', { romState: { bus: 16, adapters: ['ok'] } }), dev('good3', 'lo3'),
   ]);
 });
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
@@ -116,5 +118,22 @@ describe('resendMenusAfterLibraryChange', () => {
     expect(js.map((j) => j.kind)).toEqual(['menu', 'menu']);
     expect(js.every((j) => j.auto)).toBe(true);
     expect(await resendMenusAfterLibraryChange('nobody')).toEqual([]);
+  });
+});
+
+describe('a re-send that fails', () => {
+  it('leaves the library operation intact, and the org\'s other boards still get theirs', async () => {
+    const k = makeTestRom({ ver: 46, rev: 9, size: 262144 });
+    const { rom, existed } = await registerRom('lo3', 'u1', { files: [{ name: 'k.rom', bytes: k }], sourceName: 'k.rom' });
+    expect(existed).toBe(false);
+    expect(await jobsOf('broken')).toHaveLength(0);
+    expect(await jobsOf('good3')).toHaveLength(1);
+    expect((await renameRom('lo3', rom.id, 'Renamed'))?.name).toBe('Renamed');
+    expect(await deleteRom('lo3', rom.id)).toBe(true);
+    expect(await jobsOf('good3')).toHaveLength(3);
+  });
+  it('a board list that cannot be read makes it return nothing, never throw', async () => {
+    await getDb().update(devices).set({ romState: { bus: 16 } as never }).where(eq(devices.id, 'good3'));
+    await expect(resendMenusAfterLibraryChange('lo3')).resolves.toEqual([]);
   });
 });

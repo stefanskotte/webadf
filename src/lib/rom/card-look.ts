@@ -118,9 +118,13 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
 /** The newest job a person asked for: the system's own menu re-send after an add does not count (it must not bury the add). */
 const newestAsked = (jobs: RomJobView[]) => [...jobs].filter((j) => !(j.kind === 'menu' && j.auto)).sort((a, b) => b.seq - a.seq)[0];
 
-/** The newest job when it failed or expired within the hour (with what it says, to try again); else null. */
+/**
+ * The newest job a person asked for when it failed or expired within the hour (with what it says, to try again); else
+ * null. The system's own menu re-sends (after an add, after a ROM: change) never count: one queued by a library change
+ * elsewhere must neither hide a failed job nor show a problem of its own on a board nobody touched.
+ */
 export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): { job: RomJobView; words: string } | null {
-  const newest = [...jobs].sort((a, b) => b.seq - a.seq)[0];
+  const newest = newestAsked(jobs);
   if (!newest) return null;
   const s = jobState(newest, now);
   if (s !== 'failed' && s !== 'expired') return null;
@@ -135,7 +139,6 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     boot: `Booting ${jobName(newest, library)} once`,
   }[newest.kind];
   const why = jobFailure(s, newest.error, newest.kind);
-  if (newest.kind === 'menu' && newest.auto) return { job: newest, words: `The new ROM's name didn't reach the Amiga's boot menu: ${why}.` };
   return { job: newest, words: `${what} did not work: ${why}.` };
 }
 
@@ -193,7 +196,7 @@ const MAX_IMAGES = 32;
  * room of the once images the adapter deletes before a once upload (every one but the running one). With the table full
  * `free` says nothing about the space, so the board is left to decide (it answers "no room" if need be).
  */
-export function bootFits(state: RomState, size: number): boolean {
+export function bootFits(state: Pick<RomState, 'free' | 'images' | 'running'>, size: number): boolean {
   if (state.free >= size) return true;
   const dropped = state.images.filter((im, i) => im.once && i !== state.running);
   if (dropped.length === 0) return false;

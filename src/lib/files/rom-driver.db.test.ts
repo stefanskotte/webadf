@@ -199,3 +199,36 @@ describe('send targets', () => {
     expect(t.map((x) => x.id)).toEqual(['fl1']);
   });
 });
+
+describe('the boot menu re-send (boot menu fetch, 2026-11-28)', () => {
+  const menuJobs = async () => {
+    const { romJobs } = await import('@/db/schema/roms');
+    const { eq } = await import('drizzle-orm');
+    return (await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'rb1'))).filter((j) => j.kind === 'menu');
+  };
+  it('a copy of several new ROMs into ROM: sends each board its menu once, not once per file', async () => {
+    const files = [makeTestRom({ ver: 45, rev: 1, size: 262144 }), makeTestRom({ ver: 45, rev: 2, size: 262144 }), makeTestRom({ ver: 45, rev: 3, size: 524288 })];
+    for (const [n, f] of files.entries()) await stash(`multi/m${n}.rom`, f);
+    const before = (await menuJobs()).length;
+    const out = await runOp(ctx, { op: 'copy', sources: files.map((_, n) => `STASH:/multi/m${n}.rom`), dest: 'ROM:', onClash: 'ask' });
+    expect(out.kind === 'done' && out.items.every((i) => i.ok)).toBe(true);
+    const after = await menuJobs();
+    expect(after.length).toBe(before + 1);
+    expect(after.filter((j) => j.state === 'pending')).toHaveLength(1);
+    expect(after.every((j) => j.createdBy === null)).toBe(true);
+  });
+  it('a copy of ROMs ROM: has already sends nothing', async () => {
+    const before = (await menuJobs()).length;
+    await runOp(ctx, { op: 'copy', sources: ['STASH:/multi/m0.rom', 'STASH:/multi/m2.rom'], dest: 'ROM:', onClash: 'ask' });
+    expect((await menuJobs()).length).toBe(before);
+  });
+  it('a delete of several ROMs sends it once; one that finds nothing sends nothing', async () => {
+    const rows = (await listRoms('r1')).filter((r) => r.ver === 45);
+    expect(rows).toHaveLength(3);
+    const before = (await menuJobs()).length;
+    await runOp(ctx, { op: 'delete', sources: rows.map((r) => `ROM:/${r.id}`) });
+    expect((await menuJobs()).length).toBe(before + 1);
+    await runOp(ctx, { op: 'delete', sources: rows.map((r) => `ROM:/${r.id}`) }).catch(() => undefined);
+    expect((await menuJobs()).length).toBe(before + 1);
+  });
+});

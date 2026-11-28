@@ -390,7 +390,8 @@ describe('Kickstart ROM help (2026-11-28)', () => {
   it('boot-menu names the ways in, the keys, Set default staying open, the settings and the chip RAM kept', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ');
     for (const w of ['Show boot menu', 'right mouse button', 'Help', 'Return', 'Set default', 'menu stays', 'Esc',
-      'Board settings', 'Name on the Amiga', "Hide from the Amiga", '5-60 s', 'without Wi-Fi', 'Amiga is on', '32 KB', 'RAD:', 'fetches it over Wi-Fi'])
+      'Board settings', 'Name on the Amiga', "Hide from the Amiga", '5-60 s', 'without Wi-Fi', 'Amiga is on', '32 KB', 'RAD:', 'fetches it over Wi-Fi',
+      'stops on a ROM: row', 'On a 16-bit board, ROMs in ROM:'])
       expect(b.replace(/&apos;|’/g, "'")).toContain(w.replace(/’/g, "'"));
   });
 });
