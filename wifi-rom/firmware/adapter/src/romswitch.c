@@ -404,6 +404,16 @@ static void hand_over(romswitch_t *s) {
 #define TRAP_STEADY   400      // samples of the DMA's last address (~20 us: a dozen turns of the loop)
 #endif
 
+// The boot menu's catch code parks the CPU after its move.w #$2700,sr, in a loop of its own (the code's word
+// TRAP_MENU_WAIT): reaching it proves the move ran in supervisor mode, interrupts masked. Only then does the menu
+// go into the block, and the loop become a nop, the way on to the reset and the jmp. Until then the block is the
+// field: a CPU caught in user mode (the move a privilege violation) or taken by an interrupt meanwhile finds no
+// menu code, wherever its handler lies, and loops in the field again. trap_at is then TRAP_MENU_IN: the menu is
+// in, and the CPU on its way there (also set when the banner hands over into the menu: romswitch_menu).
+#define TRAP_MENU_WAIT 2
+#define TRAP_MENU_IN   0   // (a catch is never at word 0: the vectors are kept)
+#define NOP            0x4e71
+
 // Words the field must not cover: the code it leads to.
 static bool trap_kept(const romswitch_t *s, uint32_t i) {
     if (i < TRAP_VECTORS) return true;
@@ -418,6 +428,7 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
     int n = 0;
     code[n++] = 0x46fc; code[n++] = 0x2700;                 // move.w #$2700,sr  (from user mode: a privilege
                                                             //   violation, whose handler is in ROM: caught again)
+    if (s->trap_prog == PROG_MENU) code[n++] = TRAP_LOOP;   // bra.s *: parked, see TRAP_MENU_WAIT
     if (s->trap_banner) {
         code[n++] = 0x4e70;                                 // reset             (the chips, as at power-on)
         code[n++] = 0x4ef9; code[n++] = banner_head[2]; code[n++] = banner_head[3];   // jmp banner entry (the menu's too)
@@ -435,10 +446,7 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
     else if (back) { at = x - n; branch = (uint16_t)(0x6000 | (uint8_t)(-2 * n - 2)); }
     else return;
     for (int k = 0; k < n; k++) rom_table_put(at + k, code[k]);
-    // The boot menu goes into the block only now, with the CPU caught in a loop outside it, just before the loop is
-    // turned into the way there: until then the block is the field too, so the running OS can't execute menu code
-    // (from its middle, with its own registers) or be taken for the menu starting (romswitch_menu, trap_read).
-    if (s->trap_prog == PROG_MENU) menu_run_install(false);
+    // (The boot menu isn't in the block yet: trap_read puts it in once the CPU is parked in the code's own loop.)
     rom_table_put(x, branch);
     s->trap_lo = at;
     s->trap_hi = at + n;
@@ -518,9 +526,9 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
     s->peek = PEEK_NONE;
     s->trap_n = 0;
     s->trap_at = s->trap_lo = s->trap_hi = ~0u;
-    // From the banner the menu is in place already, and the CPU comes to it from FINAL, uncaught: as if caught (trap_at
-    // word 0, never a catch's place: trap_read takes the block's fetches as the menu from now on).
-    if (from_banner) s->trap_at = 0;
+    // From the banner the menu is in place already, and the CPU comes to it from FINAL, uncaught: as if caught and
+    // released (TRAP_MENU_IN: trap_read takes the block's fetches as the menu from now on).
+    if (from_banner) s->trap_at = TRAP_MENU_IN;
     s->trap_reads = rom_bus_reads();
     s->phase = SW_TRAP;
     s->phase_since = now_ms();
@@ -559,11 +567,11 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         hand_over(s);
         return;
     }
-    // At the menu program's entry: it runs from here. Only once the CPU has been caught (trap_at: the menu is in the
-    // block since then, and the caught CPU is the only way into it); then any fetch in its code counts (on the adapter,
+    // At the menu program's entry: it runs from here. Only once the menu is in (TRAP_MENU_IN: since then the parked
+    // CPU, released, is the only way into it); then any fetch in its code counts (on the adapter,
     // sampling may miss the single fetch of the entry word; the emulator sees it). Before the catch the block is the
     // field: a fetch there is the OS's own, looping harmlessly, never the menu.
-    if (s->trap_prog == PROG_MENU && s->trap_at != ~0u && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+    if (s->trap_prog == PROG_MENU && s->trap_at == TRAP_MENU_IN && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
         wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
         s->prog_in_reset = false;
@@ -587,6 +595,18 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         s->banner_in_reset = false;
         s->reset_end = 0x80000000u;
         s->probing = false;
+        return;
+    }
+    if (s->trap_prog == PROG_MENU && s->trap_at != ~0u && s->trap_at != TRAP_MENU_IN && idx >= s->trap_lo &&
+        idx < s->trap_hi) {
+        // In the menu's catch code: parked in its loop (the word and its prefetch) long enough, put the menu in.
+        uint32_t w = s->trap_lo + TRAP_MENU_WAIT;
+        if (idx != w && idx != w + 1) { s->trap_n = 0; return; }
+        if (++s->trap_n < TRAP_STEADY) return;
+        menu_run_install(false);
+        rom_table_put(w, NOP);
+        s->trap_at = TRAP_MENU_IN;
+        s->trap_n = 0;
         return;
     }
     if (trap_kept(s, idx) || (idx >= s->trap_lo && idx < s->trap_hi)) { s->trap_n = 0; return; }

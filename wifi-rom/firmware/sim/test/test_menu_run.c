@@ -325,16 +325,39 @@ static void setup(unsigned seed, int countdown) {
     ram_writes_unconfirmed = 0;
 }
 
+static bool block_is_field(void) {
+    for (uint32_t w = BANNER_BLOCK / 2; w < (BANNER_BLOCK + BANNER_BLOCK_SIZE) / 2; w++)
+        if (table[w] != 0x60fe) return false;
+    return true;
+}
+
 // The running OS reaches the trap's field at word x and loops there (bra.s *, the word and its prefetch) until the
-// adapter catches it; then it follows the branch through the catch code (move.w #$2700,sr; reset; jmp entry) to the
-// program's entry. True if it got there.
-static bool catch_cpu(uint32_t x) {
+// adapter catches it; then it follows the branch into the catch code. Returns the code's first word, or ~0u.
+static uint32_t catch_at(uint32_t x) {
     for (int t = 0; t < 1000 && table[x] == 0x60fe; t++) { bus(x); bus(x + 1); }
     uint16_t br = table[x];
-    if ((br & 0xff00) != 0x6000 || br == 0x60fe) return false;
+    if ((br & 0xff00) != 0x6000 || br == 0x60fe) return ~0u;
     uint32_t at = (uint32_t)((int32_t)x + 1 + (int8_t)(br & 0xff) / 2);   // bra.s: from the word after it
-    static const uint16_t code[] = {0x46fc, 0x2700, 0x4e70, 0x4ef9};
-    for (int k = 0; k < 4; k++) { if (table[at + k] != code[k]) return false; bus(at + k); }
+    if (table[at] != 0x46fc || table[at + 1] != 0x2700) return ~0u;
+    return at;
+}
+
+// Caught, the CPU runs the catch code in supervisor mode: move.w #$2700,sr; for the boot menu a loop it is parked in
+// (bra.s *) until the menu is in the block and the loop a nop, the block still the field until then; reset; jmp
+// entry; the program's entry. True if it got there.
+static bool catch_cpu(uint32_t x) {
+    uint32_t at = catch_at(x);
+    if (at == ~0u) return false;
+    bus(at); bus(at + 1);
+    if (table[at + 2] == 0x60fe) {
+        if (!block_is_field()) return false;   // parking proves supervisor mode: the menu goes in only then
+        for (int t = 0; t < 1000 && table[at + 2] == 0x60fe; t++) { bus(at + 2); bus(at + 3); }
+        if (table[at + 2] != 0x4e71) return false;
+        bus(at + 2);
+        at++;
+    }
+    if (table[at + 2] != 0x4e70 || table[at + 3] != 0x4ef9) return false;
+    bus(at + 2); bus(at + 3);
     uint32_t to = (uint32_t)table[at + 4] << 16 | table[at + 5];
     bus(at + 4); bus(at + 5);
     if (to != BANNER_ROM_BASE + BANNER_BLOCK) return false;
@@ -896,8 +919,26 @@ static void t_os_in_the_block_before_the_catch(void) {
     field = true;
     for (uint32_t w = BANNER_BLOCK / 2; w < (BANNER_BLOCK + BANNER_BLOCK_SIZE) / 2; w++) field &= table[w] == 0x60fe;
     CHECK(field);
-    // ...then the OS comes round to a loop elsewhere: caught; the menu goes in then, and runs
+    // ...then the OS comes round to a loop elsewhere: caught; the menu goes in once it is parked, and runs
     CHECK(catch_cpu(0x2345) && sw.phase == ROMSWITCH_MENU && sw.catches == 1);
+    for (int i = 0; i < 4; i++) CHECK(table[i] == menu_head[i]);
+    run_t o = run((ev_t[]){KEY(0x45)}, 1);
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+}
+
+static void t_caught_in_user_mode_menu_waits(void) {
+    // A RESTART 0xff with a program running in user mode: caught, its move.w #$2700,sr is a privilege violation. The
+    // menu isn't in the block yet (only a CPU parked after the move puts it there): an exception or interrupt handler
+    // in the block, run then, finds the field, never menu code from its middle.
+    setup(44, -1);
+    CHECK(romswitch_menu(&sw, false, sw.current));
+    uint32_t at = catch_at(0x1000);
+    CHECK(at != ~0u && sw.catches == 1 && table[at + 2] == 0x60fe);
+    bus(at); bus(at + 1); bus(at + 2);   // the move and its prefetch: a privilege violation
+    for (int t = 0; t < 500; t++) { bus(BANNER_BLOCK / 2 + 0x40); bus(BANNER_BLOCK / 2 + 0x41); }   // a handler there
+    CHECK(sw.phase == ROMSWITCH_TRAP && block_is_field() && table[at + 2] == 0x60fe);
+    bus(0x3000);   // its handler elsewhere, in supervisor mode: caught again, the menu goes in once it is parked
+    CHECK(catch_cpu(0x3000) && sw.phase == ROMSWITCH_MENU && sw.catches == 2);
     for (int i = 0; i < 4; i++) CHECK(table[i] == menu_head[i]);
     run_t o = run((ev_t[]){KEY(0x45)}, 1);
     CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
@@ -1433,6 +1474,7 @@ int main(void) {
         {"menu run: a reset the adapter didn't see: leave or restore", t_unseen_reset},
         {"banner: keys never re-check the config record (no flush, no CRC)", t_banner_keys_never_recheck_the_config},
         {"menu run: an OS fetch in the block before the catch: no menu code, no start", t_os_in_the_block_before_the_catch},
+        {"menu run: caught in user mode: the menu goes in only once the CPU is parked", t_caught_in_user_mode_menu_waits},
         {"banner: the running image is listed even when hidden", t_banner_lists_the_running_image_even_hidden},
         {"start-up: nothing held: the image boots, under a ms late, at every reset", t_peek_nothing_held_boots_the_image},
         {"start-up: the right button opens the menu, the default highlighted", t_peek_right_button_opens_menu_default_highlighted},
