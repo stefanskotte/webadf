@@ -56,17 +56,16 @@ bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
     h->phase = b[5];
     h->serving_crc = le32(b + 6); h->reads = le32(b + 10); h->late = le32(b + 14); h->switches = le32(b + 18);
     h->free = le32(b + 22);
-    size_t end = n;   // the fw string: to the end before proto 4, to its NUL from then on (the want follows)
-    if (h->proto >= LINK_PROTO_WANT) {
-        if (n < 26 + 1 + 8) return false;
-        h->want_crc = le32(b + n - 8);
-        h->want_size = le32(b + n - 4);
-        end = n - 8;
-    }
-    size_t fl = 0;
-    while (26 + fl < end && b[26 + fl] && fl < sizeof h->fw - 1) fl++;
+    if (h->proto >= LINK_PROTO_WANT && n < 26 + 1 + 8) return false;
+    size_t nul = 26;   // the fw string ends at its NUL (proto 4) or at the end (before)
+    while (nul < n && b[nul]) nul++;
+    size_t fl = nul - 26 < sizeof h->fw - 1 ? nul - 26 : sizeof h->fw - 1;
     memcpy(h->fw, b + 26, fl);
     h->fw[fl] = 0;
+    if (h->proto >= LINK_PROTO_WANT && nul + 1 + 8 == n) {
+        h->want_crc = le32(b + nul + 1);
+        h->want_size = le32(b + nul + 5);
+    }
     return true;
 }
 

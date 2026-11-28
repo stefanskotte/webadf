@@ -97,14 +97,17 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env);
 bool rom_fetch_wanted(const rom_board_t *b, link_ref_t *want);
 
 // When to start one: the watch sees the same want every few seconds while a fetch it failed (a 404, a sha mismatch) is
-// still on the Amiga's screen, so a want once tried is not tried again while it stands, for up to ROM_FETCH_AGAIN_MS
-// (past the adapter's 60 s no-progress timeout: a want still there then is the person choosing again). A want gone
-// (or another) clears that.
-#define ROM_FETCH_AGAIN_MS 65000u
+// still on the Amiga's screen, so a want once tried is not tried again while it stands. The person choosing again
+// makes it a new want: seen gone and back (Esc, Fetch failed) clears the gate at once; one the watch never saw go
+// (chosen again within a watch period) is taken as new ROM_FETCH_AGAIN_MS after it was first seen. By then the
+// adapter's 60 s no-progress timeout (counted from the choice, which was before the first sighting) has ended the old
+// one, so the want standing then can only be a new choice. Counted from the sighting, not the fetch's end: a long
+// download that failed doesn't hold a re-choice back.
+#define ROM_FETCH_AGAIN_MS 60000u
 typedef struct {
-    bool tried;
-    link_ref_t last;
-    uint32_t at_ms;
+    bool seen, tried;
+    link_ref_t want;     // the want as last seen
+    uint32_t seen_ms;    // when it was first seen (this choice)
 } rom_fetch_gate_t;
 // True with *want when a fetch should start now (b: the watch's look).
 bool rom_fetch_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, link_ref_t *want);

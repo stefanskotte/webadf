@@ -234,10 +234,11 @@ link_status_t link_hello(int port, link_hello_t *h) { return link_hello_ms(port,
 link_status_t link_list(int port, link_list_t *l) { return link_list_ms(port, l, LINK_WAIT_LONG); }
 
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms) {
-    uint8_t c = 0x01, b[96];
+    uint8_t c = 0x01, b[LINK_HELLO_MAX + 1];   // one more: an answer clipped to the buffer is refused, not misread
     size_t n;
     link_status_t s = call_ms(port, &c, 1, b, sizeof b, &n, ready_ms);
     if (s) return s;
+    if (n > LINK_HELLO_MAX) return LINK_E_PROTOCOL;
     return link_parse_hello(b, n, h) ? LINK_OK : LINK_E_PROTOCOL;
 }
 
@@ -301,8 +302,9 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
 // LINK_BUSY_UPLOAD_MS, the upload being under way.
 static link_status_t send_waiting(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     int port = *(const int *)ctx;
-    if (req[0] == 0x10) return call_busy(port, req, n, out, max, got, LINK_WAIT_WRITE_BEGIN);
-    return call_busy_for(port, req, n, out, max, got, LINK_WAIT_LONG, LINK_BUSY_UPLOAD_MS);
+    uint32_t ready_ms, max_wait_ms;
+    link_upload_waits(req[0], &ready_ms, &max_wait_ms);
+    return call_busy_for(port, req, n, out, max, got, ready_ms, max_wait_ms);
 }
 
 // The boot menu's fetch: one try per frame, BUSY included (the want is gone: link_upload_fetch).

@@ -28,8 +28,11 @@ size_t link_frame_menu_set(uint8_t out[LINK_MENU_SET_FRAME], uint16_t offset, ui
 size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);
 
 // HELLO's answer (payload after cmd and status, n bytes) into h: the fixed 26 bytes, the fw string, and from proto 4 a
-// NUL then want_crc u32, want_size u32 as the last 8 bytes (read from the end, so a longer fw string never moves
-// them). False if it is too short.
+// NUL then want_crc u32, want_size u32. The want is taken only when exactly 8 bytes follow the NUL that ends the fw
+// string (anything else: no want, so a garbled or clipped answer never names an image); the fw string is kept up to
+// 47 characters however long it is. False if it is too short. LINK_HELLO_MAX: the most any HELLO payload can be (the
+// adapter's response buffer, link.h LINK_TX_MAX 600, less its 4-byte head): read into a buffer of at least that.
+#define LINK_HELLO_MAX 596
 bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h);
 
 // One upload's frames: WRITE_BEGIN size crc [flags] (the flags byte only when not 0: an adapter before proto 3 takes

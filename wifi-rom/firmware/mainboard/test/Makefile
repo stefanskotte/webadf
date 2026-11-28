@@ -27,8 +27,9 @@ test_patience: test_patience.c $(SRC)/join_patience.c $(SRC)/join_patience.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/join_patience.c
 
 # test_link_retry: the BUSY retry policy against a fake adapter.
-test_link_retry: test_link_retry.c $(SRC)/link_retry.c $(SRC)/link_retry.h $(SRC)/adapter_link.h
-	$(CC) $(CFLAGS) -o $@ $< $(SRC)/link_retry.c
+# ... and the add/boot upload's frames through it (link_frames.c's loop, as adapter_link.c's send_waiting drives it).
+test_link_retry: test_link_retry.c $(SRC)/link_retry.c $(SRC)/link_retry.h $(SRC)/adapter_link.h $(SRC)/link_frames.c $(SRC)/link_frames.h
+	$(CC) $(CFLAGS) -o $@ $< $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c
 
 test_%: test_%.c $(COMMON) $(DEPS)
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON)

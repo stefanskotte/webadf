@@ -1444,6 +1444,24 @@ static void test_hello_parse(void) {
     n = 26 + strlen(fw);
     CHECK(link_parse_hello(b, n, &h) && h.proto == 3 && h.want_size == 0 && h.want_crc == 0);
     CHECK_STR(h.fw, fw);
+    // a fw string longer than link_hello_t keeps: cut in fw, the want still read after its NUL
+    static uint8_t big[LINK_HELLO_MAX];
+    memcpy(big, b, 26);
+    big[0] = 4;
+    size_t m = 26;
+    for (int i = 0; i < 200; i++) big[m++] = (uint8_t)('a' + i % 26);
+    big[m++] = 0;
+    put_le32(big + m, 0xcafef00d); m += 4;
+    put_le32(big + m, K256); m += 4;
+    CHECK(link_parse_hello(big, m, &h) && h.want_crc == 0xcafef00d && h.want_size == K256);
+    CHECK(strlen(h.fw) == sizeof h.fw - 1 && h.fw[0] == 'a');
+    // not exactly 8 bytes after the NUL (a clipped answer, a layout this end doesn't know): no want
+    CHECK(link_parse_hello(big, m - 1, &h) && h.want_size == 0 && h.want_crc == 0);
+    big[m] = 0;
+    CHECK(link_parse_hello(big, m + 1, &h) && h.want_size == 0);
+    // no NUL at all (an fw string clipped at the buffer's end): no want, never fw bytes read as one
+    memset(big + 26, 'x', LINK_HELLO_MAX - 26);
+    CHECK(link_parse_hello(big, LINK_HELLO_MAX, &h) && h.want_size == 0 && h.want_crc == 0);
     // too short
     CHECK(!link_parse_hello(b, 25, &h));
     b[0] = 4;
@@ -1640,7 +1658,8 @@ static void test_fetch_refused(void) {
     CHECK(err && !strcmp(err, "restart on 32-bit boards comes later") && s_ref_downloads == 0);
 }
 
-// When the watch starts a fetch: a want once tried waits while it stands (ROM_FETCH_AGAIN_MS); gone or another, at once.
+// When the watch starts a fetch: a want once tried waits while it stands; seen gone and back, or another, at once; one
+// never seen gone is a new choice ROM_FETCH_AGAIN_MS after it was first seen (not after the fetch ended).
 static void test_fetch_gate(void) {
     char sha[65];
     rom_fetch_gate_t g;
@@ -1648,22 +1667,37 @@ static void test_fetch_gate(void) {
     link_ref_t w;
     uint32_t crc = fetch_board(sha);
     const rom_board_t *b = look();
-    CHECK(rom_fetch_due(&g, b, 1000, &w) && w.crc == crc && w.size == K512);
+    CHECK(rom_fetch_due(&g, b, 1000, &w) && w.crc == crc && w.size == K512);   // first seen at 1 s
     rom_fetch_tried(&g, w, 2000);
     CHECK(!rom_fetch_due(&g, b, 7000, &w));                            // the same want, 5 s on: not again
-    CHECK(!rom_fetch_due(&g, b, 2000 + ROM_FETCH_AGAIN_MS - 1, &w));
-    CHECK(rom_fetch_due(&g, b, 2000 + ROM_FETCH_AGAIN_MS, &w));        // past the adapter's timeout: chosen again
-    rom_fetch_tried(&g, w, 100000);
+    CHECK(!rom_fetch_due(&g, b, 1000 + ROM_FETCH_AGAIN_MS - 1, &w));
+    CHECK(rom_fetch_due(&g, b, 1000 + ROM_FETCH_AGAIN_MS, &w));        // the old choice has timed out: chosen again
+    rom_fetch_tried(&g, w, 1000 + ROM_FETCH_AGAIN_MS + 500);
+    CHECK(!rom_fetch_due(&g, b, 1000 + ROM_FETCH_AGAIN_MS + 5000, &w));   // ... and that one waits in its turn
+
+    // the review's case: a 30 s download that failed (sha mismatch), the Amiga's Fetch failed at choice + 60 s, the
+    // person choosing again at + 62 s, the gap never seen: fetched at the first watch from + 65 s (first seen + 60),
+    // not held to the fetch's end + 65 s
+    memset(&g, 0, sizeof g);
+    CHECK(rom_fetch_due(&g, b, 5000, &w));       // chosen at 0, first seen at 5 s
+    rom_fetch_tried(&g, w, 35000);               // the download failed at 35 s
+    CHECK(!rom_fetch_due(&g, b, 60000, &w));
+    CHECK(rom_fetch_due(&g, b, 65000, &w) && w.crc == crc);
+
     // the want gone (Fetch failed on the Amiga, Esc) and back: at once
+    memset(&g, 0, sizeof g);
+    CHECK(rom_fetch_due(&g, look(), 100000, &w));
+    rom_fetch_tried(&g, w, 100500);
     F[0].hello.want_crc = F[0].hello.want_size = 0;
     CHECK(!rom_fetch_due(&g, look(), 101000, &w));
     F[0].hello.want_crc = crc;
     F[0].hello.want_size = K512;
     CHECK(rom_fetch_due(&g, look(), 102000, &w) && w.crc == crc);
     rom_fetch_tried(&g, w, 103000);
+    CHECK(!rom_fetch_due(&g, look(), 104000, &w));
     // another want: at once
     F[0].hello.want_crc = crc ^ 1;
-    CHECK(rom_fetch_due(&g, look(), 104000, &w) && w.crc == (crc ^ 1));
+    CHECK(rom_fetch_due(&g, look(), 105000, &w) && w.crc == (crc ^ 1));
     // an old adapter: never
     fetch_board(sha);
     memset(&g, 0, sizeof g);

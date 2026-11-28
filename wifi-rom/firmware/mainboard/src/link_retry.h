@@ -33,3 +33,9 @@ typedef struct {
 // phase != 0) was still up when the wait ran out; LINK_E_BUSY if it kept answering BUSY with phase 0 (compacting that
 // doesn't end) or HELLO didn't answer.
 link_status_t link_retry_busy(const link_retry_t *r);
+
+// The waits for one frame of an add or boot upload (adapter_link.c send_waiting, around link_frames.h's
+// link_upload_frames): WRITE_BEGIN (0x10) may compact first, LINK_WAIT_WRITE_BEGIN per try, and waits for the menu
+// LINK_BUSY_WAIT_MS (nothing is lost yet); WRITE_DATA and WRITE_END wait LINK_WAIT_LONG per try and LINK_BUSY_UPLOAD_MS
+// for the menu (the upload is under way). (The boot menu's fetch never waits: link_upload_fetch.)
+void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms);

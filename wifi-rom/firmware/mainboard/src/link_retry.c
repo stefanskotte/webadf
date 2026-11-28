@@ -1,6 +1,12 @@
 // See link_retry.h.
 #include "link_retry.h"
 
+void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms) {
+    bool begin = cmd == 0x10;
+    *ready_ms = begin ? LINK_WAIT_WRITE_BEGIN : LINK_WAIT_LONG;
+    *max_wait_ms = begin ? LINK_BUSY_WAIT_MS : LINK_BUSY_UPLOAD_MS;
+}
+
 link_status_t link_retry_busy(const link_retry_t *r) {
     uint32_t waited = 0;
     int plain = 0;

@@ -628,18 +628,28 @@ static bool still_wanted(link_ref_t want) {
 
 bool rom_fetch_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, link_ref_t *want) {
     link_ref_t w;
-    if (!rom_fetch_wanted(b, &w)) { g->tried = false; return false; }
-    if (g->tried && w.crc == g->last.crc && w.size == g->last.size && now_ms - g->at_ms < ROM_FETCH_AGAIN_MS)
-        return false;
-    g->tried = false;
+    if (!rom_fetch_wanted(b, &w)) { g->seen = g->tried = false; return false; }   // gone: the next one is a new choice
+    if (!g->seen || w.crc != g->want.crc || w.size != g->want.size) {
+        g->seen = true;
+        g->tried = false;
+        g->want = w;
+        g->seen_ms = now_ms;
+    } else if (g->tried && now_ms - g->seen_ms >= ROM_FETCH_AGAIN_MS) {
+        g->tried = false;   // never seen gone, but the old choice has timed out on the Amiga: chosen again
+        g->seen_ms = now_ms;
+    }
+    if (g->tried) return false;
     *want = w;
     return true;
 }
 
 void rom_fetch_tried(rom_fetch_gate_t *g, link_ref_t want, uint32_t now_ms) {
+    if (!g->seen || want.crc != g->want.crc || want.size != g->want.size) {
+        g->seen = true;
+        g->want = want;
+        g->seen_ms = now_ms;
+    }
     g->tried = true;
-    g->last = want;
-    g->at_ms = now_ms;
 }
 
 static bool sha_hex_ok(const char *s) {
