@@ -252,6 +252,30 @@ static void test_1xx_is_not_the_response(void) {
 // 103 Early Hints carries headers of its own (Link:, typically). None of
 // them belong to the final response -- in particular a Content-Length or a
 // Connection there must not frame or close anything.
+// The on_header hook: every header of the final response, trimmed, and none of a 1xx's (the hook survives its restart).
+static char hdr_seen[256];
+static int hdr_count;
+static void hdr_hook(void *ctx, const char *name, const char *val, int vlen) {
+    (void)ctx;
+    size_t o = strlen(hdr_seen);
+    snprintf(hdr_seen + o, sizeof hdr_seen - o, "%s=%.*s;", name, vlen, val);
+    hdr_count++;
+}
+static void test_header_hook(void) {
+    http_resp_t r; http_resp_init(&r); body_len = 0;
+    hdr_seen[0] = 0; hdr_count = 0;
+    r.on_header = hdr_hook;
+    CHECK(FEED(&r, "HTTP/1.1 103 Early Hints\r\nX-Rom-Sha256: early\r\n\r\n"
+                   "HTTP/1.1 200 OK\r\nX-Rom-Sha256:  abc  \r\nContent-Length: 2\r\n\r\nhi"), "parses");
+    CHECK_EQ_INT(r.status, 200);
+    CHECK_EQ_INT(hdr_count, 2);
+    CHECK(strcmp(hdr_seen, "X-Rom-Sha256=abc;Content-Length=2;") == 0, "the final response's headers, trimmed");
+    CHECK(r.on_header == hdr_hook, "kept across the 1xx");
+    // no hook: nothing breaks
+    http_resp_t q; http_resp_init(&q);
+    CHECK(FEED(&q, "HTTP/1.1 200 OK\r\nX-A: b\r\nContent-Length: 0\r\n\r\n"), "parses without a hook");
+}
+
 static void test_103_early_hints_headers_do_not_leak(void) {
     http_resp_t r; http_resp_init(&r); body_len = 0;
     CHECK(FEED(&r, "HTTP/1.1 103 Early Hints\r\n"
@@ -394,6 +418,7 @@ int main(void) {
     RUN(test_chunk_trailer_linelen_bounded);
     RUN(test_1xx_is_not_the_response);
     RUN(test_103_early_hints_headers_do_not_leak);
+    RUN(test_header_hook);
     RUN(test_1xx_split_across_feeds);
     RUN(test_connection_close_is_recorded);
     RUN(test_connection_keep_alive_is_not_close);

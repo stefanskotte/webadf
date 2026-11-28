@@ -16,6 +16,12 @@
  * A delivered job (romJob) is run at once, one at a time, with no poll while it runs (rom_jobs.c); its result goes
  * out in a status report, with the adapters' fresh lists, before the next poll, which then acks it (romAck). The
  * image an add downloads, or a fetch reads back, sits in PSRAM (s_img).
+ *
+ * The boot menu's fetch: when the watch finds an adapter's HELLO naming a want (a ROM: library row chosen on the
+ * Amiga's menu: link proto 4, a 16-bit board), the hold ends and, before the next poll, the ROM is downloaded by crc
+ * and size and uploaded as a once image (rom_fetch_run); the adapter boots it. One at a time, never while a job runs
+ * (both run here, on core0, one after the other). A want once tried isn't tried again while it stands
+ * (rom_fetch_due); every step and failure goes to the log.
  * Core1 drains the log and runs the USB console.
  *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
@@ -82,6 +88,8 @@ static bool s_have_res;
 static __uninitialized_psram("romimg") uint8_t s_img[ROM_WROM_MAX];
 static char s_rom_json[2560];         // the `rom` object as last built (worst case ~2.3 KB, test_report.c)
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
+
+static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
 
 static provisioning_t prov;
 static portal_view_t s_view;
@@ -318,13 +326,16 @@ static bool watch(void) { return watch_ms(0, false); }
  * ended (s_hold_end).
  */
 static bool s_hold_end;
+static bool fetch_due(link_ref_t *want);
 static bool watch_hook(void *ctx) {
     (void)ctx;
     net_reboot_service();
     if (rc_answer_started()) return false;
     if (s_hold_end) return true;
     if (now_ms() - s_watch_at < WATCH_MS) return false;
+    link_ref_t w;
     s_hold_end = watch();
+    s_hold_end |= fetch_due(&w);   // the boot menu waits for a ROM: end the hold, the poll loop fetches it
     return false;
 }
 
@@ -381,6 +392,15 @@ static bool job_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
 
 static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", msg); }
 
+static bool job_download_ref(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]) {
+    job_net_t *n = ctx;
+    rc_result_t r = rc_get_rom_ref(n->c, n->token, ref.crc, ref.size, buf, cap, len, sha256);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "menu fetch: download %08lx-%lu failed (%d, HTTP %lu)", (unsigned long)ref.crc,
+                            (unsigned long)ref.size, (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
 // The link retries a command the adapter answers BUSY to while its banner or boot menu is up (15 s, 5 min inside an upload: link_retry.h):
 // say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
 static void job_waiting(int port, uint32_t waited_ms) {
@@ -406,7 +426,7 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     static job_net_t net;
     net.c = c;
     net.token = token;
-    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img};
+    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img, job_download_ref};
     link_set_wait_note(job_waiting);
     uint32_t t0 = now_ms();
     s_job_res = rom_job_run(job, &env);
@@ -433,6 +453,30 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     }
 }
 
+// The boot menu's fetch: is one to start now (from the watch's look)?
+static bool fetch_due(link_ref_t *want) { return rom_fetch_due(&s_fetch_gate, &s_board, now_ms(), want); }
+
+// Answers the boot menu's want (rom_fetch_run): download, check, once upload; the adapter boots it. Then the adapters
+// as they are now (a once image in), reported before the next poll.
+static void run_fetch(rom_client_t *c, const char *token, link_ref_t want) {
+    wf_logf(WF_INFO, "menu fetch: adapter wants %08lx (%lu KB): downloading it from ROM:", (unsigned long)want.crc,
+            (unsigned long)(want.size / 1024));
+    static job_net_t net;
+    net.c = c;
+    net.token = token;
+    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img, job_download_ref};
+    uint32_t t0 = now_ms();
+    const char *err = rom_fetch_run(want, &env);
+    rom_fetch_tried(&s_fetch_gate, want, now_ms());
+    if (err) wf_logf(WF_WARN, "menu fetch: %08lx not sent: %s (%lu ms)", (unsigned long)want.crc, err,
+                     (unsigned long)(now_ms() - t0));
+    else wf_logf(WF_INFO, "menu fetch: %08lx sent as a once image, the Amiga boots it (%lu ms)", (unsigned long)want.crc,
+                 (unsigned long)(now_ms() - t0));
+    memset(s_port_wait, 0, sizeof s_port_wait);
+    memset(s_port_miss, 0, sizeof s_port_miss);
+    watch_ms(5000, true);
+}
+
 // The poll loop. Returns when the board must pair again (its token was refused).
 static void poll_loop(rom_client_t *c, const char *token) {
     g_net_state = NET_ONLINE;
@@ -443,6 +487,11 @@ static void poll_loop(rom_client_t *c, const char *token) {
     transport_t *t = tls_transport();
     for (;;) {
         net_reboot_service();
+        link_ref_t want;
+        if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
+            run_fetch(c, token, want);
+            owe_status = true;
+        }
         uint32_t now = now_ms();
         if (owe_status || now - last_status >= STATUS_MS) {
             rc_result_t sr = report_status(c, token);

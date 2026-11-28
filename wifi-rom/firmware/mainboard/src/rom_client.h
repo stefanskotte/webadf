@@ -13,11 +13,12 @@
 
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
 // images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.4 KB, and up to ~5.3 KB when every
-// character of the title (32), names (32) and notes (24) is a 2-byte UTF-8 Latin-1 one, hence 5376. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
+// character of the title (32), names (32) and notes (24) is a 2-byte UTF-8 Latin-1 one (5211), plus `,"l":1` on every
+// item when all are ROM: library ones (5403), hence 5632. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
 typedef struct {
     int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
     char kind[8];         // add | remove | arrange | restart | fetch | menu; "" when kind or args didn't parse
-    char args[5376];
+    char args[5632];
     bool args_too_big;    // a menu job whose args didn't fit args[]: refused as "the menu settings don't fit"
 } rc_job_t;
 
@@ -56,6 +57,11 @@ bool rc_answer_started(void);
 // with *len on a whole 200.
 rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
                        uint32_t *len);
+// GET /api/device/rom/by-ref/<crc 8 lower-case hex>-<size>: the WROM container of the ROM: library's ROM with that
+// crc32 and size (the boot menu's fetch), as rc_get_rom; sha256 (65 bytes) gets the X-Rom-Sha256 header's value, ""
+// when the answer had none (or not 64 characters).
+rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
+                           uint32_t *len, char sha256[65]);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
 

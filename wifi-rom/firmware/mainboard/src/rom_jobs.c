@@ -25,6 +25,9 @@
 #define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
 #define ERR_BOOT_32    "restart on 32-bit boards comes later"                   // boot: the web's restart_32_later
 #define ERR_BOOT_OLD   "the adapter's firmware is too old for Boot once"        // boot: an adapter below proto 3
+// The boot menu's fetch (the log's words only: no job, no web)
+#define ERR_WANT_GONE  "the boot menu no longer wants it"   // Esc on the Amiga, a reset, or the menu's timeout
+#define ERR_ON_BOARD   "on the adapter already"             // the menu lists library ROMs not on the board: a race
 
 #define K256 262144u
 #define K512 524288u
@@ -214,6 +217,11 @@ static bool parse_menu_item(const char *obj, menu_item_t *it) {
     it->size = v;
     if (!(p = find_top(obj, "h")) || !read_u32(p, &v) || v > 1) return false;
     it->flags = v ? MENU_FLAG_HIDDEN : 0;
+    // l (optional: a web from before the library rows sends none): 1 = a ROM: library item, fetched over Wi-Fi
+    if ((p = find_top(obj, "l"))) {
+        if (!read_u32(p, &v) || v > 1) return false;
+        if (v) it->flags |= MENU_FLAG_LIBRARY;
+    }
     if (!(p = find_top(obj, "n")) || !read_string(p, it->name, MENU_NAME_MAX + 1, &p)) return false;
     return (p = find_top(obj, "o")) && read_string(p, it->note, MENU_NOTE_MAX + 1, &p);
 }
@@ -396,14 +404,19 @@ static bool has_room(const rom_port_t *q, uint32_t size, uint8_t flags) {
 // the ack) is left alone; every other one needs the room before anything is written.
 //
 // A boot job (flags LINK_UPLOAD_ONCE) adds it as a once image, and only where the board can boot it (boot_refused).
+// The boot menu's fetch (fetch: flags LINK_UPLOAD_ONCE too) only while the menu still wants ref, through
+// link_upload_fetch, and the index isn't looked up (the menu is booting it: no LIST in its way).
+static bool still_wanted(link_ref_t want);
 static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, const uint8_t *img, link_ref_t ref,
-                             uint8_t flags, int *index) {
+                             uint8_t flags, bool fetch, int *index) {
     int bus, ports[LINK_PORTS], n;
     const char *why;
     scan();
     if (!(n = rom_job_targets(&s_scan, &bus, ports, &why))) return why;
     if ((flags & LINK_UPLOAD_ONCE) && (why = boot_refused(bus, ports))) return why;
     if (bus != a->bus) return ERR_WRONG_BUS;
+    if (fetch && !still_wanted(ref)) return ERR_WANT_GONE;
+    if (fetch && rom_list_find(&s_scan.port[ports[0]].list, ref) >= 0) return ERR_ON_BOARD;
     bool need[LINK_PORTS] = {false};
     for (int k = 0; k < n; k++) {
         const rom_port_t *q = &s_scan.port[ports[k]];
@@ -413,7 +426,9 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
     int at[LINK_PORTS] = {-1, -1};   // where each upload landed (WRITE_END)
     for (int k = 0; k < n; k++) {
         if (!need[k]) continue;
-        link_status_t st = link_upload_flags(ports[k], img, a->size, flags, &at[k], NULL);
+        link_status_t st = fetch ? link_upload_fetch(ports[k], img, a->size, &at[k], NULL)
+                                 : link_upload_flags(ports[k], img, a->size, flags, &at[k], NULL);
+        if (st && fetch) return st == LINK_E_BUSY ? ERR_WANT_GONE : rom_job_link_word(st);   // one adapter: no take-back
         if (st) {
             // A pair must hold the same images: take back the copies this job added on the other half, found by a
             // fresh LIST, else where its upload said it landed.
@@ -432,15 +447,13 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
             return rom_job_link_word(st);
         }
     }
-    *index = reported(ports[0], ref);
+    *index = fetch ? -1 : reported(ports[0], ref);
     return NULL;
 }
 
-// Download a's WROM container into env->buf and check it is the ROM asked for: header, size, payload crc, sha256.
+// Is the WROM container in env->buf (len bytes) the ROM a asks for: header, size, payload crc, sha256 (a->sha256)?
 // NULL with *ref its identity (the payload at env->buf + WROM_HEADER), else the error word.
-static const char *download_checked(const rom_job_args_t *a, const rom_job_env_t *env, link_ref_t *ref) {
-    uint32_t len = 0;
-    if (!env->download(env->ctx, a->sha256, env->buf, env->cap, &len)) return ERR_DOWNLOAD;
+static const char *wrom_checked(const rom_job_args_t *a, const rom_job_env_t *env, uint32_t len, link_ref_t *ref) {
     const uint8_t *h = env->buf, *img = env->buf + WROM_HEADER;
     if (len < WROM_HEADER || le32(h) != WROM_MAGIC || le32(h + 4) != WROM_VERSION || le32(h + 8) != a->size ||
         len != WROM_HEADER + a->size)
@@ -456,6 +469,13 @@ static const char *download_checked(const rom_job_args_t *a, const rom_job_env_t
     sha256_hex(d, hex);
     if (strcmp(hex, a->sha256)) return ERR_SHA;
     return NULL;
+}
+
+// Download a's WROM container (by its sha256) into env->buf and check it (wrom_checked).
+static const char *download_checked(const rom_job_args_t *a, const rom_job_env_t *env, link_ref_t *ref) {
+    uint32_t len = 0;
+    if (!env->download(env->ctx, a->sha256, env->buf, env->cap, &len)) return ERR_DOWNLOAD;
+    return wrom_checked(a, env, len, ref);
 }
 
 // Boot once's last step, the link held since the write: restart the board's one adapter into ref, found by a fresh LIST
@@ -498,7 +518,7 @@ static const char *add_image(const rom_job_args_t *a, const rom_job_env_t *env, 
     if (a->has_crc && ref.crc != a->ref.crc) return ERR_CRC;   // the web's crc isn't the ROM's
 
     link_lock(UINT32_MAX);   // from the look below to the last write (boot: the restart): the console waits
-    err = add_write(a, env, env->buf + WROM_HEADER, ref, flags, index);
+    err = add_write(a, env, env->buf + WROM_HEADER, ref, flags, false, index);
     if (!err && (flags & LINK_UPLOAD_ONCE)) err = boot_restart(ref, index);
     link_unlock();
     if (err) *index = -1;
@@ -581,6 +601,86 @@ static const char *job_fetch(const rom_job_args_t *a, const rom_job_env_t *env, 
     link_lock(UINT32_MAX);
     if (!ok) { *index = -1; return ERR_UPLOAD; }
     return NULL;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The boot menu's fetch
+
+// The want of one port's last answers, if it names an image of a ROM size (proto 4 only).
+static bool port_want(const rom_port_t *q, link_ref_t *w) {
+    if (q->hello.proto < LINK_PROTO_WANT || !q->hello.want_size || !rom_size(q->hello.want_size)) return false;
+    *w = (link_ref_t){q->hello.want_crc, q->hello.want_size};
+    return true;
+}
+
+bool rom_fetch_wanted(const rom_board_t *b, link_ref_t *want) {
+    int bus, ports[LINK_PORTS];
+    const char *why;
+    if (rom_job_targets(b, &bus, ports, &why) != 1 || bus != 16) return false;   // Boot once's rule: 16-bit only
+    return port_want(&b->port[ports[0]], want);
+}
+
+// The fresh look (s_scan) still names want.
+static bool still_wanted(link_ref_t want) {
+    link_ref_t w;
+    return rom_fetch_wanted(&s_scan, &w) && w.crc == want.crc && w.size == want.size;
+}
+
+bool rom_fetch_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, link_ref_t *want) {
+    link_ref_t w;
+    if (!rom_fetch_wanted(b, &w)) { g->tried = false; return false; }
+    if (g->tried && w.crc == g->last.crc && w.size == g->last.size && now_ms - g->at_ms < ROM_FETCH_AGAIN_MS)
+        return false;
+    g->tried = false;
+    *want = w;
+    return true;
+}
+
+void rom_fetch_tried(rom_fetch_gate_t *g, link_ref_t want, uint32_t now_ms) {
+    g->tried = true;
+    g->last = want;
+    g->at_ms = now_ms;
+}
+
+static bool sha_hex_ok(const char *s) {
+    if (strlen(s) != 64) return false;
+    for (int i = 0; i < 64; i++)
+        if (hexval(s[i]) < 0 || (s[i] >= 'A' && s[i] <= 'F')) return false;   // the web's lower case
+    return true;
+}
+
+const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env) {
+    if (!env->buf || env->cap < ROM_WROM_MAX) return ERR_NO_MEMORY;
+    if (!env->download_ref) return ERR_DOWNLOAD;
+    if (!rom_size(want.size)) return ERR_BAD_IMAGE;
+    // as a boot job of this ROM would be: a once image, 16-bit, its crc known
+    static rom_job_args_t a;
+    memset(&a, 0, sizeof a);
+    a.kind = RJ_BOOT;
+    a.size = want.size;
+    a.bus = 16;
+    a.has_crc = true;
+    a.ref = want;
+    int bus, ports[LINK_PORTS], index = -1;
+    const char *why;
+    link_lock(UINT32_MAX);
+    scan();
+    link_unlock();
+    if (!rom_job_targets(&s_scan, &bus, ports, &why)) return why;
+    if ((why = boot_refused(bus, ports))) return why;
+    if (!still_wanted(want)) return ERR_WANT_GONE;
+    char sha[65] = "";
+    uint32_t len = 0;
+    if (!env->download_ref(env->ctx, want, env->buf, env->cap, &len, sha)) return ERR_DOWNLOAD;
+    if (!sha_hex_ok(sha)) return ERR_BAD_IMAGE;   // no X-Rom-Sha256 to check it by
+    memcpy(a.sha256, sha, 65);
+    link_ref_t ref;
+    if ((why = wrom_checked(&a, env, len, &ref))) return why;
+    if (ref.crc != want.crc) return ERR_CRC;   // the library's answer isn't the ROM the menu asked for
+    link_lock(UINT32_MAX);   // from the look to the last frame: the console waits
+    why = add_write(&a, env, env->buf + WROM_HEADER, ref, LINK_UPLOAD_ONCE, true, &index);
+    link_unlock();
+    return why;
 }
 
 rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {

@@ -128,6 +128,7 @@ static void handle_header_line(http_resp_t *r) {
         // costs a desynchronised connection.
         if (header_has_token(val, vlen, "close")) r->connection_close = true;
     }
+    if (r->on_header && !(r->status >= 100 && r->status < 200)) r->on_header(r->on_header_ctx, name, val, vlen);
 }
 
 void http_resp_init(http_resp_t *r) {
@@ -195,7 +196,11 @@ bool http_resp_feed(http_resp_t *r, const uint8_t *data, int len,
                             // response then belonging to the previous
                             // request. Start over instead; the final
                             // response is the one that counts.
+                            void (*hook)(void *, const char *, const char *, int) = r->on_header;
+                            void *hook_ctx = r->on_header_ctx;
                             http_resp_init(r);
+                            r->on_header = hook;
+                            r->on_header_ctx = hook_ctx;
                             continue;   // _linelen zeroed by the init
                         }
                         start_body_phase(r);

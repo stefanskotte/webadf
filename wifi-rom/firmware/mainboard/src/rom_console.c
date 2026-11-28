@@ -46,6 +46,9 @@ static void cmd_status(int port) {
            h.role < 3 ? ROLE_NAMES[h.role] : "?", h.count, h.current, (unsigned long)h.serving_crc, h.selected);
     printf("rom %c: bus %lu reads, %lu late; %lu switches; %lu KB free\n", 'A' + port, (unsigned long)h.reads,
            (unsigned long)h.late, (unsigned long)h.switches, (unsigned long)(h.free / 1024));
+    if (h.want_size)   // proto 4: the boot menu is fetching a ROM: library image (net_main.c answers it)
+        printf("rom %c: the boot menu wants %08lx (%lu KB) over Wi-Fi\n", 'A' + port, (unsigned long)h.want_crc,
+               (unsigned long)(h.want_size / 1024));
 }
 
 static void cmd_list(int port) {

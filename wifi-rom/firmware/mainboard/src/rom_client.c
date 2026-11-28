@@ -22,6 +22,9 @@ typedef struct {
 } body_t;
 
 static body_t s_body;
+// A header the request in progress wants to see (rc_get_rom_ref: X-Rom-Sha256), installed on every attempt.
+static void (*s_on_header)(void *ctx, const char *name, const char *val, int vlen);
+static void *s_on_header_ctx;
 static char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body
 static http_resp_t s_resp;
 
@@ -66,6 +69,8 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         s_body.buf[0] = 0;
         if (restart) restart(ctx);
         http_resp_init(&s_resp);
+        s_resp.on_header = s_on_header;
+        s_resp.on_header_ctx = s_on_header_ctx;
         if (t->connect(t, c->host, c->port) < 0) return false;
         bool reused = t->reused && t->reused(t);
         bool ok = write_all(t, (const uint8_t *)s_req, (uint32_t)req_len) && (!body || write_all(t, body, body_len));
@@ -201,11 +206,10 @@ static void bytes_restart(void *ctx) {
     o->over = false;
 }
 
-rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
-                       uint32_t *len) {
-    char path[96];
+// GET path: a WROM container into buf (what names it, for the log: label).
+static rc_result_t get_wrom(rom_client_t *c, const char *token, const char *path, const char *label, uint8_t *buf,
+                            uint32_t cap, uint32_t *len) {
     *len = 0;
-    snprintf(path, sizeof path, "/api/device/rom/%s", sha256);
     int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
     if (n < 0) return RC_RETRY;
     static bytes_t o;
@@ -214,12 +218,50 @@ rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, u
     if (!exchange_to(c, n, NULL, 0, READ_TIMEOUT_MS, bytes_sink, &o, bytes_restart) || !s_resp.body_complete)
         return RC_RETRY;
     if (s_resp.status != 200) {
-        wf_logf(WF_WARN, "rom %.12s: HTTP %d %.80s", sha256, s_resp.status, s_body.buf);
+        wf_logf(WF_WARN, "rom %s: HTTP %d %.80s", label, s_resp.status, s_body.buf);
         return common_status(s_resp.status, s_body.buf);
     }
-    if (o.over) { wf_logf(WF_WARN, "rom %.12s: over %lu bytes", sha256, (unsigned long)cap); return RC_RETRY; }
+    if (o.over) { wf_logf(WF_WARN, "rom %s: over %lu bytes", label, (unsigned long)cap); return RC_RETRY; }
     *len = o.len;
     return RC_OK;
+}
+
+rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
+                       uint32_t *len) {
+    char path[96], label[16];
+    snprintf(path, sizeof path, "/api/device/rom/%s", sha256);
+    snprintf(label, sizeof label, "%.12s", sha256);
+    return get_wrom(c, token, path, label, buf, cap, len);
+}
+
+static bool ci_same(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        char x = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return !*a && !*b;
+}
+
+// X-Rom-Sha256 into ctx (65 bytes): 64 characters, else "" (the caller's check then refuses the image).
+static void sha_header(void *ctx, const char *name, const char *val, int vlen) {
+    char *out = ctx;
+    if (!ci_same(name, "x-rom-sha256")) return;
+    if (vlen == 64) { memcpy(out, val, 64); out[64] = 0; }
+    else out[0] = 0;
+}
+
+rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
+                           uint32_t *len, char sha256[65]) {
+    char path[96], label[24];
+    snprintf(path, sizeof path, "/api/device/rom/by-ref/%08lx-%lu", (unsigned long)crc, (unsigned long)size);
+    snprintf(label, sizeof label, "%08lx-%lu", (unsigned long)crc, (unsigned long)size);
+    sha256[0] = 0;
+    s_on_header = sha_header;
+    s_on_header_ctx = sha256;
+    rc_result_t r = get_wrom(c, token, path, label, buf, cap, len);
+    s_on_header = NULL;
+    s_on_header_ctx = NULL;
+    return r;
 }
 
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len) {

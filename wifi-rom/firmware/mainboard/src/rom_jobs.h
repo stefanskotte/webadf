@@ -16,9 +16,15 @@
  *                                RESTART into it. With crc (8 lower-case hex) an image already there is restarted into
  *                                without the download. index: where it is in the next reported list.
  *   fetch   {crc, size}          READ the image from the first adapter, POST it as a WROM container (rom-upload).
- *   menu    {t, c, k, i:[{c,s,n,o,h}]}  the boot menu's settings (title, countdown, start-up trigger, per image crc,
- *                                size, name, note, hidden): encoded into menu_config.h's blob (the adapter's own
+ *   menu    {t, c, k, i:[{c,s,n,o,h,l?}]}  the boot menu's settings (title, countdown, start-up trigger, per image
+ *                                crc, size, name, note, hidden, and l: 1 for a ROM: library item, not on the board,
+ *                                fetched over Wi-Fi when chosen): encoded into menu_config.h's blob (the adapter's own
  *                                encoder, built in here) and written to each adapter (both of a pair; MENU_SET).
+ *
+ * Not a job: the boot menu's fetch (rom_fetch_*, below). While the Amiga's menu fetches a library ROM, the adapter's
+ * HELLO names it (want_crc, want_size: link proto 4); the watch sees it (net_main.c) and, between polls, downloads it
+ * by crc and size (GET /api/device/rom/by-ref/<crc>-<size>, its sha256 in the X-Rom-Sha256 header), checks it as an
+ * add does and uploads it as a once image (link_upload_fetch: no BUSY wait, no RESTART; the adapter boots it).
  *
  * The network goes through rom_job_env_t, so this runs on the host against a fake link and fake transfers
  * (test/test_jobs.c). Errors are short words for the web: see the ERR_ list in rom_jobs.c.
@@ -46,6 +52,9 @@ typedef struct {
     void *ctx;
     uint8_t *buf;   // the image buffer (PSRAM on the board), at least ROM_WROM_MAX; NULL: add and fetch refused
     uint32_t cap;
+    // The boot menu's fetch (may be NULL: never fetched): GET the WROM container of the library ROM {crc, size} into
+    // buf; true with *len on a whole 200 answer, sha256 its X-Rom-Sha256 header ("" if none).
+    bool (*download_ref)(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]);
 } rom_job_env_t;
 
 // --- the parsed arguments (exposed for the host tests) ---
@@ -80,3 +89,30 @@ int rom_list_find(const link_list_t *l, link_ref_t r);
 
 // Runs the job (j->seq > 0; an empty kind is a job whose args didn't parse: refused).
 rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env);
+
+// --- the boot menu's fetch ---
+
+// The image the board's boot menu is fetching, from a look at the board (the watch's): a 16-bit board whose one
+// adapter speaks proto 4 and names a want of a ROM size. False for anything else (a pair, an older adapter, no want).
+bool rom_fetch_wanted(const rom_board_t *b, link_ref_t *want);
+
+// When to start one: the watch sees the same want every few seconds while a fetch it failed (a 404, a sha mismatch) is
+// still on the Amiga's screen, so a want once tried is not tried again while it stands, for up to ROM_FETCH_AGAIN_MS
+// (past the adapter's 60 s no-progress timeout: a want still there then is the person choosing again). A want gone
+// (or another) clears that.
+#define ROM_FETCH_AGAIN_MS 65000u
+typedef struct {
+    bool tried;
+    link_ref_t last;
+    uint32_t at_ms;
+} rom_fetch_gate_t;
+// True with *want when a fetch should start now (b: the watch's look).
+bool rom_fetch_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, link_ref_t *want);
+// A fetch of want ended (either way) at now_ms.
+void rom_fetch_tried(rom_fetch_gate_t *g, link_ref_t want, uint32_t now_ms);
+
+// Answers the want: a fresh look (still wanted, still a board that can), the download by ref (env->download_ref),
+// header, size, crc (the want's) and sha256 (the X-Rom-Sha256 header's) checked, then the once upload frame by frame
+// (link_upload_fetch), stopped at the first frame the adapter refuses (the want gone). Never a RESTART. NULL when the
+// image is in (the adapter boots it), else a short word for the log.
+const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env);

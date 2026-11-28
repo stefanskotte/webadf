@@ -2,6 +2,7 @@
 #include "link_frames.h"
 
 #include <string.h>
+#include "crc32.h"
 
 static uint8_t *put32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
@@ -44,4 +45,54 @@ size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset) {
     out[0] = 0x0B;
     out[1] = (uint8_t)offset; out[2] = (uint8_t)(offset >> 8);
     return 3;
+}
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
+    if (n < 26) return false;
+    memset(h, 0, sizeof *h);
+    h->proto = b[0]; h->role = b[1]; h->count = b[2]; h->current = (int8_t)b[3]; h->selected = (int8_t)b[4];
+    h->phase = b[5];
+    h->serving_crc = le32(b + 6); h->reads = le32(b + 10); h->late = le32(b + 14); h->switches = le32(b + 18);
+    h->free = le32(b + 22);
+    size_t end = n;   // the fw string: to the end before proto 4, to its NUL from then on (the want follows)
+    if (h->proto >= LINK_PROTO_WANT) {
+        if (n < 26 + 1 + 8) return false;
+        h->want_crc = le32(b + n - 8);
+        h->want_size = le32(b + n - 4);
+        end = n - 8;
+    }
+    size_t fl = 0;
+    while (26 + fl < end && b[26 + fl] && fl < sizeof h->fw - 1) fl++;
+    memcpy(h->fw, b + 26, fl);
+    h->fw[fl] = 0;
+    return true;
+}
+
+link_status_t link_upload_frames(link_send_t send, void *ctx, uint8_t req[LINK_UPLOAD_FRAME], const uint8_t *img,
+                                 uint32_t size, uint8_t flags, int *index,
+                                 void (*progress)(uint32_t done, uint32_t total)) {
+    uint8_t b[8];
+    size_t n = 0;
+    req[0] = 0x10;
+    put32(req + 1, size);
+    put32(req + 5, crc32_update(0, img, size));
+    req[9] = flags;
+    link_status_t s = send(ctx, req, flags ? 10 : 9, b, sizeof b, &n);
+    if (s) return s;
+    for (uint32_t pos = 0; pos < size; pos += LINK_UPLOAD_BLOCK) {
+        uint32_t k = size - pos < LINK_UPLOAD_BLOCK ? size - pos : LINK_UPLOAD_BLOCK;
+        req[0] = 0x11;
+        put32(req + 1, pos);
+        memcpy(req + 5, img + pos, k);
+        if ((s = send(ctx, req, 5 + k, NULL, 0, NULL))) return s;
+        if (progress) progress(pos + k, size);
+    }
+    req[0] = 0x12;
+    n = 0;
+    if ((s = send(ctx, req, 1, b, sizeof b, &n))) return s;
+    if (n < 1) return LINK_E_PROTOCOL;
+    if (index) *index = (int8_t)b[0];
+    return LINK_OK;
 }

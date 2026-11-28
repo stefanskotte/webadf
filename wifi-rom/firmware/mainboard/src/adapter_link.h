@@ -17,6 +17,7 @@
 #define LINK_PORTS 2
 #define LINK_PROTO 2        // HELLO byte 0 of an adapter that has ARRANGE and READ: the least the main board uses
 #define LINK_PROTO_ONCE 3   // ... and once images (WRITE_BEGIN's flags, LIST's flag bit 2): Boot once needs it
+#define LINK_PROTO_WANT 4   // ... and HELLO's want: the image the boot menu is fetching (the menu's library rows)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
 typedef enum {
@@ -40,6 +41,9 @@ typedef struct {
     uint32_t serving_crc, reads, late, switches;
     uint32_t free;   // the largest image an upload can add (removed images' space counts: it compacts first)
     char fw[48];
+    // proto 4: the image the boot menu is fetching over Wi-Fi (a ROM: library row chosen on the Amiga), 0, 0 when
+    // none (and always before proto 4). Upload it with link_upload_fetch while it stands; the adapter boots it.
+    uint32_t want_crc, want_size;
 } link_hello_t;
 
 typedef struct {
@@ -107,6 +111,13 @@ link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *inde
 // once images, but the running one). flags 0 sends the old 8-byte WRITE_BEGIN, which every adapter takes: link_upload.
 #define LINK_UPLOAD_ONCE 0x01
 link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uint8_t flags, int *index,
+                                void (*progress)(uint32_t done, uint32_t total));
+// The boot menu's fetch (HELLO's want): the image as a once image (WRITE_BEGIN flags LINK_UPLOAD_ONCE), each frame sent
+// ONCE, with no BUSY wait: the adapter takes these frames while the menu shows only for the image it wants, and
+// answers BUSY once the want is gone (Esc on the Amiga, a reset, its timeout), so the first answer other than ok ends
+// the upload there (a frame resent after a timeout would be "bad arguments" and fail the fetch anyway). No RESTART
+// after it: on WRITE_END the adapter boots the image itself.
+link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int *index,
                                 void (*progress)(uint32_t done, uint32_t total));
 
 // The boot menu's settings (menu_config.h's blob, little-endian, <= LINK_MENU_BLOB_MAX bytes) to the adapter, in

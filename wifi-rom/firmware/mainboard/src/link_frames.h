@@ -4,6 +4,7 @@
  * (adapter_link.c) so the host tests can pin their bytes against the adapter's layout (firmware/adapter/src/link.c,
  * the comment at the top). Pure.
  */
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "adapter_link.h"
@@ -25,3 +26,20 @@ size_t link_frame_menu_set(uint8_t out[LINK_MENU_SET_FRAME], uint16_t offset, ui
 // MENU_GET: 0x0B, offset u16. Returns its length (3).
 #define LINK_MENU_GET_FRAME  3
 size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);
+
+// HELLO's answer (payload after cmd and status, n bytes) into h: the fixed 26 bytes, the fw string, and from proto 4 a
+// NUL then want_crc u32, want_size u32 as the last 8 bytes (read from the end, so a longer fw string never moves
+// them). False if it is too short.
+bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h);
+
+// One upload's frames: WRITE_BEGIN size crc [flags] (the flags byte only when not 0: an adapter before proto 3 takes
+// the 8-byte form only), WRITE_DATA pos + up to LINK_UPLOAD_BLOCK bytes each, WRITE_END -> *index. Each frame goes out
+// through send exactly once; the first status other than LINK_OK ends the upload and is returned (send decides
+// whether a BUSY is waited out: adapter_link.c's link_upload does, the boot menu's fetch doesn't). progress (may be
+// NULL) after each WRITE_DATA with the bytes sent so far. req is the frame buffer (LINK_UPLOAD_FRAME bytes).
+#define LINK_UPLOAD_BLOCK 1024
+#define LINK_UPLOAD_FRAME (5 + LINK_UPLOAD_BLOCK)
+typedef link_status_t (*link_send_t)(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+link_status_t link_upload_frames(link_send_t send, void *ctx, uint8_t req[LINK_UPLOAD_FRAME], const uint8_t *img,
+                                 uint32_t size, uint8_t flags, int *index,
+                                 void (*progress)(uint32_t done, uint32_t total));

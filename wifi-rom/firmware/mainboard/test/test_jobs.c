@@ -42,9 +42,22 @@ typedef struct {
     int menu_sets;
     uint8_t menu[LINK_MENU_BLOB_MAX];
     uint16_t menu_len;
+    // the boot menu's fetch, as the adapter takes it (link.c fetch_write): the frames that came, in order
+    int fetch_calls;                 // link_upload_fetch calls
+    int frames, data_frames;
+    uint8_t frame_cmd[600];
+    uint32_t frame_pos[600];         // WRITE_DATA's pos
+    size_t begin_len;                // WRITE_BEGIN's request length (10: with the flags byte)
+    uint8_t begin_flags;
+    int want_gone_after;             // > 0: the want goes once this many WRITE_DATA frames are in (Esc on the Amiga)
+    int timeout_at;                  // > 0: this WRITE_DATA frame is taken but its answer lost (LINK_E_TIMEOUT)
+    bool writing;
+    uint32_t w_size, w_crc, w_pos;
+    uint8_t *w_buf;
 } fake_port_t;
 
 static fake_port_t F[LINK_PORTS];
+static uint32_t le32(const uint8_t *p);
 
 bool link_lock(uint32_t ms) { (void)ms; return true; }
 void link_unlock(void) {}
@@ -144,6 +157,71 @@ link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uin
     return LINK_OK;
 }
 
+// The adapter's side of the fetch's frames: taken only for the image the menu wants (WRITE_BEGIN with the once flag),
+// BUSY once the want is gone; WRITE_DATA must carry the next position (a resent frame is "bad arguments").
+static link_status_t fake_fetch_send(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    int port = *(const int *)ctx;
+    fake_port_t *p = &F[port];
+    if (p->frames < (int)(sizeof p->frame_cmd)) {
+        p->frame_cmd[p->frames] = req[0];
+        p->frame_pos[p->frames] = n >= 5 ? le32(req + 1) : 0;
+    }
+    p->frames++;
+    uint32_t wcrc = p->hello.want_crc, wsize = p->hello.want_size;
+    if (!wsize) return LINK_E_BUSY;   // the menu is up and wants nothing (any more)
+    if (req[0] == 0x10) {
+        p->begin_len = n;
+        p->begin_flags = n == 10 ? req[9] : 0;
+        if (n != 10 || le32(req + 1) != wsize || le32(req + 5) != wcrc || req[9] != 1) return LINK_E_BUSY;
+        p->writing = true;
+        p->w_size = wsize;
+        p->w_crc = wcrc;
+        p->w_pos = 0;
+        free(p->w_buf);
+        p->w_buf = malloc(wsize);
+        if (got) *got = 4;
+        return LINK_OK;
+    }
+    if (!p->writing || p->w_size != wsize || p->w_crc != wcrc) return LINK_E_BUSY;
+    if (req[0] == 0x11) {
+        if (le32(req + 1) != p->w_pos || p->w_pos + (n - 5) > p->w_size) {
+            p->hello.want_crc = p->hello.want_size = 0;   // the adapter: any failure is the menu's "Fetch failed"
+            return LINK_E_ARGS;
+        }
+        memcpy(p->w_buf + p->w_pos, req + 5, n - 5);
+        p->w_pos += (uint32_t)(n - 5);
+        p->data_frames++;
+        if (p->want_gone_after && p->data_frames == p->want_gone_after) p->hello.want_crc = p->hello.want_size = 0;
+        if (p->timeout_at && p->data_frames == p->timeout_at) return LINK_E_TIMEOUT;
+        return LINK_OK;
+    }
+    if (req[0] == 0x12) {
+        if (p->w_pos != p->w_size) return LINK_E_ORDER;
+        p->writing = false;
+        if (crc32_update(0, p->w_buf, p->w_size) != p->w_crc) return LINK_E_CRC;
+        int i = p->list.count++;
+        memset(&p->list.img[i], 0, sizeof p->list.img[i]);
+        p->list.img[i].size = p->w_size;
+        p->list.img[i].crc32 = p->w_crc;
+        p->list.img[i].once = true;
+        p->bytes[i] = p->w_buf;
+        p->w_buf = NULL;
+        p->hello.want_crc = p->hello.want_size = 0;   // the image is in: the menu boots it
+        if (max) out[0] = (uint8_t)i;
+        if (got) *got = 1;
+        return LINK_OK;
+    }
+    return LINK_E_UNKNOWN;
+}
+
+// The real frame loop (link_frames.c) against the fake adapter above.
+link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int *index,
+                                void (*progress)(uint32_t done, uint32_t total)) {
+    static uint8_t req[LINK_UPLOAD_FRAME];
+    F[port].fetch_calls++;
+    return link_upload_frames(fake_fetch_send, &port, req, img, size, LINK_UPLOAD_ONCE, index, progress);
+}
+
 link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
     fake_port_t *p = &F[port];
     p->menu_sets++;
@@ -157,6 +235,7 @@ link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
 static void reset_ports(void) {
     for (int p = 0; p < LINK_PORTS; p++) {
         for (int i = 0; i < F[p].list.count; i++) free(F[p].bytes[i]);
+        free(F[p].w_buf);
         memset(&F[p], 0, sizeof F[p]);
     }
 }
@@ -214,11 +293,28 @@ static bool fake_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
     return s_upload_ok;
 }
 
+static int s_ref_downloads;
+static link_ref_t s_asked_ref;
+static char s_ref_sha[65];        // the X-Rom-Sha256 the fake server sends ("" none)
+static bool s_ref_ok;             // false: a 404
+static int s_ref_drop_want_port = -1;   // >= 0: the menu's want goes during the download (Esc)
+
+static bool fake_download_ref(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]) {
+    s_ref_downloads++;
+    s_asked_ref = ref;
+    if (s_ref_drop_want_port >= 0) F[s_ref_drop_want_port].hello.want_crc = F[s_ref_drop_want_port].hello.want_size = 0;
+    if (!s_ref_ok || s_wrom_len > cap) return false;
+    memcpy(buf, s_wrom, s_wrom_len);
+    *len = s_wrom_len;
+    memcpy(sha256, s_ref_sha, 65);
+    return true;
+}
+
 static char s_note[128];
 static int s_notes;
 static void fake_note(void *ctx, const char *msg) { s_notes++; snprintf(s_note, sizeof s_note, "%s", msg); }
 
-static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf};
+static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref};
 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -254,6 +350,11 @@ static void reset_all(void) {
     s_uploads = 0;
     s_notes = 0;
     s_note[0] = 0;
+    s_ref_downloads = 0;
+    s_asked_ref = (link_ref_t){0, 0};
+    s_ref_sha[0] = 0;
+    s_ref_ok = false;
+    s_ref_drop_want_port = -1;
 }
 
 static rc_job_result_t run(int seq, const char *kind, const char *args) {
@@ -1031,7 +1132,7 @@ static void test_frames(void) {
 // ---------------------------------------------------------------------------------------------------------------
 // The menu job
 
-static char margs[5376];   // rc_job_t's args
+static char margs[5632];   // rc_job_t's args
 
 // {t, c, k, i:[...]} with n items: item i named "Name i" (up to the limit's 32 characters), noted likewise.
 static void menu_args(int n, const char *title, int countdown, int trigger) {
@@ -1059,7 +1160,7 @@ static void test_menu_parse(void) {
     CHECK(a.cfg.item[0].crc == 0xA0000000u && a.cfg.item[0].size == K256 && (a.cfg.item[0].flags & MENU_FLAG_HIDDEN));
     CHECK(a.cfg.item[1].crc == 0xA0000001u && a.cfg.item[1].size == K512 && !a.cfg.item[1].flags);
     CHECK(a.cfg.item[31].crc == 0xA000001Fu);
-    CHECK(strlen(margs) < 5376 && strlen(margs) > 3000);   // the job's args must fit rc_job_t's 5376
+    CHECK(strlen(margs) < sizeof ((rc_job_t *)0)->args && strlen(margs) > 3000);   // the job's args must fit rc_job_t's
     // key order and spacing don't matter; an item's c/n keys are not the top-level c
     CHECK(rom_job_parse("menu",
                         "{ \"i\": [ {\"h\":1,\"o\":\"n\",\"n\":\"c\",\"s\":524288,\"c\":\"DEADBEEF\"} ], \"k\":0, \"c\":0, \"t\":\"t\" }", &a));
@@ -1236,7 +1337,7 @@ static void test_menu_frames(void) {
 // The worst case on the wire: a 32-character title and 32 items, names of 32 and notes of 24 characters, every one a
 // 2-byte UTF-8 Latin-1 one (U+00C0..U+00FF). It must fit rc_job_t's args and parse to the characters themselves.
 static void test_menu_worst_case(void) {
-    static char w[5376 + 512];
+    static char w[5632 + 512];
     int o = 0;
     char title[100] = "", name[100] = "", note[100] = "";
     for (int i = 0; i < 32; i++) strcat(title, "\xc3\xa9");
@@ -1244,11 +1345,11 @@ static void test_menu_worst_case(void) {
     for (int i = 0; i < 24; i++) strcat(note, "\xc2\xa0");
     o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":3,\"i\":[", title);
     for (int i = 0; i < 32; i++)
-        o += snprintf(w + o, sizeof w - (size_t)o, "%s{\"c\":\"ffffff%02x\",\"s\":524288,\"n\":\"%s\",\"o\":\"%s\",\"h\":1}",
+        o += snprintf(w + o, sizeof w - (size_t)o, "%s{\"c\":\"ffffff%02x\",\"s\":524288,\"n\":\"%s\",\"o\":\"%s\",\"h\":1,\"l\":1}",
                       i ? "," : "", i, name, note);
     snprintf(w + o, sizeof w - (size_t)o, "]}");
     printf("  worst-case menu args: %zu bytes\n", strlen(w));
-    CHECK(strlen(w) < 5376);   // rc_job_t's args (with its NUL)
+    CHECK(strlen(w) < sizeof ((rc_job_t *)0)->args);   // rc_job_t's args (with its NUL), every item a library one
     static rom_job_args_t a;
     CHECK(rom_job_parse("menu", w, &a));
     CHECK(a.cfg.n == 32 && strlen(a.cfg.title) == 32 && (unsigned char)a.cfg.title[31] == 0xe9);
@@ -1284,6 +1385,292 @@ static void test_menu_worst_case(void) {
     CHECK_STR(rom_job_run(&j, &env).error, "bad job");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The boot menu: library items in the menu job, and the fetch (HELLO's want)
+
+static void test_menu_library_flag(void) {
+    rom_job_args_t a;
+    // l:1 sets the blob's library bit (menu_config.h MENU_FLAG_LIBRARY); l:0 and no l leave it clear
+    CHECK(rom_job_parse("menu", "{\"t\":\"\",\"c\":10,\"k\":1,\"i\":["
+                                "{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0},"
+                                "{\"c\":\"00000002\",\"s\":524288,\"n\":\"b\",\"o\":\"\",\"h\":0,\"l\":1},"
+                                "{\"l\":0,\"c\":\"00000003\",\"s\":524288,\"n\":\"c\",\"o\":\"\",\"h\":1}]}", &a));
+    CHECK(a.cfg.n == 3);
+    CHECK(a.cfg.item[0].flags == 0);
+    CHECK(a.cfg.item[1].flags == MENU_FLAG_LIBRARY);
+    CHECK(a.cfg.item[2].flags == MENU_FLAG_HIDDEN);
+    // l other than 0 or 1, or not a number: refused
+    CHECK(!rom_job_parse("menu", "{\"t\":\"\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"l\":2}]}", &a));
+    CHECK(!rom_job_parse("menu", "{\"t\":\"\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"l\":true}]}", &a));
+    CHECK(!rom_job_parse("menu", "{\"t\":\"\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"l\":\"1\"}]}", &a));
+    // the blob the adapter reads carries it
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    rc_job_result_t r = run(90, "menu", "{\"t\":\"x\",\"c\":5,\"k\":1,\"i\":["
+                                        "{\"c\":\"0000000a\",\"s\":262144,\"n\":\"Board\",\"o\":\"\",\"h\":0},"
+                                        "{\"c\":\"0000000b\",\"s\":524288,\"n\":\"Library\",\"o\":\"\",\"h\":0,\"l\":1}]}");
+    CHECK(r.ok && F[0].menu_sets == 1);
+    static menu_config_t m;
+    CHECK(menu_config_parse(F[0].menu, F[0].menu_len, &m));
+    CHECK(m.n == 2 && m.item[0].flags == 0 && m.item[1].flags == MENU_FLAG_LIBRARY && m.item[1].crc == 0xb);
+    CHECK_STR(m.item[1].name, "Library");
+}
+
+// HELLO's layout (adapter link.c): proto 4 ends the fw string with a NUL and puts the want in the last 8 bytes; before
+// it the fw string runs to the end.
+static void test_hello_parse(void) {
+    uint8_t b[96];
+    memset(b, 0, sizeof b);
+    b[0] = 4; b[1] = 0; b[2] = 3; b[3] = 1; b[4] = 2; b[5] = 6;
+    put_le32(b + 6, 0x11223344); put_le32(b + 22, 1u << 20);
+    const char *fw = "romserve Nov 28 2026 12:00:00";
+    size_t n = 26;
+    memcpy(b + n, fw, strlen(fw)); n += strlen(fw);
+    b[n++] = 0;
+    put_le32(b + n, 0xdeadbeef); n += 4;
+    put_le32(b + n, K512); n += 4;
+    link_hello_t h;
+    CHECK(link_parse_hello(b, n, &h));
+    CHECK(h.proto == 4 && h.count == 3 && h.current == 1 && h.selected == 2 && h.phase == 6);
+    CHECK(h.serving_crc == 0x11223344 && h.free == 1u << 20);
+    CHECK_STR(h.fw, fw);
+    CHECK(h.want_crc == 0xdeadbeef && h.want_size == K512);
+    // no want: zeros
+    put_le32(b + n - 8, 0); put_le32(b + n - 4, 0);
+    CHECK(link_parse_hello(b, n, &h) && h.want_crc == 0 && h.want_size == 0);
+    CHECK_STR(h.fw, fw);
+    // proto 3: no NUL, no want; the fw string is the rest
+    b[0] = 3;
+    n = 26 + strlen(fw);
+    CHECK(link_parse_hello(b, n, &h) && h.proto == 3 && h.want_size == 0 && h.want_crc == 0);
+    CHECK_STR(h.fw, fw);
+    // too short
+    CHECK(!link_parse_hello(b, 25, &h));
+    b[0] = 4;
+    CHECK(!link_parse_hello(b, 26 + 8, &h));   // proto 4 needs the NUL and the 8 bytes
+}
+
+// A 16-bit board, its one adapter of proto 4 on port A, wanting the image served (512 KB).
+static uint32_t fetch_board(char sha[65]) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_WANT;
+    F[0].hello.phase = 6;   // the boot menu runs
+    put_image(LINK_PORT_A, K256, 1);
+    uint32_t crc = serve(K512, 11, sha);
+    memcpy(s_ref_sha, sha, 65);
+    s_ref_ok = true;
+    F[0].hello.want_crc = crc;
+    F[0].hello.want_size = K512;
+    return crc;
+}
+
+static rom_board_t s_look;
+// The watch's look at the fake board.
+static const rom_board_t *look(void) {
+    memset(&s_look, 0, sizeof s_look);
+    for (int p = 0; p < LINK_PORTS; p++) {
+        rom_port_t *q = &s_look.port[p];
+        q->powered = F[p].powered;
+        if (!q->powered) continue;
+        q->hello_st = link_hello(p, &q->hello);
+        q->list_st = q->hello_st ? q->hello_st : link_list(p, &q->list);
+    }
+    return &s_look;
+}
+
+static void test_fetch_wanted(void) {
+    char sha[65];
+    link_ref_t w;
+    uint32_t crc = fetch_board(sha);
+    CHECK(rom_fetch_wanted(look(), &w) && w.crc == crc && w.size == K512);
+    // no want
+    F[0].hello.want_crc = F[0].hello.want_size = 0;
+    CHECK(!rom_fetch_wanted(look(), &w));
+    // a proto 3 adapter: its HELLO has no want (link_parse_hello leaves it 0), and one set anyway is not read
+    fetch_board(sha);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    CHECK(!rom_fetch_wanted(look(), &w));
+    // a size that is no ROM's
+    fetch_board(sha);
+    F[0].hello.want_size = 1048576;
+    CHECK(!rom_fetch_wanted(look(), &w));
+    // a 32-bit pair: never (Boot once is 16-bit only)
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    for (int p = 0; p < 2; p++) {
+        F[p].hello.proto = LINK_PROTO_WANT;
+        F[p].hello.want_crc = 0x1234;
+        F[p].hello.want_size = K512;
+    }
+    CHECK(!rom_fetch_wanted(look(), &w));
+    // port B alone works as port A does
+    reset_all();
+    adapter(LINK_PORT_B, 0, 4u << 20);
+    F[1].hello.proto = LINK_PROTO_WANT;
+    F[1].hello.want_crc = 0x55;
+    F[1].hello.want_size = K256;
+    CHECK(rom_fetch_wanted(look(), &w) && w.crc == 0x55 && w.size == K256);
+}
+
+// Want seen: the ROM by crc and size, checked, uploaded as a once image frame by frame; no RESTART, no old-style upload.
+static void test_fetch_run(void) {
+    char sha[65];
+    uint32_t crc = fetch_board(sha);
+    link_ref_t w = {crc, K512};
+    const char *err = rom_fetch_run(w, &env);
+    CHECK(err == NULL);
+    CHECK(s_ref_downloads == 1 && s_asked_ref.crc == crc && s_asked_ref.size == K512 && s_downloads == 0);
+    CHECK(F[0].fetch_calls == 1 && F[0].uploads == 0);
+    CHECK(F[0].begin_len == 10 && F[0].begin_flags == LINK_UPLOAD_ONCE);
+    CHECK(F[0].data_frames == (int)(K512 / LINK_UPLOAD_BLOCK));
+    CHECK(F[0].frames == 1 + (int)(K512 / LINK_UPLOAD_BLOCK) + 1);
+    CHECK(F[0].frame_cmd[0] == 0x10 && F[0].frame_cmd[F[0].frames - 1] == 0x12);
+    CHECK(F[0].restarts == 0);   // the adapter boots it itself
+    CHECK(F[0].list.count == 2 && F[0].list.img[1].crc32 == crc && F[0].list.img[1].once);
+    CHECK(memcmp(F[0].bytes[1], s_wrom + WROM_HEADER, K512) == 0);
+    CHECK(F[0].deletes == 0);
+    // the want gone with the image in: nothing more
+    link_ref_t again;
+    CHECK(!rom_fetch_wanted(look(), &again));
+}
+
+// Esc on the Amiga mid-upload: the next frame answers BUSY and the upload stops there: no frame resent, no END.
+static void test_fetch_want_gone(void) {
+    char sha[65];
+    uint32_t crc = fetch_board(sha);
+    F[0].want_gone_after = 3;
+    const char *err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it"));
+    CHECK(F[0].data_frames == 3);
+    CHECK(F[0].frames == 1 + 3 + 1);   // BEGIN, three taken, the one refused; nothing after
+    for (int i = 1; i < F[0].frames; i++) CHECK(F[0].frame_cmd[i] == 0x11);
+    for (int i = 2; i < F[0].frames; i++) CHECK(F[0].frame_pos[i] == F[0].frame_pos[i - 1] + LINK_UPLOAD_BLOCK);
+    CHECK(F[0].list.count == 1 && F[0].restarts == 0 && F[0].fetch_calls == 1);
+    // a frame's answer lost (timeout): never resent, the fetch ends (the adapter's own timeout covers the menu)
+    crc = fetch_board(sha);
+    F[0].timeout_at = 2;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "no answer"));
+    CHECK(F[0].frames == 1 + 2 && F[0].data_frames == 2 && F[0].list.count == 1);
+    CHECK(F[0].frame_pos[1] == 0 && F[0].frame_pos[2] == LINK_UPLOAD_BLOCK);
+    // gone during the download: nothing written
+    crc = fetch_board(sha);
+    s_ref_drop_want_port = 0;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it"));
+    CHECK(s_ref_downloads == 1 && F[0].frames == 0 && F[0].fetch_calls == 0);
+    // gone (another want) before the download even starts: not downloaded
+    crc = fetch_board(sha);
+    F[0].hello.want_crc ^= 1;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it"));
+    CHECK(s_ref_downloads == 0 && F[0].frames == 0);
+}
+
+static void test_fetch_refused(void) {
+    char sha[65];
+    // a proto 3 adapter: no want to answer, nothing downloaded
+    uint32_t crc = fetch_board(sha);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    const char *err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it"));
+    CHECK(s_ref_downloads == 0 && F[0].frames == 0 && F[0].uploads == 0 && F[0].restarts == 0);
+    // the library has no such ROM (404): logged by the caller, nothing uploaded
+    crc = fetch_board(sha);
+    s_ref_ok = false;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "download failed"));
+    CHECK(s_ref_downloads == 1 && F[0].frames == 0 && F[0].list.count == 1);
+    // the X-Rom-Sha256 isn't the bytes' sha256
+    crc = fetch_board(sha);
+    s_ref_sha[0] = s_ref_sha[0] == '0' ? '1' : '0';
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "sha mismatch"));
+    CHECK(F[0].frames == 0 && F[0].list.count == 1);
+    // no X-Rom-Sha256 (or not 64 lower-case hex digits): nothing to check it by
+    crc = fetch_board(sha);
+    s_ref_sha[0] = 0;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "bad image") && F[0].frames == 0);
+    crc = fetch_board(sha);
+    for (int i = 0; i < 64; i++) if (s_ref_sha[i] >= 'a') s_ref_sha[i] = (char)(s_ref_sha[i] - 32);
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "bad image") && F[0].frames == 0);
+    // a sound container of another ROM (its own sha256 right): not the crc the menu asked for
+    crc = fetch_board(sha);
+    F[0].hello.want_crc = crc ^ 0x100;
+    err = rom_fetch_run((link_ref_t){crc ^ 0x100, K512}, &env);
+    CHECK(err && !strcmp(err, "crc mismatch") && F[0].frames == 0);
+    // the wrong size
+    crc = fetch_board(sha);
+    F[0].hello.want_size = K256;
+    err = rom_fetch_run((link_ref_t){crc, K256}, &env);
+    CHECK(err && !strcmp(err, "bad image") && F[0].frames == 0);
+    // a header that's no WROM
+    crc = fetch_board(sha);
+    s_wrom[0] ^= 1;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "bad image") && F[0].frames == 0);
+    // no image buffer
+    crc = fetch_board(sha);
+    rom_job_env_t e = env;
+    e.buf = NULL;
+    err = rom_fetch_run((link_ref_t){crc, K512}, &e);
+    CHECK(err && !strcmp(err, "no memory") && s_ref_downloads == 0);
+    crc = fetch_board(sha);
+    F[0].hello.free = 0;  // HELLO's free says no room, no once image to drop: refused before any frame
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "no room") && F[0].frames == 0);
+    // on the board already (a race with the menu's own rows): nothing sent
+    crc = fetch_board(sha);
+    int i = F[0].list.count++;
+    F[0].list.img[i].size = K512;
+    F[0].list.img[i].crc32 = crc;
+    F[0].bytes[i] = malloc(1);
+    err = rom_fetch_run((link_ref_t){crc, K512}, &env);
+    CHECK(err && !strcmp(err, "on the adapter already") && F[0].frames == 0 && s_ref_downloads == 1);
+    // a pair: never
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    F[0].hello.proto = F[1].hello.proto = LINK_PROTO_WANT;
+    err = rom_fetch_run((link_ref_t){0x1234, K512}, &env);
+    CHECK(err && !strcmp(err, "restart on 32-bit boards comes later") && s_ref_downloads == 0);
+}
+
+// When the watch starts a fetch: a want once tried waits while it stands (ROM_FETCH_AGAIN_MS); gone or another, at once.
+static void test_fetch_gate(void) {
+    char sha[65];
+    rom_fetch_gate_t g;
+    memset(&g, 0, sizeof g);
+    link_ref_t w;
+    uint32_t crc = fetch_board(sha);
+    const rom_board_t *b = look();
+    CHECK(rom_fetch_due(&g, b, 1000, &w) && w.crc == crc && w.size == K512);
+    rom_fetch_tried(&g, w, 2000);
+    CHECK(!rom_fetch_due(&g, b, 7000, &w));                            // the same want, 5 s on: not again
+    CHECK(!rom_fetch_due(&g, b, 2000 + ROM_FETCH_AGAIN_MS - 1, &w));
+    CHECK(rom_fetch_due(&g, b, 2000 + ROM_FETCH_AGAIN_MS, &w));        // past the adapter's timeout: chosen again
+    rom_fetch_tried(&g, w, 100000);
+    // the want gone (Fetch failed on the Amiga, Esc) and back: at once
+    F[0].hello.want_crc = F[0].hello.want_size = 0;
+    CHECK(!rom_fetch_due(&g, look(), 101000, &w));
+    F[0].hello.want_crc = crc;
+    F[0].hello.want_size = K512;
+    CHECK(rom_fetch_due(&g, look(), 102000, &w) && w.crc == crc);
+    rom_fetch_tried(&g, w, 103000);
+    // another want: at once
+    F[0].hello.want_crc = crc ^ 1;
+    CHECK(rom_fetch_due(&g, look(), 104000, &w) && w.crc == (crc ^ 1));
+    // an old adapter: never
+    fetch_board(sha);
+    memset(&g, 0, sizeof g);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    CHECK(!rom_fetch_due(&g, look(), 1000, &w));
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -1311,6 +1698,13 @@ int main(void) {
     test_menu_job_errors();
     test_menu_frames();
     test_menu_worst_case();
+    test_menu_library_flag();
+    test_hello_parse();
+    test_fetch_wanted();
+    test_fetch_run();
+    test_fetch_want_gone();
+    test_fetch_refused();
+    test_fetch_gate();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

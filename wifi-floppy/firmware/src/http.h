@@ -42,6 +42,11 @@ typedef struct {
     // that means the stream is already out of step -- they belong to
     // something nobody asked for -- so the connection must not be reused.
     bool     extra_after_complete;
+    // Optional: told every header line of the final response (a 1xx's are not
+    // passed on), name NUL-terminated, value trimmed and vlen bytes long. Set
+    // after http_resp_init; kept when a 1xx restarts the parser. NULL: none.
+    void   (*on_header)(void *ctx, const char *name, const char *val, int vlen);
+    void    *on_header_ctx;
     // --- internal parser state; do not touch from outside http.c ---
     int      _state;
     char     _linebuf[128];
