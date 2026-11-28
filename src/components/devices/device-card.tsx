@@ -89,7 +89,7 @@ export function DeviceCard(
              data-state={state}>
       {/* TOP ROW: the drive tile and the info column. A column below md. */}
       <div className="flex flex-col gap-5 px-5 pb-6 pt-6 sm:px-7 sm:pt-7 md:flex-row md:items-center md:gap-8">
-        {rom ? <RomChipTile online={online} /> : <DriveFront device={device} online={online} />}
+        {rom ? <RomChipTile device={device} now={now} /> : <DriveFront device={device} online={online} />}
         <div className="flex min-w-0 flex-1 flex-col gap-3.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <div className="min-w-0 max-w-full">

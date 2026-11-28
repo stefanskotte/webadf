@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Plus } from 'lucide-react';
 import type { DeviceListItem } from '@/lib/queries';
+import { RomArt, type RomArtLed } from './rom-art';
 import type { RomImage, RomState } from '@/lib/rom/state';
 import type { RomJobView, RomRow } from '@/lib/rom/types';
 import { draftFrom, isDirty, makeDefault, moveTo, reconcile, type ArrangeDraft } from '@/lib/rom/arrange';
@@ -32,25 +33,22 @@ const MENU_STYLE = {
 const MENU_BOX = 'w-[248px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0';
 const filesHref = (deviceId: string) => `/files?left=ROM:&right=${encodeURIComponent(`WIFIROM:/${deviceId}`)}&active=right`;
 
-/** The ROM board's tile in place of the drive (the mock-up's chip): a Kickstart chip on the card's ground. */
-export function RomChipTile({ online }: { online: boolean }) {
+/**
+ * The ROM board's picture in the card's left column (wifirom#16): the adapter(s) in the Kickstart socket (rom-art.tsx),
+ * the sticker naming the running image's version, the LED the board's state.
+ */
+export function RomChipTile({ device, now }: { device: DeviceListItem; now: number }) {
+  const st = device.romState;
+  const status = romBoardStatus(device.lastSeenAt, st, now);
+  const led: RomArtLed = status.ok ? 'online' : status.reason === 'amiga_off' ? 'amiga_off' : status.reason === 'offline' ? 'offline'
+    : status.reason === 'no_report' ? 'amiga_off' : 'offline';
+  const run = st && st.running >= 0 ? st.images[st.running] : undefined;
+  const version = run && run.ver !== null ? (run.rev !== null ? `${run.ver}.${run.rev}` : String(run.ver)) : null;
   return (
-    <div className="flex w-full min-w-0 shrink-0 md:w-[200px]">
-      <div className="flex h-[110px] w-full items-center justify-center rounded-[16px]" style={{ background: 'var(--ground)' }}
-           aria-hidden="true">
-        <svg width="112" height="64" viewBox="0 0 112 64" style={{ opacity: online ? 1 : 0.55 }}>
-          {Array.from({ length: 10 }, (_, i) => (
-            <g key={i}>
-              <rect x={12 + i * 9.4} y={4} width={4} height={10} rx={1} style={{ fill: 'var(--line-strong)' }} />
-              <rect x={12 + i * 9.4} y={50} width={4} height={10} rx={1} style={{ fill: 'var(--line-strong)' }} />
-            </g>
-          ))}
-          <rect x={6} y={12} width={100} height={40} rx={4} style={{ fill: 'var(--ink)' }} />
-          <circle cx={16} cy={32} r={3.5} style={{ fill: 'var(--muted)' }} />
-          <text x={60} y={36} textAnchor="middle" fontSize={10} fontFamily="ui-monospace, monospace" style={{ fill: 'var(--surface)' }}>
-            KICKSTART
-          </text>
-        </svg>
+    <div className="flex w-full min-w-0 shrink-0 flex-col md:w-[340px]">
+      <div className="flex w-full flex-col items-center rounded-[16px] px-[18px] pb-[18px] pt-[22px]" style={{ background: 'var(--ground)' }}
+           data-testid={`rom-tile-${device.id}`}>
+        <RomArt name={device.name} led={led} bus={st?.bus === 32 ? 32 : 16} version={version} />
       </div>
     </div>
   );
