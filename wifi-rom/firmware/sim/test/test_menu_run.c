@@ -996,6 +996,7 @@ static void t_link_answers_while_menu_shows(void) {
 typedef struct {
     bool rmb;               // the right mouse button, ...
     uint32_t rmb_from_us;   // ... from this long after the reset
+    uint32_t rmb_until_us;  // ... until this long after it (0: on): a pot line still charging reads as pressed
     const uint8_t *keys;    // the keyboard's power-up stream (raw codes: $FD, the keys held, $FE), ...
     int nkeys;
     uint32_t gap_us;        // ... a byte every gap_us from the reset (each answered by the check's handshake)
@@ -1010,7 +1011,9 @@ static uint8_t phase_in_check;   // romswitch's phase while the check ran
 static uint64_t t_cpu, boot_us;  // the reset's first read; then the time to the image's first instruction
 
 static bool stopped(void) { return held.stop_us && now_us - t_cpu >= held.stop_us; }
-static bool rmb_down(void) { return held.rmb && now_us - t_cpu >= held.rmb_from_us; }
+static bool rmb_down(void) {
+    return held.rmb && now_us - t_cpu >= held.rmb_from_us && (!held.rmb_until_us || now_us - t_cpu < held.rmb_until_us);
+}
 // One read by the CPU: the word as it got it (the adapter reacts to the read after it).
 static uint16_t fetch(uint32_t idx) { uint16_t w = table[idx]; bus(idx); return w; }
 static void spin_us(uint32_t us) { for (uint32_t i = 0; i < us / 2; i++) fetch(BLOCK_IDX + 0x10); }
@@ -1021,8 +1024,11 @@ static char peek_cpu(void) {
     uint16_t trig = fetch(PK_IDX + PK_TRIGGER / 2);
     int say = 0;
     if (trig & 1) {
-        spin_us(128);   // POTGO set: the pin settles (two raster lines)
-        if (rmb_down()) say = PEEK_SAY_RMB;
+        spin_us(PEEK_RMB_SETTLE_LINES * 64);   // POTGO set: the pin settles (16 raster lines, ~1 ms)
+        if (rmb_down()) {
+            spin_us(PEEK_RMB_SETTLE_LINES * 64);   // down: a second look ~1 ms later must agree
+            if (rmb_down()) say = PEEK_SAY_RMB;
+        }
     }
     if (!say && (trig & 2)) {
         uint32_t lines = fetch(PK_IDX + PK_LINES / 2), k = 0;
@@ -1132,7 +1138,7 @@ static void t_peek_nothing_held_boots_the_image(void) {
     char r = cpu_reset();
     CHECK(r == 'I' && parked_seen && phase_in_check == ROMSWITCH_PEEK && handshakes == 0);
     CHECK(serving(0) && sw.peek == PEEK_NONE && !memcmp(ram, orig, MENU_LEN));
-    CHECK(boot_us < 1000);   // the image starts well under a millisecond late
+    CHECK(boot_us < 1200);   // the image starts about a millisecond late (the right button's pin settles)
     printf("    nothing held: the image starts %llu us after the reset's first read\n", (unsigned long long)boot_us);
     // ...and at every reset: the next one is checked too
     auto_poll = false;
@@ -1141,6 +1147,22 @@ static void t_peek_nothing_held_boots_the_image(void) {
     auto_poll = true;
     CHECK(sw.peek == PEEK_WATCH && cpu_reset() == 'I' && parked_seen && serving(0));
     CHECK(rom_store_selected(sw.entries, sw.count) == 0 && sw.switches == 0);
+}
+
+static void t_peek_uncharged_pot_line_is_not_a_press(void) {
+    // Every reset of every board runs the check (the trigger defaults to the right button): a pot line still charging
+    // after POTGO reads as pressed for a while. Read once after ~1 ms and again ~1 ms later, it opens nothing.
+    for (uint32_t until = 200; until <= 1800; until += 400) {
+        start_reset(97 + until, -1);
+        held.rmb = true; held.rmb_until_us = until;
+        CHECK(cpu_reset() == 'I' && parked_seen && serving(0) && sw.phase == ROMSWITCH_IDLE);
+    }
+    // ...while a button really held, through both reads, does
+    start_reset(99, -1);
+    held.rmb = true; held.rmb_from_us = 0;
+    CHECK(cpu_reset() == 'M');
+    held.rmb = false;
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
 }
 
 static void t_peek_right_button_opens_menu_default_highlighted(void) {
@@ -1414,6 +1436,7 @@ int main(void) {
         {"banner: the running image is listed even when hidden", t_banner_lists_the_running_image_even_hidden},
         {"start-up: nothing held: the image boots, under a ms late, at every reset", t_peek_nothing_held_boots_the_image},
         {"start-up: the right button opens the menu, the default highlighted", t_peek_right_button_opens_menu_default_highlighted},
+        {"start-up: a pot line still charging is not a press (two reads ~1 ms apart)", t_peek_uncharged_pot_line_is_not_a_press},
         {"start-up: Help in the power-up stream (trigger 2, 3); the right button (1, 3)", t_peek_help_in_the_power_up_stream},
         {"start-up: trigger 0: never served", t_peek_trigger_off_never_served},
         {"start-up: the quick switch keeps priority (the banner, not the check)", t_peek_quick_switch_keeps_priority},

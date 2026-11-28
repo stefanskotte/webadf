@@ -9,7 +9,7 @@
  * RESET + JMP $F80002: into the image (booting as from the reset) or into the menu.
  *
  * It writes no RAM at all: no stack (macros only, no bsr), no variables. Only POTGO (the right button's pin, set back
- * to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every loop is bounded: the settle (2 lines),
+ * to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every loop is bounded: the settle (16 lines, twice if the button reads down),
  * the key wait (PK_LINES raster lines), the handshake (3 lines), the ack (PEEK_ASK_POLLS), so it always gets to FINAL.
  * Times are counted in raster lines (each change of VHPOSR's line byte counts one: no wrap to watch for), so they hold
  * whatever the CPU's speed.
@@ -50,7 +50,10 @@ entry:
     btst    #0,%d7
     beq.s   keys
     RMB_SETUP
-    WAITLINES 2                     | the pin settles (microseconds): 2 lines, 128 us
+    WAITLINES PEEK_RMB_SETTLE_LINES | the pin settles: 16 lines, ~1 ms (a line still charging reads as pressed)
+    RMB_DOWN
+    bne.s   keys                    | up: not held
+    WAITLINES PEEK_RMB_SETTLE_LINES | down: a second look ~1 ms later must agree
     RMB_DOWN
     beq     rmb
 

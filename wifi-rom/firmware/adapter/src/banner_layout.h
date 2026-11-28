@@ -64,6 +64,9 @@ static inline bool banner_in_hold(uint32_t w) {
 #define PEEK_SAY_HELP     2         // Help is held (key down in the stream): the boot menu (the same)
 #define PEEK_SAY_KEYS_END 3         // the stream ended ($FE) without Help (read BANNER_KEY_READS times: for the log)
 #define PEEK_SAY_KEYS_TIMEOUT 4     // no end of the stream within PK_LINES (the same)
+#define PEEK_RMB_SETTLE_LINES 16    // the right button: read after POTGO has had 16 raster lines (~1 ms) to settle the pin,
+                                    // and only "held" if a second read 16 lines later agrees (a pot line still charging
+                                    // reads as pressed: every reset of every board runs this, the trigger's default)
 #define PEEK_ASK_POLLS    30000     // a "menu" answer is read until the ACK at most this often (about 220 ms on a 7 MHz
                                     // 68000; unacked, the check goes to FINAL anyway and the image boots)
 #define PEEK_KEY_WAIT_MS  1500      // the longest wait for the stream's end (Help: trigger 2 or 3). A first guess: the

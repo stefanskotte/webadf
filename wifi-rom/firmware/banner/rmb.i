@@ -1,7 +1,7 @@
 | The right mouse button of port 0, for the 68000 programs the adapter serves (banner.S; the start-up check reads it
 | the same way). It is not a CIA bit like the left one: it sits on Paula's pot pin DATLY. RMB_SETUP makes the pot
 | pins outputs driven high (POTGO $FF00); a pressed button pulls DATLY low, so POTINP bit 10 reads 0. The pin needs a
-| moment to settle after the POTGO write (microseconds): read it later, not right after. a6 = $DFF000.
+| moment to settle after the POTGO write: read it later, not right after (peek.S waits ~1 ms, and reads twice). a6 = $DFF000.
 .macro RMB_SETUP
     move.w  #0xff00,0x34(%a6)       | POTGO
 .endm
