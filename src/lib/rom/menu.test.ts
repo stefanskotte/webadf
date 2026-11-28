@@ -1,3 +1,4 @@
+import { keyMark, startupKeyOf } from '@/lib/files/rom-files';
 import { describe, it, expect } from 'vitest';
 import {
   buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
@@ -161,6 +162,16 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     const cfg = { ...DEFAULT_MENU, items };
     expect([...boardKeys(st(), cfg)]).toEqual([['aaaaaaaa:524288', 4], ['bbbbbbbb:262144', 2]]);
     expect(buildMenuArgs(st(), lib, cfg).i.map((x) => x.f)).toEqual([4, 2, undefined]);
+  });
+  it('Files shows the key the Amiga acts on: startupKeyOf per image, the shared key only on the first ROM', () => {
+    const items = { [menuKey(img('aaaaaaaa'))]: { key: 4 }, [menuKey(img('cccccccc', 524288, null, null))]: { key: 4 }, [menuKey(img('bbbbbbbb', 262144))]: { key: 2 } };
+    const b = { id: 'b', name: 'wifirom', lastSeenAt: null, romState: st(), romMenu: { ...DEFAULT_MENU, items } };
+    expect(startupKeyOf(b, img('aaaaaaaa'))).toBe(4);
+    expect(startupKeyOf(b, img('bbbbbbbb', 262144))).toBe(2);
+    expect(startupKeyOf(b, img('cccccccc', 524288, null, null))).toBeNull();
+    expect(startupKeyOf({ ...b, romMenu: null }, img('aaaaaaaa'))).toBeNull();
+    expect(startupKeyOf({ ...b, romState: null }, img('aaaaaaaa'))).toBeNull();
+    expect(keyMark(10)).toBe('F10');
   });
   it('settleKeys: refuses a key another ROM on the board holds, moves one only an absent ROM holds, never checks a kept key', () => {
     const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';

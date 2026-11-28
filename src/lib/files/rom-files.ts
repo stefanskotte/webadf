@@ -8,18 +8,31 @@ import { romBoardOnline } from '@/lib/rom/board';
 import { JOB_WORDS } from '@/lib/rom/job-words';
 import type { RomJobRefusal } from '@/lib/rom/jobs';
 import type { RomState } from '@/lib/rom/state';
+import { boardKeys, menuKey, type RomMenuConfig } from '@/lib/rom/menu-config';
 import { refuse } from './driver';
 import type { FsPath } from './path';
 
-export type RomBoard = { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null };
+export type RomBoard = { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null; romMenu?: RomMenuConfig | null };
+
+/**
+ * The start-up key (F1-F10) a board gives an image, as the Amiga will act on it (boardKeys: the first ROM on the board
+ * holding a key wins), or null. Shown beside the ROM in Files so the keys handed out are easy to see.
+ */
+export function startupKeyOf(b: RomBoard, im: { crc: string; size: number }): number | null {
+  if (!b.romState) return null;
+  return boardKeys(b.romState, b.romMenu ?? null).get(menuKey(im)) ?? null;
+}
+
+/** A start-up key as the row shows it: "F3". */
+export const keyMark = (k: number) => `F${k}`;
 
 export async function listRomBoards(orgId: string): Promise<RomBoard[]> {
-  return getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState })
+  return getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState, romMenu: devices.romMenu })
     .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.kind, 'rom'))).orderBy(asc(devices.name), asc(devices.id));
 }
 
 export async function findRomBoard(orgId: string, id: string): Promise<RomBoard | null> {
-  const [b] = await getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState })
+  const [b] = await getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState, romMenu: devices.romMenu })
     .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.id, id), eq(devices.kind, 'rom'))).limit(1);
   return b ?? null;
 }

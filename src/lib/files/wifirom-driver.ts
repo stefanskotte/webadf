@@ -13,7 +13,7 @@ import {
   refuse, Refused, type FileBytes, type FsCtx, type IncomingItem, type IncomingTop, type OnClash, type OpCtx, type OpItem, type Outcome,
   type VolumeDriver,
 } from './driver';
-import { BOARD_WIDE, JOB_WORDS, boardMarks, findRomBoard, imageOf, listRomBoards, refuseJob, type RomBoard } from './rom-files';
+import { BOARD_WIDE, JOB_WORDS, boardMarks, findRomBoard, imageOf, keyMark, listRomBoards, refuseJob, startupKeyOf, type RomBoard } from './rom-files';
 import type { Crumb, FsEntry, Listing } from './types';
 
 const ROOT: Crumb = { label: 'WIFIROM:', path: 'WIFIROM:' };
@@ -37,7 +37,9 @@ async function listBoard(ctx: FsCtx, b: RomBoard): Promise<Listing> {
   const entries = (st?.images ?? []).map((im, i): FsEntry => {
     const known = roms.find((r) => r.crc32 === im.crc && r.size === im.size);
     // A once image (Boot once) is marked "once": gone at the next reset.
-    const marks = [...(i === st!.running ? ['running'] : []), ...(i === st!.default ? ['default'] : []), ...(im.once ? ['once'] : [])];
+    const key = startupKeyOf(b, im);
+    const marks = [...(i === st!.running ? ['running'] : []), ...(i === st!.default ? ['default'] : []), ...(im.once ? ['once'] : []),
+      ...(key ? [keyMark(key)] : [])];
     return {
       // Named as the ROM card names it: ROM:'s name, a known Kickstart, its version, else its crc.
       name: romImageName(im, roms), kind: 'rom', path: imagePath(b.id, im.crc, im.size), size: im.size,

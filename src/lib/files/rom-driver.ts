@@ -15,7 +15,7 @@ import {
   refuse, Refused, type FileBytes, type FsCtx, type IncomingItem, type IncomingTop, type OnClash, type OpCtx, type OpItem,
   type Outcome, type VolumeDriver,
 } from './driver';
-import { BOARD_WIDE, imageOf, listRomBoards, refuseJob } from './rom-files';
+import { BOARD_WIDE, imageOf, keyMark, listRomBoards, refuseJob, startupKeyOf } from './rom-files';
 import type { Crumb, FsEntry, Listing, Refusal } from './types';
 
 const ROOT: Crumb = { label: 'ROM:', path: 'ROM:' };
@@ -30,7 +30,10 @@ async function list(ctx: FsCtx, p: FsPath): Promise<Listing | null> {
   const entries = rows.map((r): FsEntry => ({
     name: r.name, kind: 'rom', path: romPath(r.id), size: r.size, date: r.createdAt, protection: null, comment: null, marks: [],
     rom: { ver: r.ver, rev: r.rev, bus: r.bus, busConfirmed: r.busConfirmed, known: true, crc: r.crc32, sha256: r.sha256,
-      onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => b.name),
+      onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => {
+        const key = startupKeyOf(b, { crc: r.crc32, size: r.size });
+        return key ? `${b.name} (${keyMark(key)})` : b.name;   // "on wifirom (F3)": the key handed out there
+      }),
       // Boot once on <board>: each board of its bus that can restart into it now (16-bit, taking jobs).
       bootOn: bootOnceBoards(r, boards, now) },
   }));
