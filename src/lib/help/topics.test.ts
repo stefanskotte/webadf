@@ -396,10 +396,10 @@ describe('Kickstart ROM help (2026-11-28)', () => {
   });
   it('boot-menu names the trigger choices and why, the start-up keys, the menu winning and the firmware needed (2026-11-28)', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ').replace(/&apos;|’/g, "'");
-    for (const w of ['Some cards use these or Del at start-up', 'Open the menu at start-up when', 'the left button', 'Del',
+    for (const w of ['Some cards use these too', 'Open the menu at start-up when', 'right button (default)', 'left button', 'Del',
       'right button or Help', 'Start-up keys', 'Start-up key…', 'F1-F10', 'one ROM per key',
       'Hold that key at power-on or reset to boot the ROM once', 'the default stays', 'the menu wins',
-      "need the board's latest firmware", 'refuses the left button and Del'])
+      "need the latest firmware", 'refuses the left button and Del', 'ignores start-up keys'])
       expect(b).toContain(w);
   });
   it('boot-menu names the ROM: folder: 16-bit boards, pages as you scroll, on board at once, others fetched, Esc back then out (2026-11-28)', () => {

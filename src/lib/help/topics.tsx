@@ -294,9 +294,9 @@ export const HELP_TOPICS = {
       <>
         <p>
           <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts into it. On the
-          Amiga, press Help or the right mouse button in the banner, or hold it at start-up. Some cards use these or Del
-          at start-up, so <em>Board settings</em> › <em>Open the menu at start-up when…</em> offers the left button,
-          Help, Del, right button or Help, and off.
+          Amiga, press Help or the right mouse button in the banner, or hold your start-up choice. Some cards use these
+          too, so <em>Open the menu at start-up when…</em> (Board settings) offers: right button (default), left
+          button, Help, Del, right button or Help, or off.
         </p>
         <p>
           <strong>Start-up keys.</strong> <em>Start-up key…</em> in a ROM&apos;s ⋯ menu gives it F1-F10, one ROM
@@ -320,7 +320,7 @@ export const HELP_TOPICS = {
         <GoodToKnow items={[
           'The menu borrows 32 KB of chip RAM and puts it back: RAD: survives.',
           'USB keyboard adapter: press the key again after the reset.',
-          'The left button, Del and start-up keys need the board’s latest firmware (an older one refuses the left button and Del).',
+          'Left button, Del and start-up keys need the latest firmware: an older one refuses the left button and Del, and ignores start-up keys.',
         ]} />
       </>
     ),
