@@ -35,7 +35,8 @@
  * carries out (menu_run.c and link.c: the main board uploads it as a once image) and reports with menu_fetch_progress
  * and menu_fetch_failed; once the image is in the store the caller ends the menu itself, booting it. While a fetch
  * runs, Boot (any row) is ignored, and Esc or the Cancel button cancel the fetch (back to choosing, the menu stays)
- * instead of the menu. The countdown never fetches: run out on a library row it only stops. Set default on a library
+ * instead of the menu. The countdown never fetches: run out on a library row it only stops (with no board row at all
+ * it never runs). Set default on a library
  * row does nothing. "Fetch failed" stays on the status line until the next key or click.
  */
 #define MENU_DOUBLE_MS 400

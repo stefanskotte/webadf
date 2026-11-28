@@ -58,7 +58,9 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
     m->top = m->hl >= MENU_ROWS_VISIBLE ? (uint8_t)(m->hl - MENU_ROWS_VISIBLE + 1) : 0;
     unsigned secs = c ? c->countdown : MENU_COUNTDOWN_DEF;
     m->remaining_ms = (uint16_t)(secs * 1000u);
-    m->counting = secs > 0 && m->nrows > 0;
+    bool board = false;   // the countdown only boots a board image: with library rows alone there is none
+    for (int r = 0; r < m->nrows; r++) board |= !is_lib(m, r);
+    m->counting = secs > 0 && board;
 }
 
 int menu_chosen(const menu_t *m) { return m->nrows && !is_lib(m, m->hl) ? m->row[m->hl] : -1; }

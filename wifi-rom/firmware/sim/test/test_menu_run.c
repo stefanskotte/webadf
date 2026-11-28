@@ -1824,6 +1824,116 @@ static void t_fetch_never_compacts(void) {
     CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(0));
 }
 
+// M1: a failure the link reported and a key in the same event. Return restarts a clean fetch (wanted again, not
+// failed at the next tick); Esc cancels the fetch only, the menu stays.
+static void t_fetch_failure_and_key_same_event(void) {
+    lib_setup(84, 0);
+    cpu_t c = {0};
+    backup(&c);
+    uint32_t wc, ws;
+    ev_key(&c, 0x04);
+    ev_key(&c, 0x44);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[0], 0, 4096) == 0);
+    int idx;
+    CHECK(write_end(&idx) == 5);                     // out of order (not all sent): the fetch failed, not applied yet
+    CHECK(R()->f_failed && R()->m.fetch == 0);
+    ev_key(&c, 0x44);                                // Return in that same event
+    CHECK(R()->m.fetch == 0 && !R()->f_failed && R()->f_bytes == 0 && R()->fetches == 2 && P(MP_STATUS) == MENU_ST_OK);
+    hello_want(&wc, &ws);
+    CHECK(wc == setup_lib[0].crc && ws == K256);     // wanted again
+    for (int t = 0; t < 5; t++) ev_tick(&c, 160);
+    CHECK(R()->m.fetch == 0 && !R()->m.fetch_failed);   // not failed again at the next ticks
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[0], 0, K256) == 0);
+    CHECK(write_end(&idx) == 0);
+    ev_tick(&c, 160);
+    CHECK(P(MP_STATUS) == MENU_ST_DONE && R()->chosen == idx);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(idx));
+
+    lib_setup(85, 0);                                // Esc in the event the failure lands: the menu stays
+    cpu_t c2 = {0};
+    backup(&c2);
+    ev_key(&c2, 0x04);
+    ev_key(&c2, 0x44);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_end(&idx) == 5 && R()->f_failed);
+    ev_key(&c2, 0x45);
+    CHECK(P(MP_STATUS) == MENU_ST_OK && R()->m.fetch == -1);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);
+    CHECK(R()->m.nrows == 5);                        // still choosing; the Cancel button likewise
+    ev_key(&c2, 0x44);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_end(&idx) == 5);
+    CHECK(send(&c2, MENU_EV_MOUSE) && send(&c2, (uint8_t)(MENU_M_LEFT | (MENU_BTN_X + 10) >> 8)) &&
+          send(&c2, (uint8_t)(MENU_BTN_X + 10)) && send(&c2, MENU_BTN_CANCEL_Y + 5));
+    copy(&c2);
+    CHECK(P(MP_STATUS) == MENU_ST_OK && R()->m.fetch == -1 && R()->clicks == 1);
+    ev_key(&c2, 0x45);                               // now Esc closes the menu
+    CHECK(P(MP_STATUS) == MENU_ST_DONE);
+    CHECK(restore_and_leave(&c2) == MENU_RES_PASS && serving(0));
+}
+
+// M3: the fetch's WRITE_BEGIN deletes an older once image listed before others: the indices shift under the menu.
+// The default set in the menu (an image after the deleted one) and the fetched image are found by offset + crc.
+static void t_fetch_indices_shift(void) {
+    for (int k = 0; k < 2; k++) {
+        make_payload(libimg[k], K256, 40, (uint16_t)(90 + k), 950u + (unsigned)k);
+        memcpy(libimg[k] + 4, (const uint8_t[]){0x00, 0xfc, 0x00, 0xd2}, 4);
+        setup_lib[k] = (menu_item_t){.crc = crc32_update(0, libimg[k], K256), .size = K256, .flags = MENU_FLAG_LIBRARY};
+    }
+    setup_nlib = 2;
+    setup(86, 0);
+    setup_nlib = 0;
+    link_init(&lb, &sw);
+    make_payload(extra[0], K256, 40, 77, 960);   // A: a once image (not running)
+    make_payload(extra[1], K256, 40, 78, 961);   // B: a kept one, listed after A
+    int ia = -1, ib = -1;
+    CHECK(link_upload(extra[0], K256, 1, &ia) == 0 && link_upload(extra[1], K256, 0, &ib) == 0);
+    CHECK(ia == 3 && ib == 4 && sw.entries[3].once && !sw.entries[4].once);
+    CHECK(romswitch_menu(&sw, false, sw.current) && catch_cpu(0x1000));
+    cpu_t c = {0};
+    backup(&c);
+    CHECK(R()->m.nrows == 7 && menu_row_library(&R()->m, 5) == 0);
+    ev_key(&c, 0x05);                                // B (row 5)
+    ev_key(&c, 0x22);                                // Set default: B, entry 4 in the menu's copy
+    CHECK(R()->m.default_idx == 4);
+    ev_key(&c, 0x06);                                // the library's first
+    ev_key(&c, 0x44);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0);
+    CHECK(stored(extra[0], NULL) < 0 && sw.entries[3].crc32 == crc32_update(0, extra[1], K256));   // A gone: B is 3
+    CHECK(write_data(libimg[0], 0, K256) == 0);
+    int idx = -1;
+    CHECK(write_end(&idx) == 0 && idx == 4);
+    CHECK(R()->m.default_idx == 3 && R()->default_idx == 0 && R()->n == 5);   // carried by offset + crc
+    ev_tick(&c, 160);
+    CHECK(P(MP_STATUS) == MENU_ST_DONE && R()->chosen == 4);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(4) && sw.entries[4].once);
+    CHECK(sw.entries[4].crc32 == setup_lib[0].crc);
+    CHECK(rom_store_selected(sw.entries, sw.count) == 3);   // B, saved as the default
+    CHECK(sw.entries[3].crc32 == crc32_update(0, extra[1], K256));
+}
+
+// M3: a reset in the middle of a fetch: the menu restores and cancels, the want goes, the upload is BUSY.
+static void t_fetch_reset(void) {
+    lib_setup(87, 0);
+    cpu_t c = {0};
+    backup(&c);
+    uint32_t wc, ws;
+    ev_key(&c, 0x04);
+    ev_key(&c, 0x44);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[0], 0, 8192) == 0);
+    for (int k = 0; k < 200; k++) { now_us += 1000; romswitch_poll(&sw); }   // held in reset: no reads
+    CHECK(P(MP_STATUS) == MENU_ST_RESTORE && P(MP_TARGET) == MENU_TG_CANCEL);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);
+    CHECK(write_data(libimg[0], 8192, 9216) == 7);
+    int idx;
+    CHECK(write_end(&idx) == 7 && stored(libimg[0], NULL) < 0);
+    reads++;
+    romswitch_poll(&sw);                             // reads again: the program restores, then the running image
+    run_t o = run(NULL, 0);
+    CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+    CHECK(snap.action == MA_CANCEL && snap.runs == 2);
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"menu run: program installed, state in the table's scratch", t_install},
@@ -1872,6 +1982,9 @@ int main(void) {
         {"fetch: Esc cancels it (the upload BUSY again), back to choosing", t_fetch_cancel},
         {"fetch: no progress for 60 s, or a failed upload: Fetch failed, back to choosing", t_fetch_fails},
         {"fetch: never compacts beside the bus (no space: Fetch failed)", t_fetch_never_compacts},
+        {"fetch: a failure and a key in one event: Return restarts it clean, Esc/Cancel cancel the fetch only", t_fetch_failure_and_key_same_event},
+        {"fetch: once image deleted by WRITE_BEGIN: indices shift, default and new image found by offset + crc", t_fetch_indices_shift},
+        {"fetch: a reset in the middle: restore, Cancel, the want gone, the upload BUSY", t_fetch_reset},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

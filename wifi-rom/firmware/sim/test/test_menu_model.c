@@ -333,11 +333,16 @@ static void test_fetch_keys(void) {
 static void test_countdown_never_fetches(void) {
     make_entries(2); make_cfg(3);
     lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
-    make_entries(0);                                // only the library row
+    make_entries(0);                                // only the library row: no board image to boot, no countdown
     menu_init(&m, ent, 0, &cfg, -1, -1, -1);
-    CHECK(menu_countdown_secs(&m) == 3);
+    CHECK(m.nrows == 1 && !m.counting && menu_countdown_secs(&m) == 0);
     menu_tick(&m, 0);
-    CHECK(menu_tick(&m, 3000) == MA_REDRAW && m.fetch == -1 && menu_countdown_secs(&m) == 0);   // it just stops
+    CHECK(menu_tick(&m, 9000) == MA_NONE && m.fetch == -1);
+    make_entries(2);                                // run out with the highlight on a library row: it just stops
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    m.hl = 2;
+    menu_tick(&m, 0);
+    CHECK(menu_tick(&m, 3000) == MA_REDRAW && m.fetch == -1 && menu_countdown_secs(&m) == 0);
     CHECK(menu_tick(&m, 9000) == MA_NONE);
     make_entries(2);                                // a board image highlighted: it boots as ever
     menu_init(&m, ent, 2, &cfg, 0, 0, 1);
@@ -492,7 +497,7 @@ int main(void) {
         {"32 rows, size", test_sizes},
         {"library rows: after the board's, matching or unservable or hidden ones skipped", test_library_rows},
         {"fetch: Boot on a library row, Esc/Cancel cancel it, a second Boot ignored, Set default nothing", test_fetch_keys},
-        {"fetch: the countdown never fetches (on a library row it only stops)", test_countdown_never_fetches},
+        {"fetch: the countdown never fetches (on a library row it only stops; none without a board row)", test_countdown_never_fetches},
         {"quick_switch_skips_hidden", test_quick_switch_skips_hidden},
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},

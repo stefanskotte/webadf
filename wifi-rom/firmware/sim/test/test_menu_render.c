@@ -333,6 +333,17 @@ static void test_library_and_fetch(void) {
     CHECK(count(pl2, MENU_STATUS_X, MENU_STATUS_Y, 12 * MENU_CHAR_W, MENU_STATUS_H, 1) > 30);
 }
 
+// Library rows alone (nothing on the board to boot): "Waiting", never "Boots in N", whatever the config's countdown.
+static void test_library_only_waits(void) {
+    make(0, 10, -1, -1, -1);
+    menu_render_full(&m, NULL, NULL, pl2);           // no rows at all: Waiting
+    cfg.item[cfg.n++] = (menu_item_t){.crc = 0xabcd0001u, .size = 512u * 1024u, .flags = MENU_FLAG_LIBRARY, .name = "3.1"};
+    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
+    CHECK(m.nrows == 1 && menu_countdown_secs(&m) == 0);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
+}
+
 // The look is pinned by a CRC of one fixed render (fallback font). Change the look on purpose: look at menu.ppm (make
 // menu_png), then update GOLDEN_CRC from the line this prints.
 #define GOLDEN_CRC 0x94c36ccdu   // key hints "D default": a full-length running name fits beside them
@@ -396,6 +407,7 @@ int main(void) {
         {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
         {"library row and the fetch's status line (dirty: that line only)", test_library_and_fetch},
+        {"library rows alone: Waiting, no countdown", test_library_only_waits},
     };
     return run_tests(t, sizeof t / sizeof t[0]);
 }

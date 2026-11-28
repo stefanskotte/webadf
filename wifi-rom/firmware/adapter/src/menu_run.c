@@ -165,6 +165,9 @@ static menu_action_t fetch_step(menu_run_t *r) {
                r->f_failed ? "the upload failed" : "no progress for 60 s", (unsigned long)r->f_bytes,
                (unsigned long)r->f_size);
         menu_fetch_failed(&r->m);
+        // As if the fetch had never run in this event: a Return now starts a clean one (fetch_follow sees a start),
+        // an Esc now is still meant for the fetch (event_byte keeps it from ending the menu).
+        r->prev.fetch = r->prev.fetch_pct = -1;
         return MA_REDRAW;
     }
     if (r->f_bytes) menu_fetch_progress(&r->m, (int)((uint64_t)r->f_bytes * 100u / r->f_size));
@@ -213,6 +216,7 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
         end(r, MA_BOOT, r->f_idx, us);
         return;
     }
+    bool just_failed = f == MA_REDRAW && r->m.fetch < 0;   // the fetch failed at this event (fetch_step)
     menu_action_t a = menu_tick(&r->m, r->ms);
     if (a == MA_BOOT) { act(r, a, us); return; }
     menu_action_t b2 = MA_NONE;
@@ -228,6 +232,8 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
     } else {
         r->ticks++;
     }
+    // Esc / Cancel in the event a fetch failed was meant for the fetch: it is gone already; the menu stays.
+    if (b2 == MA_CANCEL && just_failed) b2 = MA_REDRAW;
     act(r, b2 != MA_NONE ? b2 : a != MA_NONE ? a : f, us);
     fetch_follow(r);
 }
