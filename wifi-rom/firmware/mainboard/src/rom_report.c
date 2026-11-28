@@ -129,8 +129,10 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
             if (!web_size(m->size)) continue;
             put(&o, "%s{\"size\":%lu,\"crc\":\"%08lx\",", first ? "" : ",", (unsigned long)m->size,
                 (unsigned long)m->crc32);
-            if (m->kick) put(&o, "\"ver\":%u,\"rev\":%u}", m->ver, m->rev);
-            else put(&o, "\"ver\":null,\"rev\":null}");
+            if (m->kick) put(&o, "\"ver\":%u,\"rev\":%u", m->ver, m->rev);
+            else put(&o, "\"ver\":null,\"rev\":null");
+            if (m->once) put(&o, ",\"o\":1");   // a once image (Boot once); left out otherwise, as before
+            put(&o, "}");
             first = false;
         }
     }

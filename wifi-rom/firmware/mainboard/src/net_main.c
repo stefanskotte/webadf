@@ -80,7 +80,7 @@ static rc_job_result_t s_job_res;     // its result, reported with every status 
 static bool s_have_res;
 // The image an add downloads (the WROM container) or a fetch reads back: PSRAM, which the SDK brings up at boot.
 static __uninitialized_psram("romimg") uint8_t s_img[ROM_WROM_MAX];
-static char s_rom_json[2560];         // the `rom` object as last built (worst case ~2.1 KB, test_report.c)
+static char s_rom_json[2560];         // the `rom` object as last built (worst case ~2.3 KB, test_report.c)
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 
 static provisioning_t prov;

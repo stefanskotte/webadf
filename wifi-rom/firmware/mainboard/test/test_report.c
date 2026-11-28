@@ -54,6 +54,28 @@ static void test_16bit_board(void) {
     CHECK(rom_board_bus(&b) == 16);
 }
 
+// A once image (Boot once) carries "o":1; a kept one nothing (old servers' parsers see the shape they know).
+static void test_once_image(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 7340032, 0, 1);
+    two_images(&b.port[0].list);
+    b.port[0].list.img[1].once = true;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK_STR(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"free\":7340032,\"running\":1,\"default\":0,\"images\":["
+                   "{\"size\":524288,\"crc\":\"9a15519d\",\"ver\":40,\"rev\":68},"
+                   "{\"size\":262144,\"crc\":\"0000beef\",\"ver\":null,\"rev\":null,\"o\":1}],\"jobAck\":0,\"job\":null}");
+    // a Kickstart once image: after ver/rev
+    b.port[0].list.img[1].once = false;
+    b.port[0].list.img[0].once = true;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "{\"size\":524288,\"crc\":\"9a15519d\",\"ver\":40,\"rev\":68,\"o\":1},"
+                      "{\"size\":262144,\"crc\":\"0000beef\",\"ver\":null,\"rev\":null}]") != NULL);
+    int count = 0;
+    for (const char *q = out; (q = strstr(q, "\"o\":")); q++) count++;
+    CHECK(count == 1);
+}
+
 static void test_16bit_on_port_b(void) {
     rom_board_t b;
     memset(&b, 0, sizeof b);
@@ -213,12 +235,13 @@ static void test_full_board_fits_and_overflow(void) {
     for (int i = 0; i < LINK_MAX_IMAGES; i++) {
         img(&b.port[0].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
         img(&b.port[1].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
+        b.port[0].list.img[i].once = true;   // more than an adapter ever holds (one, or two while one runs)
     }
     rc_job_result_t f = {.seq = 4000000000u, .ok = false, .index = -1};
     memset(f.error, 'x', sizeof f.error - 1);
     f.error[sizeof f.error - 1] = 0;
     int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
-    CHECK(n > 0 && n < 2200);   // net_main's status buffer has room for the worst case
+    CHECK(n > 0 && n < 2560);   // net_main's s_rom_json has room for the worst case
     printf("  worst case: %d bytes\n", n);
     CHECK(rom_report_json(out, n, &b, 4000000000u, &f) == -1);   // one byte short (the NUL)
     CHECK(rom_report_json(out, n + 1, &b, 4000000000u, &f) == n);
@@ -277,6 +300,7 @@ int main(void) {
     test_list_needed();
     test_16bit_board();
     test_16bit_on_port_b();
+    test_once_image();
     test_empty_board();
     test_pair_matching();
     test_pair_mismatch();

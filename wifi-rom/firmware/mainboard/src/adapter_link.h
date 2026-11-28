@@ -15,7 +15,8 @@
 #include <stdint.h>
 
 #define LINK_PORTS 2
-#define LINK_PROTO 2   // HELLO byte 0 of an adapter that has ARRANGE and READ
+#define LINK_PROTO 2        // HELLO byte 0 of an adapter that has ARRANGE and READ: the least the main board uses
+#define LINK_PROTO_ONCE 3   // ... and once images (WRITE_BEGIN's flags, LIST's flag bit 2): Boot once needs it
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
 typedef enum {
@@ -45,6 +46,7 @@ typedef struct {
     uint32_t offset, size, crc32;
     uint16_t ver, rev;
     bool kick, servable;
+    bool once;   // a once image (Boot once): the adapter deletes it at the next reset or power-on (proto 3)
 } link_image_t;
 
 #define LINK_MAX_IMAGES 32
@@ -101,6 +103,11 @@ link_status_t link_restart(int port, int i);
 // progress (may be NULL) is called after each block with the bytes sent so far.
 link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
                           void (*progress)(uint32_t done, uint32_t total));
+// The same with WRITE_BEGIN's flags (proto 3): LINK_UPLOAD_ONCE adds a once image (the adapter first deletes its other
+// once images, but the running one). flags 0 sends the old 8-byte WRITE_BEGIN, which every adapter takes: link_upload.
+#define LINK_UPLOAD_ONCE 0x01
+link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uint8_t flags, int *index,
+                                void (*progress)(uint32_t done, uint32_t total));
 
 // The boot menu's settings (menu_config.h's blob, little-endian, <= LINK_MENU_BLOB_MAX bytes) to the adapter, in
 // pieces of LINK_MENU_PIECE; the adapter commits on the last piece when the blob checks (LINK_E_FLASH if it doesn't).

@@ -23,6 +23,8 @@
 #define ERR_BUSY_MENU  "busy: the Amiga is in the boot menu or ROM switch"   // the banner, the start-up check too
 #define ERR_MENU_OLD   "the adapter's firmware is too old for the boot menu"   // it answered "unknown command"
 #define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
+#define ERR_BOOT_32    "restart on 32-bit boards comes later"                   // boot: the web's restart_32_later
+#define ERR_BOOT_OLD   "the adapter's firmware is too old for Boot once"        // boot: an adapter below proto 3
 
 #define K256 262144u
 #define K512 524288u
@@ -244,8 +246,8 @@ static bool parse_menu(const char *args, menu_config_t *m) {
 bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
     memset(a, 0, sizeof *a);
     if (!kind || !args) return false;
-    if (!strcmp(kind, "add")) {
-        a->kind = RJ_ADD;
+    if (!strcmp(kind, "add") || !strcmp(kind, "boot")) {
+        a->kind = kind[0] == 'a' ? RJ_ADD : RJ_BOOT;
         uint32_t size, bus;
         char sha[80];
         if (!json_str(args, "sha256", sha, sizeof sha) || strlen(sha) != 64) return false;
@@ -356,14 +358,25 @@ static int reported(int port, link_ref_t r) {
     return rom_reported_index(&l, rom_list_find(&l, r));
 }
 
+// Why a boot job can't run on this board (NULL: it can): restart into an image is 16-bit only for now, and the
+// adapter must know once images (proto 3). Before the bus check: a 32-bit board refuses whatever the ROM.
+static const char *boot_refused(int bus, const int *ports) {
+    if (bus != 16) return ERR_BOOT_32;
+    if (s_scan.port[ports[0]].hello.proto < LINK_PROTO_ONCE) return ERR_BOOT_OLD;
+    return NULL;
+}
+
 // The download took a while: look again. A port that holds it already (the job came again after a reboot that beat
 // the ack) is left alone; every other one needs the room before anything is written.
+//
+// A boot job (flags LINK_UPLOAD_ONCE) adds it as a once image, and only where the board can boot it (boot_refused).
 static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, const uint8_t *img, link_ref_t ref,
-                             int *index) {
+                             uint8_t flags, int *index) {
     int bus, ports[LINK_PORTS], n;
     const char *why;
     scan();
     if (!(n = rom_job_targets(&s_scan, &bus, ports, &why))) return why;
+    if ((flags & LINK_UPLOAD_ONCE) && (why = boot_refused(bus, ports))) return why;
     if (bus != a->bus) return ERR_WRONG_BUS;
     bool need[LINK_PORTS] = {false};
     for (int k = 0; k < n; k++) {
@@ -374,7 +387,7 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
     int at[LINK_PORTS] = {-1, -1};   // where each upload landed (WRITE_END)
     for (int k = 0; k < n; k++) {
         if (!need[k]) continue;
-        link_status_t st = link_upload(ports[k], img, a->size, &at[k], NULL);
+        link_status_t st = link_upload_flags(ports[k], img, a->size, flags, &at[k], NULL);
         if (st) {
             // A pair must hold the same images: take back the copies this job added on the other half, found by a
             // fresh LIST, else where its upload said it landed.
@@ -397,22 +410,17 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
     return NULL;
 }
 
-static const char *job_add(const rom_job_args_t *a, const rom_job_env_t *env, int *index) {
-    if (!env->buf || env->cap < ROM_WROM_MAX) return ERR_NO_MEMORY;
-    int bus, ports[LINK_PORTS], n;
-    const char *why;
-    scan();
-    if (!(n = rom_job_targets(&s_scan, &bus, ports, &why))) return why;
-    if (bus != a->bus) return ERR_WRONG_BUS;
-
+// Download a's WROM container into env->buf and check it is the ROM asked for: header, size, payload crc, sha256.
+// NULL with *ref its identity (the payload at env->buf + WROM_HEADER), else the error word.
+static const char *download_checked(const rom_job_args_t *a, const rom_job_env_t *env, link_ref_t *ref) {
     uint32_t len = 0;
     if (!env->download(env->ctx, a->sha256, env->buf, env->cap, &len)) return ERR_DOWNLOAD;
     const uint8_t *h = env->buf, *img = env->buf + WROM_HEADER;
     if (len < WROM_HEADER || le32(h) != WROM_MAGIC || le32(h + 4) != WROM_VERSION || le32(h + 8) != a->size ||
         len != WROM_HEADER + a->size)
         return ERR_BAD_IMAGE;
-    link_ref_t ref = {le32(h + 12), a->size};
-    if (crc32_update(0, img, a->size) != ref.crc) return ERR_CRC;
+    *ref = (link_ref_t){le32(h + 12), a->size};
+    if (crc32_update(0, img, a->size) != ref->crc) return ERR_CRC;
     sha256_t s;
     uint8_t d[32];
     char hex[65];
@@ -421,11 +429,57 @@ static const char *job_add(const rom_job_args_t *a, const rom_job_env_t *env, in
     sha256_final(&s, d);
     sha256_hex(d, hex);
     if (strcmp(hex, a->sha256)) return ERR_SHA;
+    return NULL;
+}
 
-    link_lock(UINT32_MAX);   // from the look below to the last write: the console waits
-    const char *err = add_write(a, env, img, ref, index);
+// Boot once's last step, the link held since the write: restart the board's one adapter into ref, found by a fresh LIST
+// (a once upload deletes the adapter's other once images: the indices move). *index: where it is in the next report.
+static const char *boot_restart(link_ref_t ref, int *index) {
+    int bus, ports[LINK_PORTS];
+    const char *why;
+    if (!rom_job_targets(&s_scan, &bus, ports, &why)) return why;   // add_write's look
+    static link_list_t l;
+    link_status_t st = link_list(ports[0], &l);
+    if (st) return rom_job_link_word(st);
+    int i = rom_list_find(&l, ref);
+    if (i < 0) return ERR_NOT_FOUND;
+    if ((st = link_restart(ports[0], i))) return rom_job_link_word(st);
+    *index = rom_reported_index(&l, i);
+    return NULL;
+}
+
+// add (flags 0) and boot (LINK_UPLOAD_ONCE): a first look at the board (so a job that can't be done isn't downloaded
+// for nothing), the download and its checks, then the write (add_write looks again). *ref: the image's identity.
+static const char *add_image(const rom_job_args_t *a, const rom_job_env_t *env, uint8_t flags, link_ref_t *ref,
+                             int *index) {
+    if (!env->buf || env->cap < ROM_WROM_MAX) return ERR_NO_MEMORY;
+    int bus, ports[LINK_PORTS], n;
+    const char *why;
+    scan();
+    if (!(n = rom_job_targets(&s_scan, &bus, ports, &why))) return why;
+    if ((flags & LINK_UPLOAD_ONCE) && (why = boot_refused(bus, ports))) return why;
+    if (bus != a->bus) return ERR_WRONG_BUS;
+    if ((why = download_checked(a, env, ref))) return why;
+
+    link_lock(UINT32_MAX);   // from the look below to the last write (boot: the restart): the console waits
+    const char *err = add_write(a, env, env->buf + WROM_HEADER, *ref, flags, index);
+    if (!err && (flags & LINK_UPLOAD_ONCE)) err = boot_restart(*ref, index);
     link_unlock();
+    if (err) *index = -1;
     return err;
+}
+
+static const char *job_add(const rom_job_args_t *a, const rom_job_env_t *env, int *index) {
+    link_ref_t ref;
+    return add_image(a, env, 0, &ref, index);
+}
+
+// Boot once: the ROM onto the board's one adapter as a once image unless it holds it already (once or kept: then
+// nothing is written), then the Amiga restarted into it (boot_restart). The crc comes with the download (the args name
+// the ROM by sha256), so an image already there is still downloaded, then left alone.
+static const char *job_boot(const rom_job_args_t *a, const rom_job_env_t *env, int *index) {
+    link_ref_t ref;
+    return add_image(a, env, LINK_UPLOAD_ONCE, &ref, index);
 }
 
 static const char *job_remove(const rom_job_args_t *a, int n, const int *ports) {
@@ -512,6 +566,8 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
         // does). An add doesn't hold it through its download, a fetch not through its upload.
         if (a.kind == RJ_ADD) {
             err = job_add(&a, env, &index);
+        } else if (a.kind == RJ_BOOT) {
+            err = job_boot(&a, env, &index);
         } else {
             link_lock(UINT32_MAX);
             int bus, ports[LINK_PORTS], n;

@@ -30,6 +30,7 @@ typedef struct {
     link_status_t fail_upload, fail_delete, fail_arrange, fail_restart, fail_read, fail_list;
     link_status_t fail_list_after;   // set as fail_list on the other port when this port's upload fails
     int uploads, deletes, arranges, restarts, reads;
+    uint8_t last_flags;   // the last upload's WRITE_BEGIN flags
     int last_delete, last_restart;
     link_ref_t arr_order[LINK_MAX_IMAGES];
     int arr_n;
@@ -108,18 +109,30 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
     return LINK_OK;
 }
 
-link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
-                          void (*progress)(uint32_t done, uint32_t total)) {
+// As the adapter (link.c WRITE_BEGIN): flags need proto 3; a once upload first deletes the other once images, but
+// the running one.
+link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uint8_t flags, int *index,
+                                void (*progress)(uint32_t done, uint32_t total)) {
     fake_port_t *p = &F[port];
     p->uploads++;
+    p->last_flags = flags;
+    if (flags && p->hello.proto < LINK_PROTO_ONCE) return LINK_E_ARGS;
     if (p->fail_upload) {
         if (p->fail_list_after) F[1 - port].fail_list = p->fail_list_after;
         return p->fail_upload;
     }
     if (p->hello.free < size) return LINK_E_SPACE;
+    if (flags & LINK_UPLOAD_ONCE)
+        for (int k = p->list.count - 1; k >= 0; k--)
+            if (p->list.img[k].once && k != p->list.current) {
+                list_remove(p, k);
+                if (p->list.current > k) p->list.current--;
+                if (p->list.selected > k) p->list.selected--;
+            }
     int i = p->list.count++;
     link_image_t *m = &p->list.img[i];
     memset(m, 0, sizeof *m);
+    m->once = flags & LINK_UPLOAD_ONCE;
     m->size = size;
     m->crc32 = crc32_update(0, img, size);
     p->bytes[i] = malloc(size);
@@ -522,7 +535,7 @@ static void test_add_32(void) {
     adapter(LINK_PORT_A, 1, 4u << 20);
     adapter(LINK_PORT_B, 2, 4u << 20);
     serve(K512, 5, sha);
-    link_upload(LINK_PORT_A, s_wrom + WROM_HEADER, K512, NULL, NULL);
+    link_upload_flags(LINK_PORT_A, s_wrom + WROM_HEADER, K512, 0, NULL, NULL);
     F[0].uploads = 0;
     r = run(6, "add", args);
     CHECK(r.ok && F[0].uploads == 0 && F[1].uploads == 1 && r.index == 0);
@@ -530,7 +543,7 @@ static void test_add_32(void) {
     reset_ports();
     adapter(LINK_PORT_A, 1, 4u << 20);
     adapter(LINK_PORT_B, 2, 4u << 20);
-    link_upload(LINK_PORT_A, s_wrom + WROM_HEADER, K512, NULL, NULL);
+    link_upload_flags(LINK_PORT_A, s_wrom + WROM_HEADER, K512, 0, NULL, NULL);
     F[1].fail_upload = LINK_E_SPACE;
     r = run(6, "add", args);
     CHECK(!r.ok && F[0].deletes == 0 && F[0].list.count == 1);
@@ -610,6 +623,164 @@ static void test_restart(void) {
     r = run(23, "restart", "{\"menu\":true}");
     CHECK(!r.ok && F[0].restarts == 0 && F[1].restarts == 0);
     CHECK_STR(r.error, "not on 32-bit");
+}
+
+static void test_boot_parse(void) {
+    rom_job_args_t a;
+    const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    CHECK(rom_job_parse("boot", args, &a));
+    CHECK(a.kind == RJ_BOOT && a.size == K256 && a.bus == 16);
+    CHECK_STR(a.sha256, sha);
+    // the same contract as add
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524289,\"bus\":16}", sha);
+    CHECK(!rom_job_parse("boot", args, &a));
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":8}", sha);
+    CHECK(!rom_job_parse("boot", args, &a));
+    CHECK(!rom_job_parse("boot", "{\"crc\":\"9a15519d\",\"size\":524288}", &a));
+    CHECK(!rom_job_parse("boot", "{}", &a));
+    // and add is still add
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    CHECK(rom_job_parse("add", args, &a) && a.kind == RJ_ADD);
+}
+
+// Not on the adapter: downloaded, checked, uploaded with the once flag, then restarted into where the fresh LIST has it.
+static void test_boot_absent(void) {
+    reset_all();
+    adapter(LINK_PORT_B, 0, 4u << 20);
+    F[1].hello.proto = LINK_PROTO_ONCE;
+    put_image(LINK_PORT_B, 1048576, 1);   // left out of the reported list
+    uint32_t old = put_image(LINK_PORT_B, K256, 3);
+    F[1].list.img[1].once = true;          // an older once image (not running): the adapter deletes it, the rest move
+    put_image(LINK_PORT_B, K512, 2);
+    F[1].list.selected = 2;
+    char sha[65];
+    uint32_t crc = serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    rc_job_result_t r = run(30, "boot", args);
+    CHECK(r.seq == 30 && r.ok && r.error[0] == 0);
+    CHECK(s_downloads == 1);
+    CHECK_STR(s_asked_sha, sha);
+    CHECK(F[1].uploads == 1 && F[1].last_flags == LINK_UPLOAD_ONCE);
+    CHECK(F[1].list.count == 3 && F[1].list.img[2].crc32 == crc && F[1].list.img[2].once);
+    CHECK(rom_list_find(&F[1].list, (link_ref_t){old, K256}) < 0);
+    CHECK(F[1].restarts == 1 && F[1].last_restart == 2);   // the fresh LIST's index, not WRITE_BEGIN's guess
+    CHECK(r.index == 1);
+    CHECK(F[1].deletes == 0 && F[0].uploads == 0);
+
+    // A bad download is refused before anything is written or restarted.
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    serve(K256, 4, sha);
+    s_wrom[WROM_HEADER + 7] ^= 1;   // the payload no longer matches the header's crc
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":262144,\"bus\":16}", sha);
+    r = run(31, "boot", args);
+    CHECK(!r.ok && r.index == -1 && F[0].uploads == 0 && F[0].restarts == 0);
+    CHECK_STR(r.error, "crc mismatch");
+
+    // The upload fails: no restart.
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    F[0].fail_upload = LINK_E_SPACE;
+    serve(K256, 4, sha);
+    r = run(32, "boot", args);
+    CHECK(!r.ok && F[0].uploads == 1 && F[0].restarts == 0);
+    CHECK_STR(r.error, "no room");
+
+    // The restart fails (the banner held it past the wait): failed, the image stays (gone at the next reset).
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    F[0].fail_restart = LINK_E_BUSY_MENU;
+    serve(K256, 4, sha);
+    r = run(33, "boot", args);
+    CHECK(!r.ok && r.index == -1 && F[0].uploads == 1 && F[0].restarts == 1 && F[0].list.count == 1);
+    CHECK_STR(r.error, "busy: the Amiga is in the boot menu or ROM switch");
+}
+
+// On the adapter already, kept or once: no upload, just the restart into it.
+static void test_boot_present(void) {
+    char sha[65];
+    for (int once = 0; once < 2; once++) {
+        reset_all();
+        adapter(LINK_PORT_A, 0, 4u << 20);
+        F[0].hello.proto = LINK_PROTO_ONCE;
+        uint32_t crc = serve(K512, 5, sha);
+        put_image(LINK_PORT_A, K256, 1);
+        // the same bytes as served, at index 1
+        int i = F[0].list.count++;
+        F[0].list.img[i].size = K512;
+        F[0].list.img[i].crc32 = crc;
+        F[0].list.img[i].once = once;
+        F[0].bytes[i] = malloc(K512);
+        memcpy(F[0].bytes[i], s_wrom + WROM_HEADER, K512);
+        put_image(LINK_PORT_A, K256, 2);
+        snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+        rc_job_result_t r = run(40 + once, "boot", args);
+        CHECK(r.ok && r.index == 1);
+        CHECK(F[0].uploads == 0 && F[0].deletes == 0 && F[0].list.count == 3);
+        CHECK(F[0].restarts == 1 && F[0].last_restart == 1);
+    }
+}
+
+static void test_boot_refused(void) {
+    char sha[65];
+    // a 32-bit pair: nothing downloaded, nothing written
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    F[0].hello.proto = F[1].hello.proto = LINK_PROTO_ONCE;
+    serve(K512, 6, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":32}", sha);
+    rc_job_result_t r = run(50, "boot", args);
+    CHECK(!r.ok && r.index == -1 && s_downloads == 0);
+    CHECK(F[0].uploads + F[1].uploads == 0 && F[0].restarts + F[1].restarts == 0);
+    CHECK_STR(r.error, "restart on 32-bit boards comes later");
+    // a 16-bit ROM for a pair: still the 32-bit refusal (the board can't, whatever the ROM)
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    r = run(51, "boot", args);
+    CHECK_STR(r.error, "restart on 32-bit boards comes later");
+
+    // a 32-bit ROM for a 16-bit board
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    serve(K512, 6, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":32}", sha);
+    r = run(52, "boot", args);
+    CHECK(!r.ok && s_downloads == 0 && F[0].uploads == 0 && F[0].restarts == 0);
+    CHECK_STR(r.error, "wrong bus");
+
+    // an adapter of link proto 2: too old, even for an image it holds (restart alone would do there, but the image
+    // would not be the once one the web shows)
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    CHECK(F[0].hello.proto == 2);
+    serve(K512, 6, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    r = run(53, "boot", args);
+    CHECK(!r.ok && r.index == -1 && s_downloads == 0 && F[0].uploads == 0 && F[0].restarts == 0);
+    CHECK_STR(r.error, "the adapter's firmware is too old for Boot once");
+    // ... and add still works on it, with the old WRITE_BEGIN (no flags)
+    r = run(54, "add", args);
+    CHECK(r.ok && F[0].uploads == 1 && F[0].last_flags == 0 && !F[0].list.img[0].once);
+
+    // no buffer (PSRAM missing)
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_ONCE;
+    rom_job_env_t e = env;
+    e.buf = NULL;
+    static rc_job_t j;
+    memset(&j, 0, sizeof j);
+    j.seq = 55;
+    snprintf(j.kind, sizeof j.kind, "boot");
+    snprintf(j.args, sizeof j.args, "%s", args);
+    r = rom_job_run(&j, &e);
+    CHECK(!r.ok && F[0].restarts == 0);
+    CHECK_STR(r.error, "no memory");
 }
 
 static void test_fetch(void) {
@@ -986,6 +1157,10 @@ int main(void) {
     test_remove();
     test_arrange();
     test_restart();
+    test_boot_parse();
+    test_boot_absent();
+    test_boot_present();
+    test_boot_refused();
     test_fetch();
     test_bad_job();
     test_frames();

@@ -264,7 +264,7 @@ link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms) {
         link_image_t *m = &l->img[i];
         m->offset = le32(e); m->size = le32(e + 4); m->crc32 = le32(e + 8);
         m->ver = le16(e + 12); m->rev = le16(e + 14);
-        m->kick = e[16] & 1; m->servable = e[16] & 2;
+        m->kick = e[16] & 1; m->servable = e[16] & 2; m->once = e[16] & 4;
     }
     return LINK_OK;
 }
@@ -304,7 +304,7 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
     return got == len ? LINK_OK : LINK_E_PROTOCOL;
 }
 
-static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, int *index,
+static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, uint8_t flags, int *index,
                                    void (*progress)(uint32_t done, uint32_t total)) {
     static uint8_t req[6 + UPLOAD_BLOCK];
     uint8_t b[8];
@@ -312,12 +312,13 @@ static link_status_t upload_locked(int port, const uint8_t *img, uint32_t size, 
     req[0] = 0x10;
     put32(req + 1, size);
     put32(req + 5, crc32_update(0, img, size));
+    req[9] = flags;   // sent only when set: an adapter before proto 3 takes the 8-byte form only
     // The adapter may first compact its store to make room: it answers "busy" once a step would take it past its 15 s
     // budget (adapter link.c COMPACT_BUDGET_US), keeping the work done, until there is room; each try waits up to
     // LINK_WAIT_WRITE_BEGIN for READY, as the step it is in always finishes. A 15 MB store compacts in well under 30
     // tries. Or the menu is open: WRITE_BEGIN waits LINK_BUSY_WAIT_MS for it (call_busy) and fails, nothing is lost yet;
     // the pieces below wait up to LINK_BUSY_UPLOAD_MS, the upload being under way.
-    link_status_t s = call_busy(port, req, 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN);
+    link_status_t s = call_busy(port, req, flags ? 10 : 9, b, sizeof b, &n, LINK_WAIT_WRITE_BEGIN);
     if (s) return s;
     for (uint32_t pos = 0; pos < size; pos += UPLOAD_BLOCK) {
         uint32_t k = size - pos < UPLOAD_BLOCK ? size - pos : UPLOAD_BLOCK;
@@ -373,8 +374,13 @@ link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len)
 
 link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,
                           void (*progress)(uint32_t done, uint32_t total)) {
+    return link_upload_flags(port, img, size, 0, index, progress);
+}
+
+link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uint8_t flags, int *index,
+                                void (*progress)(uint32_t done, uint32_t total)) {
     link_lock(UINT32_MAX);
-    link_status_t s = upload_locked(port, img, size, index, progress);
+    link_status_t s = upload_locked(port, img, size, flags, index, progress);
     link_unlock();
     return s;
 }

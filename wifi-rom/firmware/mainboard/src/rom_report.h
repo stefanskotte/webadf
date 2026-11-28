@@ -11,7 +11,8 @@
  * reports both ports. On a pair both adapters hold the same images: one list is reported, `free` is the smaller.
  *
  * Images the web can't name (sizes other than 256/512 KB: state.ts would refuse the whole object) are left out,
- * and the indices follow.
+ * and the indices follow. An image the adapter will delete at the next reset (a once image: Boot once) carries "o":1;
+ * a kept one carries nothing more.
  */
 #include <stdbool.h>
 #include <stdint.h>
