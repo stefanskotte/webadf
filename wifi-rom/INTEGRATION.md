@@ -105,6 +105,12 @@ MFM. Same status codes and handling as the image row of the floppy table.
     u8[] payload     the image as the 68k CPU sees it: big-endian, not byte-swapped, not split
                      into high/low halves, not encrypted
 
+The server always sends `version` 1. In the adapter's own flash store the same header also marks a *once*
+image (Boot once: deleted at the next reset or power-on): `version` 0xFFFF0001. Keeping it (Make default)
+programs the word to 1, which flash can do without an erase (bits 1 -> 0 only); deleting it does the same
+alongside clearing the magic. A reader of the store takes any `version` whose low half is 1, and treats only
+0xFFFF0001 as once (adapter/src/rom_bus.h).
+
 **The server normalises, the device lays out.** webadf turns every upload into this one canonical form
 (section 6). The Pico takes care of the machine-specific layout:
 

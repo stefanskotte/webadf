@@ -99,10 +99,36 @@ static int step_servable(romswitch_t *s, int from, int dir) {
 }
 static int next_servable(romswitch_t *s, int from) { return step_servable(s, from, 1); }
 
+/*
+ * Boot once: at every reset and at power-on the once images go (rom_store_delete: one program each, no erase: this runs
+ * while the Amiga is held in reset, before the start-up check is armed), and the list is read again. Kept: the image
+ * that is about to boot, `keep` (an index into entries[] as they are now, or -1), and, if no kept image could be
+ * served, the one rom_store_selected falls back to (so a store holding only once images still boots something). The
+ * running once image stays while the Amiga runs: a RESTART is not a reset. Returns where `keep` is after the rescan.
+ */
+static int drop_once(romswitch_t *s, int keep) {
+    bool kept_servable = false;
+    for (int i = 0; i < s->count; i++) kept_servable |= !s->entries[i].once && rom_entry_servable(&s->entries[i]);
+    if (keep < 0 && !kept_servable) keep = rom_store_selected(s->entries, s->count);
+    rom_entry_t was = {0};
+    if (keep >= 0) was = s->entries[keep];
+    int dropped = 0;
+    for (int i = 0; i < s->count; i++)
+        if (s->entries[i].once && i != keep) dropped += rom_store_delete(&s->entries[i]);
+    if (!dropped) return keep;
+    printf("switch    boot once: %d once image%s deleted\n", dropped, dropped == 1 ? "" : "s");
+    s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
+    if (keep < 0) return -1;
+    for (int i = 0; i < s->count; i++)
+        if (s->entries[i].offset == was.offset && s->entries[i].crc32 == was.crc32) return i;
+    return -1;
+}
+
 bool romswitch_init(romswitch_t *s) {
     memset(s, 0, sizeof *s);
     s->pending = -1;
     s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
+    drop_once(s, -1);   // power-on: the once images go
     s->current = rom_store_selected(s->entries, s->count);
     romswitch_menu_changed(s);
     return s->current >= 0;
@@ -134,7 +160,14 @@ bool romswitch_load(romswitch_t *s, int i) {
 // At a reset: read the store again (it may have changed over SWD), then put the image that should
 // boot in place if it isn't already.
 static void at_reset(romswitch_t *s) {
+    rom_entry_t pend = {0};
+    bool had_pending = s->pending >= 0 && s->pending < s->count;
+    if (had_pending) pend = s->entries[s->pending];
     s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
+    s->pending = -1;   // (found again by offset + CRC: the list may have changed)
+    for (int i = 0; had_pending && i < s->count; i++)
+        if (s->entries[i].offset == pend.offset && s->entries[i].crc32 == pend.crc32) s->pending = i;
+    s->pending = drop_once(s, s->pending);   // the once images go, unless one is about to boot
     romswitch_menu_changed(s);   // (the machine is quiet: time for the record's checks)
     s->current = -1;
     for (int i = 0; i < s->count; i++)

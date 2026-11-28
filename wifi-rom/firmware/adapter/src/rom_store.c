@@ -83,6 +83,8 @@ bool rom_store_delete(const rom_entry_t *e) {
     uint8_t page[FLASH_PAGE_SIZE];
     memset(page, 0xff, sizeof page);
     memset(page, 0, 4);   // the magic word: 0 = deleted; programming only clears bits, so no erase
+    page[4] = (uint8_t)WROM_VERSION;   // and the version word 1 (a once image's 0xFFFF0001 -> 1; a kept one's: as it is)
+    page[5] = page[6] = page[7] = 0;
     uint32_t irq = save_and_disable_interrupts();
     flash_range_program(e->offset, page, FLASH_PAGE_SIZE);
     restore_interrupts(irq);
@@ -196,7 +198,7 @@ int rom_store_order(rom_entry_t *e, int n) {
     for (int j = 0; j < st.n; j++) {
         uint32_t want = st.order[j];
         for (int i = k; i < n; i++)
-            if (e[i].offset == want) {   // bubble it down to k, keeping the rest in store order
+            if (e[i].offset == want && !e[i].once) {   // (a once image is never placed by the order)   // bubble it down to k, keeping the rest in store order
                 // (swaps, not a shift: GCC makes a shift into memmove, which the SDK puts in the full RAM)
                 for (int m = i; m > k; m--) { rom_entry_t t = e[m]; e[m] = e[m - 1]; e[m - 1] = t; }
                 k++;
@@ -214,6 +216,7 @@ typedef struct {
     uint32_t off;             // the node being looked at
     uint32_t size, crc;       // its header's (walk_node)
     bool live;                // magic set (not removed)
+    bool once;                // a once image (version word WROM_VERSION_ONCE)
     bool stop;                // arrived at a bridge to the end
     uint32_t bfrom, bto;
 } walk_t;
@@ -242,12 +245,13 @@ static void walk_begin(walk_t *w) {
 static bool walk_node(walk_t *w) {
     if (w->stop || w->off + 16 > ROM_STORE_END) return false;
     const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + w->off);
-    if ((h[0] != WROM_MAGIC && h[0] != 0) || h[1] != WROM_VERSION) return false;
+    if ((h[0] != WROM_MAGIC && h[0] != 0) || (h[1] & 0xffffu) != WROM_VERSION) return false;   // 1 or once
     uint32_t size = h[2];
     if (size == 0 || size > ROM_STORE_END - w->off - 16 || (size & 3)) return false;
     w->size = size;
     w->crc = h[3];
     w->live = h[0] == WROM_MAGIC;
+    w->once = h[1] == WROM_VERSION_ONCE;
     return true;
 }
 
@@ -266,6 +270,7 @@ int rom_store_scan(rom_entry_t *e, int max) {
         r->offset = w.off;
         r->size = w.size;
         r->crc32 = w.crc;
+        r->once = w.once;
         const uint8_t *p = rom_entry_data(r);
         if (w.size >= 16 && p[0] == 0x11 && (p[1] & 0xf0) == 0x10 && p[2] == 0x4e && p[3] == 0xf9) {
             r->kick = true;
@@ -297,7 +302,7 @@ bool rom_store_arrange(const uint32_t *offsets, int n, const rom_entry_t *def) {
         if (!live_image(offsets[j], 0, false)) return false;
         for (int i = 0; i < j; i++) if (offsets[i] == offsets[j]) return false;   // no repeats
     }
-    if (def && !live_image(def->offset, def->crc32, true)) return false;
+    if (def && (!live_image(def->offset, def->crc32, true) || !rom_store_keep(def))) return false;
     settings_t st = settings_now();
     uint32_t sel_off = def ? def->offset : st.sel_off, sel_crc = def ? def->crc32 : st.sel_crc;
     settings_write(sel_off, sel_crc, (rom_role_t)st.role, offsets, n, st.bfrom, st.bto);
@@ -353,7 +358,26 @@ const char *rom_role_name(rom_role_t r) {
     }
 }
 
+bool rom_store_keep(const rom_entry_t *e) {
+    xip_cache_invalidate_all();
+    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + e->offset);
+    if (e->offset < ROM_STORE_START || e->offset + 16 > ROM_STORE_END || h[0] != WROM_MAGIC || h[3] != e->crc32 ||
+        (h[1] & 0xffffu) != WROM_VERSION)
+        return false;
+    if (h[1] != WROM_VERSION_ONCE) return true;   // kept already
+    uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, 0xff, sizeof page);
+    page[4] = (uint8_t)WROM_VERSION;   // word 1 = 1: only bits 1 -> 0 (0xFFFF0001 -> 0x00000001), no erase
+    page[5] = page[6] = page[7] = 0;
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_program(e->offset, page, FLASH_PAGE_SIZE);
+    restore_interrupts(irq);
+    xip_cache_invalidate_all();
+    return h[1] == WROM_VERSION;
+}
+
 bool rom_store_select(const rom_entry_t *e) {
+    if (e->once && !rom_store_keep(e)) return false;   // Make default (and the banner's, the menu's): a kept image
     settings_t st = settings_now();
     if (st.sel_off == e->offset && st.sel_crc == e->crc32) return true;
     settings_write(e->offset, e->crc32, rom_role(), st.order, st.n, st.bfrom, st.bto);
@@ -414,13 +438,14 @@ static void program_page(uint32_t a, const uint8_t *page) {
 }
 
 // Programs a header page (words magic, version, size, crc; the rest left erased) and reads it back.
-static bool __attribute__((noinline)) write_header(uint32_t off, uint32_t magic, uint32_t size, uint32_t crc) {
+static bool __attribute__((noinline)) write_header(uint32_t off, uint32_t magic, uint32_t version, uint32_t size,
+                                                   uint32_t crc) {
     uint32_t page[FLASH_PAGE_SIZE / 4];
     memset(page, 0xff, sizeof page);
-    page[0] = magic; page[1] = WROM_VERSION; page[2] = size; page[3] = crc;
+    page[0] = magic; page[1] = version; page[2] = size; page[3] = crc;
     program_page(off, (const uint8_t *)page);
     const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + off);
-    return h[0] == magic && h[1] == WROM_VERSION && h[2] == size && h[3] == crc;
+    return h[0] == magic && h[1] == version && h[2] == size && h[3] == crc;
 }
 
 // Copies the payload of the image at src (size bytes) to dst, page by page through one page of RAM; the header's 16
@@ -485,7 +510,7 @@ bool rom_store_settle(void) {
     settings_t st = settings_now();
     if (st.bfrom == NONE) return true;
     erase_range(st.bfrom, FLASH_SECTOR_SIZE);
-    if (st.bto < ROM_STORE_END && !write_header(st.bfrom, 0, st.bto - st.bfrom - 16, 0)) return false;
+    if (st.bto < ROM_STORE_END && !write_header(st.bfrom, 0, WROM_VERSION, st.bto - st.bfrom - 16, 0)) return false;
     compact_settings(NONE, NONE, NONE, NONE);
     return !rom_store_compacting();
 }
@@ -494,13 +519,14 @@ bool rom_store_settle(void) {
 static int move_image(uint32_t src, uint32_t dst) {
     const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + src);
     uint32_t size = h[2], crc = h[3], span = span_of(size);
+    uint32_t version = h[1] == WROM_VERSION_ONCE ? WROM_VERSION_ONCE : WROM_VERSION;   // a once image moves still once
     bool detour = dst > src;
     compact_settings(dst, detour ? ROM_STORE_END : src, NONE, NONE);   // 1. the copy's place out of the chain
     if (!bridge_is(dst, detour ? ROM_STORE_END : src)) return -1;      // didn't take: dst may be in the chain
     erase_range(dst, span);                                            // 2. the copy, header last
     if (detour && dst + span < ROM_STORE_END) erase_range(dst + span, FLASH_SECTOR_SIZE);   // the chain ends after it
     copy_payload(src, dst, size);
-    if (!payload_ok(dst, size, crc) || !write_header(dst, WROM_MAGIC, size, crc)) {
+    if (!payload_ok(dst, size, crc) || !write_header(dst, WROM_MAGIC, version, size, crc)) {
         rom_store_settle();   // drops the copy
         return -1;
     }

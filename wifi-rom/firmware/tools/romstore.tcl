@@ -152,7 +152,8 @@ proc wrom_entries {} {
         if {$off + 16 > $WROM_END} break
         set h [read_memory [expr {0x14000000 + $off}] 32 4]
         lassign $h m v size crc
-        if {($m != 0x4d4f5257 && $m != 0) || $v != 1 || $size == 0 || $size > $WROM_END - $off - 16} break
+        # version: 1, or 0xFFFF0001 for a once image (Boot once; rom_bus.h): the low half is 1
+        if {($m != 0x4d4f5257 && $m != 0) || ($v & 0xffff) != 1 || $size == 0 || $size > $WROM_END - $off - 16} break
         if {$m != 0} { lappend out [list $i $off $size $crc]; incr i }
         set off [expr {($off + 16 + $size + 0xfff) & ~0xfff}]
     }

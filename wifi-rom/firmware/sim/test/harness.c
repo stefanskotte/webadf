@@ -13,7 +13,11 @@ void host_reset_flash(void) { flash_host_reset(); }
 
 static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
-uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
+static uint32_t write_image(const uint8_t *payload, uint32_t size, uint32_t version);
+
+uint32_t host_add_image(const uint8_t *payload, uint32_t size) { return host_add_image_v(payload, size, WROM_VERSION); }
+
+uint32_t host_add_image_v(const uint8_t *payload, uint32_t size, uint32_t version) {
     if (size == 0 || (size & 3)) return HOST_ADD_FAIL;
     if (rom_store_compacting() && !rom_store_settle()) return HOST_ADD_FAIL;   // as WRITE_BEGIN: a cut step closed first
     if (rom_store_full()) return HOST_ADD_FAIL;                                 // as WRITE_BEGIN: the table is full
@@ -22,10 +26,12 @@ uint32_t host_add_image(const uint8_t *payload, uint32_t size) {
         while (!rom_store_fits(size) && rom_store_compact_step() > 0) {}
         if (!rom_store_fits(size)) return HOST_ADD_FAIL;
     }
-    return host_write_image(payload, size);
+    return write_image(payload, size, version);
 }
 
-uint32_t host_write_image(const uint8_t *payload, uint32_t size) {
+uint32_t host_write_image(const uint8_t *payload, uint32_t size) { return write_image(payload, size, WROM_VERSION); }
+
+static uint32_t write_image(const uint8_t *payload, uint32_t size, uint32_t version) {
     uint32_t off = rom_store_end();
     uint32_t crc = crc32_update(0, payload, size);
     uint32_t erased_to = off, end = off + 16 + size;
@@ -50,7 +56,7 @@ uint32_t host_write_image(const uint8_t *payload, uint32_t size) {
     for (uint32_t i = 0; i < size / 4; i++) c = crc32_step_word(c, w[i]);
     if (~c != crc) return HOST_ADD_FAIL;
     memset(page, 0xff, sizeof page);
-    wr32(page, WROM_MAGIC); wr32(page + 4, WROM_VERSION); wr32(page + 8, size); wr32(page + 12, crc);
+    wr32(page, WROM_MAGIC); wr32(page + 4, version); wr32(page + 8, size); wr32(page + 12, crc);
     flash_range_program(off, page, FLASH_PAGE_SIZE);
     return off;
 }

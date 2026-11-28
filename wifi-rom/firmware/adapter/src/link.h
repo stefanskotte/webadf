@@ -18,6 +18,7 @@ typedef struct {
     uint32_t page_addr;        // its flash address, ~0 if none
     // upload in progress
     bool writing;
+    bool w_once;               // WRITE_BEGIN's flags bit 0: the header goes in as a once image (in the padding)
     uint32_t w_off, w_size, w_crc, w_pos, w_erased_to;
     uint32_t frames, errors;
     uint32_t free;             // rom_store_free() as last worked out, for HELLO while the banner or menu runs

@@ -5,6 +5,7 @@
 #include "hardware/flash.h"
 #include "harness.h"
 #include "pico/platform.h"
+#include "rom_bus.h"
 
 static uint8_t img[3][K256];
 
@@ -587,6 +588,143 @@ static void test_find_skips_used(void) {
     CHECK(rom_entry_find(e, 4, 2, K256, NULL, 0) == 1);
 }
 
+// ---- once images (boot once): header word 1 = WROM_VERSION_ONCE; kept by programming it to 1, no erase
+
+static uint32_t hdr_word(uint32_t off, int i) { return ((const uint32_t *)(wifirom_sim_flash + off))[i]; }
+
+// A, O (once), B: the scan sets `once` on O only; rom_entry_t is the size it was (the flag is in its padding).
+static void once3(uint32_t offs[3]) {
+    host_reset_flash();
+    make_payload(img[0], K256, 34, 5, 11);
+    make_payload(img[1], K256, 40, 68, 12);
+    make_payload(img[2], K256, 47, 111, 13);
+    offs[0] = host_add_image(img[0], K256);
+    offs[1] = host_add_image_v(img[1], K256, WROM_VERSION_ONCE);
+    offs[2] = host_add_image(img[2], K256);
+}
+
+static void test_once_scan(void) {
+    CHECK(sizeof(rom_entry_t) == 20);
+    uint32_t offs[3];
+    once3(offs);
+    CHECK(hdr_word(offs[1], 1) == WROM_VERSION_ONCE && hdr_word(offs[0], 1) == WROM_VERSION);
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3);
+    CHECK(!e[0].once && e[1].once && !e[2].once);
+    CHECK(e[1].offset == offs[1] && rom_entry_crc_ok(&e[1]) && e[1].kick && e[1].ver == 40);
+    CHECK(e[2].offset == offs[2]);   // the chain walks on past a once header
+    CHECK(rom_store_end() == offs[2] + span_of(K256));
+}
+
+// A once image is never named in the menu order: named in an ARRANGE, it still lists after the named ones.
+static void test_once_not_named(void) {
+    uint32_t offs[3];
+    once3(offs);
+    uint32_t o[3] = {offs[1], offs[2], offs[0]};
+    CHECK(rom_store_arrange(o, 3, NULL));
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_order(e, rom_store_scan(e, ROM_STORE_MAX));
+    CHECK(n == 3 && e[0].offset == offs[2] && e[1].offset == offs[0] && e[2].offset == offs[1] && e[2].once);
+}
+
+static void test_once_keep(void) {
+    uint32_t offs[3];
+    once3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    rom_store_scan(e, ROM_STORE_MAX);
+    flash_host_cut_after(0, 0);   // zeroes the counters
+    CHECK(rom_store_keep(&e[1]));
+    CHECK(flash_host_ops() == 1 && flash_host_erases() == 0);   // one program, no erase
+    CHECK(hdr_word(offs[1], 0) == WROM_MAGIC && hdr_word(offs[1], 1) == WROM_VERSION);
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3 && !e[0].once && !e[1].once && !e[2].once && rom_entry_crc_ok(&e[1]));
+    flash_host_cut_after(0, 0);
+    CHECK(rom_store_keep(&e[1]) && rom_store_keep(&e[0]));   // a kept image: nothing to do
+    CHECK(flash_host_ops() == 0);
+    rom_entry_t stale = e[2];
+    stale.crc32 ^= 1;
+    stale.once = true;
+    CHECK(!rom_store_keep(&stale) && flash_host_ops() == 0);   // not the image at that offset: nothing written
+    CHECK(hdr_word(offs[2], 1) == WROM_VERSION);
+}
+
+// Make default (SELECT, the boot menu's Set default, the banner's countdown) and ARRANGE's default keep a once image.
+static void test_once_select_keeps(void) {
+    uint32_t offs[3];
+    once3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(rom_store_select(&e[1]));
+    n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3 && !e[1].once && rom_store_selected(e, n) == 1);
+    once3(offs);
+    n = rom_store_scan(e, ROM_STORE_MAX);
+    uint32_t o[1] = {offs[2]};
+    CHECK(rom_store_arrange(o, 1, &e[1]));
+    n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3 && !e[1].once && rom_store_selected(e, n) == 1);
+}
+
+// Deleting a once image also programs its version word to 1 (the same page, no erase): a removed image older
+// firmware and swd.sh walk over too.
+static void test_once_delete(void) {
+    uint32_t offs[3];
+    once3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    rom_store_scan(e, ROM_STORE_MAX);
+    flash_host_cut_after(0, 0);
+    CHECK(rom_store_delete(&e[1]));
+    CHECK(flash_host_ops() == 1 && flash_host_erases() == 0);
+    CHECK(hdr_word(offs[1], 0) == 0 && hdr_word(offs[1], 1) == WROM_VERSION && hdr_word(offs[1], 2) == K256);
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 2 && e[0].offset == offs[0] && e[1].offset == offs[2]);
+}
+
+// Compaction moves a once image as it is: still once (a kept upload's compaction must not keep it).
+static void test_once_survives_compaction(void) {
+    uint32_t offs[3];
+    once3(offs);
+    rom_entry_t e[ROM_STORE_MAX];
+    rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(rom_store_delete(&e[0]));
+    CHECK(rom_store_compact());
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 2 && e[0].offset == ROM_STORE_START && e[0].once && rom_entry_crc_ok(&e[0]));
+    CHECK(!e[1].once && rom_entry_crc_ok(&e[1]));
+}
+
+// Power cut during a keep or a delete of a once image, with each tear length: the store stays whole (every image
+// listed, good CRCs), the image is once or kept (keep) / there or gone (delete), and doing it again finishes it.
+static void test_cut_during_once_keep_delete(void) {
+    for (int del = 0; del < 2; del++)
+        for (unsigned t = 0; t < NTEARS; t++) {
+            uint32_t offs[3];
+            once3(offs);
+            rom_entry_t e[ROM_STORE_MAX];
+            rom_store_scan(e, ROM_STORE_MAX);
+            flash_host_cut_after(1, tears[t]);
+            int cut = setjmp(flash_host_cut_jmp);
+            if (!cut) { if (del) rom_store_delete(&e[1]); else rom_store_keep(&e[1]); }
+            flash_host_cut_after(0, 0);
+            CHECK(cut);
+            int n = rom_store_scan(e, ROM_STORE_MAX);
+            CHECK(n == (del ? 2 : 3) || n == 3);
+            CHECK(e[0].offset == offs[0] && e[n - 1].offset == offs[2]);
+            for (int i = 0; i < n; i++) CHECK(rom_entry_crc_ok(&e[i]));
+            CHECK(rom_store_end() == offs[2] + span_of(K256));
+            if (n == 3) {
+                CHECK(e[1].offset == offs[1]);
+                if (del) CHECK(rom_store_delete(&e[1]));
+                else CHECK(rom_store_keep(&e[1]));
+            }
+            n = rom_store_scan(e, ROM_STORE_MAX);
+            if (del) CHECK(n == 2 && e[1].offset == offs[2]);
+            else CHECK(n == 3 && !e[1].once);
+            CHECK(host_add_image(img[0], K256) != HOST_ADD_FAIL);   // and the store still takes an image
+        }
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"scan of 3 added images", test_scan_three},
@@ -608,6 +746,13 @@ int main(void) {
         {"a full table refuses an add; free is 0", test_full_table_refuses_add},
         {"find by {crc, size} skips copies already used", test_find_skips_used},
         {"compaction with more live images than the table is safe", test_compaction_with_overfull_table},
+        {"once: the scan sets the flag; the chain walks on", test_once_scan},
+        {"once: never named in the menu order", test_once_not_named},
+        {"once: keep is one program, no erase", test_once_keep},
+        {"once: select and ARRANGE's default keep it", test_once_select_keeps},
+        {"once: delete clears the magic and the once mark", test_once_delete},
+        {"once: compaction moves it still once", test_once_survives_compaction},
+        {"once: cut during keep / delete (tear lengths)", test_cut_during_once_keep_delete},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }

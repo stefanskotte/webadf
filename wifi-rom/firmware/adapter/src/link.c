@@ -13,6 +13,7 @@
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
  *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
  *                        (free: the largest image an upload can add now or after a compaction)
+ *                        proto: 3 (2 before once images: no WRITE_BEGIN flags, no LIST bit 2).
  *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
  *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 5 the start-up check
  *                        runs (at a reset: well under a ms, or until the keyboard's power-up stream ends), 6 the boot
@@ -20,19 +21,22 @@
  *                        in reset the check only watches: phase 0.)
  *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
  *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
- *                        in this role). Every index on the link is a position in this list.
+ *                        in this role, bit 2 a once image: deleted at the next reset or power-on, proto 3).
+ *                        Every index on the link is a position in this list.
  *   0x03 SELECT i     boot image i from the Amiga's next reset
  *   0x04 ROLE r       0 = 16-bit, 1 = high half, 2 = low half; from the next reset
  *   0x05 DELETE i     clear image i's magic (its space comes back when an upload needs it: WRITE_BEGIN)
  *   0x06 LOG          -> the printf output since the last LOG (up to the ring's size; older text is lost)
  *   0x07 RESTART i    restart the running Amiga into image i now (0xff: into the boot menu, banner/menu.S, the running
  *                     image highlighted, chip RAM kept: romswitch_menu; 0xfc: into the banner, for the bench),
- *                     with no reset line: the adapter catches the CPU in the ROM (romswitch_trap). Answered at once;
+ *                     with no reset line: the adapter catches the CPU in the ROM (romswitch_trap). A RESTART is not a
+ *                     reset: a once image restarted into runs on, and goes only at the next reset. Answered at once;
  *                     the restart takes a frame or two (the menu: until the Amiga has chosen; the countdown ends it),
  *                     and the adapter is BUSY until it is done.
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
  *                     (images not named follow in store order) and, if has_default, the default; one
- *                     settings write. Two copies of one image (same crc and size) are named by naming it
+ *                     settings write. A once image named is not placed by the order (it follows the named ones);
+ *                     one named as the default is kept (as SELECT keeps it). Two copies of one image (same crc and size) are named by naming it
  *                     twice: each naming takes the next copy, in menu order, not named yet. Bad arguments if an
  *                     image isn't in the store, is named more often than it has copies, or the default can't be
  *                     served in this role. (The default's 8 bytes may be left out when has_default is 0.)
@@ -48,7 +52,11 @@
  *                     6 if it doesn't check or a write failed, and the config in force is unchanged.
  *   0x0B MENU_GET     offset u16 -> total u16, then the stored blob's bytes [offset, offset + 512) (fewer at its
  *                     end). total 0: no config stored (the menu uses its defaults). Bad arguments if offset > total.
- *   0x10 WRITE_BEGIN size u32, crc u32     -> offset u32 where it goes
+ *   0x10 WRITE_BEGIN size u32, crc u32 [, flags u8]   -> offset u32 where it goes
+ *        flags (proto 3; left out: 0, as before): bit 0 = a once image (Boot once): every other once image is
+ *        deleted first (except the one running, if it is one: it goes at the next reset), and WRITE_END writes the header as a once image (header word 1 = 0xFFFF0001, rom_bus.h).
+ *        A once image is deleted at the next reset or power-on (romswitch.c); SELECT, ARRANGE's default, the banner
+ *        and the boot menu's Set default keep it (rom_store_keep: no erase). Other bits: bad arguments.
  *        If the end lacks room but removed images' space would make it fit, the store is compacted first
  *        (rom_store.c; the Amiga keeps running). That can take a while: after COMPACT_BUDGET_US of it the answer is
  *        status 7 (busy), with the work so far kept: send WRITE_BEGIN again to carry on.
@@ -98,7 +106,7 @@
 #include "rom_store.h"
 
 #define LINK_SPI spi1
-#define PROTO 2
+#define PROTO 3   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -327,11 +335,11 @@ static int handle(uint32_t n, uint32_t *plen) {
             p = put32(p, e->crc32);
             p = put16(p, e->ver);
             p = put16(p, e->rev);
-            *p++ = (uint8_t)(e->kick | rom_entry_servable(e) << 1);
+            *p++ = (uint8_t)(e->kick | rom_entry_servable(e) << 1 | e->once << 2);
         }
         break;
     }
-    case 0x03:   // SELECT i
+    case 0x03:   // SELECT i (a once image: kept, rom_store_select)
         rescan();
         if (na != 1 || a[0] >= SW->count || !rom_entry_servable(&SW->entries[a[0]])) return ST_ARGS;
         if (!rom_store_select(&SW->entries[a[0]])) return ST_FLASH;
@@ -420,12 +428,22 @@ static int handle(uint32_t n, uint32_t *plen) {
         for (uint32_t i = 0; i < len; i++) *(volatile uint8_t *)p++ = b[off + i];
         break;
     }
-    case 0x10: {   // WRITE_BEGIN size crc
-        if (na != 8) return ST_ARGS;
-        uint32_t size = get32(a), crc = get32(a + 4);
-        if (size == 0 || (size & 3)) return ST_ARGS;
+    case 0x10: {   // WRITE_BEGIN size crc [flags]
+        if (na != 8 && na != 9) return ST_ARGS;
+        uint32_t size = get32(a), crc = get32(a + 4), flags = na == 9 ? a[8] : 0;
+        if (size == 0 || (size & 3) || (flags & ~1u)) return ST_ARGS;
         L->writing = false;
         if (rom_store_compacting() && !rom_store_settle()) return ST_FLASH;   // a step cut short: closed first
+        if (flags & 1) {   // a once image: the other once images go first (their space counts for this one), but
+            rescan();      // not the one running: a RESTART needs a running image to catch (romswitch_trap); it goes
+            int dropped = 0;   // at the next reset
+            for (int i = 0; i < SW->count; i++)
+                if (SW->entries[i].once && i != SW->current) {
+                    if (!rom_store_delete(&SW->entries[i])) return ST_FLASH;
+                    dropped++;
+                }
+            if (dropped) { printf("link      upload: %d older once image%s deleted\n", dropped, dropped == 1 ? "" : "s"); rescan(); }
+        }
         if (rom_store_full()) return ST_SPACE;   // ROM_STORE_MAX live: a scan would never list another
         if (!rom_store_fits(size)) {   // compact first, if that would make it fit
             if (rom_store_free() < size) return ST_SPACE;
@@ -442,6 +460,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         }
         uint32_t off = rom_store_end();
         L->writing = true;
+        L->w_once = flags & 1;
         L->w_off = off;
         L->w_size = size;
         L->w_crc = crc;
@@ -449,7 +468,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         L->w_erased_to = off;   // nothing erased yet: each sector as the stream reaches it
         L->page_addr = ~0u;
         p = put32(p, off);
-        printf("link      upload: %lu bytes to @%07lx\n", (unsigned long)size, (unsigned long)off);
+        printf("link      upload: %lu bytes to @%07lx%s\n", (unsigned long)size, (unsigned long)off, L->w_once ? " (once)" : "");
         break;
     }
     case 0x11: {   // WRITE_DATA pos data
@@ -473,7 +492,7 @@ static int handle(uint32_t n, uint32_t *plen) {
             return ST_CRC;
         }
         memset(L->page, 0xff, sizeof L->page);   // the header last: from here on the image exists
-        put32(put32(put32(put32(L->page, WROM_MAGIC), WROM_VERSION), L->w_size), L->w_crc);
+        put32(put32(put32(put32(L->page, WROM_MAGIC), L->w_once ? WROM_VERSION_ONCE : WROM_VERSION), L->w_size), L->w_crc);
         flash_program_page(L->w_off, L->page);
         xip_cache_invalidate_all();
         rescan();

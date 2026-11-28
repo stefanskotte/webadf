@@ -32,7 +32,10 @@ typedef struct rom_entry {
     uint32_t crc32;    // from the header
     uint16_t ver, rev; // Kickstart version.revision (bytes 12-15), if it looks like a Kickstart
     bool kick;         // starts like a Kickstart: $111x then JMP
+    bool once;         // a once image (header word 1 = WROM_VERSION_ONCE): deleted at the next reset or power-on
 } rom_entry_t;
+// The flag sits in the struct's padding: romswitch_t (USB RAM, full) holds ROM_STORE_MAX of these.
+_Static_assert(sizeof(rom_entry_t) == 20, "rom_entry_t must not grow");
 
 // Fills e[] with the images in flash, in store order. Returns how many.
 int rom_store_scan(rom_entry_t *e, int max);
@@ -44,6 +47,7 @@ int rom_store_scan(rom_entry_t *e, int max);
  * scan whose indices anyone sees (romswitch, the link) is followed by it, so an index is a menu position.
  */
 int rom_store_order(rom_entry_t *e, int n);
+// (A once image is never placed by the settings' order, even if named there: it lists after the named ones.)
 int rom_store_order_len(void);   // how many images the settings name (0 = store order)
 // Saves the menu order (offsets of live images, no repeats, n <= ROM_STORE_MAX) and, if def, the default:
 // one settings write. False, with nothing written, if an offset or def isn't a live image.
@@ -89,13 +93,17 @@ bool rom_store_read(const rom_entry_t *e, uint32_t pos, uint32_t len, uint8_t *o
 // Which image boots. Returns the index into e[] of the selected one, or of the first servable image
 // if nothing valid is selected, or -1 if none can be served.
 int rom_store_selected(const rom_entry_t *e, int n);
-// Remembers e as the image to boot (erases and writes one sector; safe while serving).
+// Remembers e as the image to boot (erases and writes one sector; safe while serving). A once image is kept first.
 bool rom_store_select(const rom_entry_t *e);
+// Makes a once image a kept one: its header word 1 programmed to WROM_VERSION (one program, no erase). True if e is
+// kept now (also when it was already); false, writing nothing, if no live image with e's CRC is at e's offset.
+bool rom_store_keep(const rom_entry_t *e);
 
 // The flash offset just past the last image (deleted ones included): where the next one goes.
 uint32_t rom_store_end(void);
 // Deletes an image: its magic word is cleared to 0 (one program, no erase; the scan skips it). The space comes
-// back with the next compaction.
+// back with the next compaction. The same program turns a once image's version word to 1: a removed image as older
+// firmware and swd.sh know it.
 bool rom_store_delete(const rom_entry_t *e);
 
 /*

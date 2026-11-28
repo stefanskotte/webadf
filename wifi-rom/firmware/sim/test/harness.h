@@ -23,6 +23,9 @@ void host_reset_flash(void);   // a blank 16 MB flash, no cut armed
  * HOST_ADD_FAIL if refused or the CRC failed. Flash calls may longjmp (flash_host_cut_after).
  */
 uint32_t host_add_image(const uint8_t *payload, uint32_t size);
+// As host_add_image, with the header's version word given: WROM_VERSION_ONCE writes a once image (link WRITE_BEGIN's
+// flags bit 0; this does not delete other once images, as the link does).
+uint32_t host_add_image_v(const uint8_t *payload, uint32_t size, uint32_t version);
 // The write alone, at rom_store_end(), with none of the refusals (what older firmware could leave: a 33rd image).
 uint32_t host_write_image(const uint8_t *payload, uint32_t size);
 

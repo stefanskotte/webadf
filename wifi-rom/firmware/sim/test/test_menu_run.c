@@ -1473,6 +1473,128 @@ static void t_peek_link_answers(void) {
     CHECK(link_call((uint8_t[]){0x0B, 0, 0}, 3, &n) == 7);   // MENU_GET too
 }
 
+// ---- boot once: once images over the link (WRITE_BEGIN's flags), gone at the next reset or power-on
+
+// An upload as the main board makes it: WRITE_BEGIN (flags < 0: the 8-byte form older main boards send), the data
+// in 1024-byte frames, WRITE_END. Returns the first failing status (0: done) and *idx, the new image's index.
+static int link_upload(const uint8_t *p, uint32_t size, int flags, int *idx) {
+    static uint8_t req[1 + 4 + 1024];
+    uint32_t n, crc = crc32_update(0, p, size);
+    req[0] = 0x10;
+    for (int i = 0; i < 4; i++) { req[1 + i] = (uint8_t)(size >> (8 * i)); req[5 + i] = (uint8_t)(crc >> (8 * i)); }
+    req[9] = (uint8_t)flags;
+    int st = link_call(req, flags < 0 ? 9 : 10, &n);
+    if (st) return st;
+    for (uint32_t pos = 0; pos < size; pos += 1024) {
+        uint32_t len = size - pos < 1024 ? size - pos : 1024;
+        req[0] = 0x11;
+        for (int i = 0; i < 4; i++) req[1 + i] = (uint8_t)(pos >> (8 * i));
+        memcpy(req + 5, p + pos, len);
+        if ((st = link_call(req, 5 + len, &n))) return st;
+    }
+    if ((st = link_call((uint8_t[]){0x12}, 1, &n))) return st;
+    *idx = (int8_t)lb.tx[4];
+    return 0;
+}
+
+// LIST's flags byte of image i (bit 0 Kickstart, bit 1 servable, bit 2 once), or -1; *cnt the count.
+static int list_flags(int i, int *cnt) {
+    uint32_t n;
+    if (link_call((uint8_t[]){0x02}, 1, &n) != 0) return -1;
+    *cnt = lb.tx[4];
+    return i < *cnt ? lb.tx[4 + 3 + 17 * i + 16] : -1;
+}
+
+// Where an image with this payload's CRC is in the store now (a fresh scan), or -1.
+static int stored(const uint8_t *p, bool *once) {
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    uint32_t crc = crc32_update(0, p, K256);
+    for (int i = 0; i < n; i++)
+        if (e[i].crc32 == crc) { if (once) *once = e[i].once; return i; }
+    return -1;
+}
+
+static uint8_t extra[3][K256];
+
+static void t_link_once_upload(void) {
+    setup(70, -1);
+    link_init(&lb, &sw);
+    uint32_t n;
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 3);   // HELLO: protocol 3
+    for (int i = 0; i < 3; i++) make_payload(extra[i], K256, 40, (uint16_t)(70 + i), 700u + (unsigned)i);
+    int idx = -1, cnt = 0;
+    bool once = false;
+    CHECK(link_upload(extra[0], K256, 1, &idx) == 0 && idx == 3);   // once
+    CHECK(list_flags(idx, &cnt) == (1 | 2 | 4) && cnt == 4 && sw.entries[idx].once);
+    CHECK(list_flags(0, &cnt) == (1 | 2));                         // a kept one: bit 2 clear
+    CHECK(stored(extra[0], &once) == 3 && once);
+    CHECK(link_upload(extra[1], K256, 1, &idx) == 0);   // another once: the first one goes
+    CHECK(stored(extra[0], NULL) < 0 && stored(extra[1], &once) >= 0 && once);
+    CHECK(list_flags(idx, &cnt) == (1 | 2 | 4) && cnt == 4);
+    CHECK(link_upload(extra[2], K256, -1, &idx) == 0);   // no flags byte, as today: kept, the once one stays
+    CHECK(list_flags(idx, &cnt) == (1 | 2) && cnt == 5);
+    CHECK(stored(extra[2], &once) >= 0 && !once && stored(extra[1], &once) >= 0 && once);
+    CHECK(link_upload(img[0], K256, 0, &idx) == 0);   // flags 0: kept, the once one stays
+    CHECK(list_flags(idx, &cnt) == (1 | 2) && cnt == 6 && stored(extra[1], NULL) >= 0);
+    uint8_t bad[11] = {0x10, 0, 0, 4, 0, 1, 2, 3, 4, 2};   // an unknown flag bit: refused, nothing deleted
+    CHECK(link_call(bad, 10, &n) == 2 && stored(extra[1], NULL) >= 0);
+    CHECK(link_call(bad, 11, &n) == 2);   // too long
+    // SELECT of the once image keeps it (Make default)
+    int o = -1;
+    for (int i = 0; i < sw.count; i++) if (sw.entries[i].once) o = i;
+    CHECK(o >= 0 && link_call((uint8_t[]){0x03, (uint8_t)o}, 2, &n) == 0);
+    CHECK(stored(extra[1], &once) >= 0 && !once && rom_store_selected(sw.entries, sw.count) == o);
+}
+
+// The trap into image i, as a link RESTART: the CPU caught, the catch code, FINAL, the image.
+static bool restart_into(int i) {
+    if (!romswitch_trap(&sw, i, false)) return false;
+    uint32_t at = catch_at(0x1000);
+    if (at == ~0u) return false;
+    for (uint32_t k = 0; k < 8; k++) bus(at + k);
+    banner_final();
+    return serving(i);
+}
+
+static void t_once_gone_at_reset(void) {
+    setup(71, -1);
+    link_init(&lb, &sw);
+    make_payload(extra[0], K256, 40, 80, 710);
+    memcpy(extra[0] + 4, img[0] + 4, 4);   // the reset PC, as the others
+    int idx = -1, cnt = 0;
+    CHECK(link_upload(extra[0], K256, 1, &idx) == 0 && idx == 3);
+    CHECK(restart_into(idx));   // a RESTART is not a reset: it runs, and stays
+    amiga_runs(2000);
+    CHECK(serving(3) && list_flags(3, &cnt) == (1 | 2 | 4) && cnt == 4 && (int8_t)lb.tx[4 + 2] == 3);
+    // Boot once another while the first runs: the running one stays (a RESTART needs it), the new one is restarted into
+    make_payload(extra[1], K256, 40, 82, 711);
+    memcpy(extra[1] + 4, img[0] + 4, 4);
+    CHECK(link_upload(extra[1], K256, 1, &idx) == 0 && idx == 4 && stored(extra[0], NULL) >= 0);
+    CHECK(restart_into(idx));
+    amiga_runs(2000);
+    CHECK(serving(4) && list_flags(4, &cnt) == (1 | 2 | 4) && cnt == 5);
+    held_in_reset(600);   // a reset: the once images go, the default boots
+    CHECK(stored(extra[0], NULL) < 0 && stored(extra[1], NULL) < 0 && sw.count == 3 && serving(0));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && serving(0));
+    auto_poll = false;
+    CHECK(list_flags(0, &cnt) == (1 | 2) && cnt == 3);
+}
+
+static void t_once_gone_at_power_on(void) {
+    setup(72, -1);
+    make_payload(extra[0], K256, 40, 81, 720);
+    CHECK(host_add_image_v(extra[0], K256, WROM_VERSION_ONCE) != HOST_ADD_FAIL);
+    CHECK(romswitch_init(&sw) && sw.count == 3 && sw.current == 0 && stored(extra[0], NULL) < 0);
+    // Nothing else to boot: the once image is kept (and served), not deleted.
+    host_reset_flash();
+    CHECK(host_add_image_v(extra[0], K256, WROM_VERSION_ONCE) != HOST_ADD_FAIL);
+    CHECK(romswitch_init(&sw) && sw.count == 1 && sw.current == 0 && sw.entries[0].once);
+    CHECK(romswitch_load(&sw, sw.current));
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"menu run: program installed, state in the table's scratch", t_install},
@@ -1514,6 +1636,9 @@ int main(void) {
         {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
         {"start-up: a park store that lands late: no check, a plain boot", t_peek_late_park_store},
         {"start-up: the link answers while it watches; busy while it runs", t_peek_link_answers},
+        {"boot once: WRITE_BEGIN's once flag, LIST's bit 2, older form as today, proto 3", t_link_once_upload},
+        {"boot once: runs after a RESTART, gone at the next reset, the default boots", t_once_gone_at_reset},
+        {"boot once: gone at power-on (kept if nothing else can boot)", t_once_gone_at_power_on},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

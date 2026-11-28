@@ -282,6 +282,8 @@ def cmd_list(l):
         what = f"Kickstart {ver}.{rev}" if flags & 1 else "ROM image"
         mark = ("*" if i == sel else " ") + (">" if i == cur else " ")
         note = "" if flags & 2 else "  [wrong size for this role]"
+        if flags & 4:
+            note += "  (once: gone at the next reset)"
         print(f"{mark} {i:2d}  @0x{off:07x}  {size // 1024:4d} KB  crc32 {crc:08x}  {what}{note}")
     print("   (menu order; * = selected for the next reset, > = being served now)")
 

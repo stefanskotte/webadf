@@ -18,3 +18,4 @@ void flash_host_reset(void);                 // all 0xff, no cut armed, counters
 void flash_host_cut_after(int ops, size_t bytes);
 extern jmp_buf flash_host_cut_jmp;
 int flash_host_ops(void);                    // erase/program calls started since the reset/arming
+int flash_host_erases(void);                 // erase calls of those

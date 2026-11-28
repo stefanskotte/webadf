@@ -26,6 +26,13 @@ extern uint16_t *wifirom_sim_table;
  */
 #define WROM_MAGIC      0x4D4F5257u
 #define WROM_VERSION    1u
+/*
+ * In the adapter's store, header word 1 also marks a once image (Boot once: deleted at the next reset or power-on):
+ * 0xFFFF0001. Keeping it (rom_store_keep) programs the word to 1, bits 1 -> 0 only, no erase. The walk accepts any
+ * word whose low half is 1 and calls an image once only if the word is exactly this, so a keep cut short anywhere
+ * leaves a kept image.
+ */
+#define WROM_VERSION_ONCE 0xFFFF0001u
 
 typedef enum {
     ROM_OK = 0,
