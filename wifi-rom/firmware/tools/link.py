@@ -26,11 +26,12 @@
     link.py menu-set <file.json>  store the boot menu's config on the adapter: {"title": "wifirom", "countdown": 10,
                                   "trigger": 1, "items": [{"crc": "9a3b1c2d", "size": 524288, "name": "3.2.3",
                                   "note": "A1200", "hidden": false}, ...]}; images by crc32 (hex string or number) and
-                                  size in bytes, as list shows them. title <= 32 bytes, name <= 32, note <= 24
-                                  (printable Latin-1), <= 32 items; countdown 0 = off, else 3..60 s; trigger: what,
-                                  held while the Amiga powers on or resets, opens the menu: 0 nothing (off), 1 the
-                                  right mouse button, 2 Help, 3 either (or "off", "rmb", "help", "either"). Missing
-                                  keys: title "wifirom", countdown 10, trigger 1, note "", hidden false.
+                                  size in bytes (decimal string or number), as list shows them. title <= 32 bytes,
+                                  name <= 32, note <= 24 (printable Latin-1), <= 32 items; countdown 0 = off, else
+                                  3..60 s; trigger: what, held while the Amiga powers on or resets, opens the menu:
+                                  0 nothing (off), 1 the right mouse button, 2 Help, 3 either (or "off", "rmb",
+                                  "help", "either"). Missing keys: title "wifirom", countdown 10, trigger 1, note "",
+                                  hidden false.
     link.py menu-get              print the stored config as that JSON (the defaults if none is stored)
     (select also takes --restart: select, then restart the Amiga into it)
 
@@ -142,11 +143,15 @@ def _menu_text(s, mx, what):
     return bytes([len(b)]) + b
 
 
-def _menu_u32(v, what):
+def _menu_u32(v, what, base):
+    """An integer, or a string in `base` (16: the crc, as list shows it, "0x" allowed; 10: the size in bytes). Floats,
+    bools and anything else are refused."""
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise ValueError(f"{what} {v!r}: not a whole number")
     try:
-        n = int(v, 16) if isinstance(v, str) else int(v)
-    except (TypeError, ValueError):
-        raise ValueError(f"{what} {v!r}: not a number{' (hex)' if isinstance(v, str) else ''}") from None
+        n = v if isinstance(v, int) else int(v, base)
+    except ValueError:
+        raise ValueError(f"{what} {v!r}: not a number ({'hex' if base == 16 else 'decimal'})") from None
     if not 0 <= n <= 0xFFFFFFFF:
         raise ValueError(f"{what} {v!r}: out of range (0..2^32-1)")
     return n
@@ -174,7 +179,7 @@ def menu_build(cfg):
     for i, it in enumerate(items):
         if "crc" not in it or "size" not in it:
             raise ValueError(f"item {i}: needs crc and size")
-        crc, size = _menu_u32(it["crc"], f"item {i} crc"), _menu_u32(it["size"], f"item {i} size")
+        crc, size = _menu_u32(it["crc"], f"item {i} crc", 16), _menu_u32(it["size"], f"item {i} size", 10)
         flags = 1 if it.get("hidden") else 0
         body += struct.pack("<IIB", crc, size, flags)
         body += _menu_text(it.get("name", ""), MENU_NAME_MAX, f"item {i} name")
@@ -356,6 +361,14 @@ RESTART_CODES = {"menu": 0xFF, "banner": 0xFC}
 def restart(l, n):
     """n: image index, or "menu" (the boot menu, RESTART 0xff), "banner" (the quick-switch banner, 0xfc)."""
     menu = n == "menu"
+    # Only the log written after the request says how it went: what is in it now (an earlier restart's "restarted ...")
+    # is read away first.
+    for _ in range(64):
+        try:
+            if not l.call(0x06):
+                break
+        except (IOError, TimeoutError):
+            break
     try:
         l.call(0x07, bytes([RESTART_CODES[n] if isinstance(n, str) else n]))
     except IOError as e:
