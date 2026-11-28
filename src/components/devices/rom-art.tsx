@@ -11,8 +11,8 @@ import { useId } from 'react';
 export type RomArtLed = 'online' | 'amiga_off' | 'offline';
 
 export const ROM_ART_W = 304;
-const H1 = 132;   // one adapter
-const H2 = 176;   // a pair
+const H1 = 110;   // one adapter
+const H2 = 180;   // a pair
 
 export function RomArt({ name, led, bus, version }: {
   name: string; led: RomArtLed; bus: 16 | 32;
@@ -48,7 +48,7 @@ export function RomArt({ name, led, bus, version }: {
           <Adapter y={90} pcb={pcbId} sticker={stickerId} glow={glowId} led={ledColour} version={version} half="LO" />
         </>
       ) : (
-        <Adapter y={18} pcb={pcbId} sticker={stickerId} glow={glowId} led={ledColour} version={version} half={null} />
+        <Adapter y={10} pcb={pcbId} sticker={stickerId} glow={glowId} led={ledColour} version={version} half={null} />
       )}
     </svg>
   );
