@@ -299,3 +299,6 @@ jump as pages load; a click on the track pages. In the ROM: folder Up stops at B
 level still wraps). On the bench: ROM: with 15 library ROMs (16 rows) showed the knob at the top on Back, Up there did
 nothing, 20 x Down stopped on the last ROM with the knob at the bottom; Esc, Esc restarted 3.1. Golden render CRC
 unchanged (8 rows, no slider).
+**No wrap at the top level either (2026-11-28, A500+).** Up/Down stop at the ends at both levels. Bench: 3 x Up from
+Kickstart 3.1 stopped on the first row; 10 x Down stopped on ROM: (the last row); Esc restarted 3.1. (The quick-switch
+banner's stepping, a different screen, still goes round.)

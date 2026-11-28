@@ -27,13 +27,12 @@
  * Boot on it boots that entry (MA_BOOT, as its board row would), Set default makes that entry the default. Boot on
  * another entry fetches it (below); Set default on it does nothing. Back (Boot on it), Esc and the Cancel button go
  * back to the top level, the highlight on the ROM: row; while a fetch runs, Esc / Cancel cancel the fetch first (a
- * second one goes back). Up/Down skip a row that isn't selectable; in the folder they don't wrap (Down stops at the
- * last entry, Up at Back); at the top level they wrap, but Down on the last entry doesn't wrap while the
- * tail says more is coming. Entering again keeps what was loaded (a failed load is retried).
+ * second one goes back). Up/Down skip a row that isn't selectable and stop at the ends, at both levels (no
+ * wrapping). Entering again keeps what was loaded (a failed load is retried).
  *
  * Keys (raw Amiga codes, key-down only; a key-up, bit 7, is ignored and doesn't stop the countdown, so releasing
  * the key that opened the menu does nothing): Up $4C and Down $4D (also the cursor Left $4F / Right $4E) move the
- * highlight, wrapping; 1-9 (and 0 = tenth, the keypad digits) pick the n-th row (if selectable); Return $44 and keypad
+ * highlight, stopping at the ends; 1-9 (and 0 = tenth, the keypad digits) pick the n-th row (if selectable); Return $44 and keypad
  * Enter $43 boot; Esc $45 cancels; D $22 sets the default; anything else, Help $5F included, only stops the countdown.
  * Mouse (menu_geometry.h): a click on a row highlights it, a second click on the same row within MENU_DOUBLE_MS
  * boots it; the Boot, Set default and Cancel buttons do what they say; a scroll arrow (shown while rows are off screen

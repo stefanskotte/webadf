@@ -89,10 +89,10 @@ static void test_scroll(void) {
     CHECK(m.top == 4);
     for (int k = 0; k < 15; k++) menu_key(&m, K_UP);
     CHECK(m.hl == 0 && m.top == 0);
-    menu_key(&m, K_UP);                             // wraps to the last row
+    CHECK(menu_key(&m, K_UP) == MA_NONE && m.hl == 0 && m.top == 0);   // the top: no wrap
+    for (int k = 0; k < 19; k++) menu_key(&m, K_DOWN);
     CHECK(m.hl == 19 && m.top == 8);
-    menu_key(&m, K_DOWN);
-    CHECK(m.hl == 0 && m.top == 0);
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 19 && m.top == 8);   // the end: no wrap either
     menu_init(&m, ent, 20, &cfg, 0, 0, 17);         // starting low in the list shows it
     CHECK(m.hl == 17 && m.top == 6);
 }

@@ -2347,7 +2347,8 @@ static void t_fetch_never_compacts(void) {
     cpu_t c = {0};
     backup(&c);
     uint32_t a, b;
-    ev_key(&c, 0x4c);                                // up, wrapping: the last row, ROM:
+    for (int k = 0; k < 40; k++) ev_key(&c, 0x4d);   // Down stops at the end: the last row, ROM:
+    CHECK(menu_row_kind(&R()->m, R()->m.hl) == MENU_RK_FOLDER);
     ev_key(&c, 0x44);
     CHECK(R()->m.in_folder && hello(&a, &b) == 2 && lib_page(0, 20) == 0);
     ev_tick(&c, 160);

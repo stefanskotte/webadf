@@ -238,23 +238,11 @@ static menu_action_t go(menu_t *m, int r, bool stopped) {
 
 static menu_action_t nothing(bool stopped) { return stopped ? MA_REDRAW : MA_NONE; }
 
-// Up (dir -1) or Down (+1), past rows that can't be selected. In the folder it stops at the ends (a long list: the
-// slider shows where you are); at the top level it wraps, but Down doesn't wrap while more is coming.
+// Up (dir -1) or Down (+1), past rows that can't be selected; it stops at the ends (no wrapping, at either level).
 static menu_action_t step(menu_t *m, int dir, bool stopped) {
-    if (!m->nrows) return nothing(stopped);
     int r = m->hl + dir;
-    if (m->in_folder) {
-        if (dir > 0 && (r >= m->nrows || !selectable(m, r))) return nothing(stopped);
-        if (r < 0) return nothing(stopped);
-        return go(m, r, stopped);
-    }
-    if (dir > 0 && (r >= m->nrows || !selectable(m, r))) {
-        int t = m->in_folder ? menu_lib_tail(m) : MENU_TAIL_NONE;
-        if (t == MENU_TAIL_LOADING || t == MENU_TAIL_END) return nothing(stopped);
-        r = 0;
-    }
-    if (r < 0) r = m->nrows - 1;
-    while (r > 0 && !selectable(m, r)) r--;
+    while (r >= 0 && r < m->nrows && !selectable(m, r)) r += dir;
+    if (r < 0 || r >= m->nrows) return nothing(stopped);
     return go(m, r, stopped);
 }
 
