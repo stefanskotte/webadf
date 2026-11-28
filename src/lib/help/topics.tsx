@@ -249,7 +249,7 @@ export const HELP_TOPICS = {
 
   // Sources: lib/files/rom-driver.ts (ROM: lists the org's ROMs with the boards holding each; a file copied in is
   // normalised by rom/layout.ts, so any dump layout is one ROM; rename at most 64 characters; delete; download
-  // <name>.rom; copies only, never moves; a copy from a board queues a fetch job), wifirom-driver.ts (WIFIROM: lists the
+  // <name>.rom, byte-swapped or a 32-bit ROM's hi/lo halves (rom/burner.ts, api/roms/[id]/file); copies only, never moves; a copy from a board queues a fetch job), wifirom-driver.ts (WIFIROM: lists the
   // ROM boards, each its images in menu order with running/default marks; a copy in is an add job, a delete a remove
   // job; a board that can't take jobs is marked and refuses them, rom-files.ts boardMarks / job-words.ts).
   'rom-files': {
@@ -261,8 +261,8 @@ export const HELP_TOPICS = {
         <p>
           <strong>ROM:</strong> is your Kickstart library. Drop a Kickstart on it from your computer or copy one in from
           another place in Files; any dump layout is recognised, so a byte-swapped file becomes one ROM, and so do the two
-          halves of a split pair copied together. Each row says which boards hold it. Rename, delete or download one (as a
-          .rom file) here. A ROM that isn’t an official Kickstart shows Machine: not set: pick 16-bit or
+          halves of a split pair copied together. Each row says which boards hold it. Rename, delete or download one
+          here: as stored, byte-swapped for a burner, or a 32-bit ROM as its two chip halves. A ROM that isn’t an official Kickstart shows Machine: not set: pick 16-bit or
           32-bit and Set, because it reaches no board until you do.
         </p>
         <p>

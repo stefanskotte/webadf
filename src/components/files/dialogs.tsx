@@ -13,6 +13,7 @@ import { PROTECTION_FLAGS, bitsFromProtection } from '@/lib/protection-bits';
 import type { ClashChoice } from '@/lib/files/transfer';
 import { deleteText, type DeleteWhere } from '@/lib/files/pane-rules';
 import { paneSize } from './pane';
+import { BURNER_WORDS, burnerLayouts } from '@/lib/rom/burner';
 
 export type { ClashChoice };
 // The delete words are pure and live with the pane rules (increment 3); the dialogs' callers and tests import them here.
@@ -295,6 +296,33 @@ export function InfoDialog({ entry, writable, busy, onSaveComment, onClose }: {
         </label>
         {tooLong && <p role="alert" className="text-[13px]" style={{ color: 'var(--danger-fg)' }}>{refusalWords('comment_too_long')}</p>}
       </form>
+    </Modal>
+  );
+}
+
+/**
+ * Download of a ROM: file (wifirom#5): as stored, byte-swapped for a burner, or a 32-bit ROM's two halves. Each a
+ * plain link to /api/roms/<id>/file; nothing is copied to STASH:.
+ */
+export function BurnerDialog({ entry, romId, onClose }: { entry: FsEntry; romId: string; onClose(): void }) {
+  const layouts = burnerLayouts(entry.rom?.bus ?? 16, entry.rom?.busConfirmed !== false);
+  return (
+    <Modal open finalFocus={managerReturnsFocus} onOpenChange={(o) => { if (!o) onClose(); }} width={440} testId="files-burner-dialog"
+           closeTestId="files-burner-close" title={`Download ${entry.name}`} subtitle="Pick the layout your tool expects" dismissible
+           footer={<div className={foot}><Button variant="outline" onClick={onClose}>Close</Button></div>}>
+      <div className={body} style={ink}>
+        {layouts.map((l) => (
+          <a key={l} href={`/api/roms/${encodeURIComponent(romId)}/file?layout=${l}`} download data-testid={`files-burner-${l}`}
+             className="flex flex-col gap-0.5 rounded-[10px] border px-3 py-2 text-[13px] max-sm:min-h-11"
+             style={{ borderColor: 'var(--line)', color: 'var(--ink)' }}>
+            <span className="font-semibold">{BURNER_WORDS[l].label}</span>
+            <span className="text-[12px]" style={{ color: 'var(--muted)' }}>{BURNER_WORDS[l].note}</span>
+          </a>
+        ))}
+        {entry.rom?.bus === 32 && entry.rom?.busConfirmed === false && (
+          <p className="text-[12px]" style={{ color: 'var(--muted)' }}>Set its machine to 32-bit to get the two halves.</p>
+        )}
+      </div>
     </Modal>
   );
 }

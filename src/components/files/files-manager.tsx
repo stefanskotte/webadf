@@ -60,7 +60,7 @@ import { isSignedOutAnswer, SIGNED_OUT_TEXT } from '@/lib/signed-out';
 import { useJobsStore } from '@/components/shell/jobs-provider';
 import { QUEUE_FOLDER } from '@/lib/remote-limits';
 import {
-  ClashDialog, ConfirmDeleteDialog, InfoDialog, NameDialog, ProtectDialog, placeName, type Clash, type ClashChoice,
+  BurnerDialog, ClashDialog, ConfirmDeleteDialog, InfoDialog, NameDialog, ProtectDialog, placeName, type Clash, type ClashChoice,
 } from './dialogs';
 import { CreateAdfDialog } from './create-adf-dialog';
 import { SysconfDialog } from './sysconf-dialog';
@@ -146,6 +146,8 @@ type Dialog =
   | { kind: 'rename'; side: Side; entry: FsEntry; refused?: { name: string; words: string } }
   | { kind: 'protect'; side: Side; entries: FsEntry[] }
   | { kind: 'info'; side: Side; entry: FsEntry }
+  /** Download of one ROM: file: the layouts a burner may want (wifirom#5). */
+  | { kind: 'burner'; entry: FsEntry; romId: string }
   /** Create ADF… (Files 2 §4): a blank disk in the `side` pane's place. */
   | { kind: 'create'; side: Side }
   /** Create SysConf… (spec 2026-11-04): `clash` once the place answers that it already has the file. */
@@ -1414,7 +1416,13 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
       case 'info': setDialog({ kind: 'info', side, entry: picked[0] }); return;
       case 'copyTo': setDialog({ kind: 'pick', op: 'copy', sources, start: panes[otherSide(side)].path }); return;
       case 'moveTo': setDialog({ kind: 'pick', op: 'move', sources, start: panes[otherSide(side)].path }); return;
-      case 'download': if (volume) void downloadFromVolume(picked[0], src!.path); else void download(downloadHref(picked, folderName)); return;
+      case 'download': {
+        // One ROM: file: pick a layout (as stored, byte-swapped, a 32-bit ROM's halves: wifirom#5).
+        const rp = picked.length === 1 && picked[0].kind === 'rom' ? parsePath(picked[0].path) : null;
+        if (rp?.device === 'ROM' && rp.segments.length === 1) { setDialog({ kind: 'burner', entry: picked[0], romId: rp.segments[0] }); return; }
+        if (volume) void downloadFromVolume(picked[0], src!.path); else void download(downloadHref(picked, folderName));
+        return;
+      }
       case 'addlib': void addToLibrary(picked); return;
       case 'createadf': setDialog({ kind: 'create', side }); return;
       case 'createsysconf': guarded([src?.disk], () => setDialog({ kind: 'sysconf', side, clash: false })); return;
@@ -2178,6 +2186,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
                        onSave={(protection) => void runFromDialog({ op: 'protect', sources: dialog.entries.map((e) => e.path), protection },
                          'Setting protection…', (n) => `Protection set on ${items(n)}.`, dialogTarget)} />
       )}
+      {dialog?.kind === 'burner' && <BurnerDialog entry={dialog.entry} romId={dialog.romId} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'info' && (
         // A queue row's Info only reads: its comment travels with the send and is not edited in NET:.
         <InfoDialog entry={dialog.entry} writable={!!dialogListing?.writable && !netReadOnly(dialogListing)} busy={dialogBusy} onClose={() => setDialog(null)}
