@@ -1074,6 +1074,7 @@ typedef struct {
     uint32_t rmb_until_us;  // ... until this long after it (0: on): a pot line still charging reads as pressed
     bool lmb;               // the left mouse button, ...
     uint32_t lmb_from_us;   // ... from this long after the reset
+    uint32_t lmb_until_us;  // ... until this long after it (0: on)
     const uint8_t *keys;    // the keyboard's power-up stream (raw codes: $FD, the keys held, $FE), ...
     int nkeys;
     uint32_t gap_us;        // ... a byte every gap_us from the reset (each answered by the check's handshake)
@@ -1091,10 +1092,22 @@ static bool stopped(void) { return held.stop_us && now_us - t_cpu >= held.stop_u
 static bool rmb_down(void) {
     return held.rmb && now_us - t_cpu >= held.rmb_from_us && (!held.rmb_until_us || now_us - t_cpu < held.rmb_until_us);
 }
-static bool lmb_down(void) { return held.lmb && now_us - t_cpu >= held.lmb_from_us; }
+static bool lmb_down(void) {
+    return held.lmb && now_us - t_cpu >= held.lmb_from_us && (!held.lmb_until_us || now_us - t_cpu < held.lmb_until_us);
+}
 // One read by the CPU: the word as it got it (the adapter reacts to the read after it).
 static uint16_t fetch(uint32_t idx) { uint16_t w = table[idx]; bus(idx); return w; }
 static void spin_us(uint32_t us) { for (uint32_t i = 0; i < us / 2; i++) fetch(BLOCK_IDX + 0x10); }
+
+// peek.S's LOOK: the buttons the trigger names that read down now, and again ~1 ms later: PEEK_SAY_RMB / _LMB, or 0.
+static int look(uint16_t trig) {
+    int down = ((trig & PEEK_TRIG_RMB) && rmb_down() ? PEEK_TRIG_RMB : 0) | ((trig & PEEK_TRIG_LMB) && lmb_down() ? PEEK_TRIG_LMB : 0);
+    if (!down) return 0;
+    spin_us(PEEK_RMB_SETTLE_LINES * 64);   // down: a second look ~1 ms later must agree
+    if ((down & PEEK_TRIG_RMB) && rmb_down()) return PEEK_SAY_RMB;
+    if ((down & PEEK_TRIG_LMB) && lmb_down()) return PEEK_SAY_LMB;
+    return 0;
+}
 
 // peek.S from its entry, to FINAL ('F'); 'X' a reset stopped it, 'S' stuck.
 static char peek_cpu(void) {
@@ -1103,12 +1116,7 @@ static char peek_cpu(void) {
     int say = 0, romkey = 0;
     if (trig & (PEEK_TRIG_RMB | PEEK_TRIG_LMB)) {
         spin_us(PEEK_RMB_SETTLE_LINES * 64);   // POTGO set: the pin settles (16 raster lines, ~1 ms)
-        int down = ((trig & PEEK_TRIG_RMB) && rmb_down() ? PEEK_TRIG_RMB : 0) | ((trig & PEEK_TRIG_LMB) && lmb_down() ? PEEK_TRIG_LMB : 0);
-        if (down) {
-            spin_us(PEEK_RMB_SETTLE_LINES * 64);   // down: a second look ~1 ms later must agree
-            if ((down & PEEK_TRIG_RMB) && rmb_down()) say = PEEK_SAY_RMB;
-            else if ((down & PEEK_TRIG_LMB) && lmb_down()) say = PEEK_SAY_LMB;
-        }
+        say = look(trig);
     }
     if (!say && ((trig & PEEK_TRIG_KEYS) || keys)) {
         uint32_t lines = fetch(PK_IDX + PK_LINES / 2), k = 0;
@@ -1116,8 +1124,7 @@ static char peek_cpu(void) {
         bool ended = false;
         while ((now_us - t0) / 64 < lines) {
             if (stopped()) return 'X';
-            if ((trig & PEEK_TRIG_RMB) && rmb_down()) { say = PEEK_SAY_RMB; break; }
-            if ((trig & PEEK_TRIG_LMB) && lmb_down()) { say = PEEK_SAY_LMB; break; }
+            if ((say = look(trig))) break;   // the buttons, two looks as before the wait
             if ((int)k < held.nkeys && now_us - t_cpu >= (uint64_t)held.gap_us * (k + 1)) {
                 uint8_t c = held.keys[k++];
                 handshakes++;
@@ -1350,6 +1357,15 @@ static void t_peek_each_trigger(void) {
     start_reset(470, MENU_TRIGGER_LMB);
     held.lmb = true; held.lmb_from_us = 1500;
     CHECK(cpu_reset() == 'I' && boot_us < 1200 && serving(0));
+    // During the keyboard wait a button counts only if down at two looks ~1 ms apart: a blip opens nothing
+    static const uint8_t ends[] = {0xfd, 0xfe};
+    for (int b = 0; b < 2; b++) {
+        start_reset(473 + (unsigned)b, (b ? MENU_TRIGGER_LMB : MENU_TRIGGER_RMB) | MENU_TRIGGER_HELP);
+        held.keys = ends; held.nkeys = 2; held.gap_us = 300000;
+        if (b) { held.lmb = true; held.lmb_from_us = 50000; held.lmb_until_us = 50500; }
+        else { held.rmb = true; held.rmb_from_us = 50000; held.rmb_until_us = 50500; }
+        CHECK(cpu_reset() == 'I' && handshakes == 2 && serving(0));
+    }
     // ...and it counts while the keyboard is waited for (Help on too), there and then
     start_reset(471, MENU_TRIGGER_LMB | MENU_TRIGGER_HELP);
     static const uint8_t none[] = {0xfd, 0xfe};
@@ -1424,21 +1440,29 @@ static void t_peek_rom_key_boots_once(void) {
     start_keys(502, MENU_TRIGGER_RMB, 0, 0, 3, 0);
     held.keys = f3_later; held.nkeys = 4; held.gap_us = 300000;
     CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
-    // Keys on all three; the first held counts (F2 then F1); the trigger off: the check still runs, for the keys
-    static const uint8_t f2f1[] = {0xfd, 0x51, 0x50, 0xfe};
+    // Keys on all three; the first held counts (F10 then F2); the trigger off: the check still runs, for the keys
+    static const uint8_t f10f2[] = {0xfd, 0x59, 0x51, 0xfe};
     start_keys(503, MENU_TRIGGER_OFF, 1, 2, 10, 0);
-    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == (1u | 2u | 1u << 9));
-    held.keys = f2f1; held.nkeys = 4; held.gap_us = 20000; held.rmb = true;   // (the right button isn't a trigger now)
-    CHECK(cpu_reset() == 'I' && parked_seen && serving(1) && rom_store_selected(sw.entries, sw.count) == 0);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == (2u | 1u << 9));   // (F1 is the running image's: not watched)
+    held.keys = f10f2; held.nkeys = 4; held.gap_us = 20000; held.rmb = true;   // (the right button isn't a trigger now)
+    CHECK(cpu_reset() == 'I' && parked_seen && serving(2) && rom_store_selected(sw.entries, sw.count) == 0);
     static const uint8_t f10[] = {0xfd, 0x59, 0xfe};
     start_keys(504, MENU_TRIGGER_OFF, 1, 2, 10, 0);
     held.keys = f10; held.nkeys = 3; held.gap_us = 20000;
     CHECK(cpu_reset() == 'I' && serving(2));
-    // the running image's key: it boots as it would have
+    // the running image's key: not watched (it would change nothing), so it boots as it would have
     static const uint8_t f1[] = {0xfd, 0x50, 0xfe};
     start_keys(505, MENU_TRIGGER_OFF, 1, 2, 10, 0);
+    CHECK((sw.peek_trigger >> 16) == (2u | 1u << 9));
     held.keys = f1; held.nkeys = 3; held.gap_us = 20000;
     CHECK(cpu_reset() == 'I' && serving(0));
+    // ...and with no other key, no keyboard wait just for it (the right button the only trigger), or no check at all
+    start_keys(508, MENU_TRIGGER_RMB, 1, 0, 0, 0);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 0);
+    held.keys = f1; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 0 && boot_us < 1200 && serving(0));
+    start_keys(509, MENU_TRIGGER_OFF, 1, 0, 0, 0);
+    CHECK(sw.peek == PEEK_NONE);
     // a key with no ROM (F4): nothing
     static const uint8_t f4[] = {0xfd, 0x53, 0xfe};
     start_keys(506, MENU_TRIGGER_OFF, 1, 2, 10, 0);
@@ -1511,7 +1535,7 @@ static void t_peek_rom_key_gone_is_ignored(void) {
     CHECK((sw.peek_trigger >> 16) == 1u << 2);
     held.keys = f5; held.nkeys = 3; held.gap_us = 20000;
     CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
-    // two items with F3, the first naming a gone image: the first counts, so F3 is no key
+    // two items with F3, the first naming a gone image: the first on the board counts, so F3 boots entry 2
     setup(523, -1);
     {
         menu_config_t c;
@@ -1529,10 +1553,10 @@ static void t_peek_rom_key_gone_is_ignored(void) {
     amiga_runs(200);
     held_in_reset(600);
     auto_poll = true;
-    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 0);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 1u << 2);
     static const uint8_t f3[] = {0xfd, 0x52, 0xfe};
     held.keys = f3; held.nkeys = 3; held.gap_us = 20000;
-    CHECK(cpu_reset() == 'I' && handshakes == 0 && serving(0));
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(2));
     // Its ROM's item gone from the config while the adapter watched (a MENU_SET meanwhile): the check still tells F3,
     // the adapter acks it at once (no ask-poll wait) and ignores it, and the default boots
     start_keys(524, MENU_TRIGGER_RMB, 0, 0, 3, 0);

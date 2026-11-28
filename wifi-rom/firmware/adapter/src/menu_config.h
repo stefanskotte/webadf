@@ -14,7 +14,8 @@
  *   key), u8 name_len + name, u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
  * The start-up key (MENU_FLAG_KEY): 0 none, 1-10 F1-F10. Held at a power-on or reset, it boots that item's image once
  * (romswitch.c's start-up check; the default stays). Meant to be unique per board (webadf refuses a duplicate); if a
- * blob has two items with one key, the first counts. 11-15 are no key. Older adapters ignore these bits.
+ * blob has two items with one key, the first whose image is on the board counts (a library item never does). 11-15
+ * are no key. Older adapters ignore these bits.
  * A library item (MENU_FLAG_LIBRARY) named a ROM of webadf's ROM: library that is not on the board (older webadf,
  * for the inline library rows of the boot menu's first fetch version). The menu ignores them now (menu_model.h: the
  * library comes through the ROM: folder, paged over the link), whatever they name; parse keeps the flag. Flags are not
@@ -87,9 +88,11 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
 // The start-up trigger of a stored blob, read in place (romswitch.c, at every reset): MENU_TRIGGER_DEF if blob is
 // NULL or doesn't start like a blob (the body isn't walked or re-checked: menu_config_save did that).
 uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len);
-// The first item of a stored blob whose start-up key is key (1-10), read in place: true and its {crc, size}, or false
-// (none, or the body isn't well formed: walked whole, its CRC not re-checked, as menu_config_blob_hidden).
-bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, uint32_t *crc, uint32_t *size);
+// The first item of a stored blob whose start-up key is key (1-10), not a library item, and (if on isn't NULL) whose
+// image on(ctx, crc, size) says is on the board, read in place: true and its {crc, size}, or false (none, or the body
+// isn't well formed: walked whole, its CRC not re-checked, as menu_config_blob_hidden).
+bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, bool (*on)(void *ctx, uint32_t crc, uint32_t size),
+                          void *ctx, uint32_t *crc, uint32_t *size);
 
 #ifndef MENU_CONFIG_NO_FLASH
 // The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.

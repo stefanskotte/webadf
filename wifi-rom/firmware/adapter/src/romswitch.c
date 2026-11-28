@@ -689,14 +689,18 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 #define PEEK_TURNS      3   // turns of the loop to see (pc again after pc+1) before the CPU counts as parked
 #define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
 
-// The entry start-up key `key` (1-10) boots: the first config item with that key, if its image is on the board and
+// The entry start-up key `key` (1-10) boots: the first config item with that key whose image is on the board and
 // servable; else -1. Reads the blob in place (XIP): not for the follow loop's quick paths.
+static int key_find(const romswitch_t *s, uint32_t crc, uint32_t size) {
+    int j = rom_entry_find(s->entries, s->count, crc, size, NULL, 0);
+    return j >= 0 && rom_entry_servable(&s->entries[j]) ? j : -1;
+}
+static bool key_on(void *ctx, uint32_t crc, uint32_t size) { return key_find(ctx, crc, size) >= 0; }
 static int key_entry(const romswitch_t *s, int key) {
     uint32_t len, crc, size;
     const uint8_t *blob = menu_config_ref_blob(s->menu_ref, &len);
-    if (!blob || !menu_config_blob_key(blob, len, key, &crc, &size)) return -1;
-    int j = rom_entry_find(s->entries, s->count, crc, size, NULL, 0);
-    return j >= 0 && rom_entry_servable(&s->entries[j]) ? j : -1;
+    if (!blob || !menu_config_blob_key(blob, len, key, key_on, (void *)s, &crc, &size)) return -1;
+    return key_find(s, crc, size);
 }
 
 // While the machine is quiet (after at_reset, or at power-on): watch for the reset's vector fetch, if the config asks
@@ -708,8 +712,10 @@ static void peek_watch(romswitch_t *s) {
     uint32_t len;
     const uint8_t *blob = menu_config_ref_blob(s->menu_ref, &len);   // (at_reset, just before, took it)
     uint32_t trig = menu_config_blob_trigger(blob, len), keys = 0;
-    for (int k = 1; blob && k <= MENU_KEY_MAX; k++)
-        if (key_entry(s, k) >= 0) keys |= 1u << (k - 1);   // (PK_KEYS: bit n, F(n+1))
+    for (int k = 1; blob && k <= MENU_KEY_MAX; k++) {   // (PK_KEYS: bit n, F(n+1))
+        int j = key_entry(s, k);
+        if (j >= 0 && j != s->current) keys |= 1u << (k - 1);   // (the running image's key would change nothing)
+    }
     if (trig == MENU_TRIGGER_OFF && !keys) return;
     uint32_t pc = ((uint32_t)rom_table_get(2) << 16 | rom_table_get(3)) & 0xffffffu;   // what the CPU will fetch
     uint32_t at = (pc - BANNER_ROM_BASE) / 2;

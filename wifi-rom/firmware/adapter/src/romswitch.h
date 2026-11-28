@@ -72,8 +72,8 @@ typedef struct {
         // peek_pc: word index of the image's reset PC; peek_idx: the bus's last word when the watch began (on the
         // adapter, sampling: the first read after the quiet is the first index that differs), then while PARKED the
         // last read seen (with peek_said counting the turns of the loop seen: see romswitch.c); peek_t0: fine us at the
-        // vector fetch; peek_trigger: MENU_TRIGGER_* (bits 0-7) and the ROM keys with a ROM on the board (bits 16-25:
-        // F1-F10, PK_KEYS); peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads: rom_bus_reads() at the
+        // vector fetch; peek_trigger: MENU_TRIGGER_* (bits 0-7) and the ROM keys with a ROM on the board, other than
+        // the running one (bits 16-25: F1-F10, PK_KEYS); peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads: rom_bus_reads() at the
         // vector fetch (the log: how many reads the check took)
         struct { uint32_t peek_pc, peek_idx, peek_t0, peek_trigger, peek_said, peek_reads; };
     };

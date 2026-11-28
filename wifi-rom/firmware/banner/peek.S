@@ -12,9 +12,11 @@
  * Either way it ends in the FINAL loop as the banner does, and the CPU leaves through RESET + JMP $F80002: into the
  * image (booting as from the reset), the ROM key's image, or the menu.
  *
- * It writes no RAM at all: no stack (macros only, no bsr), no variables. Only POTGO (the right button's pin, set back
- * to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every loop is bounded: the settle (16 lines, twice if a button reads down),
- * the key wait (PK_LINES raster lines, then the grace), the handshake (3 lines), the ack (PEEK_ASK_POLLS), so it always gets to FINAL.
+ * It writes no RAM at all: no stack (macros only, no bsr), no variables. Only POTGO (the right button's pin, only if
+ * the right button is a trigger, set back to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every
+ * loop is bounded: the settle (16 lines, twice if a button reads down: a button counts only if down at both looks,
+ * also during the key wait), the key wait (PK_LINES raster lines, then the grace; a second look's lines count towards
+ * it), the handshake (3 lines), the ack (PEEK_ASK_POLLS), so it always gets to FINAL.
  * Times are counted in raster lines (each change of VHPOSR's line byte counts one: no wrap to watch for), so they hold
  * whatever the CPU's speed.
  *
@@ -38,6 +40,38 @@
     bne.s   .Lw\@
 .endm
 
+| The buttons the trigger names (d7 bits 0, 2) that read down now (d2 bits 0, 2), and those again
+| PEEK_RMB_SETTLE_LINES (~1 ms) later: down at both looks, held (to rmb / lmb). Else it falls through, d2 not 0 if one
+| read down at the first look (and the second look was waited for). Uses d0-d2.
+.macro LOOK
+    moveq   #0,%d2
+    btst    #0,%d7
+    beq.s   .La\@
+    RMB_DOWN
+    bne.s   .La\@
+    bset    #0,%d2
+.La\@:
+    btst    #2,%d7
+    beq.s   .Lb\@
+    LMB_DOWN
+    bne.s   .Lb\@
+    bset    #2,%d2
+.Lb\@:
+    tst.b   %d2
+    beq.s   .Le\@                  | none down
+    WAITLINES PEEK_RMB_SETTLE_LINES | down: a second look ~1 ms later must agree
+    btst    #0,%d2
+    beq.s   .Lc\@
+    RMB_DOWN
+    beq     rmb
+.Lc\@:
+    btst    #2,%d2
+    beq.s   .Le\@
+    LMB_DOWN
+    beq     lmb
+.Le\@:
+.endm
+
     .text
     .org 0
     | (not served: the CPU takes the image's own vectors and comes here from its reset PC)
@@ -56,30 +90,11 @@ entry:
     moveq   #PEEK_TRIG_RMB+PEEK_TRIG_LMB,%d0
     and.w   %d7,%d0
     beq.s   keys                    | no button to read
-    RMB_SETUP
-    WAITLINES PEEK_RMB_SETTLE_LINES | the pin settles: 16 lines, ~1 ms (a line still charging reads as pressed)
-    moveq   #0,%d2                  | the buttons down at the first look
     btst    #0,%d7
-    beq.s   1f
-    RMB_DOWN
-    bne.s   1f
-    bset    #0,%d2
-1:  btst    #2,%d7
-    beq.s   2f
-    LMB_DOWN
-    bne.s   2f
-    bset    #2,%d2
-2:  tst.b   %d2
-    beq.s   keys                    | up: not held
-    WAITLINES PEEK_RMB_SETTLE_LINES | down: a second look ~1 ms later must agree
-    btst    #0,%d2
-    beq.s   3f
-    RMB_DOWN
-    beq     rmb
-3:  btst    #2,%d2
-    beq.s   keys
-    LMB_DOWN
-    beq     lmb
+    beq.s   1f                      | (the left button alone: the pot pins are left alone)
+    RMB_SETUP
+1:  WAITLINES PEEK_RMB_SETTLE_LINES | the pin settles: 16 lines, ~1 ms (a line still charging reads as pressed)
+    LOOK
 
 keys:
     moveq   #PEEK_TRIG_KEYS,%d0
@@ -91,14 +106,12 @@ keys:
     move.w  PK_LINES(%a5),%d6
     move.b  6(%a6),%d5
 kloop:
-    btst    #0,%d7                  | the buttons count while it waits, too
+    LOOK                            | the buttons count while it waits, too (two looks, as above)
+    tst.b   %d2
     beq.s   1f
-    RMB_DOWN
-    beq     rmb
-1:  btst    #2,%d7
-    beq.s   1f
-    LMB_DOWN
-    beq     lmb
+    cmp.w   #PEEK_RMB_SETTLE_LINES,%d6  | (a second look that didn't agree: its lines count towards the wait,
+    bls.s   1f                      | so a button that flickers can't stretch it)
+    sub.w   #PEEK_RMB_SETTLE_LINES,%d6
 1:  move.b  0xbfed01,%d0            | ICR (reading clears it): a byte in the serial port?
     btst    #3,%d0
     beq.s   2f
@@ -179,7 +192,10 @@ ask2:
     bne.s   4b
 
 boot:
-    move.w  #0,0x34(%a6)            | POTGO: the pot pins back to inputs
+    btst    #0,%d7
+    beq.s   1f
+    move.w  #0,0x34(%a6)            | POTGO: the pot pins back to inputs (only if the right button drove them)
+1:
     lea     0xf80002,%a0            | the image's own reboot entry (jmp to its reset code), or the menu's
     jmp     R(BANNER_FINAL)
 code_end:

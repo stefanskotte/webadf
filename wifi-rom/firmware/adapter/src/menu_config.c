@@ -163,7 +163,8 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
     return r.ok && r.pos == r.len && hidden;   // the whole body walked: a cut-short blob says nothing
 }
 
-bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, uint32_t *crc, uint32_t *size) {
+bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, bool (*on)(void *ctx, uint32_t crc, uint32_t size),
+                          void *ctx, uint32_t *crc, uint32_t *size) {
     bool v2;
     if (key < 1 || key > MENU_KEY_MAX || !head_ok(blob, len, &v2)) return false;
     rd_t r = {blob, len - 4, 4 + 2 + 1 + v2, true};
@@ -175,7 +176,12 @@ bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, uint32_t *
         uint32_t icrc = rd32(&r), isize = rd32(&r), flags = rd8(&r);
         rd_str(&r, NULL, MENU_NAME_MAX);
         rd_str(&r, NULL, MENU_NOTE_MAX);
-        if (r.ok && !found && menu_item_key((uint8_t)flags) == key) { found = true; *crc = icrc; *size = isize; }
+        if (r.ok && !found && menu_item_key((uint8_t)flags) == key && !(flags & MENU_FLAG_LIBRARY) &&
+            (!on || on(ctx, icrc, isize))) {
+            found = true;
+            *crc = icrc;
+            *size = isize;
+        }
     }
     return r.ok && r.pos == r.len && found;
 }

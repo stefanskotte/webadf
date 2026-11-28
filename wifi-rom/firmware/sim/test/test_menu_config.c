@@ -161,8 +161,10 @@ static void test_rejects(void) {
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
 }
 
+static bool not_absent(void *ctx, uint32_t crc, uint32_t size) { (void)size; return crc != *(uint32_t *)ctx; }
+
 // Start-up keys (flags bits 4-7: 0 none, 1-10 F1-F10): built and parsed with the other flags, read in place (the first
-// item with a key counts); 11-15 are no key; a blob with no keys has none.
+// item with a key whose image is on the board counts, never a library item); 11-15 are no key; a blob with no keys has none.
 static void test_start_keys(void) {
     CHECK(menu_item_key(0) == 0 && menu_item_key(1u << 4) == 1 && menu_item_key(10u << 4 | MENU_FLAG_HIDDEN) == 10);
     CHECK(menu_item_key(11u << 4) == 0 && menu_item_key(15u << 4 | 3) == 0);
@@ -178,16 +180,29 @@ static void test_start_keys(void) {
     CHECK(menu_config_blob_hidden(blob, n, cfg.item[1].crc, cfg.item[1].size));   // the key doesn't hide or unhide
     CHECK(!menu_config_blob_hidden(blob, n, cfg.item[0].crc, cfg.item[0].size));
     uint32_t crc = 0, size = 0;
-    CHECK(menu_config_blob_key(blob, n, 3, &crc, &size) && crc == cfg.item[0].crc && size == cfg.item[0].size);   // the first
-    CHECK(menu_config_blob_key(blob, n, 10, &crc, &size) && crc == cfg.item[1].crc && size == cfg.item[1].size);
+    CHECK(menu_config_blob_key(blob, n, 3, NULL, NULL, &crc, &size) && crc == cfg.item[0].crc && size == cfg.item[0].size);   // the first
+    CHECK(menu_config_blob_key(blob, n, 10, NULL, NULL, &crc, &size) && crc == cfg.item[1].crc && size == cfg.item[1].size);
     for (int k = 0; k <= 15; k++)
-        if (k != 3 && k != 10) CHECK(!menu_config_blob_key(blob, n, k, &crc, &size));   // 12 is no key; 0, 11+ none
-    CHECK(!menu_config_blob_key(blob, n - 1, 3, &crc, &size) && !menu_config_blob_key(NULL, 0, 3, &crc, &size));
+        if (k != 3 && k != 10) CHECK(!menu_config_blob_key(blob, n, k, NULL, NULL, &crc, &size));   // 12 is no key; 0, 11+ none
+    // the first whose image is on the board: an item ahead of it naming one that isn't doesn't block it
+    uint32_t absent = cfg.item[0].crc;
+    CHECK(menu_config_blob_key(blob, n, 3, not_absent, &absent, &crc, &size) && crc == 0x33333333u && size == 524288u);
+    absent = 0x33333333u;
+    CHECK(menu_config_blob_key(blob, n, 3, not_absent, &absent, &crc, &size) && crc == cfg.item[0].crc);
+    absent = cfg.item[1].crc;
+    CHECK(!menu_config_blob_key(blob, n, 10, not_absent, &absent, &crc, &size));
+    CHECK(!menu_config_blob_key(blob, n - 1, 3, NULL, NULL, &crc, &size) && !menu_config_blob_key(NULL, 0, 3, NULL, NULL, &crc, &size));
     blob[4]--;   // a body cut short (the length field disagrees): says nothing
-    CHECK(!menu_config_blob_key(blob, n, 3, &crc, &size));
+    CHECK(!menu_config_blob_key(blob, n, 3, NULL, NULL, &crc, &size));
     make_small(&cfg, "none", 10);
     n = menu_config_build(&cfg, blob, sizeof blob);
-    for (int k = 1; k <= MENU_KEY_MAX; k++) CHECK(!menu_config_blob_key(blob, n, k, &crc, &size));
+    for (int k = 1; k <= MENU_KEY_MAX; k++) CHECK(!menu_config_blob_key(blob, n, k, NULL, NULL, &crc, &size));
+    // a library item never counts, even first
+    make_small(&cfg, "lib", 10);
+    cfg.item[0].flags = MENU_FLAG_LIBRARY | 4u << MENU_FLAG_KEY_SHIFT;
+    cfg.item[1].flags = 4u << MENU_FLAG_KEY_SHIFT;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(menu_config_blob_key(blob, n, 4, NULL, NULL, &crc, &size) && crc == cfg.item[1].crc);
     // a WMN1 blob (no trigger byte) is read past correctly too
     make_small(&cfg, "v1", 10);
     cfg.item[1].flags = 7u << MENU_FLAG_KEY_SHIFT;
@@ -198,7 +213,7 @@ static void test_start_keys(void) {
     blob2[4] = (uint8_t)(n - 1); blob2[5] = (uint8_t)((n - 1) >> 8);
     recrc(blob2, n - 1);
     CHECK(menu_config_parse(blob2, n - 1, &got) && got.trigger == MENU_TRIGGER_RMB);
-    CHECK(menu_config_blob_key(blob2, n - 1, 7, &crc, &size) && crc == cfg.item[1].crc);
+    CHECK(menu_config_blob_key(blob2, n - 1, 7, NULL, NULL, &crc, &size) && crc == cfg.item[1].crc);
 }
 
 // A blob from tools/link.py's menu_build (what webadf and the main board must also produce), with "trigger": 2: the C
@@ -487,7 +502,7 @@ int main(void) {
         {"the start-up trigger read in place", test_blob_trigger},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
-        {"start-up keys (flags bits 4-7) build, parse and read in place; the first counts", test_start_keys},
+        {"start-up keys (flags bits 4-7) build, parse and read in place; the first on the board counts", test_start_keys},
         {"library items (flag bit 1) parse, build and read in place", test_library_items},
         {"defaults_when_empty", test_defaults_when_empty},
         {"save + load alternate sectors, newest wins", test_save_load},
