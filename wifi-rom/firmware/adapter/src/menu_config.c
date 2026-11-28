@@ -209,6 +209,19 @@ const uint8_t *menu_config_blob(uint32_t *len) {
     return r.where < 0 ? NULL : (const uint8_t *)(XIP_BASE + r.off + REC_BODY);
 }
 
+_Static_assert(MENU_BUF_SIZE < 0x1000, "a ref keeps the length in 12 bits");
+
+uint16_t menu_config_ref(void) {
+    rec_t r = rec_now();
+    return r.where < 0 ? MENU_REF_NONE : (uint16_t)(0x8000u | (uint32_t)r.where << 14 | r.len);
+}
+
+const uint8_t *menu_config_ref_blob(uint16_t ref, uint32_t *len) {
+    if (!(ref & 0x8000u)) { *len = 0; return NULL; }
+    *len = ref & 0xfffu;
+    return (const uint8_t *)(XIP_BASE + (ref & 0x4000u ? ROM_MENU_B : ROM_MENU_A) + REC_BODY);
+}
+
 bool menu_config_load(menu_config_t *out) {
     uint32_t len;
     const uint8_t *b = menu_config_blob(&len);

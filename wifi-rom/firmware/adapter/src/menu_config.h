@@ -69,8 +69,20 @@ uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len);
 #ifndef MENU_CONFIG_NO_FLASH
 // The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.
 bool menu_config_load(menu_config_t *out);
-// The stored blob, read in place (XIP), and its length; NULL (and *len = 0) if none.
+// The stored blob, read in place (XIP), and its length; NULL (and *len = 0) if none. Checks both records (an XIP cache
+// flush and two CRC-32 passes, ~1 ms): not for a hot path, see menu_config_ref.
 const uint8_t *menu_config_blob(uint32_t *len);
+/*
+ * The stored blob as a 16-bit handle, validated once (menu_config_blob's checks), for paths that must be quick (the
+ * banner's keys, with interrupts off): ref finds it now; ref_blob turns the handle back into the blob in place, with
+ * no flash access, no cache flush and no CRC (NULL and *len = 0 for MENU_REF_NONE). A handle stays good until the next
+ * MENU_SET commit (a save writes the other sector; the one in force is untouched until its commit), so the holder
+ * takes a new one after a commit and at every reset (a change over SWD). Bit 15 set, bit 14 the record (0 A, 1 B),
+ * bits 0-11 the length (MENU_BUF_SIZE < 4096).
+ */
+#define MENU_REF_NONE 0
+uint16_t menu_config_ref(void);
+const uint8_t *menu_config_ref_blob(uint16_t ref, uint32_t *len);
 // Stores a blob, power-safe (A/B with a sequence; design in menu_config.c). False if the blob isn't valid (nothing
 // written) or the write didn't read back (the previous config stays in force). menu_config_stage + commit.
 bool menu_config_save(const uint8_t *blob, uint32_t len);

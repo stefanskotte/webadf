@@ -11,7 +11,9 @@
  * rows are entry indices and the names are read through the accessors, from the config and rom_kickstart_name.
  *
  * Rows: the entries (rom_store_order) this adapter can serve (rom_entry_servable), minus the ones the config hides
- * (MENU_FLAG_HIDDEN) unless it is the default: the default can't be hidden. Config items naming no entry are ignored.
+ * (MENU_FLAG_HIDDEN) unless it is the default or the running image: those two are always rows (as the banner lists
+ * them: rom_listed.h), so a menu opened while a hidden image runs still highlights it. Config items naming no entry are
+ * ignored.
  *
  * Keys (raw Amiga codes, key-down only; a key-up, bit 7, is ignored and doesn't stop the countdown, so releasing
  * the key that opened the menu does nothing): Up $4C and Down $4D (also the cursor Left $4F / Right $4E) move the

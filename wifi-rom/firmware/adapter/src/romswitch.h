@@ -12,7 +12,7 @@
  *     showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.)
  *     On the banner: left/right (up/down) step, 1-9 pick, Return/Enter boot it now, Esc keeps the current. Each further reset while it shows
  *     steps to the next image (round to the current one, which cancels). Images the boot menu's config hides
- *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default. Left alone for 8 s, the
+ *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default and the running one. Left alone for 8 s, the
  *     banner hands over to the image shown, which becomes the default. Works from a real keyboard and from a PiKVM, which can only tap the keys.
  *     Help or the right mouse button on the banner opens the boot menu instead (romswitch_menu), the image shown highlighted.
  *   - At every ordinary reset (ROMSWITCH_RESET_MS of quiet) the store is read again, so an image
@@ -52,6 +52,7 @@ typedef struct {
     // switch state machine (romswitch.c)
     uint8_t phase;
     uint8_t peek;   // the start-up check: PEEK_* (in the padding after phase: the struct must not grow)
+    uint16_t menu_ref;   // the boot menu's config, as menu_config_ref took it (the padding too): see romswitch_menu_changed
     int next;
     bool started, reset_seen, probing, gave_up, banner_in_reset;
     bool peek_off;  // a check that never answered: not served again until the adapter restarts (in padding too)
@@ -119,6 +120,10 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner);
  * Boot and the countdown boot that image once (the default stays), Set default makes it the default and boots it,
  * Cancel goes back to the running image. RAM is put back on every way out; a reset while it runs is a Cancel.
  *   from_banner false: as romswitch_trap, into the menu program (link RESTART 0xff; start_idx: the running image).
+ *     The whole table is the trap's field until the CPU is caught (the block too): the menu program goes into the block
+ *     only at the catch, and only fetches there after it count as the menu starting, so the running OS can never run
+ *     menu code. A menu that then makes no progress for 15 s after its backup was confirmed is not handed over (RAM
+ *     may hold it): it waits, STATUS RESTORE, for the program to restore (menu_run_stalled).
  *   from_banner true: the banner asked for it (Help, the right button) and sits in its last loop: the menu program
  *     goes in around that loop instead of an image (start_idx: the image the banner showed). romswitch_read calls
  *     this at the banner's MAGIC read.
@@ -128,6 +133,11 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx);
 
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);
+
+// The boot menu's config may have changed (link.c, after a MENU_SET commit): looks the stored blob up again. The banner
+// and the start-up check only ever read it through the handle taken here (also at every reset, a trap and init), never
+// re-validating the record on their quick paths (menu_config_ref).
+void romswitch_menu_changed(romswitch_t *s);
 
 // A Topaz 8 for the boot menu: the running image's, else the first stored image that has one. False if none has.
 bool romswitch_font(romswitch_t *s, topaz_t *t);

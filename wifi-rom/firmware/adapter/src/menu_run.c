@@ -197,17 +197,29 @@ void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us) {
                                                              : "backup CRC MISMATCH: not confirmed, RAM untouched");
 }
 
+// Confirmed: RAM may hold the screen. The program restores (from the copy it still finds here) before anything else:
+// a Cancel, unless an action had been chosen already.
+static void to_restore(menu_run_t *r) {
+    if (r->status == MR_SHOWN) { r->action = MA_CANCEL; r->chosen = -1; }
+    r->status = MR_DONE;
+    r->ev = 0;
+    r->result = 0;
+    put16(MP_TARGET, r->action == MA_CANCEL ? MENU_TG_CANCEL : MENU_TG_BOOT);
+    put16(MP_STATUS, MENU_ST_RESTORE);
+    put16(MP_ACK, (uint16_t)r->bytes);
+}
+
+bool menu_run_stalled(menu_run_t *r) {
+    if (r->status != MR_SHOWN && r->status != MR_DONE) return false;
+    if (!r->stalled) to_restore(r);   // (once: a restore already under way keeps its result)
+    r->stalled = true;
+    return true;
+}
+
 void menu_run_reset(menu_run_t *r) {
     r->runs++;
     if (r->status == MR_SHOWN || r->status == MR_DONE) {
-        // RAM may hold the screen: the program, started again, restores from the copy it still finds here.
-        if (r->status == MR_SHOWN) { r->action = MA_CANCEL; r->chosen = -1; }
-        r->status = MR_DONE;
-        r->ev = 0;
-        r->result = 0;
-        put16(MP_TARGET, r->action == MA_CANCEL ? MENU_TG_CANCEL : MENU_TG_BOOT);
-        put16(MP_STATUS, MENU_ST_RESTORE);
-        put16(MP_ACK, (uint16_t)r->bytes);
+        to_restore(r);   // started again, the program restores from the copy it still finds here
     } else {
         // Not confirmed (backing up, or BAD): RAM was never written. Started again, the program leaves: a Cancel.
         r->status = MR_LEFT;
@@ -237,8 +249,9 @@ void menu_run_log(const menu_run_t *r) {
     printf("switch    menu: longest render %lu us, longest time off the bus (LED, link) %lu us\n",
            (unsigned long)r->render_us_max, (unsigned long)r->busy_us_max);
     if (r->status == MR_DONE)
-        printf("switch    menu: %s%s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
+        printf("switch    menu: %s%s%s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
                r->chosen >= 0 ? " (entry chosen)" : "", r->lost ? " (the 68000 took the way out: lost or a chip reset)" : "",
+               r->stalled ? " (after a stall: no progress for 15 s)" : "",
                r->result == MENU_RES_PASS ? "PASS" : r->result == MENU_RES_FAIL ? "FAIL" : "not reported", r->runs,
                r->runs == 1 ? "" : "s (a reset while it ran)");
 }

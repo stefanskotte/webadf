@@ -232,11 +232,11 @@ static void test_markers(void) {
     make(4, 0, 1, 2, 1);
     menu_render_full(&m, NULL, NULL, pl);
     CHECK(count(pl, MENU_MARK_X, row_y(1), 8, MENU_ROW_H, 2) == d);
-    // the running image is named even when it is not a row (hidden)
+    // the running image is named in the hint line; hidden in the config, it is still a row (never hidden)
     make(3, 0, 0, 2, 0);
     cfg.item[cfg.n++] = (menu_item_t){.crc = ent[2].crc32, .size = ent[2].size, .flags = MENU_FLAG_HIDDEN};
     menu_init(&m, ent, 3, &cfg, 0, 2, 0);
-    CHECK(m.nrows == 2);
+    CHECK(m.nrows == 3 && menu_row_is_running(&m, 2));
     menu_render_full(&m, NULL, NULL, pl);
     CHECK(count(pl, MENU_HINT_X, MENU_HINT_Y, 400, MENU_HINT_H, 1) > 50);
 }

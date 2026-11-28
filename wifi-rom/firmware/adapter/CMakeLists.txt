@@ -60,6 +60,8 @@ set_source_files_properties(src/romswitch.c src/topaz.c PROPERTIES COMPILE_OPTIO
 # The boot menu: menu_run.c copies romswitch's entries out of the USB RAM, and the model and renderer get pointers
 # that started there; all three built the same way, so no merged access can be unaligned whatever they are given.
 set_source_files_properties(src/menu_run.c src/menu_model.c src/menu_render.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# romserve.c too: it reads the switch state and the link's counters in the USB RAM (romserve's status report).
+set_source_files_properties(src/romserve.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 target_link_libraries(romserve hardware_pwm hardware_spi)
 # The firmware must end below ROM_MENU_A (rom_store.h): an implicit linker script with an ASSERT on __flash_binary_end.
 target_link_options(romserve PRIVATE ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)

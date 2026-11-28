@@ -18,7 +18,7 @@ static const menu_item_t *item_of(const menu_t *m, int idx) {
 
 static bool hidden(const menu_t *m, int idx) {
     const menu_item_t *it = item_of(m, idx);
-    return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx;
+    return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx && idx != m->running_idx;
 }
 
 void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,

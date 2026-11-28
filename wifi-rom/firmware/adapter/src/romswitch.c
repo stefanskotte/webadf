@@ -63,32 +63,40 @@ int romswitch_position(const romswitch_t *s, int i) {
     return n;
 }
 
-// Hidden in the boot menu's config, read in place from flash (no RAM for a copy). The listing rules are rom_listed.h's.
-static bool hidden_cb(void *ctx, const rom_entry_t *e) {
-    (void)ctx;
-    uint32_t len;
-    const uint8_t *blob = menu_config_blob(&len);
-    return blob && menu_config_blob_hidden(blob, len, e->crc32, e->size);
-}
-static bool listed(const romswitch_t *s, int i) {
-    return rom_listed(s->entries, i, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
-}
-static int listed_count(const romswitch_t *s) {
-    return rom_listed_count(s->entries, s->count, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
-}
-static int listed_position(const romswitch_t *s, int i) {
-    return rom_listed_position(s->entries, s->count, i, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
-}
+// The listing rules are rom_listed.h's: hidden in the boot menu's config (read in place from flash: no RAM for a copy),
+// unless it is the default or the running image. The config is the blob s->menu_ref names (validated when it was
+// taken: romswitch_menu_changed), so a lookup here touches no record header, flushes no cache and runs no CRC: the
+// banner acts on keys with interrupts off, and reads a key for only ~0.4 ms.
+typedef struct { const uint8_t *blob; uint32_t len; int def, run; } listing_t;
 
-// The current image stays steppable even if hidden (stepping round to it cancels); the rest must be listed.
-static bool usable(romswitch_t *s, int i) {
+static listing_t listing(const romswitch_t *s) {
+    listing_t l;
+    l.blob = menu_config_ref_blob(s->menu_ref, &l.len);
+    l.def = rom_store_selected(s->entries, s->count);
+    l.run = s->current;
+    return l;
+}
+static bool hidden_cb(void *ctx, const rom_entry_t *e) {
+    const listing_t *l = ctx;
+    return l->blob && menu_config_blob_hidden(l->blob, l->len, e->crc32, e->size);
+}
+static bool listed(const romswitch_t *s, listing_t *l, int i) { return rom_listed(s->entries, i, l->def, l->run, hidden_cb, l); }
+
+void romswitch_menu_changed(romswitch_t *s) { s->menu_ref = menu_config_ref(); }
+
+// The current image stays steppable (stepping round to it cancels; it is listed anyway); the rest must be listed.
+static bool usable(romswitch_t *s, listing_t *l, int i) {
     if (!rom_entry_servable(&s->entries[i])) return false;
-    return i == s->current || (info_for(s, i)->crc_ok && listed(s, i));
+    return i == s->current || (info_for(s, i)->crc_ok && listed(s, l, i));
 }
 
 // The next (dir 1) or previous (dir -1) usable image after `from`, wrapping round, possibly to `from`.
-static bool usable_cb(void *s, int i) { return usable((romswitch_t *)s, i); }
-static int step_servable(romswitch_t *s, int from, int dir) { return rom_step(s->count, from, dir, usable_cb, s); }
+typedef struct { romswitch_t *s; listing_t l; } step_ctx_t;
+static bool usable_cb(void *c, int i) { step_ctx_t *x = c; return usable(x->s, &x->l, i); }
+static int step_servable(romswitch_t *s, int from, int dir) {
+    step_ctx_t x = {s, listing(s)};
+    return rom_step(s->count, from, dir, usable_cb, &x);
+}
 static int next_servable(romswitch_t *s, int from) { return step_servable(s, from, 1); }
 
 bool romswitch_init(romswitch_t *s) {
@@ -96,6 +104,7 @@ bool romswitch_init(romswitch_t *s) {
     s->pending = -1;
     s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
     s->current = rom_store_selected(s->entries, s->count);
+    romswitch_menu_changed(s);
     return s->current >= 0;
 }
 
@@ -126,6 +135,7 @@ bool romswitch_load(romswitch_t *s, int i) {
 // boot in place if it isn't already.
 static void at_reset(romswitch_t *s) {
     s->count = rom_store_order(s->entries, rom_store_scan(s->entries, ROM_STORE_MAX));   // menu order
+    romswitch_menu_changed(s);   // (the machine is quiet: time for the record's checks)
     s->current = -1;
     for (int i = 0; i < s->count; i++)
         if (s->entries[i].offset == s->serving_offset && s->entries[i].crc32 == s->serving_crc) s->current = i;
@@ -248,7 +258,9 @@ static void install_banner(romswitch_t *s, int next) {
     topaz_t t;
     bool font = find_topaz(s, next, &t) || (s->current >= 0 && find_topaz(s, s->current, &t));
     const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;
-    int pos = listed_position(s, next), total = listed_count(s);
+    listing_t l = listing(s);
+    int pos = rom_listed_position(s->entries, s->count, next, l.def, l.run, hidden_cb, &l);
+    int total = rom_listed_count(s->entries, s->count, l.def, l.run, hidden_cb, &l);
     if (font) {
         snprintf(lines[0], sizeof lines[0], "ROM %d of %d", pos, total);
         snprintf(lines[1], sizeof lines[1], "%s", name ? name : (e->kick ? "Kickstart" : "ROM image"));
@@ -359,8 +371,9 @@ static void on_key(romswitch_t *s, uint8_t code) {
     else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
     else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
     if (n > 0) {   // the n-th image the banner lists (servable, not hidden), in menu order (rom_store_order)
-        int i = rom_listed_nth(s->entries, s->count, n, rom_store_selected(s->entries, s->count), hidden_cb, NULL);
-        if (i >= 0 && usable(s, i)) to = i;
+        listing_t l = listing(s);
+        int i = rom_listed_nth(s->entries, s->count, n, l.def, l.run, hidden_cb, &l);
+        if (i >= 0 && usable(s, &l, i)) to = i;
     }
     if (to < 0 || to == s->next) return;
     s->next = to;
@@ -422,6 +435,10 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
     else if (back) { at = x - n; branch = (uint16_t)(0x6000 | (uint8_t)(-2 * n - 2)); }
     else return;
     for (int k = 0; k < n; k++) rom_table_put(at + k, code[k]);
+    // The boot menu goes into the block only now, with the CPU caught in a loop outside it, just before the loop is
+    // turned into the way there: until then the block is the field too, so the running OS can't execute menu code
+    // (from its middle, with its own registers) or be taken for the menu starting (romswitch_menu, trap_read).
+    if (s->trap_prog == PROG_MENU) menu_run_install(false);
     rom_table_put(x, branch);
     s->trap_lo = at;
     s->trap_hi = at + n;
@@ -431,10 +448,12 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
 
 bool romswitch_trap(romswitch_t *s, int i, bool banner) {
     if (s->phase != SW_IDLE || s->current < 0 || rom_role_is_32(rom_role())) return false;
+    romswitch_menu_changed(s);   // (the Amiga runs on meanwhile: time for the record's checks)
+    listing_t l = listing(s);
     if (banner) {
         if (romswitch_servable_count(s) < 2) return false;
         i = next_servable(s, s->current);
-    } else if (i < 0 || i >= s->count || !usable(s, i)) {
+    } else if (i < 0 || i >= s->count || !usable(s, &l, i)) {
         return false;
     }
     s->trap_banner = banner;
@@ -489,16 +508,19 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
             printf("switch    banner: into the boot menu (entry %d highlighted, %d running; banner ran %lu ms)\n", start_idx,
                    s->current, (unsigned long)s->shown_ms);
     } else {
-        // The field: see romswitch_trap.
+        // The field: see romswitch_trap. The whole table, the block too: the menu program goes in at the catch
+        // (trap_catch), never under the running OS.
         for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
         for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
-        menu_run_install(false);
         s->traps++;
         printf("switch    trap: restarting into the boot menu (entry %d highlighted, %d running)\n", start_idx, s->current);
     }
     s->peek = PEEK_NONE;
     s->trap_n = 0;
     s->trap_at = s->trap_lo = s->trap_hi = ~0u;
+    // From the banner the menu is in place already, and the CPU comes to it from FINAL, uncaught: as if caught (trap_at
+    // word 0, never a catch's place: trap_read takes the block's fetches as the menu from now on).
+    if (from_banner) s->trap_at = 0;
     s->trap_reads = rom_bus_reads();
     s->phase = SW_TRAP;
     s->phase_since = now_ms();
@@ -537,9 +559,11 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         hand_over(s);
         return;
     }
-    // At the menu program's entry: it runs from here. Any fetch in its code counts (on the adapter, sampling may miss
-    // the single fetch of the entry word; the emulator sees it).
-    if (s->trap_prog == PROG_MENU && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+    // At the menu program's entry: it runs from here. Only once the CPU has been caught (trap_at: the menu is in the
+    // block since then, and the caught CPU is the only way into it); then any fetch in its code counts (on the adapter,
+    // sampling may miss the single fetch of the entry word; the emulator sees it). Before the catch the block is the
+    // field: a fetch there is the OS's own, looping harmlessly, never the menu.
+    if (s->trap_prog == PROG_MENU && s->trap_at != ~0u && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
         wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
         s->prog_in_reset = false;
@@ -552,7 +576,8 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         printf("switch    menu: running (entry seen at word %05lx)%s\n", (unsigned long)idx, font ? "" : ", no Topaz");
         return;
     }
-    if (s->trap_banner && idx == BLOCK_IDX) {           // at the banner's entry: it runs from here
+    if (s->trap_banner && s->trap_prog != PROG_MENU && s->trap_at != ~0u && idx == BLOCK_IDX) {
+        // At the banner's entry, once the CPU is caught (before, a fetch there is the OS's own): it runs from here.
         // Put the current image back around the banner (it reads only its own words), so the banner ends
         // as any other: switched, or back to the current image.
         const rom_entry_t *e = &s->entries[s->current];
@@ -608,7 +633,7 @@ static void peek_watch(romswitch_t *s) {
     s->peek = PEEK_NONE;
     if (s->peek_off || s->current < 0 || rom_role_is_32(rom_role())) return;
     uint32_t len;
-    const uint8_t *blob = menu_config_blob(&len);
+    const uint8_t *blob = menu_config_ref_blob(s->menu_ref, &len);   // (at_reset, just before, took it)
     uint8_t trig = menu_config_blob_trigger(blob, len);
     if (trig == MENU_TRIGGER_OFF) return;
     uint32_t pc = ((uint32_t)rom_table_get(2) << 16 | rom_table_get(3)) & 0xffffffu;   // what the CPU will fetch
@@ -885,13 +910,27 @@ static void poll_core(romswitch_t *s) {
                    ? "backup confirmed, it will restore from the adapter's copy"
                    : "not confirmed (RAM untouched): it goes back to the running image");
         }
-        // No byte for MENU_IDLE_US: the ticks stopped, so the 68000 is in FINAL with its MAGIC read unseen, or lost.
-        // Hand over as at MAGIC (FINAL is kept).
+        // No byte for MENU_IDLE_US: the ticks stopped, so the 68000 is lost (crashed, halted), or in FINAL with its
+        // MAGIC read unseen. Before the confirm RAM was never written: hand over as at MAGIC (FINAL is kept). After
+        // it, never: loading the image would overwrite the backup (MENU_BUF) a live 68000 still restores from. The
+        // menu stays in the table with STATUS RESTORE, so the program restores first whatever it does next (its own
+        // way out, or started again by a reset), and the hand-over comes at its MAGIC read as ever (menu_run_stalled).
         if (!s->prog_in_reset && fine_us() - r->t_last > MENU_IDLE_US) {
-            printf("switch    menu: no progress for %u s at byte %lu (status %u): handing over anyway\n",
-                   MENU_IDLE_US / 1000000u, (unsigned long)r->bytes, r->status);
-            s->aborts++;
-            menu_hand_over(s);
+            bool first = !r->stalled;
+            if (menu_run_stalled(r)) {
+                if (first) {
+                    s->aborts++;
+                    printf("switch    menu: NO PROGRESS for %u s at byte %lu after the confirm: the Amiga's RAM may hold the "
+                           "menu; NOT handing over (that would overwrite the backup). Waiting for it to restore: "
+                           "reset the Amiga\n", MENU_IDLE_US / 1000000u, (unsigned long)r->bytes);
+                }
+                r->t_last = fine_us();
+            } else {
+                printf("switch    menu: no progress for %u s at byte %lu (status %u, RAM untouched): handing over anyway\n",
+                       MENU_IDLE_US / 1000000u, (unsigned long)r->bytes, r->status);
+                s->aborts++;
+                menu_hand_over(s);
+            }
         }
         return;
     }

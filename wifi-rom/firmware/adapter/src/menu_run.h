@@ -40,6 +40,7 @@ typedef struct {
     char result;                    // the 68000's restore result: 'P', 'F', or 0 (not reported)
     uint8_t runs;                   // program starts seen (more than 1: a reset while it ran)
     bool lost;                      // it ended because the 68000 took the way out itself (a timeout, a chip reset)
+    bool stalled;                   // no byte for the no-progress timeout after the confirm: waiting for a restore
 } menu_run_t;
 
 // MR_LEFT: a reset before the confirm; the program, started again, leaves (STATUS LEAVE), RAM untouched.
@@ -69,6 +70,16 @@ void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us);
 // outcome becomes a cancel unless an action had already been chosen); not confirmed -> it leaves, RAM untouched
 // (a cancel). menu_layout.h.
 void menu_run_reset(menu_run_t *r);
+
+/*
+ * No byte for the no-progress timeout (romswitch.c). Not confirmed (RAM never written): false, hand over now as at
+ * MAGIC. Confirmed (RAM may hold the menu): true, and nothing may be handed over, as that would load the image over
+ * the backup (a 68000 still alive would restore ROM bytes into chip RAM). The table stays the menu's, the backup
+ * intact, and STATUS becomes RESTORE (target CANCEL, unless an action was chosen), as after a reset: whatever the
+ * program does next (its own timeout: 'R' from MP_ACK; started again by a reset) it restores first, then FINAL, where
+ * the hand-over comes at its MAGIC read as ever. Sets `stalled`.
+ */
+bool menu_run_stalled(menu_run_t *r);
 
 // The adapter's loop was away from the bus for us (romswitch.c, on the adapter): keeps the longest, for the log.
 void menu_run_busy(menu_run_t *r, uint32_t us);

@@ -47,8 +47,15 @@ static const uint32_t crc32_table[256] = {
     0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
 };
 
+#ifdef WIFIROM_SIM
+uint32_t wifirom_sim_crc_bytes;   // the host tests and the model: bytes through crc32_update (a hot path must add none)
+#endif
+
 uint32_t crc32_update(uint32_t crc, const void *data, size_t len) {
     const uint8_t *p = data;
+#ifdef WIFIROM_SIM
+    wifirom_sim_crc_bytes += (uint32_t)len;
+#endif
     crc = ~crc;
     while (len--) crc = crc32_table[(crc ^ *p++) & 0xff] ^ (crc >> 8);
     return ~crc;

@@ -271,35 +271,54 @@ static void test_blob_hidden(void) {
 static uint8_t lblob[MENU_BUF_SIZE];
 static uint32_t lblob_len;
 static bool blob_hid(void *ctx, const rom_entry_t *e) { (void)ctx; return menu_config_blob_hidden(lblob, lblob_len, e->crc32, e->size); }
-static bool listed_cb(void *ctx, int i) { return rom_listed(ent, i, *(int *)ctx, blob_hid, NULL); }
+static bool listed_cb(void *ctx, int i) { return rom_listed(ent, i, *(int *)ctx, -1, blob_hid, NULL); }
 static void test_banner_filter(void) {
     make_entries(6); make_cfg(10);
     hide(1); hide(3); hide(4);
     lblob_len = menu_config_build(&cfg, lblob, sizeof lblob);
     CHECK(lblob_len > 0);
     int def = 4;                                    // hidden, but the default
-    CHECK(rom_listed(ent, 0, def, blob_hid, NULL) && !rom_listed(ent, 1, def, blob_hid, NULL));
-    CHECK(rom_listed(ent, 2, def, blob_hid, NULL) && !rom_listed(ent, 3, def, blob_hid, NULL));
-    CHECK(rom_listed(ent, 4, def, blob_hid, NULL) && rom_listed(ent, 5, def, blob_hid, NULL));
-    CHECK(rom_listed_count(ent, 6, def, blob_hid, NULL) == 4);
-    CHECK(rom_listed_count(ent, 6, 0, blob_hid, NULL) == 3);   // the default moved: 4 is hidden now
-    CHECK(rom_listed_position(ent, 6, 0, def, blob_hid, NULL) == 1);
-    CHECK(rom_listed_position(ent, 6, 2, def, blob_hid, NULL) == 2);
-    CHECK(rom_listed_position(ent, 6, 4, def, blob_hid, NULL) == 3);
-    CHECK(rom_listed_position(ent, 6, 5, def, blob_hid, NULL) == 4);   // "ROM 4 of 4"
-    CHECK(rom_listed_nth(ent, 6, 1, def, blob_hid, NULL) == 0 && rom_listed_nth(ent, 6, 2, def, blob_hid, NULL) == 2);
-    CHECK(rom_listed_nth(ent, 6, 3, def, blob_hid, NULL) == 4 && rom_listed_nth(ent, 6, 4, def, blob_hid, NULL) == 5);
-    CHECK(rom_listed_nth(ent, 6, 5, def, blob_hid, NULL) == -1);
+    CHECK(rom_listed(ent, 0, def, -1, blob_hid, NULL) && !rom_listed(ent, 1, def, -1, blob_hid, NULL));
+    CHECK(rom_listed(ent, 2, def, -1, blob_hid, NULL) && !rom_listed(ent, 3, def, -1, blob_hid, NULL));
+    CHECK(rom_listed(ent, 4, def, -1, blob_hid, NULL) && rom_listed(ent, 5, def, -1, blob_hid, NULL));
+    CHECK(rom_listed_count(ent, 6, def, -1, blob_hid, NULL) == 4);
+    CHECK(rom_listed_count(ent, 6, 0, -1, blob_hid, NULL) == 3);   // the default moved: 4 is hidden now
+    CHECK(rom_listed_position(ent, 6, 0, def, -1, blob_hid, NULL) == 1);
+    CHECK(rom_listed_position(ent, 6, 2, def, -1, blob_hid, NULL) == 2);
+    CHECK(rom_listed_position(ent, 6, 4, def, -1, blob_hid, NULL) == 3);
+    CHECK(rom_listed_position(ent, 6, 5, def, -1, blob_hid, NULL) == 4);   // "ROM 4 of 4"
+    CHECK(rom_listed_nth(ent, 6, 1, def, -1, blob_hid, NULL) == 0 && rom_listed_nth(ent, 6, 2, def, -1, blob_hid, NULL) == 2);
+    CHECK(rom_listed_nth(ent, 6, 3, def, -1, blob_hid, NULL) == 4 && rom_listed_nth(ent, 6, 4, def, -1, blob_hid, NULL) == 5);
+    CHECK(rom_listed_nth(ent, 6, 5, def, -1, blob_hid, NULL) == -1);
     // Stepping with it (the banner's usable minus the CRC check).
     CHECK(rom_step(6, 0, 1, listed_cb, &def) == 2 && rom_step(6, 2, 1, listed_cb, &def) == 4);
     CHECK(rom_step(6, 5, 1, listed_cb, &def) == 0 && rom_step(6, 0, -1, listed_cb, &def) == 5);
     int def0 = 0;
     CHECK(rom_step(6, 2, 1, listed_cb, &def0) == 5);           // 4 is not the default now: skipped
     ent[2].size = 100;                                          // not servable: not listed even when visible
-    CHECK(rom_listed_count(ent, 6, def, blob_hid, NULL) == 3);
+    CHECK(rom_listed_count(ent, 6, def, -1, blob_hid, NULL) == 3);
     // No config blob at all: everything servable is listed.
     lblob_len = 0;
-    CHECK(rom_listed_count(ent, 6, def, blob_hid, NULL) == 5);
+    CHECK(rom_listed_count(ent, 6, def, -1, blob_hid, NULL) == 5);
+}
+
+static void test_running_never_hidden(void) {
+    // The running image is always a row, like the default: hidden applies only to images that are neither. Else a
+    // "Show boot menu" while a hidden image runs would highlight the default, and an unwatched countdown boot it.
+    make_entries(4); make_cfg(10);
+    hide(2);
+    menu_init(&m, ent, 4, &cfg, 0, 2, 2);          // default 0, running (and the start) the hidden 2
+    CHECK(m.nrows == 4 && hl_entry() == 2 && menu_row_is_running(&m, 2));
+    menu_init(&m, ent, 4, &cfg, 0, 1, 1);          // another image running: 2 hidden again
+    CHECK(m.nrows == 3 && m.row[2] == 3);
+    // ...and the banner's filter agrees, row for row
+    lblob_len = menu_config_build(&cfg, lblob, sizeof lblob);
+    CHECK(lblob_len > 0);
+    for (int run = 0; run < 4; run++) {
+        menu_init(&m, ent, 4, &cfg, 0, run, -1);
+        CHECK(rom_listed_count(ent, 4, 0, run, blob_hid, NULL) == m.nrows);
+        for (int r = 0; r < m.nrows; r++) CHECK(rom_listed_nth(ent, 4, r + 1, 0, run, blob_hid, NULL) == m.row[r]);
+    }
 }
 
 int main(void) {
@@ -327,6 +346,7 @@ int main(void) {
         {"quick_switch_skips_hidden", test_quick_switch_skips_hidden},
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},
+        {"the running image is never hidden (model and banner agree)", test_running_never_hidden},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }

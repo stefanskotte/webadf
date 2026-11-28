@@ -63,8 +63,10 @@
  * BUSY. While the banner, the start-up check or the boot menu is in the table (HELLO's phase not 0), the link still
  * answers (romswitch follows the Amiga in a tight loop then, and calls link_poll once a millisecond: romserve.c), but
  * nothing may change the store or the table under it: SELECT, ROLE, DELETE, RESTART, ARRANGE, MENU_SET and
- * WRITE_BEGIN/DATA/END answer 7 and change nothing (an upload carries on from where it was when asked again). HELLO,
- * LIST, LOG, READ and MENU_GET answer as ever (LIST and READ from the list as it is: the store can't change meanwhile).
+ * WRITE_BEGIN/DATA/END answer 7 and change nothing (an upload carries on from where it was when asked again). MENU_GET
+ * answers 7 too (it re-checks the config record: ~1 ms inside the loop that follows the Amiga). HELLO, LIST, LOG and
+ * READ answer as ever (LIST and READ from the list as it is: the store can't change meanwhile; HELLO's free is the
+ * value from before).
  * While the start-up check only watches (the Amiga held in reset, phase 0) everything is answered as ever: romswitch
  * follows the bus then too, so link_poll is called from that loop.
  */
@@ -187,6 +189,7 @@ void link_init(link_buf_t *b, romswitch_t *sw) {
     gpio_set_function(WIFIROM_LINK_SCK_PIN, GPIO_FUNC_SPI);
     gpio_set_function(WIFIROM_LINK_MISO_PIN, GPIO_FUNC_SPI);
     gpio_pull_up(WIFIROM_LINK_NCS_PIN);   // idle high when no main board is connected
+    L->free = rom_store_free();
     rx_dma = dma_claim_unused_channel(true);
     tx_dma = dma_claim_unused_channel(true);
     idle();
@@ -276,10 +279,11 @@ static void rescan(void) {
 // The live entry with this {crc, size}, or -1 (the first, if there are copies).
 static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->entries, SW->count, crc, size, NULL, 0); }
 
-// Commands that change the store, the settings or the table: refused while the banner or the menu is up (BUSY).
-static bool changes(uint8_t cmd) {
+// Commands refused while the banner, the start-up check or the menu is up (BUSY): those that change the store, the
+// settings or the table, and MENU_GET (its record checks, ~1 ms with an XIP flush, would run inside their loop).
+static bool busy_refused(uint8_t cmd) {
     switch (cmd) {
-    case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x10: case 0x11: case 0x12: return true;
+    case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x0B: case 0x10: case 0x11: case 0x12: return true;
     default: return false;
     }
 }
@@ -290,7 +294,7 @@ static int handle(uint32_t n, uint32_t *plen) {
     uint8_t *o = L->tx + 4, *p = o;
     uint32_t na = n - 1;
     bool busy = romswitch_banner_up(SW);
-    if (busy && changes(L->rx[0])) return ST_BUSY;
+    if (busy && busy_refused(L->rx[0])) return ST_BUSY;
     switch (L->rx[0]) {
     case 0x01: {   // HELLO
         *p++ = PROTO;
@@ -303,7 +307,11 @@ static int handle(uint32_t n, uint32_t *plen) {
         p = put32(p, rom_bus_reads());
         p = put32(p, rom_bus_late());
         p = put32(p, SW->switches);
-        p = put32(p, rom_store_free());
+        // free: worked out now when idle; while the banner, the check or the menu runs (this is called from its loop,
+        // interrupts off) the value from before, as the store can't change meanwhile (rom_store_free walks the store's
+        // headers in flash and plans a compaction: estimated ~0.1-0.5 ms with 10-30 images, too long beside the bus).
+        if (!busy) L->free = rom_store_free();
+        p = put32(p, L->free);
         for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
         break;
     }
@@ -398,6 +406,7 @@ static int handle(uint32_t n, uint32_t *plen) {
             printf("link      menu: config refused (bad blob or flash)\n");
             return ST_FLASH;
         }
+        romswitch_menu_changed(SW);   // the banner and the start-up check read it through a handle: a new one
         printf("link      menu: config stored (%lu bytes)\n", (unsigned long)total);
         break;
     }

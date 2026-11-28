@@ -20,6 +20,7 @@ typedef struct {
     bool writing;
     uint32_t w_off, w_size, w_crc, w_pos, w_erased_to;
     uint32_t frames, errors;
+    uint32_t free;             // rom_store_free() as last worked out, for HELLO while the banner or menu runs
     uint8_t log[LINK_LOG_SIZE];   // ring of recent printf output
     uint32_t log_head, log_tail;  // write and read positions (free-running)
 } link_buf_t;
