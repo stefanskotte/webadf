@@ -258,3 +258,12 @@ sampling loop now writes the loop word itself. (3) PiKVM's keyboard converter se
 stream (it ends at 862 ms): the check now listens ~0.5 s more for a Help press when Help is a trigger; F11 pressed
 after the reset opens the menu (check 1.18 s). Not done by hand: Help held on the Amiga's own keyboard; RAD: on the
 hardware (passed in WinUAE).
+
+**Boot once on the A500+ (2026-11-28).** From the wifirom card's *Add from ROM:* (only 16-bit library ROMs listed):
+*Boot once* on Kickstart 37.210 (a 2.05 pre-release, not on the board) uploaded it as a once image (`upload: 524288
+bytes to @04c8000 (once)`) and restarted the Amiga into it; it dies on this machine (purple screen), the adapter took the
+silence for a reset, deleted the once image (`boot once: 1 once image deleted`, free space back to 11999 KB) and served
+the default; a reset (PiKVM Ctrl+Alt+Del) booted 3.1. The card said "Booted … once · the next reset boots the default
+again". *Boot once* on Kickstart 1.3, already on the board: restart only (no upload), ★ stayed on 3.1, and the next
+reset booted 3.1 with 1.3 still on the board. Also found: the boot menu took Topaz from the running image and a faulty
+one garbled it; the menu now always uses its built-in font.
