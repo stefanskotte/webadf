@@ -138,7 +138,7 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
   it('offers the six trigger choices in order, right mouse button the default', () => {
     expect(MENU_STARTUP_CHOICES.map((c) => c.value)).toEqual([0, 1, 4, 2, 8, 3]);
     expect(MENU_STARTUP_CHOICES.map((c) => c.label)).toEqual([
-      'Off', 'Right mouse button held (default)', 'Left mouse button held', 'Help key held', 'Del key held', 'Right mouse button or Help',
+      'Off', 'Right mouse button (default)', 'Left mouse button', 'Help key', 'Del key', 'Right mouse button or Help',
     ]);
     expect(DEFAULT_MENU.startup).toBe(1);
     expect([0, 1, 2, 3, 4, 8, 15].every(validStartup)).toBe(true);

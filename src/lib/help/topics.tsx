@@ -295,7 +295,7 @@ export const HELP_TOPICS = {
         <p>
           <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts into it. On the
           Amiga, press Help or the right mouse button in the banner, or hold your start-up choice. Some cards use these
-          too, so <em>Open the menu at start-up when…</em> (Board settings) offers: right button (default), left
+          too, so <em>Hotkey for boot menu</em> (Board settings) offers: right button (default), left
           button, Help, Del, right button or Help, or off.
         </p>
         <p>

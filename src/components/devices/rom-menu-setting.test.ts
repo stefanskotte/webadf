@@ -17,8 +17,8 @@ describe('RomMenuSetting', () => {
   it('offers the six start-up triggers in order, says why and that the left button and Del need the latest firmware', () => {
     const html = render(4);
     const opts = [...html.matchAll(/<option value="(\d+)"[^>]*>([^<]*)</g)].map((m) => [Number(m[1]), m[2]]);
-    expect(opts.slice(-6)).toEqual([[0, 'Off'], [1, 'Right mouse button held (default)'], [4, 'Left mouse button held'], [2, 'Help key held'],
-      [8, 'Del key held'], [3, 'Right mouse button or Help']]);
+    expect(opts.slice(-6)).toEqual([[0, 'Off'], [1, 'Right mouse button (default)'], [4, 'Left mouse button'], [2, 'Help key'],
+      [8, 'Del key'], [3, 'Right mouse button or Help']]);
     expect(html).toMatch(/<option value="4" selected="">/);
     expect(html.replace(/&#x27;/g, "'")).toMatch(/use the right button, Help or Del at start-up[^]*left\s+button and Del need the board's latest firmware/);
   });

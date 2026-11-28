@@ -51,7 +51,7 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
         </select>
       </label>
       <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
-        Open the menu at start-up when…
+        Hotkey for boot menu
         <select value={value.startup} disabled={busy} data-testid={`rom-menu-startup-${id}`}
                 onChange={(e) => onChange({ ...value, startup: Number(e.target.value) as MenuStartup })} className={FIELD} style={FIELD_STYLE}>
           {startupChoices(value.startup).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}

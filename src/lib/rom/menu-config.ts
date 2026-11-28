@@ -23,10 +23,10 @@ export const validStartup = (n: unknown): n is MenuStartup => Number.isInteger(n
 /** Board settings' choices (some cards use the right button, Help or Del at start-up themselves: pick one they don't). */
 export const MENU_STARTUP_CHOICES: { value: MenuStartup; label: string }[] = [
   { value: 0, label: 'Off' },
-  { value: 1, label: 'Right mouse button held (default)' },
-  { value: 4, label: 'Left mouse button held' },
-  { value: 2, label: 'Help key held' },
-  { value: 8, label: 'Del key held' },
+  { value: 1, label: 'Right mouse button (default)' },
+  { value: 4, label: 'Left mouse button' },
+  { value: 2, label: 'Help key' },
+  { value: 8, label: 'Del key' },
   { value: 3, label: 'Right mouse button or Help' },
 ];
 
