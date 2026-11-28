@@ -645,7 +645,7 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 // answers everything as ever (phase 0); only romserve's own main loop (its 2 s status report) waits meanwhile. The
 // boot menu and the banner have held it the same way.
 
-#define PEEK_TIMEOUT_MS (PEEK_KEY_WAIT_MS + 1000)   // the check's longest run (the key wait, the ack), with room
+#define PEEK_TIMEOUT_MS (PEEK_KEY_WAIT_MS + PEEK_HELP_GRACE_LINES * 64 / 1000 + 1000)   // the check's longest run (the key wait, the grace, the ack), with room
 #define PEEK_TURNS      3   // turns of the loop to see (pc again after pc+1) before the CPU counts as parked
 #define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
 

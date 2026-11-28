@@ -69,6 +69,8 @@ static inline bool banner_in_hold(uint32_t w) {
                                     // reads as pressed: every reset of every board runs this, the trigger's default)
 #define PEEK_ASK_POLLS    30000     // a "menu" answer is read until the ACK at most this often (about 220 ms on a 7 MHz
                                     // 68000; unacked, the check goes to FINAL anyway and the image boots)
+#define PEEK_HELP_GRACE_LINES 7800 // Help: after the stream's end, ~0.5 s more for a Help press (a USB converter
+                                    // sends held keys as presses after its stream; measured: PiKVM's ends at 862 ms)
 #define PEEK_KEY_WAIT_MS  1500      // the longest wait for the stream's end (Help: trigger 2 or 3). A first guess: the
                                     // A500+ keyboard's real time from the reset to $FE is to be measured (the adapter
                                     // logs it: "keyboard: end of its power-up stream after N ms")

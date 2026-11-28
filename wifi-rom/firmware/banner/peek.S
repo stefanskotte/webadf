@@ -80,14 +80,19 @@ kloop:
     ror.b   #1,%d2                  | the raw code, bit 7 set = released
     cmp.b   #BANNER_KEY_HELP,%d2    | Help down: the boot menu
     beq.s   help
-    cmp.b   #0xfe,%d2               | the end of the stream: Help isn't held
-    beq.s   kend
+    cmp.b   #0xfe,%d2               | the end of the stream: Help isn't in it...
+    bne.s   2f
+    bset    #15,%d7                 | ...but a USB keyboard converter (PiKVM's too) sends no held keys in it, only
+    bne.s   2f                      | ordinary presses after: Help a little after the end counts too
+    move.w  #PEEK_HELP_GRACE_LINES,%d6
 2:  move.b  6(%a6),%d0              | a line gone by: one fewer to wait
     cmp.b   %d0,%d5
     beq.s   kloop
     move.b  %d0,%d5
     subq.w  #1,%d6
     bne.s   kloop
+    btst    #15,%d7
+    bne.s   kend                    | (the grace after the end ran out)
     moveq   #PEEK_SAY_KEYS_TIMEOUT,%d2
     bra.s   tell
 kend:
