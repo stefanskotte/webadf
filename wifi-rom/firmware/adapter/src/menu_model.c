@@ -12,8 +12,14 @@
 #define K_LEFT   0x4f
 #define K_D      0x22
 
+// The config's item for entry idx: library items (older webadf's) never name an entry.
 static const menu_item_t *item_of(const menu_t *m, int idx) {
-    return m->c ? menu_config_find(m->c, m->e[idx].crc32, m->e[idx].size) : NULL;
+    if (!m->c) return NULL;
+    for (int i = 0; i < m->c->n && i < MENU_ITEMS_MAX; i++) {
+        const menu_item_t *it = &m->c->item[i];
+        if (!(it->flags & MENU_FLAG_LIBRARY) && it->crc == m->e[idx].crc32 && it->size == m->e[idx].size) return it;
+    }
+    return NULL;
 }
 
 static bool hidden(const menu_t *m, int idx) {
@@ -21,63 +27,143 @@ static bool hidden(const menu_t *m, int idx) {
     return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx && idx != m->running_idx;
 }
 
-// A library item gets a row if it is one, not hidden, servable by its size, and no entry is that image.
-static bool library_row(const menu_item_t *it, const rom_entry_t *e, int n) {
-    if (!(it->flags & MENU_FLAG_LIBRARY) || (it->flags & MENU_FLAG_HIDDEN)) return false;
-    rom_entry_t probe = {.size = it->size};
-    if (!rom_entry_servable(&probe)) return false;
-    for (int i = 0; i < n; i++)
-        if (e[i].crc32 == it->crc && e[i].size == it->size) return false;
-    return true;
-}
-
-static bool is_lib(const menu_t *m, int row) { return (m->row[row] & MENU_ROW_LIB) != 0; }
-static const menu_item_t *lib_item(const menu_t *m, int row) { return &m->c->item[m->row[row] & ~MENU_ROW_LIB]; }
-
 void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,
                int start_idx) {
     memset(m, 0, sizeof *m);
     m->e = e;
     m->c = c;
     if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
+    if (n < 0) n = 0;
+    m->ne = (uint8_t)n;
     m->default_idx = (int8_t)(default_idx >= 0 && default_idx < n ? default_idx : -1);
     m->running_idx = (int8_t)(running_idx >= 0 && running_idx < n ? running_idx : -1);
     m->click_row = -1;
-    m->fetch = m->fetch_pct = -1;
+    m->fetch = -1;
+    m->fetch_pct = -1;
     for (int i = 0; i < n; i++)
         if (rom_entry_servable(&e[i]) && !hidden(m, i)) m->row[m->nrows++] = (uint8_t)i;
-    for (int k = 0; c && k < c->n && k < MENU_ITEMS_MAX; k++)
-        if (library_row(&c->item[k], e, n)) m->row[m->nrows++] = (uint8_t)(MENU_ROW_LIB | k);
+    m->ntop = (uint8_t)m->nrows;
     int hl = -1, def = -1;
     for (int r = 0; r < m->nrows; r++) {
-        if (is_lib(m, r)) continue;
         if (m->row[r] == start_idx) hl = r;
         if (m->row[r] == m->default_idx) def = r;
     }
-    m->hl = (uint8_t)(hl >= 0 ? hl : def >= 0 ? def : 0);
-    m->top = m->hl >= MENU_ROWS_VISIBLE ? (uint8_t)(m->hl - MENU_ROWS_VISIBLE + 1) : 0;
+    m->hl = (uint16_t)(hl >= 0 ? hl : def >= 0 ? def : 0);
+    m->top = m->hl >= MENU_ROWS_VISIBLE ? (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1) : 0;
     unsigned secs = c ? c->countdown : MENU_COUNTDOWN_DEF;
     m->remaining_ms = (uint16_t)(secs * 1000u);
-    bool board = false;   // the countdown only boots a board image: with library rows alone there is none
-    for (int r = 0; r < m->nrows; r++) board |= !is_lib(m, r);
-    m->counting = secs > 0 && board;
+    m->counting = secs > 0 && m->nrows > 0;   // the countdown only boots a board image: with none there is no countdown
 }
 
-int menu_chosen(const menu_t *m) { return m->nrows && !is_lib(m, m->hl) ? m->row[m->hl] : -1; }
-int menu_row_library(const menu_t *m, int row) { return is_lib(m, row) ? (int)(m->row[row] & ~MENU_ROW_LIB) : -1; }
+void menu_folder(menu_t *m, const menu_lib_entry_t *lib, int cap) {
+    if (m->lib || m->in_folder) return;
+    m->lib = lib;
+    m->lib_cap = (uint16_t)(cap < 0 ? 0 : cap > 0xffff ? 0xffff : cap);
+    m->lib_more = true;   // how many isn't known until the first page
+    m->row[m->ntop++] = MENU_ROW_FOLDER;
+    m->nrows = m->ntop;
+}
+
+// ---- rows
+
+int menu_lib_tail(const menu_t *m) {
+    if (m->lib_failed) return MENU_TAIL_FAILED;
+    if (m->lib_more) return m->lib_n >= m->lib_cap ? MENU_TAIL_END : MENU_TAIL_LOADING;
+    return MENU_TAIL_NONE;
+}
+
+static uint16_t folder_rows(const menu_t *m) { return (uint16_t)(1 + m->lib_n + (menu_lib_tail(m) != MENU_TAIL_NONE)); }
+
+int menu_row_kind(const menu_t *m, int row) {
+    if (!m->in_folder) return m->row[row] == MENU_ROW_FOLDER ? MENU_RK_FOLDER : MENU_RK_BOARD;
+    if (row == 0) return MENU_RK_BACK;
+    return row <= m->lib_n ? MENU_RK_LIB : MENU_RK_TAIL;
+}
+
+uint32_t menu_row_id(const menu_t *m, int row) {
+    switch (menu_row_kind(m, row)) {
+    case MENU_RK_BOARD: return m->row[row];
+    case MENU_RK_FOLDER: return 0x100;
+    case MENU_RK_BACK: return 0x200;
+    case MENU_RK_TAIL: return 0x300u + (uint32_t)menu_lib_tail(m);
+    default: return 0x10000u + (uint32_t)(row - 1);
+    }
+}
+
+int menu_row_lib(const menu_t *m, int row) { return menu_row_kind(m, row) == MENU_RK_LIB ? row - 1 : -1; }
+
+int menu_lib_on_board(const menu_t *m, int k) {
+    if (!m->lib || k < 0 || k >= m->lib_n) return -1;
+    const menu_lib_entry_t *l = &m->lib[k];
+    for (int i = 0; i < m->ne; i++)   // hidden ones too: still on the board
+        if (m->e[i].crc32 == l->crc && m->e[i].size == l->size && rom_entry_servable(&m->e[i])) return i;
+    return -1;
+}
+
+// A row Boot (or a click) can act on: all at the top; in the folder all but "Loading..." and "...".
+static bool selectable(const menu_t *m, int row) {
+    if (row < 0 || row >= m->nrows) return false;
+    if (menu_row_kind(m, row) != MENU_RK_TAIL) return true;
+    return menu_lib_tail(m) == MENU_TAIL_FAILED;
+}
+
+// The entry a row boots: a board row's, or a folder entry's that is on the board; else -1.
+static int row_entry(const menu_t *m, int row) {
+    if (row < 0 || row >= m->nrows) return -1;
+    switch (menu_row_kind(m, row)) {
+    case MENU_RK_BOARD: return m->row[row];
+    case MENU_RK_LIB: return menu_lib_on_board(m, row - 1);
+    default: return -1;
+    }
+}
+
+int menu_chosen(const menu_t *m) { return row_entry(m, m->hl); }
+
+// The highlight stays on a selectable row (the tail's kind may change under it) and on screen.
+static void settle(menu_t *m) {
+    if (m->hl >= m->nrows) m->hl = m->nrows ? (uint16_t)(m->nrows - 1) : 0;
+    while (m->hl > 0 && !selectable(m, m->hl)) m->hl--;
+    if (m->top + MENU_ROWS_VISIBLE > m->nrows) m->top = m->nrows > MENU_ROWS_VISIBLE ? (uint16_t)(m->nrows - MENU_ROWS_VISIBLE) : 0;
+    if (m->hl < m->top) m->top = m->hl;
+    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1);
+}
+
+void menu_lib_update(menu_t *m, int n, bool more) {
+    if (!m->lib) return;
+    if (n < 0) n = 0;
+    if (n > m->lib_cap) n = m->lib_cap;
+    m->lib_n = (uint16_t)n;
+    m->lib_more = more;
+    if (m->in_folder) { m->nrows = folder_rows(m); settle(m); }
+}
+
+void menu_lib_failed(menu_t *m) {
+    if (!m->lib) return;
+    m->lib_failed = true;
+    if (m->in_folder) { m->nrows = folder_rows(m); settle(m); }
+}
 
 void menu_fetch_progress(menu_t *m, int pct) {
     if (m->fetch >= 0) m->fetch_pct = (int8_t)(pct < 0 ? 0 : pct > 100 ? 100 : pct);
 }
 void menu_fetch_failed(menu_t *m) {
     if (m->fetch < 0) return;
-    m->fetch = m->fetch_pct = -1;
+    m->fetch = -1;
+    m->fetch_pct = -1;
     m->fetch_failed = true;
 }
 
 const char *menu_row_name(const menu_t *m, int row) {
-    if (is_lib(m, row)) { const menu_item_t *it = lib_item(m, row); return it->name[0] ? it->name : "Kickstart"; }
-    return menu_entry_name(m, m->row[row]);
+    switch (menu_row_kind(m, row)) {
+    case MENU_RK_BOARD: return menu_entry_name(m, m->row[row]);
+    case MENU_RK_FOLDER: return "ROM:";
+    case MENU_RK_BACK: return "Back";
+    case MENU_RK_TAIL: {
+        int t = menu_lib_tail(m);
+        return t == MENU_TAIL_FAILED ? "Couldn't load ROM:" : t == MENU_TAIL_END ? "..." : "Loading...";
+    }
+    default: { const char *n = m->lib[row - 1].name; return n[0] ? n : "Kickstart"; }
+    }
 }
 const char *menu_entry_name(const menu_t *m, int idx) {
     const menu_item_t *it = item_of(m, idx);
@@ -87,17 +173,23 @@ const char *menu_entry_name(const menu_t *m, int idx) {
     return k ? k : (e->kick ? "Kickstart" : "ROM image");
 }
 const char *menu_row_note(const menu_t *m, int row) {
-    if (is_lib(m, row)) { const menu_item_t *it = lib_item(m, row); return it->note[0] ? it->note : "from ROM:"; }
-    const menu_item_t *it = item_of(m, m->row[row]);
-    return it ? it->note : "";
+    switch (menu_row_kind(m, row)) {
+    case MENU_RK_BOARD: { const menu_item_t *it = item_of(m, m->row[row]); return it ? it->note : ""; }
+    case MENU_RK_FOLDER: return "folder";
+    case MENU_RK_LIB: return menu_lib_on_board(m, row - 1) >= 0 ? "on board" : "";
+    case MENU_RK_TAIL: return menu_lib_tail(m) == MENU_TAIL_FAILED ? "Return: retry" : "";
+    default: return "";
+    }
 }
-bool menu_row_is_default(const menu_t *m, int row) { return !is_lib(m, row) && m->row[row] == m->default_idx; }
-bool menu_row_is_running(const menu_t *m, int row) { return !is_lib(m, row) && m->row[row] == m->running_idx; }
+bool menu_row_is_default(const menu_t *m, int row) { int i = row_entry(m, row); return i >= 0 && i == m->default_idx; }
+bool menu_row_is_running(const menu_t *m, int row) { int i = row_entry(m, row); return i >= 0 && i == m->running_idx; }
 
 bool menu_more_above(const menu_t *m) { return m->top > 0; }
 bool menu_more_below(const menu_t *m) { return m->top + MENU_ROWS_VISIBLE < m->nrows; }
 
 int menu_countdown_secs(const menu_t *m) { return m->counting ? (m->remaining_ms + 999) / 1000 : 0; }
+
+// ---- input
 
 // Stops the countdown, and clears "Fetch failed": true if the status line changes.
 static bool stop(menu_t *m) {
@@ -108,46 +200,93 @@ static bool stop(menu_t *m) {
 
 static void show_hl(menu_t *m) {
     if (m->hl < m->top) m->top = m->hl;
-    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint8_t)(m->hl - MENU_ROWS_VISIBLE + 1);
+    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1);
 }
 
 // Highlights row r: REDRAW if that changed anything on screen.
 static menu_action_t go(menu_t *m, int r, bool stopped) {
-    uint8_t hl = m->hl, top = m->top;
-    m->hl = (uint8_t)r;
+    uint16_t hl = m->hl, top = m->top;
+    m->hl = (uint16_t)r;
     show_hl(m);
     return stopped || hl != m->hl || top != m->top ? MA_REDRAW : MA_NONE;
 }
 
-// What a key or click that needs a row does: `act` if there is one; else nothing, or a redraw if it stopped the countdown.
-static menu_action_t need_row(const menu_t *m, menu_action_t act, bool stopped) {
-    return m->nrows ? act : (stopped ? MA_REDRAW : MA_NONE);
+static menu_action_t nothing(bool stopped) { return stopped ? MA_REDRAW : MA_NONE; }
+
+// Up (dir -1) or Down (+1), wrapping, past rows that can't be selected; Down doesn't wrap while more is coming.
+static menu_action_t step(menu_t *m, int dir, bool stopped) {
+    if (!m->nrows) return nothing(stopped);
+    int r = m->hl + dir;
+    if (dir > 0 && (r >= m->nrows || !selectable(m, r))) {
+        int t = m->in_folder ? menu_lib_tail(m) : MENU_TAIL_NONE;
+        if (t == MENU_TAIL_LOADING || t == MENU_TAIL_END) return nothing(stopped);
+        r = 0;
+    }
+    if (r < 0) r = m->nrows - 1;
+    while (r > 0 && !selectable(m, r)) r--;
+    return go(m, r, stopped);
 }
 
-// Boot (Return, Enter, the button, a double click): the highlighted board image ends the menu; a library row starts
-// its fetch; while one runs, nothing.
+static menu_action_t enter_folder(menu_t *m) {
+    m->in_folder = true;
+    m->lib_failed = false;   // entering again retries a failed load
+    m->nrows = folder_rows(m);
+    m->hl = m->lib_n ? 1 : 0;
+    m->top = 0;
+    m->click_row = -1;
+    return MA_REDRAW;
+}
+
+static menu_action_t leave_folder(menu_t *m) {
+    m->in_folder = false;
+    m->nrows = m->ntop;
+    m->hl = (uint16_t)(m->ntop - 1);   // the folder row
+    m->top = 0;
+    show_hl(m);
+    m->click_row = -1;
+    return MA_REDRAW;
+}
+
+// Boot (Return, Enter, the button, a double click) on the highlighted row: a board image (or a folder entry on the
+// board) ends the menu; the folder row enters the folder, Back leaves it; another folder entry starts its fetch;
+// "Couldn't load ROM:" retries. While a fetch runs, nothing.
 static menu_action_t boot(menu_t *m, bool stopped) {
-    if (!m->nrows || m->fetch >= 0) return stopped ? MA_REDRAW : MA_NONE;
-    if (!is_lib(m, m->hl)) return MA_BOOT;
-    m->fetch = (int8_t)(m->row[m->hl] & ~MENU_ROW_LIB);
-    m->fetch_pct = -1;
-    return MA_REDRAW;
+    if (!m->nrows || m->fetch >= 0 || !selectable(m, m->hl)) return nothing(stopped);
+    switch (menu_row_kind(m, m->hl)) {
+    case MENU_RK_BOARD: return MA_BOOT;
+    case MENU_RK_FOLDER: return enter_folder(m);
+    case MENU_RK_BACK: return leave_folder(m);
+    case MENU_RK_TAIL:
+        m->lib_failed = false;
+        m->nrows = folder_rows(m);
+        settle(m);
+        return MA_REDRAW;
+    default:
+        if (menu_lib_on_board(m, m->hl - 1) >= 0) return MA_BOOT;
+        m->fetch = (int16_t)(m->hl - 1);
+        m->fetch_pct = -1;
+        return MA_REDRAW;
+    }
 }
 
-// Esc, the Cancel button: a fetch running is cancelled (the menu stays), else the menu is.
+// Esc, the Cancel button: a fetch running is cancelled (the menu stays); else in the folder, back to the top level;
+// else the menu is cancelled.
 static menu_action_t cancel(menu_t *m) {
-    if (m->fetch < 0) return MA_CANCEL;
-    m->fetch = m->fetch_pct = -1;
-    return MA_REDRAW;
+    if (m->fetch >= 0) {
+        m->fetch = -1;
+        m->fetch_pct = -1;
+        return MA_REDRAW;
+    }
+    if (m->in_folder) return leave_folder(m);
+    return MA_CANCEL;
 }
 
-// Set default: the ★ moves to the highlighted row and the menu stays (the caller saves it when the menu ends, however
-// it ends), so one can set 3.1 as the default and then boot 3.2 once.
+// Set default: the ★ moves to the highlighted row's image and the menu stays (the caller saves it when the menu ends,
+// however it ends), so one can set 3.1 as the default and then boot 3.2 once.
 static menu_action_t set_default(menu_t *m, bool stopped) {
-    if (!m->nrows || is_lib(m, m->hl)) return stopped ? MA_REDRAW : MA_NONE;
-    int8_t idx = (int8_t)m->row[m->hl];
-    if (idx == m->default_idx) return stopped ? MA_REDRAW : MA_NONE;
-    m->default_idx = idx;
+    int idx = menu_chosen(m);
+    if (idx < 0 || idx == m->default_idx) return nothing(stopped);
+    m->default_idx = (int8_t)idx;
     return MA_REDRAW;
 }
 
@@ -160,14 +299,14 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     case K_ESC: return cancel(m);
     case K_RETURN: case K_ENTER: return boot(m, stopped);
     case K_D: return set_default(m, stopped);
-    case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
-    case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
+    case K_DOWN: case K_RIGHT: return step(m, 1, stopped);
+    case K_UP: case K_LEFT: return step(m, -1, stopped);
     default:
         if (raw >= 0x01 && raw <= 0x0a) n = raw == 0x0a ? 10 : raw;   // 1-9, 0 = 10
         else for (int d = 0; d < 10; d++) if (pad[d] == raw) n = d ? d : 10;
     }
-    if (n > 0 && n <= m->nrows) return go(m, n - 1, stopped);
-    return stopped ? MA_REDRAW : MA_NONE;
+    if (n > 0 && selectable(m, n - 1)) return go(m, n - 1, stopped);
+    return nothing(stopped);
 }
 
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
@@ -177,30 +316,31 @@ menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return cancel(m);
     int scroll = MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_UP_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_above(m) ? -1
                : MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_DOWN_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_below(m) ? 1 : 0;
-    if (scroll) {   // a row up or down; the highlight stays on screen
+    if (scroll) {   // a row up or down; the highlight stays on screen (and on a row it can be on)
         m->click_row = -1;
-        m->top = (uint8_t)(m->top + scroll);
+        m->top = (uint16_t)(m->top + scroll);
         if (m->hl < m->top) m->hl = m->top;
-        else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->hl = (uint8_t)(m->top + MENU_ROWS_VISIBLE - 1);
+        else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->hl = (uint16_t)(m->top + MENU_ROWS_VISIBLE - 1);
+        while (m->hl > 0 && !selectable(m, m->hl)) m->hl--;
         return MA_REDRAW;
     }
     if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H)) {
         int r = m->top + (y - MENU_ROW_Y) / MENU_ROW_H;
-        if (r < m->nrows) {
+        if (selectable(m, r)) {
             bool dbl = m->click_row == r && now_ms - m->click_ms <= MENU_DOUBLE_MS;   // uint32 arithmetic: wraps right
             m->click_row = -1;
             if (dbl) {
                 if (m->fetch >= 0) return go(m, r, stopped);   // a fetch runs: no second Boot
-                m->hl = (uint8_t)r;
+                m->hl = (uint16_t)r;
                 return boot(m, true);
             }
-            m->click_row = (int8_t)r;
+            m->click_row = (int16_t)r;
             m->click_ms = now_ms;
             return go(m, r, stopped);
         }
     }
     m->click_row = -1;   // a click elsewhere breaks a double click
-    return stopped ? MA_REDRAW : MA_NONE;
+    return nothing(stopped);
 }
 
 menu_action_t menu_tick(menu_t *m, uint32_t now_ms) {
@@ -209,10 +349,10 @@ menu_action_t menu_tick(menu_t *m, uint32_t now_ms) {
     m->tick_ms = now_ms;
     if (!m->counting || dt == 0) return MA_NONE;
     int before = menu_countdown_secs(m);
-    if (dt >= m->remaining_ms) {   // run out: boots a board image; on a library row it only stops (never a fetch)
+    if (dt >= m->remaining_ms) {   // run out: boots a board image; on the folder row it only stops
         m->remaining_ms = 0;
         m->counting = false;
-        return m->nrows && !is_lib(m, m->hl) ? MA_BOOT : MA_REDRAW;
+        return menu_chosen(m) >= 0 ? MA_BOOT : MA_REDRAW;
     }
     m->remaining_ms = (uint16_t)(m->remaining_ms - dt);
     return menu_countdown_secs(m) != before ? MA_REDRAW : MA_NONE;

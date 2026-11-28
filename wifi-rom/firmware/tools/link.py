@@ -180,7 +180,8 @@ def menu_build(cfg):
         if "crc" not in it or "size" not in it:
             raise ValueError(f"item {i}: needs crc and size")
         crc, size = _menu_u32(it["crc"], f"item {i} crc", 16), _menu_u32(it["size"], f"item {i} size", 10)
-        flags = (1 if it.get("hidden") else 0) | (2 if it.get("library") else 0)   # bit 1: a ROM: library item
+        flags = (1 if it.get("hidden") else 0) | (2 if it.get("library") else 0)   # bit 1: a ROM: library item (ignored
+                                                                                      # by proto-5 adapters)
         body += struct.pack("<IIB", crc, size, flags)
         body += _menu_text(it.get("name", ""), MENU_NAME_MAX, f"item {i} name")
         body += _menu_text(it.get("note", ""), MENU_NOTE_MAX, f"item {i} note")
@@ -270,10 +271,16 @@ def cmd_hello(l):
     b = l.call(0x01)
     proto, role, count, cur, sel, phase = struct.unpack_from("<BBBbbB", b)
     crc, reads, late, switches, free = struct.unpack_from("<5I", b, 6)
-    fw, want = b[26:], None
-    if proto >= 4 and len(fw) >= 9 and fw[-9] == 0:   # proto 4: fw NUL, then want_crc, want_size (the last 8 bytes)
-        want = struct.unpack_from("<2I", fw, len(fw) - 8)
-        fw = fw[:-9]
+    fw, want, page = b[26:], None, None
+    nul = fw.find(b"\0")
+    tail = fw[nul + 1:] if nul >= 0 else b""
+    if proto >= 5 and tail:   # proto 5: fw NUL, want_kind, then 1: crc, size; 2: offset, limit
+        if tail[0] == 1 and len(tail) == 9:
+            want = struct.unpack_from("<2I", tail, 1)
+        elif tail[0] == 2 and len(tail) == 6:
+            page = struct.unpack_from("<IB", tail, 1)
+    elif proto == 4 and len(tail) == 8:   # proto 4: fw NUL, then want_crc, want_size
+        want = struct.unpack_from("<2I", tail)
     name = fw.split(b"\0")[0].decode(errors="replace")
     print(f"{name}  (link protocol {proto})")
     print(f"role {ROLE_NAMES[role]}; {count} image(s); serving {cur} (crc32 {crc:08x}); selected {sel}")
@@ -281,6 +288,8 @@ def cmd_hello(l):
     print(f"bus {reads} reads, {late} late; {switches} switches; phase {phase} ({PHASES.get(phase, '?')})")
     if want and want[1]:
         print(f"the boot menu is fetching crc32 {want[0]:08x}, {want[1]} bytes (upload it once while the menu runs)")
+    if page:
+        print(f"the boot menu's ROM: folder wants a page: {page[1]} entries from offset {page[0]} (LIB_PAGE)")
 
 
 def cmd_list(l):

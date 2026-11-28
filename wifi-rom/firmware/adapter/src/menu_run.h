@@ -41,19 +41,36 @@ typedef struct {
     uint8_t runs;                   // program starts seen (more than 1: a reset while it ran)
     bool lost;                      // it ended because the 68000 took the way out itself (a timeout, a chip reset)
     bool stalled;                   // no byte for the no-progress timeout after the confirm: waiting for a restore
-    // The fetch of a library row (menu_model.h), carried out by the main board over the link (link.c): the want is
-    // the model's fetch item while the menu shows; link.c reports bytes, a failure and the image's arrival here, and
-    // the menu's event path (the 68000's next event, a tick at the latest) turns them into the model's progress,
-    // "Fetch failed" or the end (MA_BOOT of the new image), so the screen only ever changes through the dirty lines.
-    uint32_t f_crc, f_size;         // the image wanted (the item's), 0 when none
+    // The fetch of a folder entry not on the board (menu_model.h), carried out by the main board over the link
+    // (link.c): the want is the model's fetch entry while the menu shows; link.c reports bytes, a failure and the
+    // image's arrival here, and the menu's event path (the 68000's next event, a tick at the latest) turns them into
+    // the model's progress, "Fetch failed" or the end (MA_BOOT of the new image), so the screen only ever changes
+    // through the dirty lines.
+    uint32_t f_crc, f_size;         // the image wanted (the entry's), 0 when none
     uint32_t f_bytes;               // received so far
     uint32_t f_ms;                  // menu clock at the fetch's start or its last bytes (MENU_FETCH_IDLE_MS)
     uint32_t fetches;               // fetches started
     int8_t f_idx;                   // the new image's entry index (in e[], refreshed) once it is in the store, else -1
     bool f_failed;                  // link.c: a WRITE of it failed
+    // The ROM: folder's cache (menu_run_lib: MENU_LIB_CAP entries right after this struct, in the scratch area), paged
+    // in by the main board (link.c LIB_PAGE) one request at a time; the model takes in what arrived at the next event.
+    uint32_t l_next;                // the library offset the next page starts at (entries skipped count too)
+    uint32_t l_total;               // the library's size, as the last page said (l_known)
+    uint16_t l_n;                   // entries in the cache
+    bool l_known;                   // a page has come (l_total is known)
+    bool lp_on;                     // a page request is out: offset lp_off (= l_next), MENU_LIB_PAGE entries at most
+    uint32_t lp_off, lp_ms;         // ... and the menu clock at its start (MENU_FETCH_IDLE_MS: "Couldn't load ROM:")
+    uint32_t pages, l_skipped;      // pages taken; entries skipped (a size this adapter can't serve)
 } menu_run_t;
 
-#define MENU_FETCH_IDLE_MS 60000u   // a fetch with no progress (no bytes) for this long fails
+#define MENU_FETCH_IDLE_MS 60000u   // a fetch with no progress (no bytes), or a page request unanswered, fails
+#define MENU_LIB_PAGE 20u           // entries a page request asks for (a LIB_PAGE frame of 20 x 41 bytes fits)
+#define MENU_LIB_NEAR 5             // a page is asked for when the highlight is this close to the last loaded entry
+/*
+ * The folder's cache: this many entries (44 bytes each) after menu_run_t in the table's scratch (128 KB). The room is
+ * checked in menu_run.c (a static assert); beyond it paging stops (the "..." row).
+ */
+#define MENU_LIB_CAP 2800
 
 // MR_LEFT: a reset before the confirm; the program, started again, leaves (STATUS LEAVE), RAM untouched.
 enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE, MR_LEFT };
@@ -107,18 +124,29 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen);
 int menu_run_new_default(const menu_run_t *r);
 
 /*
- * The fetch, for link.c (only while romswitch's phase is ROMSWITCH_MENU: the state is the table's then).
- * want: true and the image {crc, size} while the menu shows and a fetch of it runs (not yet arrived or failed): HELLO
- *   reports it, and the link takes WRITE_BEGIN/DATA/END (once) of exactly that image meanwhile.
- * bytes: bytes of it received so far (progress; also resets the no-progress timeout).
- * failed: a WRITE of it failed (no space, a CRC mismatch, a flash write): "Fetch failed", back to choosing.
+ * The link's side (link.c; only while romswitch's phase is ROMSWITCH_MENU: the state is the table's then).
+ * want: what HELLO reports the menu wants now, MENU_WANT_*: FETCH (a and b: the image's crc and size) while the menu
+ *   shows and a fetch of it runs (not yet arrived or failed): the link takes WRITE_BEGIN/DATA/END (once) of exactly
+ *   that image meanwhile; else PAGE (a: the library offset, b: how many entries at most) while a page request is
+ *   out; else NONE (a = b = 0).
+ * fetch_bytes: bytes of it received so far (progress; also resets the no-progress timeout).
+ * fetch_failed: a WRITE of it failed (no space, a CRC mismatch, a flash write): "Fetch failed", back to choosing.
  * fetched: it is in the store: e[0..n) the store's entries now (menu order; they replace the menu's copy, whose
  *   indices are carried over), idx the new image's. The menu ends at its next event, booting it once.
+ * lib_waits: a page request for offset `off` is out (LIB_PAGE is taken only then).
+ * lib_put: one entry of that page, in order (name[0..len), len <= MENU_LIB_NAME_MAX, checked by the caller); one
+ *   whose size this adapter can't serve is skipped. lib_end: the page is in (n entries, the library has total).
  */
-bool menu_run_want(const menu_run_t *r, uint32_t *crc, uint32_t *size);
+enum { MENU_WANT_NONE, MENU_WANT_FETCH, MENU_WANT_PAGE };
+int menu_run_want(const menu_run_t *r, uint32_t *a, uint32_t *b);
 void menu_run_fetch_bytes(menu_run_t *r, uint32_t bytes);
 void menu_run_fetch_failed(menu_run_t *r);
 void menu_run_fetched(menu_run_t *r, const rom_entry_t *e, int n, int idx);
+bool menu_run_lib_waits(const menu_run_t *r, uint32_t off);
+void menu_run_lib_put(menu_run_t *r, uint32_t crc, uint32_t size, const char *name, int len);
+void menu_run_lib_end(menu_run_t *r, uint32_t total, uint32_t n);
+// The cache (MENU_LIB_CAP entries), right after the state.
+menu_lib_entry_t *menu_run_lib(const menu_run_t *r);
 
 // printf's how it went.
 void menu_run_log(const menu_run_t *r);

@@ -12,12 +12,16 @@
  * Commands (payloads little-endian):
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
  *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string,
- *                        then (proto 4) a NUL, want_crc u32, want_size u32: the last 8 bytes
- *                        (free: the largest image an upload can add now or after a compaction; want: the image the
- *                        boot menu is fetching (a library row chosen: menu_model.h), 0, 0 when none: upload it with
- *                        WRITE_BEGIN's once flag while the menu runs, see BUSY. Older main boards read the fw string up
- *                        to the NUL, so the want never shows in it.)
- *                        proto: 4 (3 before the want; 2 before once images: no WRITE_BEGIN flags, no LIST bit 2).
+ *                        then (proto 4) a NUL and the want (free: the largest image an upload can add now or
+ *                        after a compaction). The want (proto 5): want_kind u8, then for kind 1 (MENU_WANT_FETCH: the
+ *                        boot menu is fetching a ROM: entry not on the board) crc u32, size u32: upload it with
+ *                        WRITE_BEGIN's once flag while the menu runs, see BUSY; for kind 2 (MENU_WANT_PAGE: the menu's
+ *                        ROM: folder wants a page of the library) offset u32, limit u8: answer with LIB_PAGE; kind 0:
+ *                        nothing more. So 1, 10 or 6 bytes follow the NUL, never 8: a proto-4 main board (which takes a
+ *                        want only when exactly 8 bytes follow) sees none. (Proto 4 had want_crc, want_size there.)
+ *                        Older main boards read the fw string up to the NUL, so the want never shows in it.
+ *                        proto: 5 (4: the want was only a fetch's crc and size; 3 before the want; 2 before once
+ *                        images: no WRITE_BEGIN flags, no LIST bit 2).
  *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
  *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 5 the start-up check
  *                        runs (at a reset: well under a ms, or until the keyboard's power-up stream ends), 6 the boot
@@ -56,6 +60,13 @@
  *                     6 if it doesn't check or a write failed, and the config in force is unchanged.
  *   0x0B MENU_GET     offset u16 -> total u16, then the stored blob's bytes [offset, offset + 512) (fewer at its
  *                     end). total 0: no config stored (the menu uses its defaults). Bad arguments if offset > total.
+ *   0x0C LIB_PAGE     total u32, offset u32, n u8, n x {crc u32, size u32, len u8, name[len]} (proto 5): a page of
+ *                     the ROM: library for the boot menu's folder (menu_model.h), the answer to HELLO's kind-2 want:
+ *                     the library has total entries; these are entries offset..offset+n-1 (the main board's order:
+ *                     the same at every request), n <= the want's limit, names Latin-1 printable, len <= 32. Taken only
+ *                     while the menu waits for exactly that offset (else 7, nothing changes); a frame that doesn't add
+ *                     up (lengths, a name) is 2. An entry whose size this adapter can't serve is skipped (it still
+ *                     counts for the offsets). n = 0 with offset < total: the library ends at offset.
  *   0x10 WRITE_BEGIN size u32, crc u32 [, flags u8]   -> offset u32 where it goes
  *        flags (proto 3; left out: 0, as before): bit 0 = a once image (Boot once): every other once image is
  *        deleted first (except the one running, if it is one: it goes at the next reset), and WRITE_END writes the header as a once image (header word 1 = 0xFFFF0001, rom_bus.h).
@@ -78,8 +89,9 @@
  * WRITE_BEGIN/DATA/END answer 7 and change nothing (an upload carries on from where it was when asked again). MENU_GET
  * answers 7 too (it re-checks the config record: ~1 ms inside the loop that follows the Amiga). HELLO, LIST, LOG and
  * READ answer as ever (LIST and READ from the list as it is: the store can't change meanwhile; HELLO's free is the
- * value from before).
- * The one exception, the boot menu's fetch: while HELLO's want names an image, WRITE_BEGIN of exactly it (size, crc,
+ * value from before). LIB_PAGE is taken only while the menu runs (it writes the menu's cache, in the table's scratch:
+ * no flash, a few hundred bytes copied).
+ * The one exception, the boot menu's fetch: while HELLO's want names an image (kind 1), WRITE_BEGIN of exactly it (size, crc,
  * flags 1: a once image), and WRITE_DATA/END of that upload, are taken (the store changes then: an image added, other
  * once images deleted). No compaction then (it could take seconds beside the bus): no room without one is 3. Each
  * frame's flash work holds the adapter's loop for a few ms at most (a sector erase); the menu's channel is
@@ -118,7 +130,8 @@
 #include "rom_store.h"
 
 #define LINK_SPI spi1
-#define PROTO 4   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch)
+#define PROTO 5   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
+                  // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE)
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -315,7 +328,7 @@ static menu_run_t *menu_now(void) { return SW->phase == ROMSWITCH_MENU ? menu_ru
 static bool fetch_write(uint8_t cmd, const uint8_t *a, uint32_t na) {
     menu_run_t *r = menu_now();
     uint32_t crc, size;
-    if (!r || !menu_run_want(r, &crc, &size)) return false;
+    if (!r || menu_run_want(r, &crc, &size) != MENU_WANT_FETCH) return false;
     if (cmd == 0x10) return na == 9 && get32(a) == size && get32(a + 4) == crc && a[8] == 1;
     if (cmd == 0x11 || cmd == 0x12) return L->writing && L->w_once && L->w_size == size && L->w_crc == crc;
     return false;
@@ -361,11 +374,13 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         if (!busy) L->free = rom_store_free();
         p = put32(p, L->free);
         for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
-        *(volatile uint8_t *)p++ = 0;   // proto 4: the fw string ends; the want follows (the last 8 bytes)
-        uint32_t wcrc = 0, wsize = 0;
+        *(volatile uint8_t *)p++ = 0;   // the fw string ends; the want follows: its kind, then its fields
+        uint32_t wa = 0, wb = 0;
         menu_run_t *r = menu_now();
-        if (r) menu_run_want(r, &wcrc, &wsize);
-        p = put32(put32(p, wcrc), wsize);
+        int kind = r ? menu_run_want(r, &wa, &wb) : MENU_WANT_NONE;
+        *(volatile uint8_t *)p++ = (uint8_t)kind;
+        if (kind == MENU_WANT_FETCH) p = put32(put32(p, wa), wb);
+        else if (kind == MENU_WANT_PAGE) { p = put32(p, wa); *(volatile uint8_t *)p++ = (uint8_t)wb; }
         break;
     }
     case 0x02: {   // LIST
@@ -471,6 +486,32 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         uint32_t len = total - off > MENU_PIECE ? MENU_PIECE : total - off;
         p = put16(p, (uint16_t)total);
         for (uint32_t i = 0; i < len; i++) *(volatile uint8_t *)p++ = b[off + i];
+        break;
+    }
+    case 0x0C: {   // LIB_PAGE total offset n {crc size len name}*n: into the menu's folder cache
+        menu_run_t *r = menu_now();
+        if (na < 9 || !r || !menu_run_lib_waits(r, get32(a + 4))) return na < 9 ? ST_ARGS : ST_BUSY;
+        uint32_t total = get32(a), cnt = a[8], pos = 9;
+        for (uint32_t k = 0; k < cnt; k++) {   // the whole frame checked first: nothing taken from a bad one
+            if (pos + 9 > na) return ST_ARGS;
+            uint32_t len = a[pos + 8];
+            if (len > MENU_LIB_NAME_MAX || pos + 9 + len > na) return ST_ARGS;
+            for (uint32_t i = 0; i < len; i++) {
+                uint8_t ch = a[pos + 9 + i];
+                if (ch < 0x20 || (ch >= 0x7f && ch < 0xa0)) return ST_ARGS;   // Latin-1 printable only
+            }
+            pos += 9 + len;
+        }
+        if (pos != na) return ST_ARGS;
+        pos = 9;
+        for (uint32_t k = 0; k < cnt; k++) {
+            char name[MENU_LIB_NAME_MAX];
+            uint32_t len = a[pos + 8];
+            for (uint32_t i = 0; i < len; i++) name[i] = (char)a[pos + 9 + i];
+            menu_run_lib_put(r, get32(a + pos), get32(a + pos + 4), name, (int)len);
+            pos += 9 + len;
+        }
+        menu_run_lib_end(r, total, cnt);
         break;
     }
     case 0x10: {   // WRITE_BEGIN size crc [flags]

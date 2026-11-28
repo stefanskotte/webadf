@@ -16,6 +16,11 @@
 #define CONFIRM_AT (MENU_LEN + 4)   // bytes: the region and its CRC
 
 _Static_assert(sizeof(menu_run_t) + 16 <= MENU_SCRATCH_END - MENU_SCRATCH, "menu_run_t must fit the table's scratch area");
+// The folder's cache after it (menu_run_lib: aligned to 4): MENU_LIB_CAP entries, 2800 x 44 bytes = 123,200 of the
+// 131,072 (menu_run_t is 3,196 bytes on the adapter: 2,900 would fit; 2,800 leaves it room to grow).
+_Static_assert(sizeof(menu_lib_entry_t) == 44, "a cache entry is 44 bytes");
+_Static_assert(16 + sizeof(menu_run_t) + 4 + MENU_LIB_CAP * sizeof(menu_lib_entry_t) <= MENU_SCRATCH_END - MENU_SCRATCH,
+               "the ROM: folder's cache must fit the table's scratch area beside menu_run_t");
 _Static_assert(MENU_SCREEN + 2 * MENU_PLANES_WORDS <= MENU_BUF, "the screen must end before the backup");
 _Static_assert(2 * MENU_PLANES_WORDS == MENU_SCREEN_BYTES, "screen size");
 _Static_assert(MENU_PLANE1 - MENU_PLANE0 == 2 * MENU_PLANE_WORDS && MENU_PLANE1 + 2 * MENU_PLANE_WORDS <= MENU_COPPER,
@@ -33,6 +38,10 @@ static uint32_t clock_us(void) { return (uint32_t)time_us_64(); }
 menu_run_t *menu_run_state(void) {
     uintptr_t p = ((uintptr_t)ROM_TABLE + MENU_SCRATCH + 15) & ~(uintptr_t)15;
     return (menu_run_t *)p;
+}
+
+menu_lib_entry_t *menu_run_lib(const menu_run_t *r) {
+    return (menu_lib_entry_t *)(((uintptr_t)(r + 1) + 3) & ~(uintptr_t)3);
 }
 
 // The screen inside the table, as the renderer wants it (the table is plain SRAM: the cast drops volatile only).
@@ -88,6 +97,7 @@ static void confirm(menu_run_t *r, uint32_t us) {
     bool ok = r->stored == MENU_LEN && r->crc == r->cpu_crc;
     if (ok) {
         menu_init(&r->m, r->e, r->n, &r->cfg, r->default_idx, r->running_idx, r->start_idx);
+        if (rom_role() == ROM_ROLE_16) menu_folder(&r->m, menu_run_lib(r), MENU_LIB_CAP);   // the library is 16-bit only
         menu_tick(&r->m, r->ms);   // the countdown starts now
         redraw(r, 0, MENU_SCREEN_H - 1);
     }
@@ -120,11 +130,21 @@ static void act(menu_run_t *r, menu_action_t a, uint32_t us) {
 
 // ---- the fetch (menu_run.h)
 
-bool menu_run_want(const menu_run_t *r, uint32_t *crc, uint32_t *size) {
-    bool on = r->status == MR_SHOWN && r->m.fetch >= 0 && r->f_size && r->f_idx < 0 && !r->f_failed;
-    *crc = on ? r->f_crc : 0;
-    *size = on ? r->f_size : 0;
-    return on;
+int menu_run_want(const menu_run_t *r, uint32_t *a, uint32_t *b) {
+    *a = *b = 0;
+    if (r->status != MR_SHOWN) return MENU_WANT_NONE;
+    if (r->m.fetch >= 0 && r->f_size && r->f_idx < 0 && !r->f_failed) {
+        *a = r->f_crc;
+        *b = r->f_size;
+        return MENU_WANT_FETCH;
+    }
+    if (r->lp_on) {
+        uint32_t room = MENU_LIB_CAP - r->l_n;
+        *a = r->lp_off;
+        *b = room < MENU_LIB_PAGE ? room : MENU_LIB_PAGE;
+        return MENU_WANT_PAGE;
+    }
+    return MENU_WANT_NONE;
 }
 
 void menu_run_fetch_bytes(menu_run_t *r, uint32_t bytes) {
@@ -150,6 +170,7 @@ void menu_run_fetched(menu_run_t *r, const rom_entry_t *e, int n, int idx) {
     int mdef = carry(r, r->m.default_idx, e, n), mrun = carry(r, r->m.running_idx, e, n);
     for (int i = 0; i < n; i++) r->e[i] = e[i];   // a struct copy: aligned word accesses, also from the USB RAM
     r->n = n;
+    r->m.ne = (uint8_t)n;
     r->default_idx = def; r->running_idx = run; r->start_idx = start;
     r->m.default_idx = (int8_t)mdef; r->m.running_idx = (int8_t)mrun;
     r->f_idx = (int8_t)idx;
@@ -178,7 +199,7 @@ static menu_action_t fetch_step(menu_run_t *r) {
 static void fetch_follow(menu_run_t *r) {
     if (r->m.fetch == r->prev.fetch) return;
     if (r->m.fetch >= 0) {
-        const menu_item_t *it = &r->cfg.item[r->m.fetch];
+        const menu_lib_entry_t *it = &menu_run_lib(r)[r->m.fetch];
         r->f_crc = it->crc;
         r->f_size = it->size;
         r->f_bytes = 0;
@@ -191,6 +212,62 @@ static void fetch_follow(menu_run_t *r) {
         if (!r->m.fetch_failed) printf("switch    menu: fetch of %08lx cancelled\n", (unsigned long)r->f_crc);
         r->f_crc = r->f_size = 0;
     }
+}
+
+// ---- the ROM: folder's pages (menu_run.h)
+
+bool menu_run_lib_waits(const menu_run_t *r, uint32_t off) { return r->status == MR_SHOWN && r->lp_on && r->lp_off == off; }
+
+void menu_run_lib_put(menu_run_t *r, uint32_t crc, uint32_t size, const char *name, int len) {
+    rom_entry_t probe = {.size = size};
+    if (!rom_entry_servable(&probe)) { r->l_skipped++; return; }   // as the board's own rows: only what it can serve
+    if (r->l_n >= MENU_LIB_CAP) return;
+    menu_lib_entry_t *l = &menu_run_lib(r)[r->l_n++];
+    l->crc = crc;
+    l->size = size;
+    if (len < 0) len = 0;
+    if (len > MENU_LIB_NAME_MAX) len = MENU_LIB_NAME_MAX;
+    for (int i = 0; i < len; i++) l->name[i] = name[i];
+    l->name[len] = 0;
+}
+
+void menu_run_lib_end(menu_run_t *r, uint32_t total, uint32_t n) {
+    r->l_next = r->lp_off + n;
+    // An empty page short of the total: the library has shrunk; it ends here (no asking for the same offset forever).
+    r->l_total = n == 0 && r->l_next < total ? r->l_next : total;
+    r->l_known = true;
+    r->lp_on = false;
+    r->pages++;
+}
+
+static bool lib_more(const menu_run_t *r) { return !r->l_known || r->l_next < r->l_total; }
+
+// Before an event: the pages that came in, into the model; a request out too long fails ("Couldn't load ROM:").
+// MA_REDRAW if the folder's rows change.
+static menu_action_t lib_step(menu_run_t *r) {
+    if (!r->m.lib) return MA_NONE;
+    if (r->lp_on && r->m.fetch >= 0) r->lp_ms = r->ms;   // a fetch has the want: the request waits, its clock too
+    bool failed = false;
+    if (r->lp_on && r->ms - r->lp_ms > MENU_FETCH_IDLE_MS) {
+        printf("switch    menu: ROM: page at %lu not answered in 60 s\n", (unsigned long)r->lp_off);
+        r->lp_on = false;
+        menu_lib_failed(&r->m);
+        failed = true;
+    }
+    bool more = lib_more(r);
+    if (r->l_n == r->m.lib_n && more == r->m.lib_more && !failed) return MA_NONE;
+    menu_lib_update(&r->m, r->l_n, more);
+    return MA_REDRAW;
+}
+
+// After an event: a page wanted (in the folder, the highlight near the last loaded entry, more to come, none out)?
+static void lib_follow(menu_run_t *r) {
+    const menu_t *m = &r->m;
+    if (r->status != MR_SHOWN || !m->lib || !m->in_folder || m->lib_failed || m->fetch >= 0 || r->lp_on) return;
+    if (!lib_more(r) || r->l_n >= MENU_LIB_CAP || (int)r->l_n - (int)m->hl > MENU_LIB_NEAR) return;
+    r->lp_on = true;
+    r->lp_off = r->l_next;
+    r->lp_ms = r->ms;
 }
 
 static uint8_t ev_len(uint8_t op) { return op == MENU_EV_KEY ? 1 : op == MENU_EV_MOUSE ? 3 : 0; }
@@ -217,25 +294,30 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
         return;
     }
     bool just_failed = f == MA_REDRAW && r->m.fetch < 0;   // the fetch failed at this event (fetch_step)
+    if (lib_step(r) == MA_REDRAW) f = MA_REDRAW;
     menu_action_t a = menu_tick(&r->m, r->ms);
     if (a == MA_BOOT) { act(r, a, us); return; }
     menu_action_t b2 = MA_NONE;
+    uint16_t x = (uint16_t)((r->ev_arg[0] & 3) << 8 | r->ev_arg[1]), y = r->ev_arg[2];
+    // Esc / Cancel in the event a fetch failed was meant for the fetch: it is gone already; nothing else happens
+    // (the folder stays, the menu stays).
+    bool for_fetch = just_failed && ((op == MENU_EV_KEY && r->ev_arg[0] == 0x45) ||
+                                     (op == MENU_EV_MOUSE && (r->ev_arg[0] & MENU_M_LEFT) &&
+                                      MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)));
     if (op == MENU_EV_KEY) {
         r->keys++;
-        b2 = menu_key(&r->m, r->ev_arg[0]);
+        if (!for_fetch) b2 = menu_key(&r->m, r->ev_arg[0]);
     } else if (op == MENU_EV_MOUSE) {
         if (r->ev_arg[0] & MENU_M_LEFT) {
             r->clicks++;
-            uint16_t x = (uint16_t)((r->ev_arg[0] & 3) << 8 | r->ev_arg[1]), y = r->ev_arg[2];
-            b2 = menu_click(&r->m, x, y, r->ms);
+            if (!for_fetch) b2 = menu_click(&r->m, x, y, r->ms);
         }
     } else {
         r->ticks++;
     }
-    // Esc / Cancel in the event a fetch failed was meant for the fetch: it is gone already; the menu stays.
-    if (b2 == MA_CANCEL && just_failed) b2 = MA_REDRAW;
     act(r, b2 != MA_NONE ? b2 : a != MA_NONE ? a : f, us);
     fetch_follow(r);
+    lib_follow(r);
 }
 
 // A control byte (R, P, F: the restore) after the confirm. While the menu shows it means the 68000 took the way out
@@ -349,6 +431,10 @@ void menu_run_log(const menu_run_t *r) {
         printf("switch    menu: %lu fetch%s, the last %s (%lu of %lu bytes)\n", (unsigned long)r->fetches,
                r->fetches == 1 ? "" : "es", r->f_idx >= 0 ? "arrived" : r->m.fetch_failed ? "failed" : "dropped",
                (unsigned long)r->f_bytes, (unsigned long)r->f_size);
+    if (r->pages || r->lp_on)
+        printf("switch    menu: ROM: %lu page%s, %u entries cached (%lu skipped), library %lu%s\n", (unsigned long)r->pages,
+               r->pages == 1 ? "" : "s", r->l_n, (unsigned long)r->l_skipped, (unsigned long)r->l_total,
+               r->lp_on ? ", a request out" : "");
     if (r->status == MR_DONE)
         printf("switch    menu: %s%s%s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
                r->chosen >= 0 ? " (entry chosen)" : "", r->lost ? " (the 68000 took the way out: lost or a chip reset)" : "",

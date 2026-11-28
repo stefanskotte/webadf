@@ -242,85 +242,154 @@ static void test_sizes(void) {
     make_entries(32); make_cfg(60);
     menu_init(&m, ent, 32, &cfg, 31, 31, 31);
     CHECK(m.nrows == 32 && m.hl == 31 && m.top == 20 && menu_countdown_secs(&m) == 60);
-    CHECK(sizeof(menu_t) <= 140);   // 64 rows: the board's and the library's
+    CHECK(sizeof(menu_t) <= 120);   // 33 rows at the top level; the folder's are the cache's
 }
 
-// ---- library rows (MENU_FLAG_LIBRARY) and the fetch
+// ---- the ROM: folder (menu_folder, the cache paged in: menu_lib_update) and the fetch
 
-static void lib(uint32_t crc, uint32_t size, const char *name, const char *note) {
+static menu_lib_entry_t libc[40];
+// Cache entry k: crc 0xaaaa0000 + k, 256 KB, named "lib <k>" (entry 3 unnamed), unless set otherwise.
+static void make_lib(void) {
+    memset(libc, 0, sizeof libc);
+    for (int k = 0; k < 40; k++) {
+        libc[k] = (menu_lib_entry_t){.crc = 0xaaaa0000u + (uint32_t)k, .size = 256u * 1024u};
+        if (k != 3) { strcpy(libc[k].name, "lib "); libc[k].name[4] = (char)('0' + k / 10); libc[k].name[5] = (char)('0' + k % 10); }
+    }
+}
+static void old_lib_item(uint32_t crc, uint32_t size, const char *name) {
     menu_item_t *it = &cfg.item[cfg.n++];
     *it = (menu_item_t){.crc = crc, .size = size, .flags = MENU_FLAG_LIBRARY};
     strcpy(it->name, name);
-    strcpy(it->note, note);
 }
-
-static void test_library_rows(void) {
-    make_entries(3); make_cfg(0);
-    hide(2);                                        // a board item, hidden
-    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
-    lib(ent[1].crc32, ent[1].size, "on the board", "");   // matches a stored image: skipped
-    lib(0xaaaa0003u, 1024u * 1024u, "too big", "");      // a 16-bit adapter can't serve 1 MB: skipped
-    lib(0xaaaa0004u, 256u * 1024u, "", "my note");
-    cfg.item[cfg.n] = (menu_item_t){.crc = 0xaaaa0005u, .size = 256u * 1024u, .flags = MENU_FLAG_LIBRARY | MENU_FLAG_HIDDEN};
-    cfg.n++;                                        // a hidden library item: skipped
+// Entries 0-2 (2 hidden), the folder after them, cache cap 40; Return on the folder row enters it.
+static void folder_menu(int countdown) {
+    make_entries(3); make_cfg((uint8_t)countdown); make_lib();
+    hide(2);
     menu_init(&m, ent, 3, &cfg, 0, 0, 0);
-    CHECK(m.nrows == 4);                            // entries 0, 1, then the library's 3.1 and the unnamed one
-    CHECK(menu_row_library(&m, 0) == -1 && menu_row_library(&m, 1) == -1);
-    CHECK(menu_row_library(&m, 2) == 1 && menu_row_library(&m, 3) == 4);
-    CHECK(!strcmp(menu_row_name(&m, 2), "Kickstart 3.1") && !strcmp(menu_row_note(&m, 2), "from ROM:"));
-    CHECK(!strcmp(menu_row_name(&m, 3), "Kickstart") && !strcmp(menu_row_note(&m, 3), "my note"));
-    CHECK(!menu_row_is_default(&m, 2) && !menu_row_is_running(&m, 2));
-    CHECK(!strcmp(menu_row_name(&m, 1), "on the board"));   // the matching item names the board's image
-    // The digits pick library rows too; menu_chosen has no entry for one.
-    CHECK(menu_key(&m, 0x03) == MA_REDRAW && m.hl == 2 && menu_chosen(&m) == -1);
-    // No config: no library rows (and none without the flag).
-    menu_init(&m, ent, 3, NULL, 0, 0, 0);
-    CHECK(m.nrows == 3);
-    // Only library rows (nothing on the board servable): the first highlighted.
-    make_cfg(0);
-    lib(0xaaaa0001u, 512u * 1024u, "a", "");
-    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
-    CHECK(m.nrows == 1 && m.hl == 0 && menu_chosen(&m) == -1);
-    // 32 entries and 32 library items: 64 rows.
-    make_entries(32); make_cfg(0);
-    for (int k = 0; k < MENU_ITEMS_MAX; k++) lib(0xbbbb0000u + (uint32_t)k, 256u * 1024u, "x", "");
-    menu_init(&m, ent, 32, &cfg, 0, 0, 0);
-    CHECK(m.nrows == 64 && menu_row_library(&m, 63) == 31);
+    menu_folder(&m, libc, 40);
+}
+static void enter(void) {
+    m.hl = (uint16_t)(m.ntop - 1);
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.in_folder);
 }
 
-static void test_fetch_keys(void) {
-    make_entries(2); make_cfg(0);
-    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
-    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
-    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 2);
-    CHECK(menu_key(&m, K_D) == MA_NONE && m.default_idx == 0);   // Set default on a library row: nothing
-    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_DEFAULT_Y + 5, 0) == MA_NONE && m.default_idx == 0);
-    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.fetch == 0 && m.fetch_pct == -1);   // a fetch, not the end
-    CHECK(menu_key(&m, K_RETURN) == MA_NONE && m.fetch == 0);    // a second Boot: ignored
+static void test_folder_row(void) {
+    // Older webadf's library items (flag bit 1) are ignored: no rows, and never a name for a board image.
+    make_entries(3); make_cfg(0);
+    old_lib_item(0xaaaa0001u, 256u * 1024u, "Kickstart 3.1");
+    old_lib_item(ent[1].crc32, ent[1].size, "not this name");
+    menu_init(&m, ent, 3, &cfg, 0, 0, 0);
+    CHECK(m.nrows == 3 && strcmp(menu_row_name(&m, 1), "not this name"));
+    for (int r = 0; r < 3; r++) CHECK(menu_row_kind(&m, r) == MENU_RK_BOARD);
+    // The folder: after the board's rows, never first, booted by nothing but entering.
+    folder_menu(0);
+    CHECK(m.nrows == 3 && m.ntop == 3 && m.hl == 0 && menu_row_kind(&m, 2) == MENU_RK_FOLDER);
+    CHECK(!strcmp(menu_row_name(&m, 2), "ROM:") && !strcmp(menu_row_note(&m, 2), "folder"));
+    CHECK(!menu_row_is_default(&m, 2) && !menu_row_is_running(&m, 2));
+    menu_folder(&m, libc, 40);                      // once only
+    CHECK(m.nrows == 3);
+    CHECK(menu_key(&m, 0x03) == MA_REDRAW && m.hl == 2 && menu_chosen(&m) == -1);
+    CHECK(menu_key(&m, K_D) == MA_NONE && m.default_idx == 0);   // Set default on it: nothing
+    // Nothing on the board: the folder alone, highlighted, no countdown.
+    make_entries(0); make_cfg(10);
+    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
+    menu_folder(&m, libc, 40);
+    CHECK(m.nrows == 1 && m.hl == 0 && menu_countdown_secs(&m) == 0);
+    // 32 entries and the folder: 33 rows.
+    make_entries(32); make_cfg(0);
+    menu_init(&m, ent, 32, &cfg, 0, 0, 0);
+    menu_folder(&m, libc, 40);
+    CHECK(m.nrows == 33 && menu_row_kind(&m, 32) == MENU_RK_FOLDER);
+}
+
+static void test_folder_enter_back(void) {
+    folder_menu(0);
+    CHECK(m.nrows == 3);                            // entries 0, 1 (2 hidden), the folder
+    enter();
+    CHECK(m.nrows == 2 && m.hl == 0 && m.top == 0 && menu_row_kind(&m, 0) == MENU_RK_BACK);   // Back, Loading...
+    CHECK(menu_lib_tail(&m) == MENU_TAIL_LOADING && !strcmp(menu_row_name(&m, 1), "Loading...") && !strcmp(menu_row_name(&m, 0), "Back"));
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 0);   // Loading... can't be selected, and Down doesn't wrap
+    CHECK(menu_key(&m, K_UP) == MA_NONE && m.hl == 0);     // Up wraps to the end, which is Loading...: Back again
+    CHECK(menu_key(&m, 0x02) == MA_NONE && m.hl == 0);     // nor by its digit
+    menu_action_t a;
+    click_row(1, 100, &a);
+    CHECK(a == MA_NONE && m.hl == 0);                      // nor by a click
+    menu_lib_update(&m, 3, true);                          // a page: 3 entries, more to come
+    CHECK(m.nrows == 5 && m.hl == 0 && menu_row_lib(&m, 1) == 0 && menu_row_lib(&m, 3) == 2 && menu_row_lib(&m, 4) == -1);
+    CHECK(!strcmp(menu_row_name(&m, 1), "lib 00") && !strcmp(menu_row_note(&m, 1), ""));
+    for (int k = 0; k < 3; k++) CHECK(menu_key(&m, K_DOWN) == MA_REDRAW);
+    CHECK(m.hl == 3 && menu_key(&m, K_DOWN) == MA_NONE && m.hl == 3);   // at the last loaded: stays
+    // Esc: back to the top level, the highlight on ROM:.
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && !m.in_folder && m.nrows == 3 && m.hl == 2);
+    // Entering again keeps what was loaded: the first entry highlighted.
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.in_folder && m.nrows == 5 && m.hl == 1);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 0 && menu_key(&m, K_RETURN) == MA_REDRAW && !m.in_folder && m.hl == 2);
+    // The Cancel button goes back too; at the top level Esc cancels the menu.
+    enter();
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_REDRAW && !m.in_folder && m.hl == 2);
+    CHECK(menu_key(&m, K_ESC) == MA_CANCEL);
+    // All loaded: no tail, Down wraps.
+    enter();
+    menu_lib_update(&m, 3, false);
+    CHECK(m.nrows == 4 && menu_lib_tail(&m) == MENU_TAIL_NONE);
+    m.hl = 3;
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 0);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 3);
+    // A long list scrolls; the scroll arrow never leaves the highlight on Loading...
+    menu_lib_update(&m, 30, true);
+    CHECK(m.nrows == 32);
+    for (int k = 0; k < 30; k++) menu_key(&m, K_DOWN);
+    CHECK(m.hl == 30 && m.top == 30 - MENU_ROWS_VISIBLE + 1 && menu_more_below(&m));
+    a = menu_click(&m, MENU_ARROW_X + 5, MENU_ARROW_DOWN_Y + 5, 0);
+    CHECK(a == MA_REDRAW && m.top == 20 && m.hl == 30 && !menu_more_below(&m));
+    // The countdown stopped when the folder was entered (any key does).
+    folder_menu(5);
+    CHECK(m.counting);
+    enter();
+    CHECK(!m.counting);
+}
+
+static void test_folder_on_board(void) {
+    folder_menu(0);
+    libc[0].crc = ent[1].crc32;                     // on the board: entry 1
+    libc[2].crc = ent[2].crc32;                     // on the board, hidden there: entry 2
+    enter();
+    menu_lib_update(&m, 5, false);
+    CHECK(menu_lib_on_board(&m, 0) == 1 && menu_lib_on_board(&m, 1) == -1 && menu_lib_on_board(&m, 2) == 2);
+    CHECK(!strcmp(menu_row_note(&m, 1), "on board") && !strcmp(menu_row_note(&m, 2), "") && !strcmp(menu_row_note(&m, 3), "on board"));
+    CHECK(!strcmp(menu_row_name(&m, 4), "Kickstart"));   // unnamed
+    CHECK(m.hl == 0);
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 1 && menu_chosen(&m) == 1);
+    CHECK(menu_row_is_running(&m, 0) == false && !menu_row_is_default(&m, 1));
+    CHECK(menu_key(&m, K_D) == MA_REDRAW && m.default_idx == 1 && menu_row_is_default(&m, 1));   // that entry's default
+    CHECK(menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 1 && m.fetch == -1);         // boots it, as its row
+    m.hl = 3;
+    CHECK(menu_chosen(&m) == 2 && menu_key(&m, K_RETURN) == MA_BOOT);
+    // Not on the board: Set default nothing, Boot fetches it.
+    m.hl = 2;
+    CHECK(menu_chosen(&m) == -1 && menu_key(&m, K_D) == MA_NONE && m.default_idx == 1);
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.fetch == 1 && m.fetch_pct == -1);   // a fetch, not the end
+    CHECK(menu_key(&m, K_RETURN) == MA_NONE && m.fetch == 1);    // a second Boot: ignored
     CHECK(menu_key(&m, 0x43) == MA_NONE);                        // keypad Enter too
-    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_NONE && m.fetch == 0);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_NONE && m.fetch == 1);
     menu_fetch_progress(&m, 42);
     CHECK(m.fetch_pct == 42);
-    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 1 && m.fetch == 0);   // moving on is fine; the fetch goes on
-    CHECK(menu_key(&m, K_RETURN) == MA_NONE);                    // no Boot of a board row while it runs either
-    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.fetch == -1 && !m.fetch_failed);   // Esc: cancels the fetch only
-    CHECK(menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 1);       // back to choosing
-    // The Cancel button cancels a fetch the same way; the Boot button starts one.
-    menu_init(&m, ent, 2, &cfg, 0, 0, 2);
-    CHECK(m.hl == 0);                               // start_idx 2 is no entry: the default's row
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 1 && m.fetch == 1);   // moving on is fine; the fetch goes on
+    CHECK(menu_key(&m, K_RETURN) == MA_NONE);                    // no Boot of an on-board one while it runs either
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.fetch == -1 && !m.fetch_failed && m.in_folder);   // Esc: the fetch only
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && !m.in_folder);    // a second one: back
+    // The Cancel button cancels a fetch the same way; the Boot button starts one; a double click too.
+    enter();
     m.hl = 2;
-    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_REDRAW && m.fetch == 0);
-    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_REDRAW && m.fetch == -1);
-    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_CANCEL);
-    // A double click on the library row starts it; a further double click (any row) doesn't end the menu.
-    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_REDRAW && m.fetch == 1);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_REDRAW && m.fetch == -1 && m.in_folder);
     menu_action_t a;
-    click_row(2, 1000, &a);
-    click_row(2, 1100, &a);
-    CHECK(a == MA_REDRAW && m.fetch == 0);
-    click_row(0, 2000, &a);
-    click_row(0, 2100, &a);
-    CHECK(a != MA_BOOT && m.fetch == 0 && m.hl == 0);
+    click_row(5, 1000, &a);
+    click_row(5, 1100, &a);
+    CHECK(a == MA_REDRAW && m.fetch == 4);
+    click_row(1, 2000, &a);
+    click_row(1, 2100, &a);
+    CHECK(a != MA_BOOT && m.fetch == 4 && m.hl == 1);   // a fetch runs: no Boot of the on-board one
     // Failed: back to choosing, "Fetch failed" until the next key.
     menu_fetch_failed(&m);
     CHECK(m.fetch == -1 && m.fetch_failed);
@@ -330,22 +399,48 @@ static void test_fetch_keys(void) {
     CHECK(!m.fetch_failed && m.fetch_pct == -1);
 }
 
+static void test_folder_tail(void) {
+    folder_menu(0);
+    enter();
+    menu_lib_update(&m, 3, true);
+    m.hl = 3;
+    menu_lib_failed(&m);                            // the request made no progress
+    CHECK(menu_lib_tail(&m) == MENU_TAIL_FAILED && m.nrows == 5 && !strcmp(menu_row_name(&m, 4), "Couldn't load ROM:"));
+    CHECK(!strcmp(menu_row_note(&m, 4), "Return: retry"));
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 4);   // selectable
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && !m.lib_failed && menu_lib_tail(&m) == MENU_TAIL_LOADING);
+    CHECK(m.hl == 3);                               // Loading... can't hold it: the last entry
+    // Failed with nothing loaded; leaving and entering again retries too.
+    folder_menu(0);
+    enter();
+    menu_lib_failed(&m);
+    CHECK(m.nrows == 2 && menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 1);
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 0);   // wraps: nothing is coming
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.lib_failed);
+    enter();
+    CHECK(!m.lib_failed && menu_lib_tail(&m) == MENU_TAIL_LOADING);
+    // The cache full with more in the library: "...", not selectable, nothing more asked for.
+    make_entries(1); make_cfg(0); make_lib();
+    menu_init(&m, ent, 1, &cfg, 0, 0, 0);
+    menu_folder(&m, libc, 4);
+    enter();
+    menu_lib_update(&m, 9, true);                   // more than the cap: held to it
+    CHECK(m.lib_n == 4 && m.nrows == 6 && menu_lib_tail(&m) == MENU_TAIL_END && !strcmp(menu_row_name(&m, 5), "..."));
+    m.hl = 4;
+    CHECK(menu_key(&m, K_DOWN) == MA_NONE && m.hl == 4);
+    // The tail's kind changing under the highlight (failed, then retried by entering): it moves off it.
+    menu_lib_update(&m, 2, true);
+    CHECK(m.nrows == 4 && m.hl == 2);
+}
+
 static void test_countdown_never_fetches(void) {
-    make_entries(2); make_cfg(3);
-    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
-    make_entries(0);                                // only the library row: no board image to boot, no countdown
-    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
-    CHECK(m.nrows == 1 && !m.counting && menu_countdown_secs(&m) == 0);
-    menu_tick(&m, 0);
-    CHECK(menu_tick(&m, 9000) == MA_NONE && m.fetch == -1);
-    make_entries(2);                                // run out with the highlight on a library row: it just stops
-    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    folder_menu(3);                                 // run out with the highlight on the folder row: it just stops
     m.hl = 2;
     menu_tick(&m, 0);
-    CHECK(menu_tick(&m, 3000) == MA_REDRAW && m.fetch == -1 && menu_countdown_secs(&m) == 0);
+    CHECK(menu_tick(&m, 3000) == MA_REDRAW && !m.in_folder && menu_countdown_secs(&m) == 0);
     CHECK(menu_tick(&m, 9000) == MA_NONE);
-    make_entries(2);                                // a board image highlighted: it boots as ever
-    menu_init(&m, ent, 2, &cfg, 0, 0, 1);
+    folder_menu(3);                                 // a board image highlighted: it boots as ever
+    m.hl = 1;
     menu_tick(&m, 0);
     CHECK(menu_tick(&m, 3000) == MA_BOOT && menu_chosen(&m) == 1);
 }
@@ -495,9 +590,11 @@ int main(void) {
         {"geometry fits the screen", test_geometry},
         {"no rows", test_empty},
         {"32 rows, size", test_sizes},
-        {"library rows: after the board's, matching or unservable or hidden ones skipped", test_library_rows},
-        {"fetch: Boot on a library row, Esc/Cancel cancel it, a second Boot ignored, Set default nothing", test_fetch_keys},
-        {"fetch: the countdown never fetches (on a library row it only stops; none without a board row)", test_countdown_never_fetches},
+        {"folder: the ROM: row after the board's; older library items ignored", test_folder_row},
+        {"folder: enter, Back, Esc, Cancel; Loading... not selectable; Down doesn't wrap while more comes", test_folder_enter_back},
+        {"folder: on-board entries boot (and Set default); others fetch; Esc/Cancel cancel the fetch first", test_folder_on_board},
+        {"folder: Couldn't load ROM: (retry), the cache full (...)", test_folder_tail},
+        {"folder: the countdown never enters it (on the ROM: row it only stops)", test_countdown_never_fetches},
         {"quick_switch_skips_hidden", test_quick_switch_skips_hidden},
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},

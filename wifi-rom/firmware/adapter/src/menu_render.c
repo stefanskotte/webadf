@@ -77,6 +77,8 @@ static int line_text(ctx_t *c, int x, int y, const char *s, int max, int col) {
 // Markers: Topaz has neither a star nor a pointer, so they are bitmaps (leftmost pixel in bit 7).
 static const uint8_t mark_default[8] = {0x20, 0x20, 0xf8, 0x70, 0x70, 0xd8, 0x88, 0x00};
 static const uint8_t mark_running[8] = {0x40, 0x60, 0x70, 0x78, 0x70, 0x60, 0x40, 0x00};
+static const uint8_t mark_folder[8] = {0x00, 0x70, 0x88, 0xfe, 0x82, 0x82, 0xfe, 0x00};   // a folder, tab top left
+static const uint8_t mark_back[8] = {0x04, 0x0c, 0x1c, 0x3c, 0x1c, 0x0c, 0x04, 0x00};     // the running mark, mirrored
 
 static void mark(ctx_t *c, int x, int y, const uint8_t *bm, int col) {
     for (int r = 0; r < 8; r++)
@@ -94,7 +96,10 @@ static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     bool hl = row == m->hl;
     int fg = hl ? MENU_COL_WHITE : MENU_COL_BLACK;
     fill(c, MENU_ROW_X, y, MENU_ROW_W, MENU_ROW_H, hl ? MENU_COL_BLUE : MENU_COL_BG);
-    if (menu_row_is_default(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_default, fg);   // both: the star wins
+    int kind = menu_row_kind(m, row);
+    if (kind == MENU_RK_FOLDER) mark(c, MENU_MARK_X, y + TEXT_DY, mark_folder, fg);
+    else if (kind == MENU_RK_BACK) mark(c, MENU_MARK_X, y + TEXT_DY, mark_back, fg);
+    else if (menu_row_is_default(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_default, fg);   // both: the star wins
     else if (menu_row_is_running(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_running, fg);
     const char *name = menu_row_name(m, row), *note = menu_row_note(m, row);
     int nn = str_len(name, MENU_NAME_MAX), nl = str_len(note, MENU_NOTE_MAX);
@@ -120,7 +125,7 @@ static void draw_button(ctx_t *c, int y, const char *label) {
 
 // A fetch: "Fetching <name> over Wi-Fi... NN% · Esc cancel" (the percentage from the first bytes on).
 static void draw_fetch(ctx_t *c, const menu_t *m, int x, int y) {
-    const char *name = m->c ? m->c->item[m->fetch].name : "";
+    const char *name = m->lib ? m->lib[m->fetch].name : "";
     x = line_text(c, x, y, "Fetching ", 9, MENU_COL_BLACK);
     x = line_text(c, x, y, name[0] ? name : "Kickstart", MENU_NAME_MAX, MENU_COL_BLACK);
     x = line_text(c, x, y, " over Wi-Fi...", 14, MENU_COL_BLACK);
@@ -155,7 +160,8 @@ static void draw_status(ctx_t *c, const menu_t *m) {
     } else {
         x = line_text(c, x, y, "Waiting", 7, MENU_COL_BLACK);
     }
-    line_text(c, x, y, " \xb7 Up/Down choose \xb7 Return boot", 40, MENU_COL_BLACK);
+    x = line_text(c, x, y, " \xb7 Up/Down choose \xb7 Return boot", 40, MENU_COL_BLACK);
+    if (m->in_folder) line_text(c, x, y, " \xb7 Esc back", 11, MENU_COL_BLACK);
 }
 
 // "Running: <name>" on the left, the keys on the right. The keys are short enough that a whole name (MENU_NAME_MAX)
@@ -204,20 +210,20 @@ static bool row_differs(const menu_t *a, const menu_t *b, int r) {
     bool va = ra < a->nrows, vb = rb < b->nrows;
     if (va != vb) return true;
     if (!va) return false;
-    return a->row[ra] != b->row[rb] || (ra == a->hl) != (rb == b->hl) || menu_row_is_default(a, ra) != menu_row_is_default(b, rb) ||
+    return menu_row_id(a, ra) != menu_row_id(b, rb) || (ra == a->hl) != (rb == b->hl) || menu_row_is_default(a, ra) != menu_row_is_default(b, rb) ||
            menu_row_is_running(a, ra) != menu_row_is_running(b, rb);
 }
 
 menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     menu_lines_t d = {MENU_SCREEN_H, -1};
 #define ADD(y0, h) do { if ((y0) < d.first) d.first = (int16_t)(y0); if ((y0) + (h) - 1 > d.last) d.last = (int16_t)((y0) + (h) - 1); } while (0)
-    if (a->e != b->e || a->c != b->c) return (menu_lines_t){0, MENU_SCREEN_H - 1};   // names or notes may differ
+    if (a->e != b->e || a->c != b->c || a->lib != b->lib) return (menu_lines_t){0, MENU_SCREEN_H - 1};   // names or notes may differ
     for (int r = 0; r < MENU_ROWS_VISIBLE; r++)
         if (row_differs(a, b, r)) ADD(MENU_ROW_Y + r * MENU_ROW_H, MENU_ROW_H);
     if (menu_more_above(a) != menu_more_above(b)) ADD(MENU_ARROW_UP_Y, MENU_ARROW_H);
     if (menu_more_below(a) != menu_more_below(b)) ADD(MENU_ARROW_DOWN_Y, MENU_ARROW_H);
     if (menu_countdown_secs(a) != menu_countdown_secs(b) || a->fetch != b->fetch || a->fetch_pct != b->fetch_pct ||
-        a->fetch_failed != b->fetch_failed)
+        a->fetch_failed != b->fetch_failed || a->in_folder != b->in_folder)
         ADD(MENU_STATUS_Y, MENU_STATUS_H);
     if (a->running_idx != b->running_idx) ADD(MENU_HINT_Y, MENU_HINT_H);
     if (d.last < d.first) return (menu_lines_t){0, -1};

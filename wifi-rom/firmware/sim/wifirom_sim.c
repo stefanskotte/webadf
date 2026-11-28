@@ -253,67 +253,126 @@ static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
 /*
- * The script's `fetch <file>[,<KB per frame>]`: a main board that answers the boot menu's want (HELLO proto 4) with
- * that image, as Task 2's watch will: once the menu wants exactly it (crc32 and size), WRITE_BEGIN (once), WRITE_DATA
- * a few KB a frame (default 16: about 800 KB/s), WRITE_END; a want that goes (Esc) stops the upload; afterwards it is
- * armed again (the next time the menu wants it). 16-bit (one adapter) only.
+ * The script's `fetch <file>[+<file>...][,<KB per frame>]`: a main board answering the boot menu's wants (HELLO proto 5)
+ * from that list of files, the ROM: library (its order; each named by its file name, without the directory and the
+ * extension, held to 32 characters): a page request (kind 2) gets LIB_PAGE of the list's entries from the offset
+ * asked for; a fetch (kind 1) of one of them (crc32 and size) gets WRITE_BEGIN (once), WRITE_DATA a few KB a frame
+ * (default 16: about 800 KB/s), WRITE_END; a want that goes (Esc) stops the upload. One request a frame, as the main
+ * board's watch. 16-bit (one adapter) only. Up to FX_MAX files of up to 1 MB.
  */
-static struct { uint8_t *img; uint32_t size, crc, pos, per_frame; bool on; } fx;
+#define FX_MAX 64
+static struct {
+    struct { uint8_t *img; uint32_t size, crc; char name[33]; } f[FX_MAX];
+    int n;
+    int up;                      // the file being uploaded, -1 for none
+    uint32_t pos, per_frame;
+} fx = {.up = -1};
 
 int wifirom_sim_fetch(const char *arg) {
-    char path[512];
+    char list[2048];
     unsigned kb = 16;
-    snprintf(path, sizeof path, "%s", arg);
-    char *comma = strrchr(path, ',');
+    snprintf(list, sizeof list, "%s", arg);
+    char *comma = strrchr(list, ',');
     if (comma) { kb = (unsigned)atoi(comma + 1); *comma = 0; }
-    FILE *f = fopen(path, "rb");
-    if (!f || n_ad != 1) { if (f) fclose(f); fprintf(stderr, "wifirom: fetch: can't open %s (or not one adapter)\n", path); return 0; }
-    free(fx.img);
+    if (n_ad != 1) { fprintf(stderr, "wifirom: fetch: one adapter (16-bit) only\n"); return 0; }
+    for (int k = 0; k < fx.n; k++) free(fx.f[k].img);
     memset(&fx, 0, sizeof fx);
-    fx.img = malloc(1024u * 1024u);
-    fx.size = (uint32_t)fread(fx.img, 1, 1024u * 1024u, f);
-    fclose(f);
-    fx.crc = crc32_update(0, fx.img, fx.size);
+    fx.up = -1;
+    for (char *path = strtok(list, "+"); path && fx.n < FX_MAX; path = strtok(NULL, "+")) {
+        FILE *f = fopen(path, "rb");
+        if (!f) { fprintf(stderr, "wifirom: fetch: can't open %s\n", path); return 0; }
+        int k = fx.n++;
+        fx.f[k].img = malloc(1024u * 1024u);
+        fx.f[k].size = (uint32_t)fread(fx.f[k].img, 1, 1024u * 1024u, f);
+        fclose(f);
+        fx.f[k].crc = crc32_update(0, fx.f[k].img, fx.f[k].size);
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        int len = 0;
+        while (base[len] && base[len] != '.' && len < 32) {
+            uint8_t ch = (uint8_t)base[len];
+            fx.f[k].name[len++] = (char)(ch >= 0x20 && ch < 0x7f ? ch : '?');
+        }
+        fx.f[k].name[len] = 0;
+        fprintf(stderr, "wifirom: fetch: library entry %d: %s (crc32 %08x, %u bytes)\n", k, fx.f[k].name, fx.f[k].crc,
+                fx.f[k].size);
+    }
     fx.per_frame = (kb ? kb : 1) * 1024u;
     select_adapter(&ad[0]);
     if (!link_up) { link_init(&lb, &ad[0].sw); link_up = true; }
-    fprintf(stderr, "wifirom: fetch: %s armed (crc32 %08x, %u bytes, %u KB a frame)\n", path, fx.crc, fx.size, kb);
-    return 1;
+    fprintf(stderr, "wifirom: fetch: %d file%s armed (%u KB a frame)\n", fx.n, fx.n == 1 ? "" : "s", kb);
+    return fx.n > 0;
+}
+
+// LIB_PAGE of the list from off, up to limit entries.
+static void lib_page(uint32_t off, uint32_t limit) {
+    static uint8_t req[LINK_RX_MAX];
+    uint32_t pos = 0, n, cnt = 0;
+    req[pos++] = 0x0C;
+    put_le32(req + pos, (uint32_t)fx.n); pos += 4;
+    put_le32(req + pos, off); pos += 4;
+    uint32_t at_n = pos++;
+    for (uint32_t k = off; k < (uint32_t)fx.n && cnt < limit; k++, cnt++) {
+        uint32_t len = (uint32_t)strlen(fx.f[k].name);
+        if (pos + 9 + len > sizeof req) break;
+        put_le32(req + pos, fx.f[k].crc);
+        put_le32(req + pos + 4, fx.f[k].size);
+        req[pos + 8] = (uint8_t)len;
+        memcpy(req + pos + 9, fx.f[k].name, len);
+        pos += 9 + len;
+    }
+    req[at_n] = (uint8_t)cnt;
+    int st = link_call(req, pos, &n);
+    fprintf(stderr, "wifirom: fetch: the menu wants a page at %u: LIB_PAGE of %u %s (%d)\n", off, cnt, st ? "FAILED" : "ok", st);
 }
 
 static void fetch_frame(void) {
     static uint8_t req[1 + 4 + 1024];
     uint32_t n;
-    if (link_call((uint8_t[]){0x01}, 1, &n) != 0 || n < 26 + 9 || lb.tx[4] < 4) return;
-    uint32_t wcrc = le32(lb.tx + 4 + n - 8), wsize = le32(lb.tx + 4 + n - 4);
-    bool wanted = wcrc == fx.crc && wsize == fx.size;
-    if (!fx.on) {
-        if (!wanted) return;
+    if (link_call((uint8_t[]){0x01}, 1, &n) != 0 || n < 27 || lb.tx[4] < 5) return;
+    const uint8_t *p = lb.tx + 4, *w = memchr(p + 26, 0, n - 26);   // the want: after the fw string's NUL
+    if (!w) return;
+    uint32_t after = (uint32_t)(p + n - (w + 1));
+    int kind = after >= 1 ? w[1] : 0;
+    uint32_t wa = 0, wb = 0;
+    if (kind == 1 && after == 9) { wa = le32(w + 2); wb = le32(w + 6); }
+    else if (kind == 2 && after == 6) { wa = le32(w + 2); wb = w[6]; }
+    else kind = 0;
+    if (fx.up >= 0 && !(kind == 1 && wa == fx.f[fx.up].crc && wb == fx.f[fx.up].size)) {
+        fprintf(stderr, "wifirom: fetch: the want went (at %u bytes): upload stopped\n", fx.pos);
+        fx.up = -1;
+    }
+    if (kind == 2) { lib_page(wa, wb); return; }
+    if (kind != 1) return;
+    if (fx.up < 0) {
+        int k = 0;
+        while (k < fx.n && !(fx.f[k].crc == wa && fx.f[k].size == wb)) k++;
+        if (k == fx.n) return;   // not one of ours
         req[0] = 0x10;
-        put_le32(req + 1, fx.size);
-        put_le32(req + 5, fx.crc);
+        put_le32(req + 1, wb);
+        put_le32(req + 5, wa);
         req[9] = 1;   // once
         int st = link_call(req, 10, &n);
-        fprintf(stderr, "wifirom: fetch: the menu wants it: WRITE_BEGIN %s (%d)\n", st ? "FAILED" : "ok", st);
-        fx.on = st == 0;
-        fx.pos = 0;
+        fprintf(stderr, "wifirom: fetch: the menu wants %s: WRITE_BEGIN %s (%d)\n", fx.f[k].name, st ? "FAILED" : "ok", st);
+        if (st == 0) { fx.up = k; fx.pos = 0; }
         return;
     }
-    if (!wanted) { fprintf(stderr, "wifirom: fetch: the want went (at %u bytes): upload stopped\n", fx.pos); fx.on = false; return; }
-    for (uint32_t sent = 0; sent < fx.per_frame && fx.pos < fx.size;) {
-        uint32_t len = fx.size - fx.pos < 1024 ? fx.size - fx.pos : 1024;
+    const uint8_t *img = fx.f[fx.up].img;
+    uint32_t size = fx.f[fx.up].size;
+    for (uint32_t sent = 0; sent < fx.per_frame && fx.pos < size;) {
+        uint32_t len = size - fx.pos < 1024 ? size - fx.pos : 1024;
         req[0] = 0x11;
         put_le32(req + 1, fx.pos);
-        memcpy(req + 5, fx.img + fx.pos, len);
+        memcpy(req + 5, img + fx.pos, len);
         int st = link_call(req, 5 + len, &n);
-        if (st) { fprintf(stderr, "wifirom: fetch: WRITE_DATA at %u: %d, stopped\n", fx.pos, st); fx.on = false; return; }
+        if (st) { fprintf(stderr, "wifirom: fetch: WRITE_DATA at %u: %d, stopped\n", fx.pos, st); fx.up = -1; return; }
         fx.pos += len;
         sent += len;
     }
-    if (fx.pos < fx.size) return;
+    if (fx.pos < size) return;
     int st = link_call((uint8_t[]){0x12}, 1, &n);
     fprintf(stderr, "wifirom: fetch: WRITE_END %s (%d), image %d\n", st ? "FAILED" : "ok", st, st ? -1 : (int8_t)lb.tx[4]);
-    fx.on = false;
+    fx.up = -1;
 }
 
 // Once per frame, with the emulated time since start.
@@ -323,5 +382,5 @@ void wifirom_sim_frame(uint64_t us) {
         select_adapter(&ad[k]);
         if (ad[k].serving) romswitch_poll(&ad[k].sw);
     }
-    if (fx.img && n_ad == 1) { select_adapter(&ad[0]); fetch_frame(); }
+    if (fx.n && n_ad == 1) { select_adapter(&ad[0]); fetch_frame(); }
 }

@@ -12,7 +12,8 @@
  *   y 156-165  status line (the countdown, or the highlighted image's position)
  *   y 176-185  key hints
  *
- * A row is a marker cell (8 px: '*' default, '>' running, both: '*'), the name (32 characters), the note (24).
+ * A row is a marker cell (8 px: '*' default, '>' running, both: '*'; a folder on the ROM: row, '<' on Back), the name
+ * (32 characters), the note (24).
  */
 #define MENU_SCREEN_W      640
 #define MENU_SCREEN_H      200

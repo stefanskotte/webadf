@@ -12,10 +12,10 @@
  *   'WMN2' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 trigger,
  *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden, bit 1 library), u8 name_len + name,
  *   u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
- * A library item (MENU_FLAG_LIBRARY) names a ROM of webadf's ROM: library that is not on the board: the menu lists it
- * after the board's images (unless an entry has its crc and size: then it is that entry) and, chosen, fetches it over
- * Wi-Fi (menu_model.h). The board's items come first, then the library's, n <= 32 in all. Flags are not checked:
- * older adapters parse a library item as any other, and it names no entry, so they skip it.
+ * A library item (MENU_FLAG_LIBRARY) named a ROM of webadf's ROM: library that is not on the board (older webadf,
+ * for the inline library rows of the boot menu's first fetch version). The menu ignores them now (menu_model.h: the
+ * library comes through the ROM: folder, paged over the link), whatever they name; parse keeps the flag. Flags are not
+ * checked: older adapters parse a library item as any other, and it names no entry, so they skip it.
  * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
  * writes 'WMN2'.
  * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger 0 = off,

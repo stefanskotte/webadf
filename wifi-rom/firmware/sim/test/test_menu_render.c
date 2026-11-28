@@ -274,26 +274,74 @@ static bool rows_same(const uint16_t *a, const uint16_t *b, int y0, int h) {
     return true;
 }
 
-// A library row looks like a board row named the same with the note "from ROM:" and no marker; the fetch's status
-// line; a progress step redraws the status line only.
-static void test_library_and_fetch(void) {
+// The ROM: folder: its row on the top level, the folder's rows, the fetch's status line (dirty: only what changed).
+static menu_lib_entry_t libc[30];
+static void make_lib(void) {
+    memset(libc, 0, sizeof libc);
+    for (int k = 0; k < 30; k++) {
+        libc[k] = (menu_lib_entry_t){.crc = 0xabcd0000u + (uint32_t)k, .size = 512u * 1024u};
+        strcpy(libc[k].name, "Kickstart 3.1");
+    }
+}
+static void test_folder_and_fetch(void) {
+    // A library entry looks like a board row named the same with the note "on board" (its markers too) or none.
     make(3, 0, 0, 0, 0);
-    name_row(2, "Kickstart 3.1", "from ROM:");   // the reference: a board row
+    name_row(2, "Kickstart 3.1", "");
     menu_init(&m, ent, 3, &cfg, 0, 0, 0);
     menu_render_full(&m, NULL, NULL, pl2);
     make(2, 0, 0, 0, 0);
-    cfg.item[cfg.n++] = (menu_item_t){.crc = 0xabcd0001u, .size = 512u * 1024u, .flags = MENU_FLAG_LIBRARY, .name = "Kickstart 3.1"};
+    make_lib();
     menu_init(&m, ent, 2, &cfg, 0, 0, 0);
-    CHECK(m.nrows == 3 && menu_row_library(&m, 2) == 0);
+    menu_folder(&m, libc, 30);
     menu_render_full(&m, NULL, NULL, pl);
-    CHECK(rows_same(pl, pl2, row_y(2), MENU_ROW_H));
-    CHECK(rows_same(pl, pl2, 0, MENU_SCREEN_H));   // and the whole screen is the same
-    // Fetching: the status line changes, nothing else.
+    CHECK(rows_same(pl, pl2, 0, row_y(2)) && !rows_same(pl, pl2, row_y(2), MENU_ROW_H));   // the ROM: row
+    CHECK(count(pl, MENU_MARK_X, row_y(2), 8, MENU_ROW_H, 1) > 8);                          // its folder marker
+    CHECK(count(pl, MENU_NOTE_X, row_y(2), 24 * 8, MENU_ROW_H, 1) > 20);                   // "folder"
     m2 = m;
     m.hl = 2;
-    m2.hl = 2;
-    CHECK(menu_key(&m, 0x44) == MA_REDRAW && m.fetch == 0);
+    CHECK(menu_key(&m, 0x44) == MA_REDRAW && m.in_folder);
     menu_lines_t d = menu_render_dirty(&m2, &m);
+    CHECK(d.first <= row_y(0) && d.last >= MENU_STATUS_Y + MENU_STATUS_H - 1);   // the list and the status line
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_MARK_X, row_y(0), 8, MENU_ROW_H, 2) > 8);              // Back's marker, highlighted (white)
+    CHECK(count(pl, MENU_ROW_X, row_y(2), MENU_ROW_W, MENU_ROW_H, 1) == 0);     // Back, Loading..., nothing below
+    CHECK(count(pl, MENU_ROW_X, row_y(1), MENU_ROW_W, MENU_ROW_H, 1) > 20);
+    // A page: only the rows that changed (Loading... became an entry, a new Loading... below).
+    m2 = m;
+    menu_lib_update(&m, 1, true);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first == row_y(1) && d.last == row_y(3) - 1);
+    menu_render_full(&m2, NULL, NULL, pl2);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(rows_same(pl, pl2, 0, row_y(1)) && rows_same(pl, pl2, row_y(3), MENU_SCREEN_H - row_y(3)));
+    // The entry's row is a board row's: same name, no note (not on the board), no marker.
+    menu_t top;
+    make(3, 0, 0, 0, 0);
+    name_row(2, "Kickstart 3.1", "");
+    menu_init(&top, ent, 3, &cfg, 0, -1, 0);
+    top.hl = 2;
+    menu_render_full(&top, NULL, NULL, pl2);   // (before make: top reads ent and cfg)
+    make(2, 0, 0, 0, 0);
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    menu_folder(&m, libc, 30);
+    m.hl = 2;
+    menu_key(&m, 0x44);
+    menu_lib_update(&m, 1, true);
+    m.hl = 1;
+    menu_render_full(&m, NULL, NULL, pl);
+    for (int y = 0; y < MENU_ROW_H; y++)   // row 1 there, row 2 here: the list box's words (x 0-479), not the buttons
+        CHECK(!memcmp(&pl[(row_y(1) + y) * 40], &pl2[(row_y(2) + y) * 40], 60) &&
+              !memcmp(&pl[MENU_PLANE_WORDS + (row_y(1) + y) * 40], &pl2[MENU_PLANE_WORDS + (row_y(2) + y) * 40], 60));
+    // On the board: "on board".
+    libc[0].crc = ent[1].crc32; libc[0].size = ent[1].size;
+    m2 = m;
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(count(pl2, MENU_NOTE_X, row_y(1), 24 * 8, MENU_ROW_H, 2) > 20);
+    libc[0].crc = 0xabcd0000u; libc[0].size = 512u * 1024u;
+    // Fetching: the status line changes, nothing else.
+    m2 = m;
+    CHECK(menu_key(&m, 0x44) == MA_REDRAW && m.fetch == 0);
+    d = menu_render_dirty(&m2, &m);
     CHECK(d.first == MENU_STATUS_Y && d.last == MENU_STATUS_Y + MENU_STATUS_H - 1);
     menu_render_full(&m2, NULL, NULL, pl2);
     menu_render_full(&m, NULL, NULL, pl);
@@ -319,7 +367,7 @@ static void test_library_and_fetch(void) {
     menu_render_full(&m, NULL, NULL, pl2);
     CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
     // A full-length name at 100% fits the status line.
-    strcpy(cfg.item[0].name, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    strcpy(libc[0].name, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
     menu_render_full(&m, NULL, NULL, pl);
     CHECK(count(pl, MENU_STATUS_X + MENU_STATUS_W, MENU_STATUS_Y, MENU_SCREEN_W - MENU_STATUS_X - MENU_STATUS_W, MENU_STATUS_H, 1) == 0);
     CHECK(count(pl, MENU_STATUS_X + 70 * MENU_CHAR_W, MENU_STATUS_Y, 3 * MENU_CHAR_W, MENU_STATUS_H, 1) > 0);   // "cancel"'s end
@@ -331,14 +379,25 @@ static void test_library_and_fetch(void) {
     menu_render_full(&m, NULL, NULL, pl2);
     CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
     CHECK(count(pl2, MENU_STATUS_X, MENU_STATUS_Y, 12 * MENU_CHAR_W, MENU_STATUS_H, 1) > 30);
+    // "Couldn't load ROM:" in place of Loading...: that row only.
+    m2 = m;
+    menu_lib_failed(&m);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first == row_y(2) && d.last == row_y(3) - 1);
+    // Back at the top level: the whole list, and the status line (no "Esc back").
+    m2 = m;
+    menu_key(&m, 0x45);
+    CHECK(!m.in_folder);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first <= row_y(0) && d.last >= MENU_STATUS_Y + MENU_STATUS_H - 1);
 }
 
-// Library rows alone (nothing on the board to boot): "Waiting", never "Boots in N", whatever the config's countdown.
-static void test_library_only_waits(void) {
+// The folder alone (nothing on the board to boot): "Waiting", never "Boots in N", whatever the config's countdown.
+static void test_folder_only_waits(void) {
     make(0, 10, -1, -1, -1);
     menu_render_full(&m, NULL, NULL, pl2);           // no rows at all: Waiting
-    cfg.item[cfg.n++] = (menu_item_t){.crc = 0xabcd0001u, .size = 512u * 1024u, .flags = MENU_FLAG_LIBRARY, .name = "3.1"};
-    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
+    make_lib();
+    menu_folder(&m, libc, 30);
     CHECK(m.nrows == 1 && menu_countdown_secs(&m) == 0);
     menu_render_full(&m, NULL, NULL, pl);
     CHECK(rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
@@ -357,6 +416,22 @@ static void test_golden(void) {
     uint32_t c = crc_of(pl);
     if (c != GOLDEN_CRC) printf("    golden CRC is 0x%08x\n", c);
     CHECK(c == GOLDEN_CRC);
+}
+
+// The golden case on a board that shows the folder (menu_run.c adds it on 16-bit boards; the golden render above is
+// without it, so its CRC is unchanged): the same screen but for the ROM: row below the eighth.
+static void test_golden_folder(void) {
+    make(8, 10, 1, 2, 3);
+    name_row(0, "Kickstart 1.3", "A500");
+    name_row(1, "Kickstart 3.1", "A1200 / A4000");
+    name_row(3, "Diag ROM", "WWWWWWWWWWWWWWWWWWWWWWWW");
+    m.counting = true; m.remaining_ms = 6500;
+    menu_render_full(&m, "My Amiga", NULL, pl2);
+    make_lib();
+    menu_folder(&m, libc, 30);
+    menu_render_full(&m, "My Amiga", NULL, pl);
+    CHECK(rows_same(pl, pl2, 0, row_y(8)) && !rows_same(pl, pl2, row_y(8), MENU_ROW_H));
+    CHECK(rows_same(pl, pl2, row_y(9), MENU_SCREEN_H - row_y(9)));
 }
 
 static void test_scroll_arrows(void) {
@@ -406,8 +481,9 @@ int main(void) {
         {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
         {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
-        {"library row and the fetch's status line (dirty: that line only)", test_library_and_fetch},
-        {"library rows alone: Waiting, no countdown", test_library_only_waits},
+        {"folder: its row, its rows, a page, the fetch's status line (dirty: what changed only)", test_folder_and_fetch},
+        {"folder alone: Waiting, no countdown", test_folder_only_waits},
+        {"golden with the folder: the ROM: row adds to it, nothing else changes", test_golden_folder},
     };
     return run_tests(t, sizeof t / sizeof t[0]);
 }
