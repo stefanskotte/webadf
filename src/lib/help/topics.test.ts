@@ -391,9 +391,16 @@ describe('Kickstart ROM help (2026-11-28)', () => {
   it('boot-menu names the ways in, the keys, Set default staying open, the settings and the chip RAM kept', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ');
     for (const w of ['Show boot menu', 'right mouse button', 'Help', 'Return', 'Set default', 'menu stays', 'Esc',
-      'Board settings', 'Name on the Amiga', "Hide from the Amiga", '5-60 s', 'without Wi-Fi', 'Amiga is on', '32 KB', 'RAD:', 'fetches it over Wi-Fi',
-      'stops on a ROM: row', 'On a 16-bit board, ROMs in ROM:'])
+      'Board settings', 'Name on the Amiga', "Hide from the Amiga", '5-60 s', 'without Wi-Fi', 'Amiga is on', '32 KB', 'RAD:'])
       expect(b.replace(/&apos;|’/g, "'")).toContain(w.replace(/’/g, "'"));
+  });
+  it('boot-menu names the ROM: folder: 16-bit boards, pages as you scroll, on board at once, others fetched, Esc back then out (2026-11-28)', () => {
+    const b = bodyText('boot-menu').replace(/\s+/g, ' ');
+    for (const w of ['The ROM: folder', 'On a 16-bit board', 'pages loading as you scroll', 'marked on board', 'boot at once',
+      'fetched over Wi-Fi', 'Esc or Cancel goes back out of the folder', 'again leaves the menu'])
+      expect(b).toContain(w);
+    // The inline library rows are gone.
+    expect(b).not.toContain('stops on a ROM: row');
   });
 });
 

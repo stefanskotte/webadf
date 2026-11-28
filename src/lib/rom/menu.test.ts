@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildMenuArgs, clampText, libraryMenuRoms, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
+  buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
 } from './menu-config';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomState } from './state';
@@ -79,68 +79,32 @@ describe('buildMenuArgs', () => {
   });
 });
 
-describe('buildMenuArgs: ROM: library items (boot menu fetch, 2026-11-28)', () => {
+describe('buildMenuArgs: board items only (the ROM: folder, 2026-11-28)', () => {
   const row = (crc: string, over: Partial<RomRow> = {}): RomRow => ({
     id: crc, name: `Kickstart ${crc}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: crc,
     sha256: crc.padEnd(64, '0'), createdAt: '2026-11-01T00:00:00Z', ...over,
   });
-  it('lists the library ROMs for the board\'s bus that are not on it, after the board\'s, in the library\'s order', () => {
-    const library = [row('aaaaaaaa'), row('11111111', { name: 'Kickstart v3.2 rev 47.96 (2020)(Hyperion)(A500).rom' }),
-      row('22222222', { bus: 32, name: 'A1200 32-bit' }), row('33333333', { size: 262144, name: '1.3' }),
-      row('bbbbbbbb', { size: 524288, name: 'same crc, other size' })];
+  it('sends no library items: the library is the menu\'s ROM: folder, read from the server', () => {
+    const library = [row('aaaaaaaa', { name: 'Kickstart v3.2 rev 47.96 (2020)(Hyperion)(A500).rom' }), row('11111111'), row('33333333', { size: 262144 })];
     const a = buildMenuArgs(st(), library, null);
-    expect(a.i.slice(0, 3).every((x) => x.l === undefined)).toBe(true);
-    expect(a.i.slice(3)).toEqual([
-      { c: '11111111', s: 524288, n: 'Kickstart 3.2 (47.96) (A500)', o: '', h: 0, l: 1 },
-      { c: '33333333', s: 262144, n: '1.3', o: '', h: 0, l: 1 },
-      { c: 'bbbbbbbb', s: 524288, n: 'same crc, other size', o: '', h: 0, l: 1 },
-    ]);
+    expect(a.i.map((x) => x.c)).toEqual(['aaaaaaaa', 'bbbbbbbb', 'cccccccc']);
+    expect(a.i.every((x) => !('l' in x))).toBe(true);
+    // A board ROM's name still comes from its library row, made to fit.
+    expect(a.i[0].n).toBe('Kickstart 3.2 (47.96) (A500)');
+    expect(buildMenuArgs(st({ images: [] }), library, null).i).toEqual([]);
+    expect(buildMenuArgs(st({ bus: 32 }), library, null).i).toHaveLength(3);
     expect(romJobArgsSchemas.menu.safeParse(a).success).toBe(true);
   });
-  it('never lists one already on the board (crc + size), nor one twice', () => {
-    const a = buildMenuArgs(st(), [row('aaaaaaaa'), row('bbbbbbbb', { size: 262144 }), row('44444444'), row('44444444', { id: 'dup' })], null);
-    expect(a.i.filter((x) => x.l).map((x) => x.c)).toEqual(['44444444']);
-  });
-  it('none on a 32-bit board, even of its bus', () => {
-    const a = buildMenuArgs(st({ bus: 32 }), [row('55555555', { bus: 32 }), row('66666666')], null);
-    expect(a.i).toHaveLength(3);
-    expect(a.i.some((x) => x.l)).toBe(false);
-  });
-  it('caps the items at 32 in all, the board\'s first', () => {
-    const many = Array.from({ length: 40 }, (_, n) => row((0x70000000 + n).toString(16)));
-    const a = buildMenuArgs(st(), many, null);
+  it('caps the board\'s items at 32', () => {
+    const full = st({ images: Array.from({ length: 40 }, (_, n) => img((0x60000000 + n).toString(16))) });
+    const a = buildMenuArgs(full, [row('11111111')], null);
     expect(a.i).toHaveLength(32);
-    expect(a.i.slice(0, 3).map((x) => x.c)).toEqual(['aaaaaaaa', 'bbbbbbbb', 'cccccccc']);
-    expect(a.i.slice(3).map((x) => x.c)).toEqual(many.slice(0, 29).map((r) => r.crc32));
-    const full = st({ images: Array.from({ length: 32 }, (_, n) => img((0x60000000 + n).toString(16))) });
-    expect(buildMenuArgs(full, many, null).i.some((x) => x.l)).toBe(false);
-    expect(romJobArgsSchemas.menu.safeParse(a).success).toBe(true);
+    expect(a.i.some((x) => 'l' in x)).toBe(false);
   });
-  it('leaves out one that cannot fit, as the Boot once picker does (free room, else the once images dropped first)', () => {
-    const library = [row('11111111'), row('22222222', { size: 262144 })];
-    expect(buildMenuArgs(st({ free: 300000 }), library, null).i.filter((x) => x.l).map((x) => x.c)).toEqual(['22222222']);
-    expect(buildMenuArgs(st({ free: 100000 }), library, null).i.some((x) => x.l)).toBe(false);
-    // A once image (not running) the adapter drops before the upload makes the room.
-    const withOnce = st({ free: 100000, images: [img('aaaaaaaa'), { ...img('bbbbbbbb'), once: true }] });
-    expect(buildMenuArgs(withOnce, library, null).i.filter((x) => x.l).map((x) => x.c)).toEqual(['11111111', '22222222']);
-  });
-  it('the job schema takes l: 1 only', () => {
+  it('the job schema still takes an old l: 1 item (never made now), and nothing else for l', () => {
     const it0 = { c: 'abcdef01', s: 262144, n: 'n', o: '', h: 0 };
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 1 }] }).success).toBe(true);
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 2 }] }).success).toBe(false);
-    expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 0 }] }).success).toBe(false);
-  });
-});
-
-describe('buildMenuArgs: only ROMs whose machine is set are offered from ROM:', () => {
-  const row = (crc: string, over: Partial<RomRow> = {}): RomRow => ({
-    id: crc, name: `Kickstart ${crc}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: crc,
-    sha256: crc.padEnd(64, '0'), createdAt: '2026-11-01T00:00:00Z', ...over,
-  });
-  it('an unconfirmed ROM is never a library item, whatever its guessed bus', () => {
-    const lib = [row('11111111'), row('22222222', { busConfirmed: false }), row('33333333', { bus: 32, busConfirmed: false })];
-    expect(libraryMenuRoms(st({ images: [] }), lib).map((r) => r.crc32)).toEqual(['11111111']);
-    expect(buildMenuArgs(st({ images: [] }), lib, null).i.map((x) => x.c)).toEqual(['11111111']);
   });
 });
 

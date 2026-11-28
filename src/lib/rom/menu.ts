@@ -102,9 +102,9 @@ export async function resendMenu(deviceId: string): Promise<RomJobView | null> {
 export const sendMenuAfterAdd = resendMenu;
 
 /**
- * The ROM: library changed (a ROM added, renamed or deleted): its ROMs are in every board's menu (library items on a
- * 16-bit board; the names of the board's own ROMs on any), so each of the org's ROM boards that can take jobs now is
- * sent its menu again. A board that can't (offline, the Amiga off) gets it with its next settings save or add. Never
+ * The ROM: library changed (a ROM added, renamed or deleted): the names of a board's own ROMs in its menu come from
+ * it, so each of the org's ROM boards that can take jobs now is sent its menu again (the menu's ROM: folder needs
+ * nothing sent: the Amiga reads it from the server page by page). A board that can't (offline, the Amiga off) gets it with its next settings save or add. Never
  * throws: the library change stands whatever happens here.
  */
 export async function resendMenusAfterLibraryChange(orgId: string, now: Date = new Date()): Promise<RomJobView[]> {

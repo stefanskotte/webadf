@@ -29,7 +29,7 @@ const state = (bus: 16 | 32) => romStateSchema.parse({
 const dev = (id: string, orgId: string, over: Record<string, unknown> = {}) => ({
   id, orgId, name: id, tokenHash: hashDeviceToken(`tok-${id}`), kind: 'rom', lastSeenAt: now, romState: state(16), romStateAt: now, ...over,
 }) as typeof devices.$inferInsert;
-type Item = { c: string; s: number; n: string; o: string; h: number; l?: 1 };
+type Item = { c: string; s: number; n: string; o: string; h: number };
 const jobsOf = async (id: string) => (await getDb().select().from(romJobs).where(eq(romJobs.deviceId, id))).sort((a, b) => a.seq - b.seq);
 const pending = async (id: string) => (await jobsOf(id)).filter((j) => j.state === 'pending');
 const items = async (id: string) => ((await pending(id))[0]?.args as { i: Item[] } | undefined)?.i ?? [];
@@ -69,18 +69,15 @@ describe('a ROM added to ROM:', () => {
     // Its machine is not set yet: no board's menu offers it.
     expect(rom.busConfirmed).toBe(false);
     expect((await items('b16')).map((x) => x.c)).toEqual(['aaaaaaaa']);
-    expect((await items('b32')).some((x) => x.l)).toBe(false);
+    expect((await items('b32')).map((x) => x.c)).toEqual(['aaaaaaaa']);
     for (const id of ['boff', 'bamiga', 'bnone', 'fl', 'other']) expect(await jobsOf(id)).toHaveLength(0);
   });
-  it('once its machine is set, the 16-bit board lists it as a library item after its own ROM; the 32-bit one gets none', async () => {
+  it('once its machine is set, the menu is sent again, still the board\'s own ROMs only (the ROM: folder is read page by page)', async () => {
     const r = await setRomBus('lo1', romId, 16);
     expect(r).toMatchObject({ ok: true, rom: { bus: 16, busConfirmed: true } });
     expect((await jobsOf('b16')).map((j) => j.state)).toEqual(['expired', 'pending']);
-    expect(await items('b16')).toEqual([
-      { c: 'aaaaaaaa', s: 524288, n: expect.any(String), o: '', h: 0 },
-      { c: crc, s: 524288, n: 'k31', o: '', h: 0, l: 1 },
-    ]);
-    expect((await items('b32')).some((x) => x.l)).toBe(false);
+    expect(await items('b16')).toEqual([{ c: 'aaaaaaaa', s: 524288, n: expect.any(String), o: '', h: 0 }]);
+    expect((await items('b32')).map((x) => x.c)).toEqual(['aaaaaaaa']);
     // Another org cannot set it.
     expect(await setRomBus('lo2', romId, 32)).toEqual({ ok: false, reason: 'not_found' });
   });
@@ -92,11 +89,13 @@ describe('a ROM added to ROM:', () => {
 });
 
 describe('a ROM renamed in ROM:', () => {
-  it('sends the new name, superseding the menu job still waiting', async () => {
+  it('sends the new name of a ROM on the board, superseding the menu job still waiting', async () => {
+    await getDb().update(devices).set({ romState: romStateSchema.parse({ ...state(16), images: [...state(16).images, { size: 524288, crc, ver: 40, rev: 63 }] }) })
+      .where(eq(devices.id, 'b16'));
     expect(await renameRom('lo1', romId, 'Kickstart v3.1 rev 40.63 (1993)(Commodore)(A500-A600-A2000)[!]')).not.toBeNull();
     const js = await jobsOf('b16');
     expect(js.map((j) => j.state)).toEqual(['expired', 'expired', 'pending']);
-    expect((await items('b16'))[1]).toEqual({ c: crc, s: 524288, n: 'Kickstart 3.1 (40.63)', o: '', h: 0, l: 1 });
+    expect((await items('b16'))[1]).toEqual({ c: crc, s: 524288, n: 'Kickstart 3.1 (40.63)', o: '', h: 0 });
     expect(js[2].createdBy).toBeNull();
   });
   it('another org\'s rename of an id it does not hold sends nothing', async () => {
@@ -108,9 +107,11 @@ describe('a ROM renamed in ROM:', () => {
 });
 
 describe('a ROM deleted from ROM:', () => {
-  it('sends the menu without it', async () => {
+  it('sends the menu again: the board\'s copy keeps its place, no longer named from ROM:', async () => {
     expect(await deleteRom('lo1', romId)).toBe(true);
-    expect((await items('b16')).map((x) => x.c)).toEqual(['aaaaaaaa']);
+    const after = await items('b16');
+    expect(after.map((x) => x.c)).toEqual(['aaaaaaaa', crc]);
+    expect(after[1].n).not.toBe('Kickstart 3.1 (40.63)');
     expect(await pending('b16')).toHaveLength(1);
     expect(await pending('b32')).toHaveLength(1);
     expect(await jobsOf('boff')).toHaveLength(0);

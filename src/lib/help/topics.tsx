@@ -299,11 +299,14 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>Choosing.</strong> Up/Down or 1-9 move the highlight, or click a row. <em>Boot</em> (Return, or a
-          double-click) boots it once: ★ stays. <em>Set default</em> (D) moves ★ and the menu stays, so you can
-          make 3.1 the default and still boot 3.2 now. <em>Cancel</em> (Esc) goes back to the running ROM, as does a
-          reset. The countdown boots the highlighted ROM once, but stops on a ROM: row; any key or click stops it. On
-          a 16-bit board, ROMs in ROM: that fit but are not on it follow its own; booting one fetches it over Wi-Fi,
-          then boots it once.
+          double-click) boots it once: ★ stays. <em>Set default</em> (D) moves ★ and the menu
+          stays. <em>Cancel</em> (Esc) goes back to the running ROM, as does a
+          reset. The countdown boots the highlighted ROM once; any key or click stops it.
+        </p>
+        <p>
+          <strong>The ROM: folder.</strong> On a 16-bit board, the last row, ROM:, lists your ROM: library for this
+          Amiga, pages loading as you scroll. Entries marked <em>on board</em> boot at once; others are fetched over
+          Wi-Fi first. Esc or <em>Cancel</em> goes back out of the folder, and again leaves the menu.
         </p>
         <p>
           <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and the countdown
