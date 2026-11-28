@@ -20,7 +20,8 @@
  * highlight, wrapping; 1-9 (and 0 = tenth, the keypad digits) pick the n-th row; Return $44 and keypad Enter $43
  * boot; Esc $45 cancels; D $22 sets the default; anything else, Help $5F included, only stops the countdown.
  * Mouse (menu_geometry.h): a click on a row highlights it, a second click on the same row within MENU_DOUBLE_MS
- * boots it; the Boot, Set default and Cancel buttons do what they say.
+ * boots it; the Boot, Set default and Cancel buttons do what they say; a scroll arrow (shown while rows are off screen
+ * that way: menu_more_above/below) scrolls the list a row, the highlight pushed along if it would leave the screen.
  *
  * Countdown: the config's (0 = off, else 3..60 s; no config = 10 s) boots the highlighted image when it runs out.
  * Any key or click stops it for good. Boot and the countdown are boot-once (the default does not move); only
@@ -64,5 +65,8 @@ const char *menu_entry_name(const menu_t *m, int idx);
 const char *menu_row_note(const menu_t *m, int row);   // the config's note, else ""
 bool menu_row_is_default(const menu_t *m, int row);
 bool menu_row_is_running(const menu_t *m, int row);
+// Rows off screen above the first one shown / below the last one: the renderer's scroll arrows.
+bool menu_more_above(const menu_t *m);
+bool menu_more_below(const menu_t *m);
 // Seconds the countdown has left, rounded up, or 0 if it isn't running.
 int menu_countdown_secs(const menu_t *m);

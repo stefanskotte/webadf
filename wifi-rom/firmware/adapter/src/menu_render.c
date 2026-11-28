@@ -102,6 +102,15 @@ static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     text(c, MENU_ROW_X + MENU_ROW_W - nl * MENU_CHAR_W, y + TEXT_DY, note, nl, fg, MENU_NOTE_X, MENU_ROW_X + MENU_ROW_W);
 }
 
+// A scroll arrow: a raised bevel with a black triangle, pointing up (up) or down.
+static void draw_arrow(ctx_t *c, int y, bool up) {
+    bevel(c, MENU_ARROW_X, y, MENU_ARROW_W, MENU_ARROW_H, 2);
+    for (int r = 0; r < 6; r++) {   // rows of 2, 4, ... 12 pixels, centred
+        int w = 2 + 2 * r, yy = up ? y + 7 + r : y + MENU_ARROW_H - 8 - r;
+        fill(c, MENU_ARROW_X + (MENU_ARROW_W - w) / 2, yy, w, 1, MENU_COL_BLACK);
+    }
+}
+
 static void draw_button(ctx_t *c, int y, const char *label) {
     bevel(c, MENU_BTN_X, y, MENU_BTN_W, MENU_BTN_H, 2);
     int n = str_len(label, 14);
@@ -150,6 +159,8 @@ void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, u
 
     bevel(c, MENU_LIST_X, MENU_LIST_Y, MENU_LIST_W, MENU_LIST_H, 2);
     for (int r = 0; r < MENU_ROWS_VISIBLE && m->top + r < m->nrows; r++) draw_row(c, m, r, m->top + r);
+    if (menu_more_above(m)) draw_arrow(c, MENU_ARROW_UP_Y, true);
+    if (menu_more_below(m)) draw_arrow(c, MENU_ARROW_DOWN_Y, false);
 
     draw_button(c, MENU_BTN_BOOT_Y, "Boot");
     draw_button(c, MENU_BTN_DEFAULT_Y, "Set default");
@@ -176,6 +187,8 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     if (a->e != b->e || a->c != b->c) return (menu_lines_t){0, MENU_SCREEN_H - 1};   // names or notes may differ
     for (int r = 0; r < MENU_ROWS_VISIBLE; r++)
         if (row_differs(a, b, r)) ADD(MENU_ROW_Y + r * MENU_ROW_H, MENU_ROW_H);
+    if (menu_more_above(a) != menu_more_above(b)) ADD(MENU_ARROW_UP_Y, MENU_ARROW_H);
+    if (menu_more_below(a) != menu_more_below(b)) ADD(MENU_ARROW_DOWN_Y, MENU_ARROW_H);
     if (menu_countdown_secs(a) != menu_countdown_secs(b)) ADD(MENU_STATUS_Y, MENU_STATUS_H);
     if (a->running_idx != b->running_idx) ADD(MENU_HINT_Y, MENU_HINT_H);
     if (d.last < d.first) return (menu_lines_t){0, -1};

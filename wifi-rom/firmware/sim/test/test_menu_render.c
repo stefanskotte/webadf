@@ -256,7 +256,7 @@ static void test_status_line(void) {
 
 // The look is pinned by a CRC of one fixed render (fallback font). Change the look on purpose: look at menu.ppm (make
 // menu_png), then update GOLDEN_CRC from the line this prints.
-#define GOLDEN_CRC 0x1602f1feu
+#define GOLDEN_CRC 0xab34ccd4u   // the list box 24 px wider for the scroll arrows (none in this render)
 static void test_golden(void) {
     make(8, 10, 1, 2, 3);
     name_row(0, "Kickstart 1.3", "A500");
@@ -269,6 +269,43 @@ static void test_golden(void) {
     CHECK(c == GOLDEN_CRC);
 }
 
+static void test_scroll_arrows(void) {
+    // An arrow is drawn (black on grey, in a raised bevel) only when rows are off screen on its side.
+    int aw = MENU_ARROW_W, ah = MENU_ARROW_H;
+    make(20, 0, 0, -1, 0);   // top 0: more below only
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 0) == aw * ah);
+    CHECK(count(pl, MENU_ARROW_X + 2, MENU_ARROW_DOWN_Y + 2, aw - 4, ah - 4, 1) > 10);   // the triangle
+    CHECK(px(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y) == 2 && px(pl, MENU_ARROW_X + aw - 1, MENU_ARROW_DOWN_Y + ah - 1) == 1);
+    int down = count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1);
+    make(20, 0, 0, -1, 19);   // the end: more above only, the same arrow upside down
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(m.top == 8 && count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 0) == aw * ah);
+    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1) == down);
+    make(20, 0, 0, -1, 10);   // in the middle: both
+    m.top = 4;
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, ah, 1) == down && count(pl, MENU_ARROW_X, MENU_ARROW_DOWN_Y, aw, ah, 1) == down);
+    make(12, 0, 0, -1, 11);   // all on screen: none
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_ARROW_X, MENU_ARROW_UP_Y, aw, MENU_ARROW_DOWN_Y + ah - MENU_ARROW_UP_Y, 0) ==
+          aw * (MENU_ARROW_DOWN_Y + ah - MENU_ARROW_UP_Y));
+    // the dirty range covers an arrow coming and going (scrolling from the top, to the end)
+    for (int step = 0; step < 2; step++) {
+        make(20, 0, 0, -1, step ? 18 : 11);
+        m2 = m;
+        menu_key(&m2, 0x4d);
+        CHECK(menu_more_above(&m) != menu_more_above(&m2) || menu_more_below(&m) != menu_more_below(&m2));
+        menu_lines_t d = menu_render_dirty(&m, &m2);
+        menu_render_full(&m, NULL, NULL, pl);
+        menu_render_full(&m2, NULL, NULL, pl2);
+        for (int y = 0; y < MENU_SCREEN_H; y++) {
+            if (y >= d.first && y <= d.last) continue;
+            CHECK(!memcmp(&pl[y * 40], &pl2[y * 40], 80) && !memcmp(&pl[MENU_PLANE_WORDS + y * 40], &pl2[MENU_PLANE_WORDS + y * 40], 80));
+        }
+    }
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -278,6 +315,7 @@ int main(void) {
         {"fallback_font_when_no_topaz", test_fallback_font_when_no_topaz},
         {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
         {"status_line", test_status_line},                     {"golden_crc", test_golden},
+        {"scroll_arrows", test_scroll_arrows},
     };
     return run_tests(t, sizeof t / sizeof t[0]);
 }

@@ -223,6 +223,10 @@ static void test_geometry(void) {
     CHECK(MENU_BTN_CANCEL_Y + MENU_BTN_H <= MENU_LIST_Y + MENU_LIST_H);
     CHECK(MENU_LIST_Y + MENU_LIST_H <= MENU_STATUS_Y && MENU_STATUS_Y + MENU_STATUS_H <= MENU_HINT_Y && MENU_HINT_Y + MENU_HINT_H <= MENU_SCREEN_H);
     CHECK(MENU_TITLE_Y + MENU_TITLE_H <= MENU_LIST_Y);
+    // the scroll arrows: inside the list box's bevel, right of the rows, within the rows' lines, apart
+    CHECK(MENU_ARROW_X >= MENU_ROW_X + MENU_ROW_W && MENU_ARROW_X + MENU_ARROW_W <= MENU_LIST_X + MENU_LIST_W - 2);
+    CHECK(MENU_ARROW_UP_Y >= MENU_ROW_Y && MENU_ARROW_UP_Y + MENU_ARROW_H <= MENU_ARROW_DOWN_Y);
+    CHECK(MENU_ARROW_DOWN_Y + MENU_ARROW_H <= MENU_ROW_Y + MENU_ROWS_VISIBLE * MENU_ROW_H);
 }
 static void test_empty(void) {
     make_entries(0); make_cfg(10);
@@ -321,6 +325,45 @@ static void test_running_never_hidden(void) {
     }
 }
 
+static void test_scroll_arrows(void) {
+    // More than MENU_ROWS_VISIBLE rows: arrows in the list box say so, and a click on one scrolls a row (the
+    // highlight kept in view). Fewer: no arrows, and a click there is a click on nothing.
+    make_entries(20); make_cfg(10);
+    menu_init(&m, ent, 20, &cfg, 0, 0, 0);
+    CHECK(!menu_more_above(&m) && menu_more_below(&m));
+    int ax = MENU_ARROW_X + MENU_ARROW_W / 2, uy = MENU_ARROW_UP_Y + MENU_ARROW_H / 2, dy = MENU_ARROW_DOWN_Y + MENU_ARROW_H / 2;
+    CHECK(menu_click(&m, ax, uy, 0) == MA_REDRAW && m.top == 0 && !m.counting);   // nothing above: only the countdown stops
+    CHECK(menu_click(&m, ax, uy, 100) == MA_NONE && m.top == 0);
+    CHECK(menu_click(&m, ax, dy, 1000) == MA_REDRAW && m.top == 1 && m.hl == 1);   // the highlight stays in view
+    for (int k = 0; k < 7; k++) CHECK(menu_click(&m, ax, dy, 2000 + 1000u * k) == MA_REDRAW);
+    CHECK(m.top == 8 && m.hl == 8 && menu_more_above(&m) && !menu_more_below(&m));
+    CHECK(menu_click(&m, ax, dy, 20000) == MA_NONE && m.top == 8);   // at the end
+    CHECK(menu_click(&m, ax, uy, 21000) == MA_REDRAW && m.top == 7 && m.hl == 8);   // still in view: kept
+    for (int k = 0; k < 10; k++) menu_key(&m, K_DOWN);
+    CHECK(m.hl == 18 && m.top == 7);
+    CHECK(menu_click(&m, ax, uy, 22000) == MA_REDRAW && m.top == 6 && m.hl == 17);   // pushed up with the view
+    // edges: the first and last pixel are in, the next ones out
+    menu_init(&m, ent, 20, &cfg, 0, 0, 0);
+    CHECK(menu_click(&m, MENU_ARROW_X, MENU_ARROW_DOWN_Y, 0) == MA_REDRAW && m.top == 1);
+    CHECK(menu_click(&m, MENU_ARROW_X + MENU_ARROW_W - 1, MENU_ARROW_DOWN_Y + MENU_ARROW_H - 1, 1000) == MA_REDRAW && m.top == 2);
+    CHECK(menu_click(&m, MENU_ARROW_X + MENU_ARROW_W, MENU_ARROW_DOWN_Y, 2000) == MA_NONE && m.top == 2);
+    CHECK(menu_click(&m, MENU_ARROW_X - 1, MENU_ARROW_DOWN_Y + MENU_ARROW_H, 3000) == MA_NONE && m.top == 2);
+    // a click on an arrow breaks a double click on a row
+    click_row(0, 4000, &(menu_action_t){0});   // row 2
+    menu_click(&m, ax, dy, 4100);
+    menu_click(&m, ax, uy, 4150);               // back to top 2: row 0 on screen is row 2 again
+    CHECK(m.top == 2);
+    menu_action_t a;
+    click_row(0, 4200, &a);
+    CHECK(a != MA_BOOT);
+    // twelve rows or fewer: nothing to scroll, no arrows
+    make_entries(12); make_cfg(10);
+    menu_init(&m, ent, 12, &cfg, 0, 0, 11);
+    CHECK(!menu_more_above(&m) && !menu_more_below(&m));
+    CHECK(menu_click(&m, ax, dy, 0) == MA_REDRAW && m.top == 0 && m.hl == 11);
+    CHECK(menu_click(&m, ax, uy, 100) == MA_NONE);
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -339,6 +382,7 @@ int main(void) {
         {"countdown_off_waits", test_countdown_off},
         {"double_click_boots", test_double_click},
         {"click on a scrolled list", test_click_scrolled},
+        {"scroll arrows: shown when rows are off screen, a click scrolls a row", test_scroll_arrows},
         {"click_buttons", test_buttons},
         {"geometry fits the screen", test_geometry},
         {"no rows", test_empty},

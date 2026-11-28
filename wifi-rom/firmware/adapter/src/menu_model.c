@@ -61,6 +61,9 @@ const char *menu_row_note(const menu_t *m, int row) {
 bool menu_row_is_default(const menu_t *m, int row) { return m->row[row] == m->default_idx; }
 bool menu_row_is_running(const menu_t *m, int row) { return m->row[row] == m->running_idx; }
 
+bool menu_more_above(const menu_t *m) { return m->top > 0; }
+bool menu_more_below(const menu_t *m) { return m->top + MENU_ROWS_VISIBLE < m->nrows; }
+
 int menu_countdown_secs(const menu_t *m) { return m->counting ? (m->remaining_ms + 999) / 1000 : 0; }
 
 // Stops the countdown; true if it was running (the status line changes).
@@ -112,6 +115,15 @@ menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_BOOT, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_SET_DEFAULT, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return MA_CANCEL;
+    int scroll = MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_UP_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_above(m) ? -1
+               : MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_DOWN_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_below(m) ? 1 : 0;
+    if (scroll) {   // a row up or down; the highlight stays on screen
+        m->click_row = -1;
+        m->top = (uint8_t)(m->top + scroll);
+        if (m->hl < m->top) m->hl = m->top;
+        else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->hl = (uint8_t)(m->top + MENU_ROWS_VISIBLE - 1);
+        return MA_REDRAW;
+    }
     if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H)) {
         int r = m->top + (y - MENU_ROW_Y) / MENU_ROW_H;
         if (r < m->nrows) {
