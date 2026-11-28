@@ -14,6 +14,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import link  # noqa: E402
 
 
+class MenuKeysAndTriggers(unittest.TestCase):
+    def test_trigger_bits_and_keys(self):
+        for t in range(16):
+            self.assertEqual(link.menu_parse(link.menu_build({"trigger": t}))["trigger"], t)
+        self.assertEqual(link.menu_parse(link.menu_build({"trigger": "del"}))["trigger"], 8)
+        for bad in (16, -1, True, "x"):
+            self.assertRaises(ValueError, link.menu_build, {"trigger": bad})
+        items = [{"crc": "1", "size": 2, "key": 3, "hidden": True}, {"crc": "2", "size": 2}]
+        cfg = link.menu_parse(link.menu_build({"items": items}))
+        self.assertEqual(cfg["items"][0]["key"], 3)
+        self.assertTrue(cfg["items"][0]["hidden"])
+        self.assertNotIn("key", cfg["items"][1])
+        for bad in (11, -1, True, "3"):
+            self.assertRaises(ValueError, link.menu_build, {"items": [{"crc": "1", "size": 2, "key": bad}]})
+
+
 class MenuNumbers(unittest.TestCase):
     def build(self, crc, size):
         return link.menu_parse(link.menu_build({"items": [{"crc": crc, "size": size}]}))["items"][0]

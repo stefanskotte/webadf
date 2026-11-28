@@ -19,11 +19,13 @@
  *     written or selected meanwhile (over SWD now, from the main board later) is put in place then,
  *     never under a running machine. romswitch_request does the same for a choice made here.
  *   - The start-up check (banner_layout.h, banner/peek.S): at every power-on and ordinary reset, unless the boot menu's
- *     config turns it off (its trigger, menu_config.h), the adapter watches for the reset's vector fetch and sends the
- *     CPU through a short check of the right mouse button and/or Help first: held, the boot menu opens with the
- *     default highlighted; not, the image boots as it would have, a fraction of a millisecond later (Help: once the
- *     keyboard's power-up stream has ended). Never in place of the banner (a second reset of a pair), and the table is
- *     only touched once the vector fetch is seen; any failure boots the image.
+ *     config turns it off (its trigger and no ROM keys, menu_config.h), the adapter watches for the reset's vector fetch
+ *     and sends the CPU through a short check of the mouse buttons and/or keys first: a trigger held (the right or left
+ *     button, Help, Del), the boot menu opens with the default highlighted; a ROM's start-up key (F1-F10), that image
+ *     boots once (the default stays; the menu wins if both are held); nothing, the image boots as it would have, about
+ *     a millisecond later (with a key watched: once the keyboard's power-up stream and its grace have ended). Never in
+ *     place of the banner (a second reset of a pair), and the table is only touched once the vector fetch is seen; any
+ *     failure boots the image.
  */
 #define ROMSWITCH_RESET_MS  300    // a keyboard reset is 500 ms with no ROM reads
 #define ROMSWITCH_ARM_MS    100    // the banner goes in this far into the second reset of a pair
@@ -70,8 +72,9 @@ typedef struct {
         // peek_pc: word index of the image's reset PC; peek_idx: the bus's last word when the watch began (on the
         // adapter, sampling: the first read after the quiet is the first index that differs), then while PARKED the
         // last read seen (with peek_said counting the turns of the loop seen: see romswitch.c); peek_t0: fine us at the
-        // vector fetch; peek_trigger: MENU_TRIGGER_*; peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads:
-        // rom_bus_reads() at the vector fetch (the log: how many reads the check took)
+        // vector fetch; peek_trigger: MENU_TRIGGER_* (bits 0-7) and the ROM keys with a ROM on the board (bits 16-25:
+        // F1-F10, PK_KEYS); peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads: rom_bus_reads() at the
+        // vector fetch (the log: how many reads the check took)
         struct { uint32_t peek_pc, peek_idx, peek_t0, peek_trigger, peek_said, peek_reads; };
     };
     uint32_t traps, catches;
@@ -85,6 +88,7 @@ enum {
     PEEK_RUNNING = 3,  // the check runs
     PEEK_MENU = 4,     // it asked for the boot menu: the menu goes in at its MAGIC read
     PEEK_RELEASING = 5,  // (phase RELEASING) the check's hand-over to the image, not the banner's
+    PEEK_ROMKEY = 6,   // it told a ROM key whose ROM is on the board (next): that one goes in at its MAGIC read, once
 };
 
 // Scans the store and picks the selected image (not loaded yet). Returns false if there is nothing to serve.

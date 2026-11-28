@@ -10,16 +10,20 @@
  *
  * The blob (the flash record's body and the link's MENU_SET/MENU_GET payload), little-endian:
  *   'WMN2' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 trigger,
- *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden, bit 1 library), u8 name_len + name,
- *   u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
+ *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden, bit 1 library, bits 4-7 the start-up
+ *   key), u8 name_len + name, u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
+ * The start-up key (MENU_FLAG_KEY): 0 none, 1-10 F1-F10. Held at a power-on or reset, it boots that item's image once
+ * (romswitch.c's start-up check; the default stays). Meant to be unique per board (webadf refuses a duplicate); if a
+ * blob has two items with one key, the first counts. 11-15 are no key. Older adapters ignore these bits.
  * A library item (MENU_FLAG_LIBRARY) named a ROM of webadf's ROM: library that is not on the board (older webadf,
  * for the inline library rows of the boot menu's first fetch version). The menu ignores them now (menu_model.h: the
  * library comes through the ROM: folder, paged over the link), whatever they name; parse keeps the flag. Flags are not
  * checked: older adapters parse a library item as any other, and it names no entry, so they skip it.
  * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
  * writes 'WMN2'.
- * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger 0 = off,
- * 1 = the right mouse button, 2 = Help, 3 = either (MENU_TRIGGER_*). Text is
+ * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger: a bit set
+ * 0-15 (MENU_TRIGGER_*), any of its inputs held at start-up opens the menu: bit 0 the right mouse button, bit 1 Help,
+ * bit 2 the left mouse button, bit 3 Del; 0 = off (0-3 keep their meaning from before the bit set). Text is
  * Latin-1, printable only: every byte 0x20-0x7E or 0xA0-0xFF (no controls, no NUL: the parsed strings are C
  * strings). An unknown or invalid blob is no config.
  *
@@ -39,11 +43,24 @@
 #define MENU_TITLE_DEF    "wifirom"
 #define MENU_FLAG_HIDDEN  0x01u
 #define MENU_FLAG_LIBRARY 0x02u   // a ROM: library item, fetched over Wi-Fi when chosen
-#define MENU_TRIGGER_OFF    0           // no start-up check
+#define MENU_FLAG_KEY     0xf0u   // bits 4-7: the start-up key, 0 none, 1-10 F1-F10 (menu_item_key)
+#define MENU_FLAG_KEY_SHIFT 4
+#define MENU_KEY_MAX      10      // F1-F10
+#define MENU_TRIGGER_OFF    0           // no start-up check (for the menu: ROM keys still have it run)
 #define MENU_TRIGGER_RMB    1           // the right mouse button held at a power-on or reset opens the menu
 #define MENU_TRIGGER_HELP   2           // Help held
 #define MENU_TRIGGER_EITHER 3           // either (bit 0: the right button, bit 1: Help)
+#define MENU_TRIGGER_LMB    4           // the left mouse button held (CIA-A PRA bit 6, port 0's fire)
+#define MENU_TRIGGER_DEL    8           // Del held
+#define MENU_TRIGGER_ALL    15          // the largest valid trigger: every bit
+#define MENU_TRIGGER_KEYS   (MENU_TRIGGER_HELP | MENU_TRIGGER_DEL)   // the bits that need the keyboard
 #define MENU_TRIGGER_DEF    MENU_TRIGGER_RMB
+
+// An item's start-up key from its flags: 1-10 (F1-F10), or 0 (none; 11-15 are none too).
+static inline int menu_item_key(uint8_t flags) {
+    int k = flags >> MENU_FLAG_KEY_SHIFT;
+    return k <= MENU_KEY_MAX ? k : 0;
+}
 // The largest valid blob: 4 + 2 + 1 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2190 bytes.
 #define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + 1 + MENU_TITLE_MAX + 1 + \
                            MENU_ITEMS_MAX * (4 + 4 + 1 + 1 + MENU_NAME_MAX + 1 + MENU_NOTE_MAX) + 4)
@@ -70,6 +87,9 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
 // The start-up trigger of a stored blob, read in place (romswitch.c, at every reset): MENU_TRIGGER_DEF if blob is
 // NULL or doesn't start like a blob (the body isn't walked or re-checked: menu_config_save did that).
 uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len);
+// The first item of a stored blob whose start-up key is key (1-10), read in place: true and its {crc, size}, or false
+// (none, or the body isn't well formed: walked whole, its CRC not re-checked, as menu_config_blob_hidden).
+bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, uint32_t *crc, uint32_t *size);
 
 #ifndef MENU_CONFIG_NO_FLASH
 // The stored config: true and *out filled, or false (none stored, or both records invalid) and *out = defaults.

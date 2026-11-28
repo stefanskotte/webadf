@@ -28,10 +28,11 @@
                                   "note": "A1200", "hidden": false}, ...]}; images by crc32 (hex string or number) and
                                   size in bytes (decimal string or number), as list shows them. title <= 32 bytes,
                                   name <= 32, note <= 24 (printable Latin-1), <= 32 items; countdown 0 = off, else
-                                  3..60 s; trigger: what, held while the Amiga powers on or resets, opens the menu:
-                                  0 nothing (off), 1 the right mouse button, 2 Help, 3 either (or "off", "rmb",
-                                  "help", "either"). Missing keys: title "wifirom", countdown 10, trigger 1, note "",
-                                  hidden false.
+                                  3..60 s; trigger: what, held while the Amiga powers on or resets, opens the menu,
+                                  a bit set 0..15: 1 the right mouse button, 2 Help, 4 the left mouse button, 8 Del
+                                  (0 off; or "off", "rmb", "help", "either", "lmb", "del"). An item's "key" (0-10:
+                                  none, F1-F10), held at start-up, boots that image once. Missing keys: title
+                                  "wifirom", countdown 10, trigger 1, note "", hidden false, key 0.
     link.py menu-get              print the stored config as that JSON (the defaults if none is stored)
     (select also takes --restart: select, then restart the Amiga into it)
 
@@ -117,12 +118,13 @@ class Link:
 
 # The boot menu's config blob (firmware/adapter/src/menu_config.h), little-endian:
 #   'WMN2', u16 total length, u8 countdown, u8 trigger, u8 title_len + title, u8 n,
-#   n x {u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name, u8 note_len + note}, u32 CRC-32 of the rest.
+#   n x {u32 crc32, u32 size, u8 flags (bit 0 hidden, bit 1 library, bits 4-7 the start-up key 0-10), u8 name_len + name,
+#   u8 note_len + note}, u32 CRC-32 of the rest.
 # 'WMN1' (older adapters' configs, older main boards) has no trigger byte; it reads as trigger 1.
 MENU_MAGIC, MENU_MAGIC_V1 = b"WMN2", b"WMN1"
 MENU_TITLE_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, MENU_ITEMS_MAX = 32, 32, 24, 32
 MENU_PIECE = 512   # MENU_SET's / MENU_GET's data per frame
-MENU_TRIGGERS = {"off": 0, "rmb": 1, "help": 2, "either": 3}   # the start-up trigger: 0 off, 1 right button, 2 Help, 3 either
+MENU_TRIGGERS = {"off": 0, "rmb": 1, "help": 2, "either": 3, "lmb": 4, "del": 8}   # bits: right button, Help, left, Del
 MENU_DEFAULTS = {"title": "wifirom", "countdown": 10, "trigger": 1, "items": []}
 
 
@@ -160,8 +162,8 @@ def _menu_u32(v, what, base):
 def _menu_trigger(v):
     if isinstance(v, str) and v.lower() in MENU_TRIGGERS:
         return MENU_TRIGGERS[v.lower()]
-    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 3:
-        raise ValueError(f"trigger {v!r}: 0 (off), 1 (right mouse button), 2 (Help) or 3 (either), "
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 15:
+        raise ValueError(f"trigger {v!r}: 0..15 (bits: 1 right mouse button, 2 Help, 4 left mouse button, 8 Del), "
                          f"or one of {', '.join(MENU_TRIGGERS)}")
     return v
 
@@ -182,6 +184,10 @@ def menu_build(cfg):
         crc, size = _menu_u32(it["crc"], f"item {i} crc", 16), _menu_u32(it["size"], f"item {i} size", 10)
         flags = (1 if it.get("hidden") else 0) | (2 if it.get("library") else 0)   # bit 1: a ROM: library item (ignored
                                                                                       # by proto-5 adapters)
+        key = it.get("key", 0)
+        if isinstance(key, bool) or not isinstance(key, int) or not 0 <= key <= 10:
+            raise ValueError(f"item {i} key {key!r}: 0 (none) or 1..10 (F1-F10)")
+        flags |= key << 4
         body += struct.pack("<IIB", crc, size, flags)
         body += _menu_text(it.get("name", ""), MENU_NAME_MAX, f"item {i} name")
         body += _menu_text(it.get("note", ""), MENU_NOTE_MAX, f"item {i} note")
@@ -220,7 +226,7 @@ def menu_parse(b):
     if cd != 0 and not 3 <= cd <= 60:
         raise ValueError(f"menu blob: countdown {cd}")
     trig = take(1)[0] if v2 else 1
-    if trig > 3:
+    if trig > 15:
         raise ValueError(f"menu blob: trigger {trig}")
     cfg = {"title": text(MENU_TITLE_MAX, "title"), "countdown": cd, "trigger": trig, "items": []}
     n = take(1)[0]
@@ -230,6 +236,8 @@ def menu_parse(b):
         crc, size, flags = struct.unpack("<IIB", take(9))
         cfg["items"].append({"crc": f"{crc:08x}", "size": size, "name": text(MENU_NAME_MAX, f"item {i} name"),
                              "note": text(MENU_NOTE_MAX, f"item {i} note"), "hidden": bool(flags & 1)})
+        if 1 <= flags >> 4 <= 10:
+            cfg["items"][-1]["key"] = flags >> 4   # F1-F10 held at start-up: boots it once
         if flags & 2:
             cfg["items"][-1]["library"] = True   # fetched over Wi-Fi from ROM: when chosen in the menu
     if pos != len(b) - 4:

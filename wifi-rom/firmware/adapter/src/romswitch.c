@@ -37,6 +37,9 @@ enum { PROG_NONE, PROG_MENU = 2 };   // romswitch_t.trap_prog (1 was the spike's
 #define KEYS_IDX    (BANNER_KEYS / 2)
 #define SAY_IDX     (PEEK_SAY / 2)
 #define PK_IDX      (PEEK_PARAMS / 2)
+_Static_assert(PEEK_TRIG_RMB == MENU_TRIGGER_RMB && PEEK_TRIG_HELP == MENU_TRIGGER_HELP && PEEK_TRIG_LMB == MENU_TRIGGER_LMB &&
+               PEEK_TRIG_DEL == MENU_TRIGGER_DEL && PEEK_TRIG_KEYS == MENU_TRIGGER_KEYS && PEEK_KEY_COUNT == MENU_KEY_MAX,
+               "peek.S's trigger bits and keys are menu_config.h's");
 
 #define TEXT_COLS   16   // 8 sprites x 16 pixels, 8-pixel glyphs
 #define TEXT_LINES  4   // position, name, version, key hint
@@ -662,13 +665,16 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The start-up check (banner_layout.h, banner/peek.S): at a power-on or reset, the right button or Help held opens the
-// boot menu.
+// The start-up check (banner_layout.h, banner/peek.S): at a power-on or reset, a trigger held (the right or left
+// button, Help, Del: menu_config.h) opens the boot menu; a ROM's start-up key (F1-F10) boots that ROM once.
 //
 //   (quiet)  WATCH     the table is the image, untouched; the next read decides
 //   vector fetch -> PARKED   bra.s * at the reset PC (the CPU fetches it some 1.5 us after word 0)
 //   it loops there -> RUNNING   the check in the block, a jmp to it beside the loop, the loop a branch to the jmp
-//   PEEK_SAY RMB/HELP -> MENU   acked; at MAGIC the menu goes in (romswitch_menu), the default highlighted
+//   PEEK_SAY RMB/HELP/LMB/DEL -> MENU   acked; at MAGIC the menu goes in (romswitch_menu), the default highlighted
+//   PEEK_SAY ROMKEY + n -> ROMKEY   acked; at MAGIC that ROM goes in around FINAL (hand_over, restarting: boot once,
+//                       the default stays). Acked too when it has no ROM on the board (removed meanwhile): ignored,
+//                       the image boots
 //   MAGIC (no menu) -> RELEASING   the image back around FINAL; the CPU leaves it: done, it boots
 // Any other first read, or the CPU not at its reset PC next: nothing done (the loop's word put back). A reset while it
 // runs: dropped, the image whole again. No answer in PEEK_TIMEOUT_MS: handed over regardless, and no more checks.
@@ -683,20 +689,33 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 #define PEEK_TURNS      3   // turns of the loop to see (pc again after pc+1) before the CPU counts as parked
 #define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
 
+// The entry start-up key `key` (1-10) boots: the first config item with that key, if its image is on the board and
+// servable; else -1. Reads the blob in place (XIP): not for the follow loop's quick paths.
+static int key_entry(const romswitch_t *s, int key) {
+    uint32_t len, crc, size;
+    const uint8_t *blob = menu_config_ref_blob(s->menu_ref, &len);
+    if (!blob || !menu_config_blob_key(blob, len, key, &crc, &size)) return -1;
+    int j = rom_entry_find(s->entries, s->count, crc, size, NULL, 0);
+    return j >= 0 && rom_entry_servable(&s->entries[j]) ? j : -1;
+}
+
 // While the machine is quiet (after at_reset, or at power-on): watch for the reset's vector fetch, if the config asks
-// for the check and it can run here (a 16-bit role; a reset PC in the ROM, clear of words 0-3 and of the block).
+// for the check (a trigger, or a ROM key whose ROM is on the board) and it can run here (a 16-bit role; a reset PC in
+// the ROM, clear of words 0-3 and of the block).
 static void peek_watch(romswitch_t *s) {
     s->peek = PEEK_NONE;
     if (s->peek_off || s->current < 0 || rom_role_is_32(rom_role())) return;
     uint32_t len;
     const uint8_t *blob = menu_config_ref_blob(s->menu_ref, &len);   // (at_reset, just before, took it)
-    uint8_t trig = menu_config_blob_trigger(blob, len);
-    if (trig == MENU_TRIGGER_OFF) return;
+    uint32_t trig = menu_config_blob_trigger(blob, len), keys = 0;
+    for (int k = 1; blob && k <= MENU_KEY_MAX; k++)
+        if (key_entry(s, k) >= 0) keys |= 1u << (k - 1);   // (PK_KEYS: bit n, F(n+1))
+    if (trig == MENU_TRIGGER_OFF && !keys) return;
     uint32_t pc = ((uint32_t)rom_table_get(2) << 16 | rom_table_get(3)) & 0xffffffu;   // what the CPU will fetch
     uint32_t at = (pc - BANNER_ROM_BASE) / 2;
     if ((pc & 1) || pc < BANNER_ROM_BASE || at < 4 || at + PC_WORDS > BLOCK_IDX) return;
     s->peek_pc = at;
-    s->peek_trigger = trig;
+    s->peek_trigger = trig | keys << 16;
     s->peek_said = 0;
     s->peek_idx = rom_bus_last_word_index();
     s->peek = PEEK_WATCH;
@@ -736,7 +755,8 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
 // that jmp (going round, the 68000 fetches only the loop's word and the one after it).
 static void peek_start(romswitch_t *s) {
     for (uint32_t i = 0; i < BLOCK_WORDS; i++) rom_table_put(BLOCK_IDX + i, peek_block[i]);
-    rom_table_put(PK_IDX + PK_TRIGGER / 2, (uint16_t)s->peek_trigger);
+    rom_table_put(PK_IDX + PK_TRIGGER / 2, (uint16_t)(s->peek_trigger & 0xff));
+    rom_table_put(PK_IDX + PK_KEYS / 2, (uint16_t)(s->peek_trigger >> 16));
     rom_table_put(PK_IDX + PK_LINES / 2, (PEEK_KEY_WAIT_MS * 1000u + 63) / 64);
     rom_table_put(PK_IDX + PK_ACK / 2, 0);
     rom_table_put(s->peek_pc + 2, 0x4ef9);   // jmp entry
@@ -791,20 +811,49 @@ static void peek_read(romswitch_t *s, uint32_t idx) {
                (unsigned long)(rom_bus_reads() - s->peek_reads), rom_table_get(s->peek_pc));
         return;
     }
-    if (idx == MAGIC_IDX) {   // in FINAL: the menu, or the image
+    if (idx == MAGIC_IDX) {   // in FINAL: the menu, a ROM key's image, or the image
         if (s->peek == PEEK_MENU) {
             put_entry_range(&s->entries[s->current], s->peek_pc, PC_WORDS);   // (the menu's hand-over reloads all anyway)
             int def = rom_store_selected(s->entries, s->count);
             if (romswitch_menu(s, true, def >= 0 ? def : s->current)) return;
         }
+        if (s->peek == PEEK_ROMKEY && s->next >= 0 && s->next < s->count) {
+            // As the boot menu's Boot: that image in around FINAL (the reset PC's words too), released; once (restarting:
+            // finish leaves the default alone, and the next reset boots it again).
+            printf("switch    start-up check: into entry %d, once (check ran %lu us)\n", s->next,
+                   (unsigned long)(fine_us() - s->peek_t0));
+            s->peek = PEEK_NONE;
+            s->restarting = true;
+            s->trap_prog = PROG_NONE;
+            s->shown_ms = now_ms() - s->phase_since;
+            hand_over(s);
+            return;
+        }
         peek_release(s);
         return;
     }
     uint32_t say = idx - SAY_IDX;
-    if (say == PEEK_SAY_RMB || say == PEEK_SAY_HELP) {
-        if (s->peek != PEEK_MENU)
-            printf("switch    start-up check: %s held: the boot menu\n", say == PEEK_SAY_RMB ? "the right mouse button" : "Help");
+    if (say == PEEK_SAY_RMB || say == PEEK_SAY_HELP || say == PEEK_SAY_LMB || say == PEEK_SAY_DEL) {
+        static const char *const what[] = {[PEEK_SAY_RMB] = "the right mouse button", [PEEK_SAY_HELP] = "Help",
+                                           [PEEK_SAY_LMB] = "the left mouse button", [PEEK_SAY_DEL] = "Del"};
+        if (s->peek != PEEK_MENU) printf("switch    start-up check: %s held: the boot menu\n", what[say]);
         s->peek = PEEK_MENU;
+        rom_table_put(PK_IDX + PK_ACK / 2, 1);
+    } else if (say > PEEK_SAY_ROMKEY && say <= PEEK_SAY_ROMKEY + MENU_KEY_MAX) {
+        // A ROM key: the check reads this until acked, so the blob's walk here costs it a few turns, nothing more.
+        if (s->peek == PEEK_RUNNING && !(s->peek_said & 1u << say)) {
+            s->peek_said |= 1u << say;
+            int key = (int)(say - PEEK_SAY_ROMKEY), j = key_entry(s, key);
+            if (j >= 0 && j == s->current) {
+                printf("switch    start-up check: F%d held: entry %d, which boots anyway\n", key, j);
+            } else if (j >= 0) {
+                s->next = j;
+                s->peek = PEEK_ROMKEY;
+                printf("switch    start-up check: F%d held: entry %d boots once (the default stays)\n", key, j);
+            } else {
+                printf("switch    start-up check: F%d held, but its ROM isn't on the board: ignored\n", key);
+            }
+        }
         rom_table_put(PK_IDX + PK_ACK / 2, 1);
     } else if ((say == PEEK_SAY_KEYS_END || say == PEEK_SAY_KEYS_TIMEOUT) && !(s->peek_said & 1u << say)) {
         s->peek_said |= 1u << say;

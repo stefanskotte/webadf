@@ -32,7 +32,7 @@ void menu_config_defaults(menu_config_t *out) { defaults(out); }
 static bool char_ok(uint32_t c) { return c >= 0x20 && (c < 0x7f || c >= 0xa0) && c <= 0xff; }
 
 static bool countdown_ok(uint32_t v) { return v == 0 || (v >= MENU_COUNTDOWN_MIN && v <= MENU_COUNTDOWN_MAX); }
-static bool trigger_ok(uint32_t v) { return v <= MENU_TRIGGER_EITHER; }
+static bool trigger_ok(uint32_t v) { return v <= MENU_TRIGGER_ALL; }
 
 // The head every blob starts with: 'WMN2' (true in *v2) or 'WMN1', and a length field equal to len. The smallest blob
 // (no title, no items) is 4 + 2 + 1 (+ 1) + 1 + 1 + 4 bytes; the largest MENU_BLOB_MAX ('WMN1': one less).
@@ -161,6 +161,23 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
         if (r.ok && !found && icrc == crc && isize == size) { found = true; hidden = flags & MENU_FLAG_HIDDEN; }
     }
     return r.ok && r.pos == r.len && hidden;   // the whole body walked: a cut-short blob says nothing
+}
+
+bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, uint32_t *crc, uint32_t *size) {
+    bool v2;
+    if (key < 1 || key > MENU_KEY_MAX || !head_ok(blob, len, &v2)) return false;
+    rd_t r = {blob, len - 4, 4 + 2 + 1 + v2, true};
+    rd_str(&r, NULL, MENU_TITLE_MAX);
+    uint32_t n = rd8(&r);
+    if (n > MENU_ITEMS_MAX) return false;
+    bool found = false;
+    for (uint32_t i = 0; i < n && r.ok; i++) {
+        uint32_t icrc = rd32(&r), isize = rd32(&r), flags = rd8(&r);
+        rd_str(&r, NULL, MENU_NAME_MAX);
+        rd_str(&r, NULL, MENU_NOTE_MAX);
+        if (r.ok && !found && menu_item_key((uint8_t)flags) == key) { found = true; *crc = icrc; *size = isize; }
+    }
+    return r.ok && r.pos == r.len && found;
 }
 
 uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len) {

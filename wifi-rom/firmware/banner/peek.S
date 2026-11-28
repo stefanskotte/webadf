@@ -3,19 +3,23 @@
  * ("The start-up check"), romswitch.c.
  *
  * Run once at a power-on or reset, before the image: the adapter has caught the CPU at the image's reset PC and sent
- * it here. Is the right mouse button held (PK_TRIGGER bit 0), or Help in the keyboard's power-up stream (bit 1)? If
- * so, it reads PEEK_SAY + 2 * PEEK_SAY_RMB / _HELP until the adapter acks (PK_ACK), and the adapter puts the boot
- * menu in at the MAGIC read. Either way it ends in the FINAL loop as the banner does, and the CPU leaves through
- * RESET + JMP $F80002: into the image (booting as from the reset) or into the menu.
+ * it here. PK_TRIGGER says what opens the boot menu (bit 0 the right mouse button, bit 1 Help, bit 2 the left mouse
+ * button, bit 3 Del), PK_KEYS which of F1-F10 boot a ROM once (bit n: F(n+1)). The buttons are read first (~1 ms);
+ * then, if a key is watched (Help, Del, or any ROM key), the keyboard's power-up stream and a grace after its end. A
+ * menu input held: it reads PEEK_SAY + 2 * PEEK_SAY_RMB / _HELP / _LMB / _DEL until the adapter acks (PK_ACK), and the
+ * adapter puts the boot menu in at the MAGIC read. A ROM key held (the first seen, and only once the wait is over, so
+ * the menu wins if both are held): PEEK_SAY_ROMKEY + n the same way, and the adapter puts that image in at MAGIC.
+ * Either way it ends in the FINAL loop as the banner does, and the CPU leaves through RESET + JMP $F80002: into the
+ * image (booting as from the reset), the ROM key's image, or the menu.
  *
  * It writes no RAM at all: no stack (macros only, no bsr), no variables. Only POTGO (the right button's pin, set back
- * to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every loop is bounded: the settle (16 lines, twice if the button reads down),
- * the key wait (PK_LINES raster lines), the handshake (3 lines), the ack (PEEK_ASK_POLLS), so it always gets to FINAL.
+ * to inputs before it leaves) and CIA-A's CRA (the keyboard handshake). Every loop is bounded: the settle (16 lines, twice if a button reads down),
+ * the key wait (PK_LINES raster lines, then the grace), the handshake (3 lines), the ack (PEEK_ASK_POLLS), so it always gets to FINAL.
  * Times are counted in raster lines (each change of VHPOSR's line byte counts one: no wrap to watch for), so they hold
  * whatever the CPU's speed.
  *
- * Registers: a6 custom, a5 params, a4 PEEK_SAY, a0 the reboot address; d7 the trigger, d6 lines left, d5 the line
- * last seen, d0-d3 scratch.
+ * Registers: a6 custom, a5 params, a4 PEEK_SAY, a2 the ROM key's PEEK_SAY code (0: none yet), a0 the reboot address;
+ * d7 the trigger (bit 15: the stream has ended), d4 the ROM keys, d6 lines left, d5 the line last seen, d0-d3 scratch.
  */
 #include "../adapter/src/banner_layout.h"
 #include "rmb.i"
@@ -46,29 +50,55 @@ entry:
     lea     0xdff000,%a6
     lea     R(PEEK_PARAMS),%a5
     lea     R(PEEK_SAY),%a4
-    move.w  PK_TRIGGER(%a5),%d7     | bit 0: the right button, bit 1: Help
-    btst    #0,%d7
-    beq.s   keys
+    move.w  PK_TRIGGER(%a5),%d7     | bit 0: the right button, 1: Help, 2: the left button, 3: Del
+    move.w  PK_KEYS(%a5),%d4        | bit n: F(n+1) boots a ROM
+    suba.l  %a2,%a2                 | no ROM key seen
+    moveq   #PEEK_TRIG_RMB+PEEK_TRIG_LMB,%d0
+    and.w   %d7,%d0
+    beq.s   keys                    | no button to read
     RMB_SETUP
     WAITLINES PEEK_RMB_SETTLE_LINES | the pin settles: 16 lines, ~1 ms (a line still charging reads as pressed)
+    moveq   #0,%d2                  | the buttons down at the first look
+    btst    #0,%d7
+    beq.s   1f
     RMB_DOWN
-    bne.s   keys                    | up: not held
+    bne.s   1f
+    bset    #0,%d2
+1:  btst    #2,%d7
+    beq.s   2f
+    LMB_DOWN
+    bne.s   2f
+    bset    #2,%d2
+2:  tst.b   %d2
+    beq.s   keys                    | up: not held
     WAITLINES PEEK_RMB_SETTLE_LINES | down: a second look ~1 ms later must agree
+    btst    #0,%d2
+    beq.s   3f
     RMB_DOWN
     beq     rmb
+3:  btst    #2,%d2
+    beq.s   keys
+    LMB_DOWN
+    beq     lmb
 
 keys:
-    btst    #1,%d7
-    beq     boot
-    | Help: the keyboard's power-up stream ($FD, the keys held, $FE), each byte answered as Kickstart would, until $FE
-    | or PK_LINES raster lines
+    moveq   #PEEK_TRIG_KEYS,%d0
+    and.w   %d7,%d0
+    or.w    %d4,%d0
+    beq     boot                    | no key watched: no keyboard wait at all
+    | the keyboard's power-up stream ($FD, the keys held, $FE), each byte answered as Kickstart would, until $FE
+    | or PK_LINES raster lines; then the grace
     move.w  PK_LINES(%a5),%d6
     move.b  6(%a6),%d5
 kloop:
-    btst    #0,%d7                  | either: the right button counts while it waits, too
+    btst    #0,%d7                  | the buttons count while it waits, too
     beq.s   1f
     RMB_DOWN
     beq     rmb
+1:  btst    #2,%d7
+    beq.s   1f
+    LMB_DOWN
+    beq     lmb
 1:  move.b  0xbfed01,%d0            | ICR (reading clears it): a byte in the serial port?
     btst    #3,%d0
     beq.s   2f
@@ -78,19 +108,39 @@ kloop:
     bclr    #6,0xbfee01
     not.b   %d2
     ror.b   #1,%d2                  | the raw code, bit 7 set = released
-    cmp.b   #BANNER_KEY_HELP,%d2    | Help down: the boot menu
-    beq.s   help
-    cmp.b   #0xfe,%d2               | the end of the stream: Help isn't in it...
+    cmp.b   #BANNER_KEY_HELP,%d2    | Help down: the boot menu, if a trigger
+    bne.s   5f
+    btst    #1,%d7
+    bne     help
+5:  cmp.b   #PEEK_KEY_DEL,%d2       | Del down: the same
+    bne.s   6f
+    btst    #3,%d7
+    bne     del
+6:  moveq   #0,%d0                  | F1-F10 down ($50-$59): a ROM key, if it has one, and the first seen
+    move.b  %d2,%d0
+    sub.w   #PEEK_KEY_F1,%d0
+    cmp.w   #PEEK_KEY_COUNT-1,%d0
+    bhi.s   7f
+    btst    %d0,%d4
+    beq.s   2f
+    cmpa.w  #0,%a2
+    bne.s   2f
+    add.w   #PEEK_SAY_ROMKEY+1,%d0
+    movea.w %d0,%a2                 | (told once the wait is over: Help, Del or a button meanwhile still wins)
+    bra.s   2f
+7:  cmp.b   #0xfe,%d2               | the end of the stream: nothing that opens the menu in it...
     bne.s   2f
     bset    #15,%d7                 | ...but a USB keyboard converter (PiKVM's too) sends no held keys in it, only
-    bne.s   2f                      | ordinary presses after: Help a little after the end counts too
+    bne.s   2f                      | ordinary presses after: a key a little after the end counts too
     move.w  #PEEK_HELP_GRACE_LINES,%d6
 2:  move.b  6(%a6),%d0              | a line gone by: one fewer to wait
     cmp.b   %d0,%d5
-    beq.s   kloop
+    beq     kloop
     move.b  %d0,%d5
     subq.w  #1,%d6
-    bne.s   kloop
+    bne     kloop
+    move.w  %a2,%d2                 | a ROM key held: its image, once
+    bne.s   ask2
     btst    #15,%d7
     bne.s   kend                    | (the grace after the end ran out)
     moveq   #PEEK_SAY_KEYS_TIMEOUT,%d2
@@ -108,11 +158,18 @@ tell:
 rmb:
     moveq   #PEEK_SAY_RMB,%d2
     bra.s   ask
+lmb:
+    moveq   #PEEK_SAY_LMB,%d2
+    bra.s   ask
+del:
+    moveq   #PEEK_SAY_DEL,%d2
+    bra.s   ask
 help:
     moveq   #PEEK_SAY_HELP,%d2
 ask:
-    | the boot menu: read the word until the adapter acks it (it then puts the menu in at the MAGIC read). Unacked
-    | after PEEK_ASK_POLLS: FINAL all the same, and the image boots.
+    | the boot menu (or ask2: a ROM key): read the word until the adapter acks it (it then puts the menu, or that ROM,
+    | in at the MAGIC read). Unacked after PEEK_ASK_POLLS: FINAL all the same, and the image boots.
+ask2:
     add.w   %d2,%d2
     move.l  #PEEK_ASK_POLLS,%d3
 4:  tst.w   0(%a4,%d2.w)
@@ -131,6 +188,7 @@ code_end:
     .word 0                         | PK_TRIGGER
     .word 0                         | PK_LINES
     .word 0                         | PK_ACK
+    .word 0                         | PK_KEYS
 
     .org BANNER_FINAL
 final:

@@ -2,7 +2,8 @@
 // the backup over the channel, the confirm, input events and redraws, the restore and the hand-over through
 // romswitch's FINAL/MAGIC path, against a store with three images. Also: the way in from the banner (Help, the right
 // button), resets and chip resets at each phase, and the link (link.c) answering while the menu shows. And the
-// start-up check (banner/peek.S, with a C model of it): the right button or Help held at a reset opens the menu.
+// start-up check (banner/peek.S, with a C model of it): a trigger held at a reset (the right or left button, Help,
+// Del) opens the menu; a ROM's start-up key (F1-F10) boots that ROM once.
 // Run: make -C wifi-rom/firmware/sim/test
 #include <stdlib.h>
 #include <string.h>
@@ -1057,12 +1058,13 @@ static void t_link_answers_while_menu_shows(void) {
 }
 
 
-// ---- the start-up check (banner/peek.S): the right button or Help held at a power-on or reset opens the menu
+// ---- the start-up check (banner/peek.S): a trigger held at a power-on or reset opens the menu; a ROM key boots once
 
 #define FINAL_IDX (BANNER_FINAL / 2)
 #define BLOCK_IDX (BANNER_BLOCK / 2)
 #define PK_IDX    (PEEK_PARAMS / 2)
 #define SAY_IDX   (PEEK_SAY / 2)
+#define GRACE_US (PEEK_HELP_GRACE_LINES * 64u)   // the grace after the stream's end, for a USB converter's presses
 #define PC_IDX    ((0xFC00D2u & 0x7ffffu) / 2)   // the test images' reset PC, as a table word (setup)
 
 // What is held as the Amiga starts, and what goes wrong.
@@ -1070,6 +1072,8 @@ typedef struct {
     bool rmb;               // the right mouse button, ...
     uint32_t rmb_from_us;   // ... from this long after the reset
     uint32_t rmb_until_us;  // ... until this long after it (0: on): a pot line still charging reads as pressed
+    bool lmb;               // the left mouse button, ...
+    uint32_t lmb_from_us;   // ... from this long after the reset
     const uint8_t *keys;    // the keyboard's power-up stream (raw codes: $FD, the keys held, $FE), ...
     int nkeys;
     uint32_t gap_us;        // ... a byte every gap_us from the reset (each answered by the check's handshake)
@@ -1087,6 +1091,7 @@ static bool stopped(void) { return held.stop_us && now_us - t_cpu >= held.stop_u
 static bool rmb_down(void) {
     return held.rmb && now_us - t_cpu >= held.rmb_from_us && (!held.rmb_until_us || now_us - t_cpu < held.rmb_until_us);
 }
+static bool lmb_down(void) { return held.lmb && now_us - t_cpu >= held.lmb_from_us; }
 // One read by the CPU: the word as it got it (the adapter reacts to the read after it).
 static uint16_t fetch(uint32_t idx) { uint16_t w = table[idx]; bus(idx); return w; }
 static void spin_us(uint32_t us) { for (uint32_t i = 0; i < us / 2; i++) fetch(BLOCK_IDX + 0x10); }
@@ -1094,35 +1099,47 @@ static void spin_us(uint32_t us) { for (uint32_t i = 0; i < us / 2; i++) fetch(B
 // peek.S from its entry, to FINAL ('F'); 'X' a reset stopped it, 'S' stuck.
 static char peek_cpu(void) {
     phase_in_check = sw.phase;
-    uint16_t trig = fetch(PK_IDX + PK_TRIGGER / 2);
-    int say = 0;
-    if (trig & 1) {
+    uint16_t trig = fetch(PK_IDX + PK_TRIGGER / 2), keys = fetch(PK_IDX + PK_KEYS / 2);
+    int say = 0, romkey = 0;
+    if (trig & (PEEK_TRIG_RMB | PEEK_TRIG_LMB)) {
         spin_us(PEEK_RMB_SETTLE_LINES * 64);   // POTGO set: the pin settles (16 raster lines, ~1 ms)
-        if (rmb_down()) {
+        int down = ((trig & PEEK_TRIG_RMB) && rmb_down() ? PEEK_TRIG_RMB : 0) | ((trig & PEEK_TRIG_LMB) && lmb_down() ? PEEK_TRIG_LMB : 0);
+        if (down) {
             spin_us(PEEK_RMB_SETTLE_LINES * 64);   // down: a second look ~1 ms later must agree
-            if (rmb_down()) say = PEEK_SAY_RMB;
+            if ((down & PEEK_TRIG_RMB) && rmb_down()) say = PEEK_SAY_RMB;
+            else if ((down & PEEK_TRIG_LMB) && lmb_down()) say = PEEK_SAY_LMB;
         }
     }
-    if (!say && (trig & 2)) {
+    if (!say && ((trig & PEEK_TRIG_KEYS) || keys)) {
         uint32_t lines = fetch(PK_IDX + PK_LINES / 2), k = 0;
         uint64_t t0 = now_us;
-        int end = PEEK_SAY_KEYS_TIMEOUT;
+        bool ended = false;
         while ((now_us - t0) / 64 < lines) {
             if (stopped()) return 'X';
-            if ((trig & 1) && rmb_down()) { say = PEEK_SAY_RMB; break; }
+            if ((trig & PEEK_TRIG_RMB) && rmb_down()) { say = PEEK_SAY_RMB; break; }
+            if ((trig & PEEK_TRIG_LMB) && lmb_down()) { say = PEEK_SAY_LMB; break; }
             if ((int)k < held.nkeys && now_us - t_cpu >= (uint64_t)held.gap_us * (k + 1)) {
                 uint8_t c = held.keys[k++];
                 handshakes++;
                 spin_us(192);
-                if (c == BANNER_KEY_HELP) { say = PEEK_SAY_HELP; break; }
-                if (c == 0xfe) { end = PEEK_SAY_KEYS_END; break; }
+                if (c == BANNER_KEY_HELP && (trig & PEEK_TRIG_HELP)) { say = PEEK_SAY_HELP; break; }
+                if (c == PEEK_KEY_DEL && (trig & PEEK_TRIG_DEL)) { say = PEEK_SAY_DEL; break; }
+                if (c >= PEEK_KEY_F1 && c < PEEK_KEY_F1 + PEEK_KEY_COUNT) {
+                    if ((keys >> (c - PEEK_KEY_F1) & 1) && !romkey) romkey = PEEK_SAY_ROMKEY + 1 + (c - PEEK_KEY_F1);
+                } else if (c == 0xfe && !ended) {   // the end: the grace for a key pressed just after it
+                    ended = true;
+                    t0 = now_us;
+                    lines = PEEK_HELP_GRACE_LINES;
+                }
                 continue;
             }
             fetch(BLOCK_IDX + 0x20);   // a turn of the wait
         }
-        if (!say) for (int i = 0; i < BANNER_KEY_READS; i++) fetch(SAY_IDX + end);
+        if (!say && romkey) say = romkey;   // a ROM key, once nothing that opens the menu came
+        else if (!say)
+            for (int i = 0; i < BANNER_KEY_READS; i++) fetch(SAY_IDX + (ended ? PEEK_SAY_KEYS_END : PEEK_SAY_KEYS_TIMEOUT));
     }
-    if (say) {   // the boot menu: read the answer until the adapter acks it, or give up (the image boots then)
+    if (say) {   // the boot menu (or a ROM key): read the answer until the adapter acks it, or give up (the image boots)
         dead = held.deaf;
         for (int i = 0; i < PEEK_ASK_POLLS; i++) { fetch(SAY_IDX + say); if (fetch(PK_IDX + PK_ACK / 2)) break; }
         dead = false;
@@ -1285,11 +1302,11 @@ static void t_peek_help_in_the_power_up_stream(void) {
         if (r == 'M') { held.rmb = false; CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS); }
         CHECK(serving(0) && !memcmp(ram, orig, MENU_LEN));
     }
-    // Help: another key held, the stream ends: the image boots as soon as the $FE is in
+    // Help: another key held, the stream ends: the image boots once the grace after the $FE is over
     start_reset(80, MENU_TRIGGER_HELP);
     held.keys = other; held.nkeys = 3; held.gap_us = 30000;
     CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
-    CHECK(boot_us >= 90000 && boot_us < 95000 && (sw.peek_said & 1u << PEEK_SAY_KEYS_END));
+    CHECK(boot_us >= 90000 + GRACE_US && boot_us < 95000 + GRACE_US && (sw.peek_said & 1u << PEEK_SAY_KEYS_END));
     // no stream at all (a reset that wasn't the keyboard's): it waits PEEK_KEY_WAIT_MS, then boots
     start_reset(81, MENU_TRIGGER_EITHER);
     CHECK(cpu_reset() == 'I' && handshakes == 0 && serving(0));
@@ -1301,6 +1318,247 @@ static void t_peek_help_in_the_power_up_stream(void) {
     held.rmb = true; held.rmb_from_us = 50000;
     CHECK(cpu_reset() == 'M' && handshakes == 0 && now_us - t_cpu < 60000);
     CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+}
+
+
+// Every trigger bit set (0-15) against each input held: the right button, Help, the left button, Del. The menu opens
+// only for an input whose bit is set; the keyboard is only waited for with Help or Del on (no ROM keys here).
+static void t_peek_each_trigger(void) {
+    static const uint8_t help[] = {0xfd, 0x5f, 0xfe}, del[] = {0xfd, 0x46, 0xfe};
+    static const int bit[4] = {MENU_TRIGGER_RMB, MENU_TRIGGER_HELP, MENU_TRIGGER_LMB, MENU_TRIGGER_DEL};
+    for (int trig = 0; trig <= MENU_TRIGGER_ALL; trig++)
+        for (int in = 0; in < 4; in++) {
+            start_reset(400 + (unsigned)(trig * 4 + in), trig);
+            if (in == 0) held.rmb = true;
+            if (in == 2) held.lmb = true;
+            if (in == 1) { held.keys = help; held.nkeys = 3; held.gap_us = 20000; }
+            if (in == 3) { held.keys = del; held.nkeys = 3; held.gap_us = 20000; }
+            char r = cpu_reset();
+            bool menu = trig & bit[in], kb = trig & MENU_TRIGGER_KEYS;
+            CHECK(r == (menu ? 'M' : 'I'));
+            CHECK(parked_seen == (trig != 0));
+            if (in == 1 || in == 3) CHECK(handshakes == (kb ? (menu ? 2 : 3) : 0));
+            else if (menu) CHECK(handshakes == 0);   // a button: at the first look, before any keyboard wait
+            if (!menu && !kb) CHECK(boot_us < 1200 && handshakes == 0);   // buttons only: no keyboard wait
+            if (r == 'M') {
+                held.rmb = held.lmb = false;
+                CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS);
+            }
+            CHECK(serving(0) && !memcmp(ram, orig, MENU_LEN) && rom_store_selected(sw.entries, sw.count) == 0);
+        }
+    // the left button: two looks ~1 ms apart, as the right one (pressed only after the first: nothing)
+    start_reset(470, MENU_TRIGGER_LMB);
+    held.lmb = true; held.lmb_from_us = 1500;
+    CHECK(cpu_reset() == 'I' && boot_us < 1200 && serving(0));
+    // ...and it counts while the keyboard is waited for (Help on too), there and then
+    start_reset(471, MENU_TRIGGER_LMB | MENU_TRIGGER_HELP);
+    static const uint8_t none[] = {0xfd, 0xfe};
+    held.keys = none; held.nkeys = 2; held.gap_us = 300000;
+    held.lmb = true; held.lmb_from_us = 50000;
+    CHECK(cpu_reset() == 'M' && handshakes == 0 && now_us - t_cpu < 60000);
+    held.lmb = false;
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // Del pressed in the grace after the stream's end (a USB converter sends no held keys in the stream)
+    start_reset(472, MENU_TRIGGER_DEL);
+    static const uint8_t del_late[] = {0xfd, 0xfe, 0x46};
+    held.keys = del_late; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'M' && handshakes == 3);
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+}
+
+// The trigger and the start-up keys: key[i] (0 none, 1-10 F1-F10) on entry i's item; gone (0 none) on an item naming
+// an image that isn't on the board.
+static void set_keys(int trigger, const int key[3], int gone) {
+    menu_config_t c;
+    menu_config_defaults(&c);
+    c.countdown = 0;
+    c.trigger = (uint8_t)trigger;
+    for (int i = 0; i < 3; i++)
+        if (key[i]) c.item[c.n++] = (menu_item_t){.crc = sw.entries[i].crc32, .size = sw.entries[i].size,
+                                                  .flags = (uint8_t)(key[i] << MENU_FLAG_KEY_SHIFT), .name = "k"};
+    if (gone) c.item[c.n++] = (menu_item_t){.crc = 0xdeadbeefu, .size = K256, .flags = (uint8_t)(gone << MENU_FLAG_KEY_SHIFT),
+                                            .name = "gone"};
+    uint8_t b[MENU_BUF_SIZE];
+    uint32_t len = menu_config_build(&c, b, sizeof b);
+    CHECK(len && menu_config_save(b, len));
+    romswitch_menu_changed(&sw);
+}
+
+static void start_keys(unsigned seed, int trigger, int k0, int k1, int k2, int gone) {
+    setup(seed, -1);
+    set_keys(trigger, (const int[3]){k0, k1, k2}, gone);
+    held = (hold_t){0};
+    amiga_runs(200);
+    held_in_reset(600);
+    auto_poll = true;
+}
+
+// After a boot: the Amiga runs a while, then an ordinary reset with nothing held.
+static char next_plain_reset(void) {
+    auto_poll = false;
+    amiga_runs(4000);
+    held_in_reset(600);
+    auto_poll = true;
+    held = (hold_t){0};
+    return cpu_reset();
+}
+
+static void t_peek_rom_key_boots_once(void) {
+    // F3 on entry 2, held as the keyboard powers up (in its stream): entry 2 boots, once; the default stays entry 0.
+    static const uint8_t f3[] = {0xfd, 0x52, 0xfe};
+    start_keys(500, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 1u << 2);   // PK_KEYS: F3
+    held.keys = f3; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(2));
+    CHECK(boot_us >= 60000 + GRACE_US && boot_us < 66000 + GRACE_US);   // (the grace: Help, Del or a button could still come)
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0 && !memcmp(ram, orig, MENU_LEN));
+    printf("    F3 held: entry 2 boots once, %llu us after the reset's first read\n", (unsigned long long)boot_us);
+    CHECK(next_plain_reset() == 'I' && serving(0));   // the next reset: the default again
+    // A USB converter: no held keys in the stream, F3 as a press just after its end (in the grace)
+    static const uint8_t f3_late[] = {0xfd, 0xfe, 0x52};
+    start_keys(501, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    held.keys = f3_late; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(2) && rom_store_selected(sw.entries, sw.count) == 0);
+    // ...but after the grace: too late, the default boots
+    static const uint8_t f3_later[] = {0xfd, 0xfe, 0x00, 0x52};
+    start_keys(502, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    held.keys = f3_later; held.nkeys = 4; held.gap_us = 300000;
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
+    // Keys on all three; the first held counts (F2 then F1); the trigger off: the check still runs, for the keys
+    static const uint8_t f2f1[] = {0xfd, 0x51, 0x50, 0xfe};
+    start_keys(503, MENU_TRIGGER_OFF, 1, 2, 10, 0);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == (1u | 2u | 1u << 9));
+    held.keys = f2f1; held.nkeys = 4; held.gap_us = 20000; held.rmb = true;   // (the right button isn't a trigger now)
+    CHECK(cpu_reset() == 'I' && parked_seen && serving(1) && rom_store_selected(sw.entries, sw.count) == 0);
+    static const uint8_t f10[] = {0xfd, 0x59, 0xfe};
+    start_keys(504, MENU_TRIGGER_OFF, 1, 2, 10, 0);
+    held.keys = f10; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(2));
+    // the running image's key: it boots as it would have
+    static const uint8_t f1[] = {0xfd, 0x50, 0xfe};
+    start_keys(505, MENU_TRIGGER_OFF, 1, 2, 10, 0);
+    held.keys = f1; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(0));
+    // a key with no ROM (F4): nothing
+    static const uint8_t f4[] = {0xfd, 0x53, 0xfe};
+    start_keys(506, MENU_TRIGGER_OFF, 1, 2, 10, 0);
+    held.keys = f4; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
+    // at power-on too
+    setup(507, -1);
+    set_keys(MENU_TRIGGER_RMB, (const int[3]){0, 7, 0}, 0);
+    held = (hold_t){0};
+    romswitch_power_on(&sw);
+    CHECK(sw.peek == PEEK_WATCH);
+    auto_poll = true;
+    static const uint8_t f7[] = {0xfd, 0x56, 0xfe};
+    held.keys = f7; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(1) && rom_store_selected(sw.entries, sw.count) == 0);
+}
+
+static void t_peek_menu_wins_over_a_rom_key(void) {
+    // F3 and Help both held (Help a trigger): the menu, the default highlighted
+    static const uint8_t f3_help[] = {0xfd, 0x52, 0x5f, 0xfe}, f3[] = {0xfd, 0x52, 0xfe};
+    start_keys(510, MENU_TRIGGER_HELP, 0, 0, 3, 0);
+    held.keys = f3_help; held.nkeys = 4; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'M' && menu_run_state()->start_idx == 0);
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+    // ...Help pressed after F3, in the grace (a USB converter)
+    static const uint8_t usb[] = {0xfd, 0xfe, 0x52, 0x5f};
+    start_keys(511, MENU_TRIGGER_HELP, 0, 0, 3, 0);
+    held.keys = usb; held.nkeys = 4; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // F3 and the right button: the button, at the first look
+    start_keys(512, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    held.keys = f3; held.nkeys = 3; held.gap_us = 20000; held.rmb = true;
+    CHECK(cpu_reset() == 'M' && handshakes == 0);
+    held.rmb = false;
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // ...or pressed while the keyboard is waited for, after F3 came in the stream
+    start_keys(513, MENU_TRIGGER_LMB, 0, 0, 3, 0);
+    held.keys = f3; held.nkeys = 3; held.gap_us = 20000; held.lmb = true; held.lmb_from_us = 200000;
+    CHECK(cpu_reset() == 'M' && handshakes == 3);
+    held.lmb = false;
+    CHECK(run((ev_t[]){KEY(0x44)}, 1).result == MENU_RES_PASS && serving(0) && rom_store_selected(sw.entries, sw.count) == 0);
+    // Del with F3, Del a trigger
+    static const uint8_t f3_del[] = {0xfd, 0x52, 0x46, 0xfe};
+    start_keys(514, MENU_TRIGGER_DEL, 0, 0, 3, 0);
+    held.keys = f3_del; held.nkeys = 4; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // Help with F3 but Help not a trigger: F3
+    start_keys(515, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    held.keys = f3_help; held.nkeys = 4; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(2));
+}
+
+static void t_peek_rom_key_gone_is_ignored(void) {
+    // F5 on an item whose image isn't on the board: no key at all (PK_KEYS 0), so with the right button the only
+    // trigger there is no keyboard wait; F5 held boots the default, quickly
+    static const uint8_t f5[] = {0xfd, 0x54, 0xfe};
+    start_keys(520, MENU_TRIGGER_RMB, 0, 0, 0, 5);
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 0);
+    held.keys = f5; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 0 && boot_us < 1200 && serving(0));
+    // the trigger off as well: no check at all
+    start_keys(521, MENU_TRIGGER_OFF, 0, 0, 0, 5);
+    CHECK(sw.peek == PEEK_NONE);
+    held.keys = f5; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && !parked_seen && serving(0));
+    // F3 on entry 2 and F5 gone: F5 held is ignored (after the stream and the grace), the default boots
+    start_keys(522, MENU_TRIGGER_RMB, 0, 0, 3, 5);
+    CHECK((sw.peek_trigger >> 16) == 1u << 2);
+    held.keys = f5; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 3 && serving(0));
+    // two items with F3, the first naming a gone image: the first counts, so F3 is no key
+    setup(523, -1);
+    {
+        menu_config_t c;
+        menu_config_defaults(&c);
+        c.countdown = 0;
+        c.item[c.n++] = (menu_item_t){.crc = 0xdeadbeefu, .size = K256, .flags = 3u << MENU_FLAG_KEY_SHIFT, .name = "g"};
+        c.item[c.n++] = (menu_item_t){.crc = sw.entries[2].crc32, .size = sw.entries[2].size, .flags = 3u << MENU_FLAG_KEY_SHIFT,
+                                      .name = "k"};
+        uint8_t b[MENU_BUF_SIZE];
+        uint32_t len = menu_config_build(&c, b, sizeof b);
+        CHECK(len && menu_config_save(b, len));
+        romswitch_menu_changed(&sw);
+    }
+    held = (hold_t){0};
+    amiga_runs(200);
+    held_in_reset(600);
+    auto_poll = true;
+    CHECK(sw.peek == PEEK_WATCH && (sw.peek_trigger >> 16) == 0);
+    static const uint8_t f3[] = {0xfd, 0x52, 0xfe};
+    held.keys = f3; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 0 && serving(0));
+    // Its ROM's item gone from the config while the adapter watched (a MENU_SET meanwhile): the check still tells F3,
+    // the adapter acks it at once (no ask-poll wait) and ignores it, and the default boots
+    start_keys(524, MENU_TRIGGER_RMB, 0, 0, 3, 0);
+    CHECK((sw.peek_trigger >> 16) == 1u << 2);
+    set_keys(MENU_TRIGGER_RMB, (const int[3]){0, 0, 0}, 0);
+    held.keys = f3; held.nkeys = 3; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && serving(0) && boot_us < 66000 + GRACE_US);
+    CHECK(sw.peek_said & 1u << (PEEK_SAY_ROMKEY + 3));
+}
+
+static void t_peek_mouse_only_stays_fast(void) {
+    // Only buttons (no Help, no Del, no ROM keys): no keyboard wait, whatever the keyboard sends
+    static const uint8_t stream[] = {0xfd, 0x52, 0x5f, 0x46, 0xfe};
+    for (int trig = MENU_TRIGGER_RMB; trig <= (MENU_TRIGGER_RMB | MENU_TRIGGER_LMB); trig++) {
+        if (trig & MENU_TRIGGER_KEYS) continue;
+        start_keys(530 + (unsigned)trig, trig, 0, 0, 0, 0);
+        held.keys = stream; held.nkeys = 5; held.gap_us = 200;
+        CHECK(cpu_reset() == 'I' && handshakes == 0 && boot_us < 1200 && serving(0));
+        printf("    trigger %d, nothing held: the image starts %llu us after the reset's first read\n", trig,
+               (unsigned long long)boot_us);
+    }
+    // a ROM key set: the keyboard is waited for (the stream and its grace)
+    start_keys(540, MENU_TRIGGER_RMB | MENU_TRIGGER_LMB, 0, 4, 0, 0);
+    static const uint8_t none[] = {0xfd, 0xfe};
+    held.keys = none; held.nkeys = 2; held.gap_us = 20000;
+    CHECK(cpu_reset() == 'I' && handshakes == 2 && boot_us >= 40000 + GRACE_US && serving(0));
 }
 
 static void t_peek_trigger_off_never_served(void) {
@@ -2254,6 +2512,11 @@ int main(void) {
         {"start-up: a pot line still charging is not a press (two reads ~1 ms apart)", t_peek_uncharged_pot_line_is_not_a_press},
         {"start-up: Help in the power-up stream (trigger 2, 3); the right button (1, 3)", t_peek_help_in_the_power_up_stream},
         {"start-up: trigger 0: never served", t_peek_trigger_off_never_served},
+        {"start-up: every trigger bit against each input (right, Help, left, Del)", t_peek_each_trigger},
+        {"start-up: a ROM key (F1-F10) boots its ROM once, the default stays", t_peek_rom_key_boots_once},
+        {"start-up: the menu wins over a ROM key held with it", t_peek_menu_wins_over_a_rom_key},
+        {"start-up: a ROM key whose ROM is gone is ignored", t_peek_rom_key_gone_is_ignored},
+        {"start-up: buttons only: no keyboard wait (~1 ms)", t_peek_mouse_only_stays_fast},
         {"start-up: the quick switch keeps priority (the banner, not the check)", t_peek_quick_switch_keeps_priority},
         {"start-up: a reset while the check runs drops it", t_peek_reset_while_it_runs},
         {"start-up: at power-on", t_peek_power_on},

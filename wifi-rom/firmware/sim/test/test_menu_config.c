@@ -74,7 +74,7 @@ static void test_roundtrip(void) {
         n = menu_config_build(&cfg, blob, sizeof blob);
         CHECK(n > 0 && menu_config_parse(blob, n, &got) && got.countdown == cd);
     }
-    for (int tr = 0; tr <= 3; tr++) {   // off, right button, Help, either
+    for (int tr = 0; tr <= MENU_TRIGGER_ALL; tr++) {   // a bit set: right button, Help, left button, Del
         make_small(&cfg, "x", 10);
         cfg.trigger = (uint8_t)tr;
         n = menu_config_build(&cfg, blob, sizeof blob);
@@ -124,10 +124,10 @@ static void test_rejects(void) {
         memcpy(blob2, blob, n); blob2[6] = bad_cd[i]; recrc(blob2, n);
         CHECK(!menu_config_parse(blob2, n, &got));                     // countdown 1, 2, 61, 255
     }
-    static const uint8_t bad_tr[] = {4, 0x80, 255};
+    static const uint8_t bad_tr[] = {16, 0x80, 255};
     for (unsigned i = 0; i < sizeof bad_tr; i++) {
         memcpy(blob2, blob, n); blob2[7] = bad_tr[i]; recrc(blob2, n);
-        CHECK(!menu_config_parse(blob2, n, &got));                     // trigger 4, 0x80, 255
+        CHECK(!menu_config_parse(blob2, n, &got));                     // trigger 16, 0x80, 255
     }
     memcpy(blob2, blob, n); blob2[3] = '3'; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // 'WMN3': unknown
@@ -157,8 +157,48 @@ static void test_rejects(void) {
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
     make_small(&cfg, "t", 10); memset(cfg.title, 'T', sizeof cfg.title);                 // 33
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
-    make_small(&cfg, "t", 10); cfg.trigger = 4;
+    make_small(&cfg, "t", 10); cfg.trigger = 16;
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+}
+
+// Start-up keys (flags bits 4-7: 0 none, 1-10 F1-F10): built and parsed with the other flags, read in place (the first
+// item with a key counts); 11-15 are no key; a blob with no keys has none.
+static void test_start_keys(void) {
+    CHECK(menu_item_key(0) == 0 && menu_item_key(1u << 4) == 1 && menu_item_key(10u << 4 | MENU_FLAG_HIDDEN) == 10);
+    CHECK(menu_item_key(11u << 4) == 0 && menu_item_key(15u << 4 | 3) == 0);
+    make_small(&cfg, "keys", 10);
+    cfg.n = 4;
+    cfg.item[0].flags = 3u << MENU_FLAG_KEY_SHIFT;                        // F3
+    cfg.item[1].flags = MENU_FLAG_HIDDEN | 10u << MENU_FLAG_KEY_SHIFT;    // F10, hidden too
+    cfg.item[2] = (menu_item_t){.crc = 0x33333333u, .size = 524288u, .flags = 3u << MENU_FLAG_KEY_SHIFT, .name = "dup"};
+    cfg.item[3] = (menu_item_t){.crc = 0x44444444u, .size = 262144u, .flags = 12u << MENU_FLAG_KEY_SHIFT, .name = "x"};
+    uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n > 0 && menu_config_parse(blob, n, &got) && same(&got, &cfg));
+    CHECK(got.item[1].flags == (MENU_FLAG_HIDDEN | 10u << 4) && menu_item_key(got.item[1].flags) == 10);
+    CHECK(menu_config_blob_hidden(blob, n, cfg.item[1].crc, cfg.item[1].size));   // the key doesn't hide or unhide
+    CHECK(!menu_config_blob_hidden(blob, n, cfg.item[0].crc, cfg.item[0].size));
+    uint32_t crc = 0, size = 0;
+    CHECK(menu_config_blob_key(blob, n, 3, &crc, &size) && crc == cfg.item[0].crc && size == cfg.item[0].size);   // the first
+    CHECK(menu_config_blob_key(blob, n, 10, &crc, &size) && crc == cfg.item[1].crc && size == cfg.item[1].size);
+    for (int k = 0; k <= 15; k++)
+        if (k != 3 && k != 10) CHECK(!menu_config_blob_key(blob, n, k, &crc, &size));   // 12 is no key; 0, 11+ none
+    CHECK(!menu_config_blob_key(blob, n - 1, 3, &crc, &size) && !menu_config_blob_key(NULL, 0, 3, &crc, &size));
+    blob[4]--;   // a body cut short (the length field disagrees): says nothing
+    CHECK(!menu_config_blob_key(blob, n, 3, &crc, &size));
+    make_small(&cfg, "none", 10);
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    for (int k = 1; k <= MENU_KEY_MAX; k++) CHECK(!menu_config_blob_key(blob, n, k, &crc, &size));
+    // a WMN1 blob (no trigger byte) is read past correctly too
+    make_small(&cfg, "v1", 10);
+    cfg.item[1].flags = 7u << MENU_FLAG_KEY_SHIFT;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    blob2[0] = 'W'; blob2[1] = 'M'; blob2[2] = 'N'; blob2[3] = '1';
+    memcpy(blob2 + 4, blob + 4, 3);
+    memcpy(blob2 + 7, blob + 8, n - 8);
+    blob2[4] = (uint8_t)(n - 1); blob2[5] = (uint8_t)((n - 1) >> 8);
+    recrc(blob2, n - 1);
+    CHECK(menu_config_parse(blob2, n - 1, &got) && got.trigger == MENU_TRIGGER_RMB);
+    CHECK(menu_config_blob_key(blob2, n - 1, 7, &crc, &size) && crc == cfg.item[1].crc);
 }
 
 // A blob from tools/link.py's menu_build (what webadf and the main board must also produce), with "trigger": 2: the C
@@ -447,6 +487,7 @@ int main(void) {
         {"the start-up trigger read in place", test_blob_trigger},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
+        {"start-up keys (flags bits 4-7) build, parse and read in place; the first counts", test_start_keys},
         {"library items (flag bit 1) parse, build and read in place", test_library_items},
         {"defaults_when_empty", test_defaults_when_empty},
         {"save + load alternate sectors, newest wins", test_save_load},
