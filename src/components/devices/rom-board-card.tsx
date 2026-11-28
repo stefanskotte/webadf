@@ -425,11 +425,13 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           <DropdownMenuTrigger data-testid={`rom-add-${id}`} disabled={off} className={BOX_BTN} style={BOX_BTN_STYLE}>
             <Plus size={14} aria-hidden />Add from ROM:
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-[300px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0" style={MENU_STYLE}>
+          <DropdownMenuContent align="start" className="w-[420px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0" style={MENU_STYLE}>
             {/* Only ROMs for this board's bus. Each: Add (not when the board holds it) and, on a 16-bit board, Boot once. */}
             {picker.map(({ rom, onBoard: has, fits, bootFits: bootRoom }) => (
-              <div key={rom.id} className="flex items-center gap-1 pl-2.5" data-testid="rom-pick">
-                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--ink)' }}>{rom.name}</span>
+              <div key={rom.id} className="flex items-center gap-1 py-0.5 pl-2.5" data-testid="rom-pick">
+                {/* Library names are often dump file names: up to two lines, the whole name on hover. */}
+                <span className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere] line-clamp-2" title={rom.name}
+                      style={{ color: 'var(--ink)' }}>{rom.name}</span>
                 {has ? (
                   <span className="shrink-0 px-1 text-[11px]" style={{ color: 'var(--muted-2)' }}>on the board</span>
                 ) : (
