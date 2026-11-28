@@ -276,3 +276,12 @@ longest time off the bus 142 ms, a flash erase, which the 68000's channel rides 
 on this machine; a reset served 3.1 and deleted the once image (11999 KB free again). Esc during a fetch, with the
 upload already started: `fetch of 4c0c1603 cancelled`, nothing added, the menu stays. The settings' library list was
 sent by saving Board settings (the re-send on a library change covers it from now on).
+
+**ROM: folder in the boot menu (2026-11-28, A500+).** Adapter link proto 5, main board answering page requests, web
+route `/api/device/rom/library`. The menu ends with a `ROM:` folder row; entering it showed `◂Back`, then the library's
+confirmed 16-bit ROMs (15: one page), `on board` beside those the board holds, the scroll arrow; the status line says
+`Esc back`; the first page arrived within about a second (`menu: ROM: 1 page, 15 entries cached (0 skipped), library
+15`). Esc went back to the top level (highlight on `ROM:`), a second Esc left the menu, restore PASS. Not seen on the
+bench: a second page (the library has 15 confirmed 16-bit ROMs; paging is covered by host tests and the WinUAE model).
+The same day the ROM: library learned which bus a ROM is for with certainty: the 56 official Kickstarts by crc (WinUAE's
+list); any other ROM is "machine not set" until the user confirms 16 or 32-bit, and can't reach a board before that.
