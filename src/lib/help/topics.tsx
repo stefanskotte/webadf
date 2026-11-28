@@ -280,11 +280,12 @@ export const HELP_TOPICS = {
   },
 
   // Sources: rom-board-card.tsx (Show boot menu, Name on the Amiga… dialog, Hide/Show in the Amiga's menu, the
-  // default can't be hidden), rom-menu-setting.tsx + menu-config.ts (Title, countdown choices 0/5/10/15/30/60 s,
-  // MENU_STARTUP_CHOICES, saved only while the Amiga is on), adapter menu_model.h (keys, mouse, countdown, Set default
-  // keeps the menu and is saved however it ends), menu_layout.h (32 KB of chip RAM backed up and put back),
-  // romswitch.c (a reset in the menu goes back; the running ROM is always listed), peek.S (start-up check; Help waits
-  // for the keyboard, ~0.5 s more for a USB keyboard adapter). Bench: wifi-rom/BRINGUP.md 2026-11-28.
+  // default can't be hidden, Start-up key… dialog and the row's F-key tag), rom-menu-setting.tsx + menu-config.ts (Title,
+  // countdown choices 0/5/10/15/30/60 s, MENU_STARTUP_CHOICES bit set, start-up keys F1-F10 unique per board, saved only
+  // while the Amiga is on; an adapter before 2026-11-28 refuses a trigger above 3), adapter menu_model.h (keys, mouse,
+  // countdown, Set default keeps the menu and is saved however it ends), menu_layout.h (32 KB of chip RAM backed up and put back),
+  // romswitch.c (a reset in the menu goes back; the running ROM is always listed), peek.S (start-up check; a watched key
+  // waits for the keyboard, ~0.5 s more for a USB keyboard adapter; the menu wins over a ROM key). Bench: wifi-rom/BRINGUP.md 2026-11-28.
   'boot-menu': {
     title: 'Boot menu',
     short:
@@ -292,32 +293,34 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts the Amiga into it.
-          On the Amiga, press Help or the right mouse button in the quick-switch banner, or hold the right mouse
-          button while it starts (<em>Open the menu at start-up when…</em> in <em>Board settings</em> can make that
-          the Help key, either, or off).
+          <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts into it. On the
+          Amiga, press Help or the right mouse button in the banner, or hold it at start-up. Some cards use these or Del
+          at start-up, so <em>Board settings</em> › <em>Open the menu at start-up when…</em> offers the left button,
+          Help, Del, right button or Help, and off.
         </p>
         <p>
-          <strong>Choosing.</strong> Up/Down or 1-9 move the highlight, or click a row. <em>Boot</em> (Return, or a
-          double-click) boots it once: ★ stays. <em>Set default</em> (D) moves ★ and the menu
-          stays. <em>Cancel</em> (Esc) goes back to the running ROM, as does a
-          reset. The countdown boots the highlighted ROM once; any key or click stops it.
+          <strong>Start-up keys.</strong> <em>Start-up key…</em> in a ROM&apos;s ⋯ menu gives it F1-F10, one ROM
+          per key. Hold that key at power-on or reset to boot the ROM once; the default stays. Held with a menu
+          key, the menu wins.
         </p>
         <p>
-          <strong>The ROM: folder.</strong> On a 16-bit board, the last row, ROM:, lists your ROM: library for this
-          Amiga, pages loading as you scroll. Entries marked <em>on board</em> boot at once; others are fetched over
-          Wi-Fi first. Esc or <em>Cancel</em> goes back out of the folder, and again leaves the menu.
+          <strong>Choosing.</strong> Up/Down, 1-9 or a click highlight; Return boots once. <em>Set default</em> (D)
+          moves ★ and the menu stays. Esc or a reset goes back. The countdown boots the highlighted ROM; a key stops it.
         </p>
         <p>
-          <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and the countdown
-          (off, or 5-60 s). In a ROM&apos;s ⋯ menu, <em>Name on the Amiga…</em> sets its name and a short note, and{' '}
-          <em>Hide from the Amiga&apos;s menu</em> leaves it out of the menu and the banner. They are kept on the board, so
-          the menu works without Wi-Fi, and reach it only while the Amiga is on.
+          <strong>The ROM: folder.</strong> On a 16-bit board, the last row, ROM:, lists your library, pages
+          loading as you scroll. Entries marked <em>on board</em> boot at once; others are fetched over Wi-Fi.
+          Esc or <em>Cancel</em> goes back out of the folder, and again leaves the menu.
+        </p>
+        <p>
+          <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and countdown (off, or
+          5-60 s); each ROM&apos;s ⋯ menu has <em>Name on the Amiga…</em> and <em>Hide from the Amiga&apos;s menu</em>.
+          Kept on the board, they work without Wi-Fi and reach it only while the Amiga is on.
         </p>
         <GoodToKnow items={[
-          'The menu borrows 32 KB of chip RAM and puts it back before booting, so a RAD: disk survives.',
-          'The default can’t be hidden, and the running ROM is always listed.',
-          'With a USB keyboard adapter, press Help again just after the reset.',
+          'The menu borrows 32 KB of chip RAM and puts it back: RAD: survives.',
+          'USB keyboard adapter: press the key again after the reset.',
+          'The left button, Del and start-up keys need the board’s latest firmware (an older one refuses the left button and Del).',
         ]} />
       </>
     ),

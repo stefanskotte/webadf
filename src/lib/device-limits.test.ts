@@ -141,13 +141,20 @@ describe('the firmware bounds the server respects', () => {
     expect(Buffer.byteLength(body, 'utf8')).toBeLessThan(4096);
   });
 
-  // The boot menu job: the main board takes args up to 5632 bytes and a poll body up to 6144 (rom_client.h/.c). Worst
-  // case: a 32-character title and 32 items whose names and notes are all 2-byte UTF-8 (Latin-1) characters, every one a
-  // ROM: library item (`l: 1`; boot menu fetch, 2026-11-28).
-  it('fits the worst boot menu job (32 items of 2-byte characters) in the main board\'s args and poll budgets', () => {
+  // The boot menu job: the main board takes args up to rc_job_t.args (rom_client.h, 6656) and a poll body up to BODY_MAX
+  // (rom_client.c, 7680), both read from the C. Worst case: a 32-character title, a two-digit trigger (k 15) and 32
+  // items whose names and notes are all 2-byte UTF-8 (Latin-1) characters, every one a ROM: library item (`l: 1`, still
+  // taken) with a two-digit start-up key (`f: 10` on all 32; the web sends f only when set, and keys are unique, so it
+  // never sends this many: a bound, not a job; start-up keys 2026-11-28).
+  it('fits the worst boot menu job (32 items of 2-byte characters, each with f: 10) in the main board\'s args and poll budgets', () => {
+    const main = (f: string) => readFileSync(`wifi-rom/firmware/mainboard/src/${f}`, 'utf8');
+    const argsMax = Number(/char args\[(\d+)\]/.exec(main('rom_client.h'))?.[1]);
+    const bodyMax = Number(/#define BODY_MAX\s+(\d+)/.exec(main('rom_client.c'))?.[1]);
+    expect(argsMax).toBe(6656);
+    expect(bodyMax).toBe(7680);
     const args = {
-      t: 'é'.repeat(32), c: 60, k: 3,
-      i: Array.from({ length: 32 }, (_, n) => ({ c: (0x10000000 + n).toString(16), s: 524288, n: 'é'.repeat(32), o: 'ÿ'.repeat(24), h: 1, l: 1 })),
+      t: 'é'.repeat(32), c: 60, k: 15,
+      i: Array.from({ length: 32 }, (_, n) => ({ c: (0x10000000 + n).toString(16), s: 524288, n: 'é'.repeat(32), o: 'ÿ'.repeat(24), h: 1, l: 1, f: 10 })),
     };
     expect(romJobArgsSchemas.menu.safeParse(args).success).toBe(true);
     const argBytes = Buffer.byteLength(JSON.stringify(args), 'utf8');
@@ -155,8 +162,12 @@ describe('the firmware bounds the server respects', () => {
       version: 4294967295, desired: null, instructionVersion: 4294967295,
       romJob: buildRomJob({ seq: 4294967295, kind: 'menu', args }),
     });
-    expect(argBytes).toBeGreaterThan(5376);   // it is the worst case, not a small one (past the old 5376 buffer)
-    expect(argBytes).toBeLessThanOrEqual(5632);
-    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(6144);
+    const bodyBytes = Buffer.byteLength(body, 'utf8');
+    // The worst case, not a small one: the 5628 bytes rom_client.h counts (5403 before the keys, + 7 x 32 for `,"f":10`
+    // and 1 for the two-digit trigger), 1 KB under the buffer.
+    expect(argBytes).toBe(5628);
+    // The args buffer holds the string and its NUL.
+    expect(argBytes, `worst-case menu args ${argBytes} bytes against ${argsMax}`).toBeLessThan(argsMax);
+    expect(bodyBytes, `worst-case menu poll body ${bodyBytes} bytes against ${bodyMax}`).toBeLessThan(bodyMax);
   });
 });

@@ -52,7 +52,7 @@ export async function saveRomMenu(
 ): Promise<RomJobView | null> {
   const list = Object.entries(items).map(([k, v]) => {
     const [crc, size] = k.split(':');
-    return { crc, size: Number(size), name: v.name ?? '', note: v.note ?? '', hidden: !!v.hidden };
+    return { crc, size: Number(size), name: v.name ?? '', note: v.note ?? '', hidden: !!v.hidden, key: v.key ?? 0 };
   });
   let res: Response;
   try {

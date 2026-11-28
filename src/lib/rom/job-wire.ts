@@ -20,11 +20,16 @@ export const romJobArgsSchemas = {
   // The boot menu's settings (menu-config.ts buildMenuArgs); short keys keep the poll body small. Strings are already
   // Latin-1 and clamped: a longer one is refused rather than cut. `l: 1` (a ROM: library item, 2026-11-28 menu fetch)
   // is no longer sent: the library is the menu's ROM: folder now (/api/device/rom/library); still taken, never made.
+  // Start-up keys (2026-11-28): `k` is a trigger bit set 0-15 (menu-config.ts MenuStartup) and an item's `f` its key,
+  // 1-10 = F1-F10 (0 none; sent only when set).
   menu: z.object({
     t: z.string().max(32),
     c: z.number().int().refine((n) => n === 0 || (n >= 3 && n <= 60)),
-    k: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
-    i: z.array(z.object({ c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]), l: z.literal(1).optional() })).max(32),
+    k: z.number().int().min(0).max(15),
+    i: z.array(z.object({
+      c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]), l: z.literal(1).optional(),
+      f: z.number().int().min(0).max(10).optional(),
+    })).max(32),
   }),
 } as const;
 

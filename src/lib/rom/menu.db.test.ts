@@ -46,7 +46,7 @@ beforeAll(async () => {
     { id: 'mo1', name: 'mo1', slug: 'mo1', createdAt: new Date() }, { id: 'mo2', name: 'mo2', slug: 'mo2', createdAt: new Date() },
   ]);
   await db.insert(devices).values([
-    dev('m1'), dev('m2'), dev('m3'), dev('m4'), dev('m5'), dev('m6'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
+    dev('m1'), dev('m2'), dev('m3'), dev('m4'), dev('m5'), dev('m6'), dev('m7'), dev('m8'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
     dev('mfloppy', { kind: 'floppy', romState: null }), dev('mnone', { romState: null }),
   ]);
   await db.insert(blobs).values({ sha256: 'a'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'a' });
@@ -197,6 +197,41 @@ describe('item saves and board-setting saves (each sends only its own fields; me
   it('hiding the default is still refused when only the item is sent', async () => {
     expect(await saveRomMenu('mo1', 'u1', 'm6', { items: { 'aaaaaaaa:524288': { hidden: true } } }))
       .toEqual({ ok: false, reason: 'default_hidden' });
+  });
+});
+
+describe('start-up keys (2026-11-28)', () => {
+  const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';
+  it('stores a key, sends it as f, and refuses one another ROM on the board holds (nothing stored)', async () => {
+    expect((await saveRomMenu('mo1', 'u1', 'm7', { startup: 8, items: { [A]: { key: 3 } } })).ok).toBe(true);
+    const [j] = (await jobsOf('m7')).filter((x) => x.state === 'pending');
+    expect(j.args).toMatchObject({ k: 8, i: [{ c: 'aaaaaaaa', f: 3 }, { c: 'bbbbbbbb' }] });
+    expect((j.args as { i: object[] }).i[1]).not.toHaveProperty('f');
+    expect(await saveRomMenu('mo1', 'u1', 'm7', { items: { [B]: { name: 'B', key: 3 } } })).toEqual({ ok: false, reason: 'key_taken' });
+    expect((await getRomMenu('mo1', 'm7'))?.items).toEqual({ [A]: { key: 3 } });
+    // a rename of the ROM that holds it is not a clash; another key is fine; a key moves once freed
+    expect((await saveRomMenu('mo1', 'u1', 'm7', { items: { [A]: { name: 'A', key: 3 } } })).ok).toBe(true);
+    expect((await saveRomMenu('mo1', 'u1', 'm7', { items: { [B]: { key: 10 } } })).ok).toBe(true);
+    expect((await saveRomMenu('mo1', 'u1', 'm7', { items: { [A]: { name: 'A' } } })).ok).toBe(true);
+    expect((await saveRomMenu('mo1', 'u1', 'm7', { items: { [B]: { key: 3 } } })).ok).toBe(true);
+    expect((await getRomMenu('mo1', 'm7'))?.items).toEqual({ [A]: { name: 'A' }, [B]: { key: 3 } });
+  });
+  it('a key only a ROM no longer on the board holds moves to the ROM given it', async () => {
+    await getDb().update(devices).set({ romMenu: { title: '', countdown: 10, startup: 1, items: { [GONE]: { name: 'Old', key: 5 } } } })
+      .where(eq(devices.id, 'm8'));
+    expect((await saveRomMenu('mo1', 'u1', 'm8', { items: { [B]: { key: 5 } } })).ok).toBe(true);
+    expect((await getRomMenu('mo1', 'm8'))?.items).toEqual({ [GONE]: { name: 'Old' }, [B]: { key: 5 } });
+  });
+  it('two saves giving the same key at once: one wins, the other is refused', async () => {
+    await getDb().update(devices).set({ romMenu: null }).where(eq(devices.id, 'm8'));
+    const rs = await Promise.all([
+      saveRomMenu('mo1', 'u1', 'm8', { items: { [A]: { key: 7 } } }),
+      saveRomMenu('mo1', 'u1', 'm8', { items: { [B]: { key: 7 } } }),
+    ]);
+    expect(rs.filter((r) => r.ok)).toHaveLength(1);
+    expect(rs.filter((r) => !r.ok)).toEqual([{ ok: false, reason: 'key_taken' }]);
+    const items = (await getRomMenu('mo1', 'm8'))!.items;
+    expect(Object.values(items).filter((it) => it.key === 7)).toHaveLength(1);
   });
 });
 

@@ -48,12 +48,33 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
   });
   it('refuses bad items, start-up values, too many items and bad JSON', async () => {
     const { PUT } = await import('./route');
-    expect((await PUT(put({ ...ok, startup: 4 }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, startup: 16 }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, startup: 1.5 }), ctx)).status).toBe(400);
+    for (const key of [11, -1, 2.5, '3']) expect((await PUT(put({ items: [{ crc: 'abcdef01', size: 524288, key }] }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, items: [{ crc: 'xyz', size: 524288 }] }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, items: [{ crc: 'abcdef01', size: 1000 }] }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, items: Array.from({ length: 33 }, () => ({ crc: 'abcdef01', size: 524288 })) }), ctx)).status).toBe(400);
     expect((await PUT(new Request('http://test/x', { method: 'PUT', body: '{' }), ctx)).status).toBe(400);
     expect(saveRomMenu).not.toHaveBeenCalled();
+  });
+  it('takes the trigger bit sets 0-15 and a ROM\'s start-up key 0-10 (2026-11-28)', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValue({ ok: true, job: {}, config: {} });
+    for (const startup of [0, 1, 2, 3, 4, 8, 15]) {
+      expect((await PUT(put({ startup }), ctx)).status).toBe(200);
+      expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', expect.objectContaining({ startup }));
+    }
+    for (const key of [0, 1, 10]) {
+      expect((await PUT(put({ items: [{ crc: 'ABCDEF01', size: 524288, key }] }), ctx)).status).toBe(200);
+      expect(saveRomMenu.mock.lastCall![3].items['abcdef01:524288'].key).toBe(key);
+    }
+  });
+  it('answers a taken start-up key as 409 key_taken', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValueOnce({ ok: false, reason: 'key_taken' });
+    const r = await PUT(put({ items: [{ crc: 'abcdef01', size: 524288, key: 3 }] }), ctx);
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ reason: 'key_taken' });
   });
   it('answers a refusal as 409 {reason} (default hidden, offline) and an unknown board as 404', async () => {
     const { PUT } = await import('./route');

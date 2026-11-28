@@ -18,7 +18,9 @@ import { Modal } from '@/components/ui/modal';
 import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
 import { requestRomJob, saveRomMenu } from './rom-board-actions';
 import { JOB_WORDS } from '@/lib/rom/job-words';
-import { DEFAULT_MENU, MENU_NAME_MAX, MENU_NOTE_MAX, isDefaultImage, menuKey, menuName, type RomMenuItem } from '@/lib/rom/menu-config';
+import {
+  DEFAULT_MENU, MENU_KEY_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, boardKeys, isDefaultImage, keyLabel, menuKey, menuName, type RomMenuItem,
+} from '@/lib/rom/menu-config';
 
 /** While a job is on its way the card reads the page again this often (the page's own cadence otherwise). */
 const JOB_POLL_MS = 3_000;
@@ -106,6 +108,8 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   const [removing, setRemoving] = useState<RomImage | null>(null);
   const [naming, setNaming] = useState<RomImage | null>(null);
   const [nameDraft, setNameDraft] = useState({ name: '', note: '' });
+  const [keying, setKeying] = useState<RomImage | null>(null);
+  const [keyDraft, setKeyDraft] = useState(0);
 
   // The draft holds while the board still reports what it was made from; otherwise it is dropped (reconcile).
   const draft = draftState && reconcile(draftState, st) ? draftState : null;
@@ -174,6 +178,16 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
     } finally {
       setAsking(false);
     }
+  }
+  // Start-up keys as the Amiga gets them (the first in board order keeps a key two ROMs share: boardKeys).
+  const keys = boardKeys(st, menuCfg);
+  const keyOf = (im: RomImage) => keys.get(menuKey(im)) ?? 0;
+  /** The keys other ROMs on this board hold: key -> that ROM's name (taken, so not offered). */
+  const takenKeys = (im: RomImage) => new Map(st.images.filter((o) => menuKey(o) !== menuKey(im) && keyOf(o))
+    .map((o) => [keyOf(o), name(o)] as const));
+  function startKeying(im: RomImage) {
+    setKeyDraft(keyOf(im));
+    setKeying(im);
   }
   function startNaming(im: RomImage) {
     const it = itemOf(im);
@@ -288,6 +302,10 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                       <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-row-once"
                             title="Booted once from ROM: — the next reset or power-on boots the default and removes it">{ONCE_TAG}</span>
                     )}
+                    {keyOf(im) > 0 && (
+                      <span className="ml-1.5 rounded-[4px] border px-1 py-px font-mono text-[10px]" style={{ color: 'var(--muted)', borderColor: 'var(--line)' }}
+                            data-testid="rom-row-key" title={`Hold ${keyLabel(keyOf(im))} at power-on or reset to boot it once`}>{keyLabel(keyOf(im))}</span>
+                    )}
                     {itemOf(im).hidden && !isDefaultImage(st, im) && (
                       <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-row-hidden">hidden in menu</span>
                     )}
@@ -330,6 +348,8 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                                           onClick={() => setDraft(moveTo(base(), i, 0))}>Move to top</DropdownMenuItem>
                         <DropdownMenuItem className={MENU_ITEM} disabled={off} data-testid="rom-menu-name"
                                           onClick={() => startNaming(im)}>Name on the Amiga…</DropdownMenuItem>
+                        <DropdownMenuItem className={MENU_ITEM} disabled={off} data-testid="rom-menu-key"
+                                          onClick={() => startKeying(im)}>Start-up key…</DropdownMenuItem>
                         <DropdownMenuItem className={`${MENU_ITEM} h-auto flex-col items-start gap-0 py-1.5 sm:h-auto`}
                                           disabled={off || isDefaultImage(st, im)} data-testid="rom-menu-hide"
                                           onClick={() => void saveItem(im, { hidden: !itemOf(im).hidden },
@@ -503,6 +523,27 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
         </div>
       </Modal>
 
+      <Modal open={keying !== null} onOpenChange={(o) => { if (!o) setKeying(null); }} width={440} dismissible={!asking}
+             testId="rom-menu-key-dialog" closeTestId="rom-menu-key-close" title="Start-up key"
+             subtitle={keying ? `Hold the key at power-on or reset to boot ${name(keying)} once, without the menu. The default stays.` : undefined}
+             footer={(
+               <>
+                 <span className="flex-1" />
+                 <button type="button" className={BOX_BTN} style={BOX_BTN_STYLE} disabled={asking} onClick={() => setKeying(null)}>Cancel</button>
+                 <button type="button" data-testid="rom-menu-key-save" disabled={asking}
+                         onClick={() => {
+                           const im = keying!;
+                           void saveItem(im, { key: keyDraft || undefined },
+                             keyDraft ? `Hold ${keyLabel(keyDraft)} at start-up to boot ${name(im)} once` : `${name(im)} has no start-up key`)
+                             .then((ok) => { if (ok) setKeying(null); });
+                         }}
+                         className="min-h-[38px] rounded-[10px] px-4 text-[13px] font-semibold disabled:opacity-50"
+                         style={{ background: 'var(--ink)', color: 'var(--surface)' }}>Save</button>
+               </>
+             )}>
+        {keying && <KeyPicker value={keyDraft} taken={takenKeys(keying)} onChange={setKeyDraft} />}
+      </Modal>
+
       <Modal open={removing !== null} onOpenChange={(o) => { if (!o) setRemoving(null); }} width={440} dismissible
              testId="rom-remove-dialog" closeTestId="rom-remove-close" title="Remove from the board?"
              subtitle={removing ? `${name(removing)} is not in ROM:, so the board holds the only copy.` : undefined}
@@ -536,4 +577,39 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   function bootRom(rom: RomRow) {
     return job('boot', { sha256: rom.sha256, size: rom.size, bus: rom.bus, crc: rom.crc32 }, `Booting ${rom.name} once`);
   }
+}
+
+/**
+ * The Start-up key dialog's choices: None or F1-F10; a key another ROM on this board holds shows as taken (whose) and
+ * can't be picked (the server refuses it too).
+ */
+export function KeyPicker({ value, taken, onChange }: { value: number; taken: Map<number, string>; onChange: (k: number) => void }) {
+  const keys = [0, ...Array.from({ length: MENU_KEY_MAX }, (_, n) => n + 1)];
+  return (
+    <div className="flex flex-col gap-3 px-6 py-4">
+      <div role="radiogroup" aria-label="Start-up key" className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+        {keys.map((k) => {
+          const by = taken.get(k);
+          const on = value === k;
+          return (
+            <button key={k} type="button" role="radio" aria-checked={on} disabled={!!by} data-testid={`rom-key-${k}`}
+                    title={by ? `Taken by ${by}` : undefined} onClick={() => onChange(k)}
+                    className="min-h-[38px] rounded-[10px] border px-2 text-[13px] disabled:cursor-not-allowed disabled:opacity-40"
+                    style={on ? { background: 'var(--ink)', color: 'var(--surface)', borderColor: 'var(--ink)' }
+                      : { background: 'var(--surface)', color: 'var(--ink)', borderColor: 'var(--line)' }}>
+              {k ? keyLabel(k) : 'None'}
+            </button>
+          );
+        })}
+      </div>
+      {taken.size > 0 && (
+        <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-key-taken">
+          Taken on this board: {[...taken].sort((a, b) => a[0] - b[0]).map(([k, n]) => `${keyLabel(k)} ${n}`).join(' · ')}
+        </span>
+      )}
+      <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
+        If a key that opens the boot menu is held too, the menu opens. Leave out keys a card in the Amiga uses at start-up.
+      </span>
+    </div>
+  );
 }

@@ -394,6 +394,14 @@ describe('Kickstart ROM help (2026-11-28)', () => {
       'Board settings', 'Name on the Amiga', "Hide from the Amiga", '5-60 s', 'without Wi-Fi', 'Amiga is on', '32 KB', 'RAD:'])
       expect(b.replace(/&apos;|’/g, "'")).toContain(w.replace(/’/g, "'"));
   });
+  it('boot-menu names the trigger choices and why, the start-up keys, the menu winning and the firmware needed (2026-11-28)', () => {
+    const b = bodyText('boot-menu').replace(/\s+/g, ' ').replace(/&apos;|’/g, "'");
+    for (const w of ['Some cards use these or Del at start-up', 'Open the menu at start-up when', 'the left button', 'Del',
+      'right button or Help', 'Start-up keys', 'Start-up key…', 'F1-F10', 'one ROM per key',
+      'Hold that key at power-on or reset to boot the ROM once', 'the default stays', 'the menu wins',
+      "need the board's latest firmware", 'refuses the left button and Del'])
+      expect(b).toContain(w);
+  });
   it('boot-menu names the ROM: folder: 16-bit boards, pages as you scroll, on board at once, others fetched, Esc back then out (2026-11-28)', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ');
     for (const w of ['The ROM: folder', 'On a 16-bit board', 'pages loading as you scroll', 'marked on board', 'boot at once',

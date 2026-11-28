@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
+  MENU_STARTUP_CHOICES, boardKeys, keyLabel, settleKeys, validStartup,
 } from './menu-config';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomState } from './state';
@@ -123,10 +124,62 @@ describe('the job schema', () => {
   const ok = { t: 'x', c: 10, k: 1, i: [{ c: 'ABCDEF01', s: 262144, n: 'n', o: '', h: 0 }] };
   it('lower-cases the crc and refuses bad values', () => {
     expect(romJobArgsSchemas.menu.parse(ok).i[0].c).toBe('abcdef01');
-    for (const bad of [{ ...ok, c: 2 }, { ...ok, c: 61 }, { ...ok, k: 4 }, { ...ok, t: 'x'.repeat(33) },
+    for (const bad of [{ ...ok, c: 2 }, { ...ok, c: 61 }, { ...ok, k: 16 }, { ...ok, t: 'x'.repeat(33) },
       { ...ok, i: Array.from({ length: 33 }, () => ok.i[0]) }, { ...ok, i: [{ ...ok.i[0], n: 'x'.repeat(33) }] },
       { ...ok, i: [{ ...ok.i[0], o: 'x'.repeat(25) }] }, { ...ok, i: [{ ...ok.i[0], h: 2 }] }]) {
       expect(romJobArgsSchemas.menu.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe('start-up triggers and ROM keys (2026-11-28)', () => {
+  it('offers the six trigger choices in order, right mouse button the default', () => {
+    expect(MENU_STARTUP_CHOICES.map((c) => c.value)).toEqual([0, 1, 4, 2, 8, 3]);
+    expect(MENU_STARTUP_CHOICES.map((c) => c.label)).toEqual([
+      'Off', 'Right mouse button held (default)', 'Left mouse button held', 'Help key held', 'Del key held', 'Right mouse button or Help',
+    ]);
+    expect(DEFAULT_MENU.startup).toBe(1);
+    expect([0, 1, 2, 3, 4, 8, 15].every(validStartup)).toBe(true);
+    expect([16, -1, 1.5, '1', null].some(validStartup)).toBe(false);
+  });
+  it('normaliseMenu keeps a key 1-10 and drops anything else', () => {
+    const n = normaliseMenu({ items: { a: { key: 1 }, b: { key: 10 }, c: { key: 0 }, d: { key: 11 }, e: { key: 2.5 }, f: { name: 'x', key: -1 } } });
+    expect(n.items).toEqual({ a: { key: 1 }, b: { key: 10 }, f: { name: 'x' } });
+    expect(keyLabel(3)).toBe('F3');
+  });
+  it('sends f only for a ROM with a key, and a trigger bit set as k', () => {
+    const cfg: RomMenuConfig = { ...DEFAULT_MENU, startup: 12, items: { [menuKey(img('bbbbbbbb', 262144))]: { key: 10 } } };
+    const a = buildMenuArgs(st(), lib, cfg);
+    expect(a.k).toBe(12);
+    expect(a.i[1]).toMatchObject({ c: 'bbbbbbbb', f: 10 });
+    expect(a.i[0]).not.toHaveProperty('f');
+    expect(a.i[2]).not.toHaveProperty('f');
+    expect(romJobArgsSchemas.menu.safeParse(a).success).toBe(true);
+  });
+  it('boardKeys: two ROMs sharing a key (one added back) -- the first in board order keeps it, on the card and the wire', () => {
+    const items = { [menuKey(img('aaaaaaaa'))]: { key: 4 }, [menuKey(img('cccccccc', 524288, null, null))]: { key: 4 }, [menuKey(img('bbbbbbbb', 262144))]: { key: 2 } };
+    const cfg = { ...DEFAULT_MENU, items };
+    expect([...boardKeys(st(), cfg)]).toEqual([['aaaaaaaa:524288', 4], ['bbbbbbbb:262144', 2]]);
+    expect(buildMenuArgs(st(), lib, cfg).i.map((x) => x.f)).toEqual([4, 2, undefined]);
+  });
+  it('settleKeys: refuses a key another ROM on the board holds, moves one only an absent ROM holds, never checks a kept key', () => {
+    const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';
+    const stored = { ...DEFAULT_MENU, items: { [A]: { key: 3 }, [GONE]: { name: 'Old', key: 5 } } };
+    expect(settleKeys(st(), stored, { ...stored, items: { ...stored.items, [B]: { key: 3 } } }, [B])).toBe('key_taken');
+    expect(settleKeys(st(), stored, { ...stored, items: { ...stored.items, [B]: { key: 5 } } }, [B]))
+      .toEqual({ ...stored, items: { [A]: { key: 3 }, [GONE]: { name: 'Old' }, [B]: { key: 5 } } });
+    // A rename of A, which keeps its key 3, while a stale duplicate exists: not a clash.
+    const dup = { ...stored, items: { ...stored.items, [B]: { key: 3 } } };
+    expect(settleKeys(st(), dup, { ...dup, items: { ...dup.items, [A]: { name: 'A', key: 3 } } }, [A])).not.toBe('key_taken');
+    // Clearing a key and a board-only save are never refused.
+    expect(settleKeys(st(), stored, { ...stored, items: { ...stored.items, [A]: {} } }, [A])).not.toBe('key_taken');
+    expect(settleKeys(st(), stored, { ...stored, title: 'x' }, [])).not.toBe('key_taken');
+  });
+  it('the job schema takes k 0-15 and f 0-10, and nothing else', () => {
+    const it0 = { c: 'abcdef01', s: 262144, n: 'n', o: '', h: 0 };
+    for (const k of [0, 3, 4, 8, 15]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(true);
+    for (const k of [16, -1, 1.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(false);
+    for (const f of [0, 1, 10]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(true);
+    for (const f of [11, -1, '1', 2.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(false);
   });
 });

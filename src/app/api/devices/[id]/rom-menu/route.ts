@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { requireOrg } from '@/lib/session';
 import { getRomMenu, saveRomMenu } from '@/lib/rom/menu';
-import { MENU_ITEMS_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '@/lib/rom/menu-config';
+import { MENU_ITEMS_MAX, MENU_KEY_MAX, MENU_STARTUP_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '@/lib/rom/menu-config';
 
 // Same session-cookie CSRF stance as the rom-jobs route. Text is cut and made Latin-1 on the way in (menu-config.ts).
 // Every field is optional: a save sends only what it changes (a ROM's item from the card, or the board settings), and
@@ -9,13 +9,16 @@ import { MENU_ITEMS_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '
 const body = z.object({
   title: z.string().max(200).optional(),
   countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60').optional(),
-  startup: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  // A trigger bit set (menu-config.ts MenuStartup): right button 1, Help 2, left button 4, Del 8.
+  startup: z.number().int().min(0).max(MENU_STARTUP_MAX).optional(),
   items: z.array(z.object({
     crc: z.string().regex(/^[0-9a-fA-F]{8}$/),
     size: z.union([z.literal(262144), z.literal(524288)]),
     name: z.string().max(200).optional(),
     note: z.string().max(200).optional(),
     hidden: z.boolean().optional(),
+    // The start-up key: 1-10 = F1-F10, 0 none. Unique on the board: saveRomMenu refuses a taken one (409 key_taken).
+    key: z.number().int().min(0).max(MENU_KEY_MAX).optional(),
   })).max(MENU_ITEMS_MAX).default([]),
 });
 
@@ -43,7 +46,7 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
   }
   const { title, countdown, startup, items } = parsed.data;
   const keyed: Record<string, RomMenuItem> = {};
-  for (const it of items) keyed[`${it.crc.toLowerCase()}:${it.size}`] = { name: it.name, note: it.note, hidden: it.hidden };
+  for (const it of items) keyed[`${it.crc.toLowerCase()}:${it.size}`] = { name: it.name, note: it.note, hidden: it.hidden, key: it.key };
 
   const r = await saveRomMenu(orgId, userId ?? null, deviceId, { title, countdown, startup, items: keyed });
   if (r.ok) return Response.json({ ok: true, job: r.job, menu: r.config });

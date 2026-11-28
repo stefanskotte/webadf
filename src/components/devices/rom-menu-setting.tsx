@@ -11,6 +11,14 @@ export type MenuDraft = { title: string; countdown: number; startup: MenuStartup
 const countdownChoices = (v: number): number[] => (MENU_COUNTDOWN_CHOICES as readonly number[]).includes(v)
   ? [...MENU_COUNTDOWN_CHOICES] : [...MENU_COUNTDOWN_CHOICES, v].sort((a, b) => a - b);
 
+/** The trigger choices, plus a stored bit set made some other way (shown by its parts, so the select never lies). */
+export function startupChoices(v: MenuStartup): { value: MenuStartup; label: string }[] {
+  if (MENU_STARTUP_CHOICES.some((c) => c.value === v)) return MENU_STARTUP_CHOICES;
+  const parts = [[1, 'right mouse button'], [4, 'left mouse button'], [2, 'Help'], [8, 'Del']] as const;
+  const words = parts.filter(([b]) => v & b).map(([, w]) => w).join(' or ');
+  return [...MENU_STARTUP_CHOICES, { value: v, label: words ? `${words[0].toUpperCase()}${words.slice(1)} held` : `Setting ${v}` }];
+}
+
 const FIELD = 'min-h-[38px] w-full rounded-[10px] border px-3 text-[13px] disabled:opacity-50 sm:max-w-[320px]';
 const FIELD_STYLE = { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' } as const;
 
@@ -46,11 +54,15 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
         Open the menu at start-up when…
         <select value={value.startup} disabled={busy} data-testid={`rom-menu-startup-${id}`}
                 onChange={(e) => onChange({ ...value, startup: Number(e.target.value) as MenuStartup })} className={FIELD} style={FIELD_STYLE}>
-          {MENU_STARTUP_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          {startupChoices(value.startup).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
         </select>
       </label>
+      <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-menu-startup-note-${id}`}>
+        Some expansion cards use the right button, Help or Del at start-up themselves: pick one yours doesn&apos;t. The left
+        button and Del need the board&apos;s latest firmware.
+      </span>
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
-        What the Amiga&apos;s boot menu shows. Names and hiding are set per ROM, from its ⋯ menu on the card.
+        What the Amiga&apos;s boot menu shows. Names, hiding and start-up keys are set per ROM, from its ⋯ menu on the card.
       </span>
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-menu-amiga-on-${id}`}>
         These settings are saved to the adapter only while the Amiga is on.
