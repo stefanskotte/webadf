@@ -159,14 +159,21 @@ static void cmd_menu_get(int port) {
     if (s) { report(port, s); return; }
     if (!len) { printf("rom %c: no menu settings stored (the menu uses its defaults)\n", 'A' + port); return; }
     if (!menu_config_parse(blob, len, &m)) { printf("rom %c: the stored settings (%u bytes) don't parse\n", 'A' + port, len); return; }
-    static const char *const TRIG[] = {"off", "right mouse button", "Help", "either"};
+    // The start-up trigger is a bit set (menu_config.h MENU_TRIGGER_*): each one held opens the menu.
+    char trig[64] = "";
+    static const char *const BIT[] = {"right mouse button", "Help", "left mouse button", "Del"};
+    for (int b = 0; b < 4; b++)
+        if (m.trigger & (1u << b)) snprintf(trig + strlen(trig), sizeof trig - strlen(trig), "%s%s", trig[0] ? " or " : "", BIT[b]);
     printf("rom %c: menu settings (%u bytes): title \"%s\", countdown %s, start-up trigger %s, %d item(s)\n", 'A' + port,
-           len, m.title[0] ? m.title : MENU_TITLE_DEF, m.countdown ? "on" : "off", TRIG[m.trigger & 3], m.n);
+           len, m.title[0] ? m.title : MENU_TITLE_DEF, m.countdown ? "on" : "off", trig[0] ? trig : "off", m.n);
     if (m.countdown) printf("rom %c: countdown %u s\n", 'A' + port, m.countdown);
     for (int i = 0; i < m.n; i++)
-        printf("rom %c: crc32 %08lx %4lu KB%s  \"%s\"  \"%s\"\n", 'A' + port, (unsigned long)m.item[i].crc,
-               (unsigned long)(m.item[i].size / 1024), m.item[i].flags & MENU_FLAG_HIDDEN ? "  hidden" : "", m.item[i].name,
-               m.item[i].note);
+        printf("rom %c: crc32 %08lx %4lu KB%s%s%s  \"%s\"  \"%s\"\n", 'A' + port, (unsigned long)m.item[i].crc,
+               (unsigned long)(m.item[i].size / 1024), m.item[i].flags & MENU_FLAG_HIDDEN ? "  hidden" : "",
+               m.item[i].flags & MENU_FLAG_LIBRARY ? "  library" : "",
+               (m.item[i].flags >> MENU_FLAG_KEY_SHIFT) ? (const char *[]){"", "  F1", "  F2", "  F3", "  F4", "  F5", "  F6",
+                   "  F7", "  F8", "  F9", "  F10", "", "", "", "", ""}[m.item[i].flags >> MENU_FLAG_KEY_SHIFT & 15] : "",
+               m.item[i].name, m.item[i].note);
 }
 
 static const char HELP[] =

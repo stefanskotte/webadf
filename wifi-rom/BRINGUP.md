@@ -285,3 +285,10 @@ confirmed 16-bit ROMs (15: one page), `on board` beside those the board holds, t
 bench: a second page (the library has 15 confirmed 16-bit ROMs; paging is covered by host tests and the WinUAE model).
 The same day the ROM: library learned which bus a ROM is for with certainty: the 56 official Kickstarts by crc (WinUAE's
 list); any other ROM is "machine not set" until the user confirms 16 or 32-bit, and can't reach a board before that.
+
+**Start-up triggers and ROM keys (2026-11-28, A500+; from the Discord thread: kavanoz, Pillock).** Set from webadf
+(Board settings, a ROM's Start-up key…): F1 on Kickstart 1.3, F1 pressed just after a reset (PiKVM's converter, the
+grace window): `F1 held: entry 3 boots once (the default stays)`, the 1.3 screen, check 1.36 s (the keyboard wait).
+Trigger Left mouse button: held through a reset -> the menu (check 3.6 ms). Trigger Del: pressed after the reset ->
+the menu (check 1.25 s). Settings put back afterwards (right mouse button, no keys). The main board's console now
+prints the trigger bit set and each item's key.

@@ -184,7 +184,7 @@ static void test_menu_get(void) {
     CHECK(menu_len > 0);
     run("rom b menu-get");
     CHECK_HAS(out, "rom B: menu settings");
-    CHECK_HAS(out, "title \"My Amiga\", countdown on, start-up trigger either, 1 item(s)");
+    CHECK_HAS(out, "title \"My Amiga\", countdown on, start-up trigger right mouse button or Help, 1 item(s)");
     CHECK_HAS(out, "countdown 20 s");
     CHECK_HAS(out, "crc32 deadbeef  512 KB  hidden  \"Kickstart 3.2\"  \"A1200\"");
 
