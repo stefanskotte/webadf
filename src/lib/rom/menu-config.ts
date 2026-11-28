@@ -30,16 +30,11 @@ export const MENU_STARTUP_CHOICES: { value: MenuStartup; label: string }[] = [
   { value: 3, label: 'Right mouse button or Help' },
 ];
 
-/**
- * The card's "Boot menu" fact: what opens the menu at start-up (the trigger bit set: bit 0 right mouse, 1 Help, 2 left
- * mouse, 3 Del), and the F-keys handed out on the board, e.g. "Hold the right mouse button at start-up · F1, F3 set".
- */
-export function startupSummary(startup: MenuStartup, keys: Iterable<number> = []): string {
+/** The card's "Boot menu" fact: what opens the menu at start-up (bit 0 right mouse, 1 Help, 2 left mouse, 3 Del). */
+export function startupSummary(startup: MenuStartup): string {
   const held = ([[1, 'the right mouse button'], [4, 'the left mouse button'], [2, 'Help'], [8, 'Del']] as const)
     .filter(([bit]) => startup & bit).map(([, w]) => w);
-  const how = held.length ? `Hold ${held.join(' or ')} at start-up` : 'Not opened at start-up';
-  const ks = [...keys].filter(validKey).sort((a, b) => a - b);
-  return ks.length ? `${how} · ${ks.map(keyLabel).join(', ')} set` : how;
+  return held.length ? `Hold ${held.join(' or ')} at start-up` : 'Not opened at start-up';
 }
 
 /** A ROM's start-up key: 1-10 = F1-F10 (held at power-on or reset, it boots that ROM once). Unique on a board. */
