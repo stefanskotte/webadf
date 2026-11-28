@@ -46,14 +46,14 @@ export async function GET(request: Request) {
     .orderBy(asc(roms.name), asc(roms.id));
   const seen = new Set<string>();
   const all = rows.filter((r) => {
-    const k = `${r.crc32}:${r.size}`;
+    const k = `${r.crc32.toLowerCase()}:${r.size}`;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
   });
   const page: LibraryPage = {
     total: all.length,
-    items: all.slice(offset, offset + Math.min(limit, LIBRARY_PAGE_MAX)).map((r) => ({ c: r.crc32, s: r.size, n: menuName(r.name) })),
+    items: all.slice(offset, offset + Math.min(limit, LIBRARY_PAGE_MAX)).map((r) => ({ c: r.crc32.toLowerCase(), s: r.size, n: menuName(r.name) })),
   };
   return Response.json(page, { headers: { 'cache-control': 'no-store' } });
 }
