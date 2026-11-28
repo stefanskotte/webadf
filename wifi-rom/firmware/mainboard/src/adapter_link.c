@@ -12,7 +12,7 @@
 
 #define LINK_BAUD   1000000
 #define FRAME_MAX   1100          // the largest request: WRITE_DATA, 6 + 1024 bytes
-_Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= 1040, "a full LIB_PAGE must fit (the adapter: LINK_RX_MAX 1040)");
+_Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= LINK_ADAPTER_RX_MAX, "a full LIB_PAGE must fit");
 #define RESP_MAX    1100
 
 typedef struct {

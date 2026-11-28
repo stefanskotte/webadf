@@ -264,9 +264,9 @@ rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uin
     return r;
 }
 
-rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, char *out, uint32_t cap) {
+rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body) {
     char path[96];
-    if (cap) out[0] = 0;
+    *body = NULL;
     snprintf(path, sizeof path, "/api/device/rom/library?offset=%lu&limit=%lu", (unsigned long)offset,
              (unsigned long)limit);
     int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
@@ -276,12 +276,11 @@ rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, 
                 s_resp.status, s_body.buf);
         return common_status(s_resp.status, s_body.buf);
     }
-    if (s_body.truncated || (uint32_t)s_body.len >= cap) {
-        wf_logf(WF_WARN, "rom library %lu+%lu: over %lu bytes", (unsigned long)offset, (unsigned long)limit,
-                (unsigned long)(cap ? cap - 1 : 0));
+    if (s_body.truncated) {
+        wf_logf(WF_WARN, "rom library %lu+%lu: over %d bytes", (unsigned long)offset, (unsigned long)limit, BODY_MAX);
         return RC_RETRY;
     }
-    memcpy(out, s_body.buf, (size_t)s_body.len + 1);
+    *body = s_body.buf;
     return RC_OK;
 }
 

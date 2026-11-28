@@ -498,13 +498,14 @@ static void run_fetch(rom_client_t *c, const char *token, link_ref_t want) {
     watch_ms(5000, true);
 }
 
-static bool lib_page(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap) {
+static const char *lib_page(void *ctx, uint32_t offset, uint8_t limit) {
     job_net_t *n = ctx;
-    rc_result_t r = rc_get_library(n->c, n->token, offset, limit, body, cap);
+    const char *body;
+    rc_result_t r = rc_get_library(n->c, n->token, offset, limit, &body);
     tls_release_if_unreusable();
     if (r != RC_OK) wf_logf(WF_WARN, "menu folder: page %lu+%u failed (%d, HTTP %lu)", (unsigned long)offset, limit,
                             (int)r, (unsigned long)n->c->http_status);
-    return r == RC_OK;
+    return r == RC_OK ? body : NULL;
 }
 
 // The menu's ROM: folder: is a page to ask for now (from the watch's look)?

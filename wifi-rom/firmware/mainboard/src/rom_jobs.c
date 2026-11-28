@@ -758,15 +758,19 @@ static link_ref_t page_key(rom_page_want_t w) { return (link_ref_t){w.offset, (u
 
 bool rom_page_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, rom_page_want_t *want) {
     rom_page_want_t w;
-    if (!rom_page_wanted(b, &w)) { g->seen = g->tried = false; return false; }
+    if (!rom_page_wanted(b, &w)) { g->seen = g->tried = false; g->fails = 0; return false; }
     link_ref_t k = page_key(w);
     if (!g->seen || k.crc != g->want.crc || k.size != g->want.size) {
         g->seen = true;
         g->tried = false;
+        g->fails = 0;
         g->want = k;
         g->seen_ms = now_ms;
+    } else if (g->tried && g->fails <= ROM_PAGE_RETRIES && now_ms - g->tried_ms >= ROM_PAGE_RETRY_MS) {
+        g->tried = false;   // a quick retry: the adapter still waits for it
     } else if (g->tried && now_ms - g->seen_ms >= ROM_FETCH_AGAIN_MS) {
         g->tried = false;   // the adapter's 60 s no-progress rule has ended the old request: a retry (Return) stands
+        g->fails = 0;
         g->seen_ms = now_ms;
     }
     if (g->tried) return false;
@@ -775,14 +779,17 @@ bool rom_page_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, ro
 }
 
 void rom_page_tried(rom_fetch_gate_t *g, rom_page_want_t want, bool ok, uint32_t now_ms) {
-    if (ok) { g->seen = g->tried = false; return; }   // taken: the same offset asked again is a new request
+    if (ok) { g->seen = g->tried = false; g->fails = 0; return; }   // taken: the same offset asked again is new
     link_ref_t k = page_key(want);
     if (!g->seen || k.crc != g->want.crc || k.size != g->want.size) {
         g->seen = true;
         g->want = k;
         g->seen_ms = now_ms;
+        g->fails = 0;
     }
     g->tried = true;
+    if (g->fails < 255) g->fails++;
+    g->tried_ms = now_ms;
 }
 
 // A UTF-8 sequence's code point at p (*len its bytes), or -1 for a malformed one (*len 1: the byte skipped).
@@ -850,6 +857,29 @@ static bool read_name(const char *p, char *out, uint8_t *len, const char **end) 
     return true;
 }
 
+// The {...} starting at p, nested objects and arrays inside it too (strings walked whole): a copy into out, *end just
+// past it. False if it isn't one, isn't closed, or doesn't fit.
+static bool take_item(const char *p, char *out, size_t cap, const char **end) {
+    if (*p != '{') return false;
+    const char *q = p;
+    int depth = 0;
+    for (; *q; q++) {
+        if (*q == '"') {
+            for (q++; *q && *q != '"'; q += q[0] == '\\' && q[1] ? 2 : 1) {}
+            if (!*q) return false;
+        } else if (*q == '{' || *q == '[') {
+            depth++;
+        } else if (*q == '}' || *q == ']') {
+            if (--depth == 0) break;
+        }
+    }
+    if (*q != '}' || (size_t)(q - p + 1) >= cap) return false;
+    memcpy(out, p, (size_t)(q - p + 1));
+    out[q - p + 1] = 0;
+    *end = q + 1;
+    return true;
+}
+
 static bool parse_lib_item(const char *obj, link_lib_entry_t *e) {
     const char *p;
     char crc[16];
@@ -877,7 +907,7 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page) {
     p = skip_ws(p + 1);
     if (*p == ']') return true;
     for (;;) {
-        if (!take_object(p, obj, sizeof obj, &p) || !parse_lib_item(obj, &e)) return false;
+        if (!take_item(p, obj, sizeof obj, &p) || !parse_lib_item(obj, &e)) return false;
         if (page->n < max) page->e[page->n++] = e;   // more than asked: the first ones (still from offset on)
         p = skip_ws(p);
         if (*p == ']') return true;
@@ -893,10 +923,9 @@ const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env) {
     if (st) return rom_job_link_word(st);
     if (h.proto < LINK_PROTO_PAGE || !h.want_page || h.want_offset != want.offset || h.want_limit != want.limit)
         return ERR_WANT_GONE;
-    static char body[ROM_LIB_BODY_MAX + 1];
     uint8_t ask = want.limit < LINK_LIB_PAGE_MAX ? want.limit : LINK_LIB_PAGE_MAX;
-    body[0] = 0;
-    if (!env->library(env->ctx, want.offset, ask, body, sizeof body)) return ERR_DOWNLOAD;
+    const char *body = env->library(env->ctx, want.offset, ask);   // parsed where it lies (the client's buffer)
+    if (!body) return ERR_DOWNLOAD;
     static rom_lib_page_t page;
     if (!rom_lib_parse(body, ask, &page)) return ERR_PAGE_BAD;
     st = link_lib_page(want.port, page.total, want.offset, page.e, page.n);

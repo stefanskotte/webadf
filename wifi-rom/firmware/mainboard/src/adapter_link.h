@@ -140,6 +140,7 @@ link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len)
 // names Latin-1 printable, len <= LINK_LIB_NAME_MAX). Sent ONCE, no BUSY wait: the adapter takes it only while its
 // menu waits for exactly that offset (BUSY: the want is gone or another). LINK_E_ARGS also for n or a len too big.
 #define LINK_LIB_PAGE_MAX 20
+#define LINK_ADAPTER_RX_MAX 1040   // the adapter's request buffer (adapter link.h LINK_RX_MAX): no frame may be longer
 #define LINK_LIB_NAME_MAX 32
 typedef struct {
     uint32_t crc, size;

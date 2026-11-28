@@ -60,8 +60,9 @@ typedef struct {
     // buf; true with *len on a whole 200 answer, sha256 its X-Rom-Sha256 header ("" if none).
     bool (*download_ref)(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]);
     // The boot menu's ROM: folder (may be NULL: no pages): GET a page of the library (offset, at most limit entries)
-    // into body (cap bytes, NUL-terminated); true on a whole 200 answer that fits.
-    bool (*library)(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap);
+    // into a NUL-terminated body (the client's own buffer, valid until its next request): NULL unless a whole 200
+    // answer that fits.
+    const char *(*library)(void *ctx, uint32_t offset, uint8_t limit);
 } rom_job_env_t;
 
 // --- the parsed arguments (exposed for the host tests) ---
@@ -115,6 +116,8 @@ typedef struct {
     bool seen, tried;
     link_ref_t want;     // the want as last seen
     uint32_t seen_ms;    // when it was first seen (this choice)
+    uint8_t fails;       // pages only: failed tries of this want so far (the quick retries)
+    uint32_t tried_ms;   // pages only: when the last one failed
 } rom_fetch_gate_t;
 // True with *want when a fetch should start now (b: the watch's look).
 bool rom_fetch_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, link_ref_t *want);
@@ -140,12 +143,16 @@ typedef struct {
 bool rom_page_wanted(const rom_board_t *b, rom_page_want_t *want);
 // As rom_fetch_due/rom_fetch_tried, for page wants (keyed by offset and limit; the gate is the caller's own, apart
 // from the fetch's). rom_page_tried with ok (the adapter took the page): the gate forgets it, so the same offset asked
-// again later (the folder entered again) goes at once; else it waits while it stands, as a fetch does.
+// again later (the folder entered again) goes at once. A failed one (a Wi-Fi blip, a server hiccup: a page is small
+// and asking again is harmless) is tried again ROM_PAGE_RETRY_MS after each failure while it stands, up to
+// ROM_PAGE_RETRIES times; then it waits as a fetch does (gone and back, another want, or ROM_FETCH_AGAIN_MS).
+#define ROM_PAGE_RETRY_MS 2500u
+#define ROM_PAGE_RETRIES  3
 bool rom_page_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, rom_page_want_t *want);
 void rom_page_tried(rom_fetch_gate_t *g, rom_page_want_t want, bool ok, uint32_t now_ms);
 
-// The server's page, {"total":N,"items":[{"c":"crc 8 hex","s":size,"n":"name"},...]}: at most limit (and
-// LINK_LIB_PAGE_MAX) items taken, in order (more: the first ones; a prefix is still entries offset.. on). Names from
+// The server's page, {"total":N,"items":[{"c":"crc 8 hex","s":size,"n":"name"},...]} (other members of an item, nested
+// values too, are skipped: room for the server to add some): at most limit (and LINK_LIB_PAGE_MAX) items taken, in order (more: the first ones; a prefix is still entries offset.. on). Names from
 // UTF-8 (or \u escapes) to Latin-1, anything not printable Latin-1 as '?', cut at LINK_LIB_NAME_MAX bytes. False if
 // the JSON doesn't fit that shape (an item without a crc of 8 hex digits, a size or a name; no total).
 typedef struct {
@@ -158,5 +165,4 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page);
 // Answers a page want: a fresh HELLO (still that want), the page from the server (env->library), parsed, then one
 // LIB_PAGE (link_lib_page: no BUSY wait). NULL when the adapter took it, else a short word for the log (nothing sent
 // on a server error or a page that doesn't parse).
-#define ROM_LIB_BODY_MAX 6144
 const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env);

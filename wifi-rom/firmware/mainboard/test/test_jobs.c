@@ -358,14 +358,12 @@ static int s_lib_gets;
 static uint32_t s_lib_offset, s_lib_limit;
 static int s_lib_move_want_port = -1;   // >= 0: the menu asks for another offset during the request (scrolled on)
 
-static bool fake_library(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap) {
+static const char *fake_library(void *ctx, uint32_t offset, uint8_t limit) {
     s_lib_gets++;
     s_lib_offset = offset;
     s_lib_limit = limit;
     if (s_lib_move_want_port >= 0) F[s_lib_move_want_port].hello.want_offset += 20;
-    if (!s_lib_body || strlen(s_lib_body) >= cap) return false;
-    strcpy(body, s_lib_body);
-    return true;
+    return s_lib_body;
 }
 
 static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref,
@@ -1853,6 +1851,12 @@ static void test_lib_parse(void) {
     // a key-shaped name never read as a key; item keys never read as the top's
     CHECK(rom_lib_parse("{\"items\":[{\"n\":\"total\",\"c\":\"00000001\",\"s\":1}],\"total\":3}", 20, &pg) &&
           pg.total == 3 && pg.n == 1 && pg.e[0].len == 5);
+    // other members of an item, nested objects and arrays too (with braces in their strings): skipped
+    CHECK(rom_lib_parse("{\"total\":2,\"items\":[{\"c\":\"00000001\",\"x\":{\"n\":\"no\",\"y\":[1,{\"z\":\"}]\"}]},"
+                        "\"s\":1,\"tags\":[\"a\",\"b\"],\"n\":\"yes\"},{\"c\":\"00000002\",\"s\":2,\"n\":\"two\",\"m\":null}]}",
+                        20, &pg));
+    CHECK(pg.n == 2 && pg.e[0].crc == 1 && pg.e[0].len == 3 && !memcmp(pg.e[0].name, "yes", 3) && pg.e[1].crc == 2);
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":1,\"n\":\"a\",\"x\":{\"y\":1}]}", 20, &pg));
     // refused: no total, no items, a crc that isn't 8 hex digits, no size, no name, a fractional size, not an array
     CHECK(!rom_lib_parse("{\"items\":[]}", 20, &pg));
     CHECK(!rom_lib_parse("{\"total\":0}", 20, &pg));
@@ -1949,7 +1953,7 @@ static void test_page_run(void) {
 
     // a full page of the longest names: one frame, the adapter takes it
     page_board(0, 20);
-    static char big[ROM_LIB_BODY_MAX];
+    static char big[6144];
     int o = snprintf(big, sizeof big, "{\"total\":100,\"items\":[");
     for (int i = 0; i < 20; i++) {
         o += snprintf(big + o, sizeof big - (size_t)o, "%s{\"c\":\"%08x\",\"s\":524288,\"n\":\"", i ? "," : "", i);
@@ -2033,12 +2037,39 @@ static void test_page_gate(void) {
     CHECK(rom_page_due(&g, look(), 1000, &w) && w.offset == 0);
     rom_page_tried(&g, w, true, 1200);
     CHECK(rom_page_due(&g, look(), 1300, &w) && w.offset == 0);   // asked again (folder entered again): at once
-    rom_page_tried(&g, w, false, 1400);
-    CHECK(!rom_page_due(&g, look(), 2400, &w));                   // failed: not again while it stands
+    // failed (a Wi-Fi blip): tried again ROM_PAGE_RETRY_MS after each failure, ROM_PAGE_RETRIES times, while it stands
+    uint32_t t = 1400;
+    rom_page_tried(&g, w, false, t);
+    for (int i = 0; i < ROM_PAGE_RETRIES; i++) {
+        CHECK(!rom_page_due(&g, look(), t + ROM_PAGE_RETRY_MS - 1, &w));
+        CHECK(rom_page_due(&g, look(), t + ROM_PAGE_RETRY_MS, &w) && w.offset == 0);
+        t += ROM_PAGE_RETRY_MS + 300;
+        rom_page_tried(&g, w, false, t);
+    }
+    // then the fetch's rule: not again while it stands, until the adapter's 60 s are over (from the first sighting)
+    CHECK(!rom_page_due(&g, look(), t + ROM_PAGE_RETRY_MS, &w));
     CHECK(!rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS - 1, &w));
     CHECK(rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS, &w));   // the adapter's timeout has passed: a retry
     rom_page_tried(&g, w, false, 1300 + ROM_FETCH_AGAIN_MS + 100);
     CHECK(!rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS + 1000, &w));
+    CHECK(rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS + 100 + ROM_PAGE_RETRY_MS, &w));   // quick retries anew
+    // a quick retry that works: forgotten, the next failure starts its own retries
+    rom_page_tried(&g, w, true, 1300 + ROM_FETCH_AGAIN_MS + 3000);
+    CHECK(rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS + 3001, &w));
+    rom_page_tried(&g, w, false, 70000);
+    CHECK(rom_page_due(&g, look(), 70000 + ROM_PAGE_RETRY_MS, &w));
+    rom_page_tried(&g, w, false, 80000);
+    // a fetch gate never quick-retries (a 512 KB download): its 60 s rule as before
+    rom_fetch_gate_t fg0;
+    memset(&fg0, 0, sizeof fg0);
+    char sha0[65];
+    uint32_t crc0 = fetch_board(sha0);
+    link_ref_t r0;
+    CHECK(rom_fetch_due(&fg0, look(), 1000, &r0) && r0.crc == crc0);
+    rom_fetch_tried(&fg0, r0, 1500);
+    CHECK(!rom_fetch_due(&fg0, look(), 1500 + ROM_PAGE_RETRY_MS, &r0));
+    CHECK(!rom_fetch_due(&fg0, look(), 1000 + ROM_FETCH_AGAIN_MS - 1, &r0));
+    page_board(0, 20);
     // another offset: at once
     F[0].hello.want_offset = 20;
     CHECK(rom_page_due(&g, look(), 100000, &w) && w.offset == 20);
