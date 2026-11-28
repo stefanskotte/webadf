@@ -17,7 +17,7 @@ const { devices } = await import('@/db/schema/devices');
 const { romJobs } = await import('@/db/schema/roms');
 const { hashDeviceToken } = await import('@/lib/device-token');
 const { diskStore } = await import('@/lib/storage');
-const { registerRom, listRoms, deleteRom } = await import('./library');
+const { registerRom, listRoms, deleteRom, setRomBus } = await import('./library');
 const { makeTestRom, swap16 } = await import('./test-rom');
 const { encodeWrom, decodeWrom } = await import('./wrom');
 const { GET } = await import('@/app/api/device/rom/[sha256]/route');
@@ -40,6 +40,13 @@ const getRef = (tok: string | null, ref: string) => GET_REF(
 
 const rom = makeTestRom({ ver: 47, rev: 111, size: 524288 });
 const s = sha(rom);
+/** Added by a person and confirmed 16-bit, as the ROM: row's Machine control does it. */
+async function reg16(name: string, bytes: Uint8Array) {
+  const { rom: row } = await registerRom('d1', null, { files: [{ name, bytes }], sourceName: name });
+  const r = await setRomBus('d1', row.id, 16, { notify: false });
+  if (!r.ok) throw new Error(r.reason);
+  return r.rom;
+}
 
 beforeAll(async () => {
   await admin(`drop database if exists ${DB} with (force)`);
@@ -57,13 +64,13 @@ beforeAll(async () => {
     { id: 'o16', orgId: 'd2', name: 'Other16', tokenHash: hashDeviceToken('t-o16'), kind: 'rom', romState: boardState(16) },
     { id: 'f16', orgId: 'd1', name: 'Floppy16', tokenHash: hashDeviceToken('t-f16'), romState: boardState(16) },
   ]);
-  await registerRom('d1', null, { files: [{ name: 'k.rom', bytes: rom }], sourceName: 'k.rom' });
+  await reg16('k.rom', rom);
 });
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
 describe('GET /api/device/rom/[sha256]', () => {
   it('serves header + payload to the owning ROM board', async () => {
-    const r = await get('t-b1', s);
+    const r = await get('t-r16', s);
     expect(r.status).toBe(200);
     expect(r.headers.get('content-type')).toBe('application/octet-stream');
     expect(r.headers.get('cache-control')).toBe('no-store');
@@ -82,10 +89,21 @@ describe('GET /api/device/rom/[sha256]', () => {
   it('404 once the ROM is deleted', async () => {
     const r2 = makeTestRom({ ver: 40, rev: 68, size: 262144 });
     const s2 = sha(r2);
-    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'x.rom', bytes: r2 }], sourceName: 'x.rom' });
-    expect((await get('t-b1', s2)).status).toBe(200);
+    const row = await reg16('x.rom', r2);
+    expect((await get('t-r16', s2)).status).toBe(200);
     await deleteRom('d1', row.id);
-    expect((await get('t-b1', s2)).status).toBe(404);
+    expect((await get('t-r16', s2)).status).toBe(404);
+  });
+  it('404 for a ROM whose machine is not set, for a board of the other bus, and for a board with no report', async () => {
+    const r8 = makeTestRom({ ver: 45, rev: 1, size: 524288 });
+    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'own.rom', bytes: r8 }], sourceName: 'own.rom' });
+    expect(row.busConfirmed).toBe(false);
+    expect((await get('t-r16', sha(r8))).status).toBe(404);
+    await setRomBus('d1', row.id, 16, { notify: false });
+    expect((await get('t-r16', sha(r8))).status).toBe(200);
+    expect((await get('t-r32', sha(r8))).status).toBe(404);
+    expect((await get('t-b1', sha(r8))).status).toBe(404);
+    await deleteRom('d1', row.id, { notify: false });
   });
 });
 
@@ -112,6 +130,29 @@ describe('POST /api/device/rom-upload', () => {
     const row = (await listRoms('d1')).find((x) => x.id === romId)!;
     expect(row.sha256).toBe(sha(r5));
     expect(await diskStore.stat(sha(swap16(r5)))).toBeNull();
+  });
+  it('a copy back is confirmed for the bus of the board it came from; a board with no report leaves it unset', async () => {
+    const r32 = makeTestRom({ ver: 46, rev: 143, size: 524288 });
+    const a = await (await up('t-r32', encodeWrom(r32))).json();
+    expect((await listRoms('d1')).find((x) => x.id === a.romId)).toMatchObject({ bus: 32, busConfirmed: true });
+    const r16 = makeTestRom({ ver: 46, rev: 144, size: 524288 });
+    const b = await (await up('t-r16', encodeWrom(r16))).json();
+    expect((await listRoms('d1')).find((x) => x.id === b.romId)).toMatchObject({ bus: 16, busConfirmed: true });
+    // Board One never reported: its copy-back keeps the guess, unconfirmed.
+    const r0 = makeTestRom({ ver: 46, rev: 145, size: 524288 });
+    const c = await (await up('t-b1', encodeWrom(r0))).json();
+    expect((await listRoms('d1')).find((x) => x.id === c.romId)).toMatchObject({ busConfirmed: false });
+  });
+  it('a copy back of a ROM the library holds unconfirmed confirms it with the board\'s bus', async () => {
+    const r9 = makeTestRom({ ver: 46, rev: 146, size: 524288 });
+    const { rom: before } = await registerRom('d1', null, { files: [{ name: 'kick.a500.rom', bytes: r9 }], sourceName: 'kick.a500.rom' });
+    expect(before).toMatchObject({ bus: 16, busConfirmed: false });
+    const res = await (await up('t-r32', encodeWrom(r9))).json();
+    expect(res).toEqual({ romId: before.id, existed: true });
+    expect((await listRoms('d1')).find((x) => x.id === before.id)).toMatchObject({ bus: 32, busConfirmed: true });
+    // A confirmed row is never changed by a copy back.
+    await up('t-r16', encodeWrom(r9));
+    expect((await listRoms('d1')).find((x) => x.id === before.id)).toMatchObject({ bus: 32, busConfirmed: true });
   });
   it('records the source as the board name', async () => {
     const { roms } = await import('@/db/schema/roms');
@@ -198,7 +239,7 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
   it('404 for a library ROM of the other bus, even on a board of that bus (16-bit boards only)', async () => {
     await getDb().insert(blobs).values({ sha256: 'e'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'e' }).onConflictDoNothing();
     await getDb().insert(roms).values({
-      id: 'rom-32', orgId: 'd1', sha256: 'e'.repeat(64), name: 'A1200', kind: 'kickstart', ver: 40, rev: 68, size: 524288, bus: 32, crc32: 'eeeeeeee',
+      id: 'rom-32', orgId: 'd1', sha256: 'e'.repeat(64), name: 'A1200', kind: 'kickstart', ver: 40, rev: 68, size: 524288, bus: 32, busConfirmed: true, crc32: 'eeeeeeee',
     });
     expect((await getRef('t-r16', 'eeeeeeee-524288')).status).toBe(404);
     expect((await getRef('t-r32', 'eeeeeeee-524288')).status).toBe(404);
@@ -206,7 +247,7 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
   it('the oldest of two ROMs sharing a crc + size wins', async () => {
     const row = await crcOf(s);
     const r7 = makeTestRom({ ver: 42, rev: 7, size: 524288 });
-    await registerRom('d1', null, { files: [{ name: 'z.rom', bytes: r7 }], sourceName: 'z.rom' });
+    await reg16('z.rom', r7);
     const s7 = sha(r7);
     // Pretend a collision: the second row takes the first one's crc, created later, then earlier.
     await getDb().update(roms).set({ crc32: row.crc32, createdAt: new Date(row.createdAt.getTime() + 60_000) }).where(eq(roms.sha256, s7));
@@ -220,10 +261,20 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
   });
   it('404 once the ROM is deleted', async () => {
     const r6 = makeTestRom({ ver: 41, rev: 1, size: 262144 });
-    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'y.rom', bytes: r6 }], sourceName: 'y.rom' });
+    const row = await reg16('y.rom', r6);
     const ref = `${row.crc32}-262144`;
     expect((await getRef('t-r16', ref)).status).toBe(200);
     await deleteRom('d1', row.id);
     expect((await getRef('t-r16', ref)).status).toBe(404);
+  });
+  it('404 for a ROM whose machine is not set, even when its guess is the board\'s bus', async () => {
+    const r10 = makeTestRom({ ver: 41, rev: 2, size: 262144 });
+    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'w.rom', bytes: r10 }], sourceName: 'w.rom' });
+    expect(row).toMatchObject({ bus: 16, busConfirmed: false });
+    const ref = `${row.crc32}-262144`;
+    expect((await getRef('t-r16', ref)).status).toBe(404);
+    await setRomBus('d1', row.id, 16, { notify: false });
+    expect((await getRef('t-r16', ref)).status).toBe(200);
+    await deleteRom('d1', row.id, { notify: false });
   });
 });

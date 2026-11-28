@@ -39,6 +39,19 @@ describe('recogniseRom', () => {
     expect(busFromName('xa4000y')).toBeNull();
   });
 
+  it('a known crc\'s bus is certain (busKnown); a name\'s or the default is only a suggestion', () => {
+    const img = makeTestRom({ ver: 46, rev: 143, size: 524288 });
+    expect(recogniseRom(img, 'kick.a1200.46.rom')).toMatchObject({ bus: 32, busKnown: false });
+    expect(recogniseRom(img)).toMatchObject({ bus: 16, busKnown: false });
+    KNOWN_ROMS[crc32(img)] = { name: 'Test ROM', bus: 32 };
+    try {
+      // The official list wins over whatever the file is called.
+      expect(recogniseRom(img, 'my-a500.rom')).toMatchObject({ bus: 32, busKnown: true });
+    } finally {
+      delete KNOWN_ROMS[crc32(img)];
+    }
+  });
+
   it('is kind other without the reset signature', () => {
     const r = recogniseRom(pseudoRandom(262144, 3));
     expect(r).toMatchObject({ kind: 'other', ver: null, rev: null });

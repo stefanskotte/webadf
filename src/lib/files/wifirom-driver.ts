@@ -99,6 +99,8 @@ async function write(ctx: OpCtx, dir: FsPath, tops: IncomingTop[], _onClash: OnC
     const rom = p && p.device === 'ROM' && p.segments.length === 1 ? library.find((r) => r.id === p.segments[0]) : null;
     if (!rom) { items.push({ source: top.source, ok: false, refusal: { code: 'unsupported', detail: 'Copy a ROM from ROM:' } }); continue; }
     if (board.romState?.images.some((i) => i.crc === rom.crc32 && i.size === rom.size)) { items.push({ source: top.source, ok: true, skipped: true }); continue; }
+    // Only a ROM whose machine is set reaches a board (createRomJob refuses it too).
+    if (!rom.busConfirmed) { items.push({ source: top.source, ok: false, refusal: { code: 'unsupported', detail: JOB_WORDS.bus_unconfirmed } }); continue; }
     const r = await queue(ctx, top.source, board.id, 'add', { sha256: rom.sha256, size: rom.size, bus: rom.bus }, tops.length === 1);
     items.push(r.item);
     if (r.jobId) { jobId ??= r.jobId; jobs++; }

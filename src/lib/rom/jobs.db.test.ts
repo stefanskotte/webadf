@@ -67,8 +67,8 @@ beforeAll(async () => {
     { sha256: sha('b'), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'b' },
   ]);
   await db.insert(roms).values([
-    { id: 'r16', orgId: 'jo1', sha256: sha('a'), name: 'k16', kind: 'kickstart', size: 524288, bus: 16, crc32: 'cccccccc' },
-    { id: 'r32', orgId: 'jo1', sha256: sha('b'), name: 'k32', kind: 'kickstart', size: 524288, bus: 32, crc32: 'dddddddd' },
+    { id: 'r16', orgId: 'jo1', sha256: sha('a'), name: 'k16', kind: 'kickstart', size: 524288, bus: 16, busConfirmed: true, crc32: 'cccccccc' },
+    { id: 'r32', orgId: 'jo1', sha256: sha('b'), name: 'k32', kind: 'kickstart', size: 524288, bus: 32, busConfirmed: true, crc32: 'dddddddd' },
   ]);
 });
 afterAll(async () => {
@@ -106,6 +106,19 @@ describe('createRomJob refusals', () => {
   it('bus mismatch both ways', async () => {
     expect(await create('b16', 'add', { sha256: sha('b'), size: 524288, bus: 32 })).toEqual({ ok: false, reason: 'bus_mismatch' });
     expect(await create('b32', 'add', add16)).toEqual({ ok: false, reason: 'bus_mismatch' });
+  });
+  it('bus_unconfirmed: a ROM whose machine is not set reaches no board, add or Boot once, whatever its guessed bus', async () => {
+    const db = getDb();
+    await db.insert(blobs).values({ sha256: sha('f'), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'f' });
+    await db.insert(roms).values({ id: 'ru', orgId: 'jo1', sha256: sha('f'), name: 'own build', kind: 'kickstart', size: 524288, bus: 16, crc32: '0badf00d' });
+    const u = { sha256: sha('f'), size: 524288, bus: 16 };
+    expect(await create('b16', 'add', u)).toEqual({ ok: false, reason: 'bus_unconfirmed' });
+    expect(await create('bonce', 'boot', { ...u, crc: '0badf00d' })).toEqual({ ok: false, reason: 'bus_unconfirmed' });
+    // Once the user says it is for a 16-bit Amiga, it goes.
+    await db.update(roms).set({ busConfirmed: true }).where(eq(roms.id, 'ru'));
+    expect((await create('b16', 'add', u)).ok).toBe(true);
+    await db.delete(romJobs).where(eq(romJobs.deviceId, 'b16'));
+    await db.delete(roms).where(eq(roms.id, 'ru'));
   });
   it('no room', async () => {
     expect(await create('bfull', 'add', add16)).toEqual({ ok: false, reason: 'no_room' });

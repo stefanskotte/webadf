@@ -7,7 +7,13 @@ export type RomRow = {
   ver: number | null;
   rev: number | null;
   size: number;
+  /** Which bus it is for: certain only when `busConfirmed`, else a suggestion (its file name, else 16). */
   bus: 16 | 32;
+  /**
+   * The bus is certain (an official Kickstart, a copy back from a board, or the user said which Amiga it is for). Only
+   * then does the ROM ever reach a board: people build their own ROMs, so a name or the contents are no proof.
+   */
+  busConfirmed: boolean;
   crc32: string;
   sha256: string;
   createdAt: string;

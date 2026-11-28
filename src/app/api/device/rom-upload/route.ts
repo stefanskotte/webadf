@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     throw e;
   }
   const db = getDb();
-  const [dev] = await db.select({ kind: devices.kind, name: devices.name }).from(devices)
+  const [dev] = await db.select({ kind: devices.kind, name: devices.name, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
 
@@ -40,8 +40,12 @@ export async function POST(request: Request) {
 
   let out;
   try {
-    // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not).
-    out = await registerRom(device.orgId, null, { files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true });
+    // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not). The
+    // board runs it, so its bus is the board's: confirmed (a board that never reported leaves it for the user to set).
+    const boardBus = dev.romState?.bus === 16 || dev.romState?.bus === 32 ? dev.romState.bus : undefined;
+    out = await registerRom(device.orgId, null, {
+      files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true, boardBus,
+    });
   } catch (e) {
     if (e instanceof RomLayoutError) return Response.json({ error: 'not_a_rom', detail: e.message }, { status: 400 });
     if (e instanceof RomRegisterError) return Response.json({ error: e.code }, { status: e.code === 'blob_unavailable' ? 503 : 400 });

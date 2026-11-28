@@ -97,7 +97,8 @@ export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { c
 };
 
 /**
- * The ROM: library's ROMs the Amiga can fetch from the menu: those of the board's bus that are not on it (crc + size)
+ * The ROM: library's ROMs the Amiga can fetch from the menu: those confirmed for the board's bus (a guessed bus never
+ * reaches a board) that are not on it (crc + size)
  * and fit it as a once image (bootFits, as the Boot once picker), in the library's order, each once. 16-bit boards only
  * (as Boot once); none for a 32-bit one.
  */
@@ -107,7 +108,7 @@ export function libraryMenuRoms(st: Pick<RomState, 'images' | 'bus' | 'free' | '
   const out: RomRow[] = [];
   for (const r of library) {
     const k = menuKey({ crc: r.crc32, size: r.size });
-    if (r.bus !== st.bus || seen.has(k) || !bootFits(st, r.size)) continue;
+    if (!r.busConfirmed || r.bus !== st.bus || seen.has(k) || !bootFits(st, r.size)) continue;
     seen.add(k);
     out.push(r);
   }

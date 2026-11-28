@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
+  buildMenuArgs, clampText, libraryMenuRoms, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
 } from './menu-config';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomState } from './state';
@@ -12,7 +12,7 @@ const st = (over: Partial<RomState> = {}): RomState => ({
   images: [img('aaaaaaaa'), img('bbbbbbbb', 262144, 37, 175), img('cccccccc', 524288, null, null)], jobAck: 0, job: null, ...over,
 });
 const lib: RomRow[] = [{
-  id: 'a', name: 'My Kickstart', detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: 'aaaaaaaa',
+  id: 'a', name: 'My Kickstart', detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: 'aaaaaaaa',
   sha256: 'a'.repeat(64), createdAt: '2026-11-01T00:00:00Z',
 }];
 
@@ -81,7 +81,7 @@ describe('buildMenuArgs', () => {
 
 describe('buildMenuArgs: ROM: library items (boot menu fetch, 2026-11-28)', () => {
   const row = (crc: string, over: Partial<RomRow> = {}): RomRow => ({
-    id: crc, name: `Kickstart ${crc}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: crc,
+    id: crc, name: `Kickstart ${crc}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: crc,
     sha256: crc.padEnd(64, '0'), createdAt: '2026-11-01T00:00:00Z', ...over,
   });
   it('lists the library ROMs for the board\'s bus that are not on it, after the board\'s, in the library\'s order', () => {
@@ -129,6 +129,18 @@ describe('buildMenuArgs: ROM: library items (boot menu fetch, 2026-11-28)', () =
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 1 }] }).success).toBe(true);
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 2 }] }).success).toBe(false);
     expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, l: 0 }] }).success).toBe(false);
+  });
+});
+
+describe('buildMenuArgs: only ROMs whose machine is set are offered from ROM:', () => {
+  const row = (crc: string, over: Partial<RomRow> = {}): RomRow => ({
+    id: crc, name: `Kickstart ${crc}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: crc,
+    sha256: crc.padEnd(64, '0'), createdAt: '2026-11-01T00:00:00Z', ...over,
+  });
+  it('an unconfirmed ROM is never a library item, whatever its guessed bus', () => {
+    const lib = [row('11111111'), row('22222222', { busConfirmed: false }), row('33333333', { bus: 32, busConfirmed: false })];
+    expect(libraryMenuRoms(st({ images: [] }), lib).map((r) => r.crc32)).toEqual(['11111111']);
+    expect(buildMenuArgs(st({ images: [] }), lib, null).i.map((x) => x.c)).toEqual(['11111111']);
   });
 });
 

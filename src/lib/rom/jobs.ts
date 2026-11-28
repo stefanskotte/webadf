@@ -60,9 +60,11 @@ export async function createRomJob(
   let out: unknown = parsed.data;   // what is stored and sent (a boot gains the library's crc)
 
   if (kind === 'add') {
-    const [rom] = await db.select({ size: roms.size, bus: roms.bus }).from(roms)
+    const [rom] = await db.select({ size: roms.size, bus: roms.bus, busConfirmed: roms.busConfirmed }).from(roms)
       .where(and(eq(roms.orgId, orgId), eq(roms.sha256, a.sha256 as string)));
     if (!rom || rom.size !== a.size) return { ok: false, reason: 'bad_args' };
+    // Only a ROM whose bus is certain ever reaches a board (a guessed one could be an A1200's on an A500).
+    if (!rom.busConfirmed) return { ok: false, reason: 'bus_unconfirmed' };
     if (rom.bus !== st.bus || a.bus !== st.bus) return { ok: false, reason: 'bus_mismatch' };
     if ((a.size as number) > st.free) return { ok: false, reason: 'no_room' };
   } else if (kind === 'remove') {
@@ -72,9 +74,10 @@ export async function createRomJob(
     return { ok: false, reason: 'restart_32_later' };
   } else if (kind === 'boot') {
     // Boot once: a ROM of the library, for this board's bus, on a 16-bit board (restart is 16-bit only for now).
-    const [rom] = await db.select({ size: roms.size, bus: roms.bus, crc32: roms.crc32 }).from(roms)
+    const [rom] = await db.select({ size: roms.size, bus: roms.bus, busConfirmed: roms.busConfirmed, crc32: roms.crc32 }).from(roms)
       .where(and(eq(roms.orgId, orgId), eq(roms.sha256, a.sha256 as string)));
     if (!rom || rom.size !== a.size || (a.crc !== undefined && a.crc !== rom.crc32)) return { ok: false, reason: 'bad_args' };
+    if (!rom.busConfirmed) return { ok: false, reason: 'bus_unconfirmed' };
     if (rom.bus !== st.bus || a.bus !== st.bus) return { ok: false, reason: 'bus_mismatch' };
     if (st.bus === 32) return { ok: false, reason: 'restart_32_later' };
     // Not on the board: it needs the room, as the main board counts it (bootFits: the once images it drops first).

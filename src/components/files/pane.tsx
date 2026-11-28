@@ -12,7 +12,8 @@ import { paneRows, paneFoot, viewCounts, type PaneView } from '@/lib/files/view'
 import type { HelpTopicId } from '@/lib/help/topics';
 import { HelpTip } from '@/components/help/help-tip';
 import { Switch } from '@/components/ui/switch';
-import { acceptsCopies, addToLibraryReason, bootOnceButtons, holdsFiles, isDiskCrumb, netBoardOf, romPlace, upCrumb } from '@/lib/files/pane-rules';
+import { acceptsCopies, addToLibraryReason, bootOnceButtons, holdsFiles, isDiskCrumb, netBoardOf, romBusChoice, romBusWords, romPlace, upCrumb } from '@/lib/files/pane-rules';
+import { RomBusControl } from './rom-bus-control';
 import { DiskCrumbGlyph } from './disk-crumb-glyph';
 import { listsDisks, shelfOf } from '@/lib/files/shelf-rules';
 import { isNetVolume, netTitle, readAgo } from '@/lib/files/net-rules';
@@ -53,6 +54,8 @@ export type PaneProps = {
   onRomDismiss?(jobId: string): void;
   /** A ROM: row's Boot once on <board> (one per board it can boot on now, `rom.bootOn`): that row alone. */
   onBootOnce?(index: number, boardId: string): void;
+  /** A ROM: row whose machine is not set: the user says which bus it is for (romBusChoice): that row alone. */
+  onSetRomBus?(index: number, bus: 16 | 32): void;
   strip?: ReactNode;   // the disk strip of the disk the pane is in (also one whose image could not be read)
   /** Inside a disk, below lg: Add files to <disk> (add-files-button.tsx), under the strip. */
   addFiles?: ReactNode;
@@ -138,7 +141,7 @@ const sized = (e: FsEntry) => (e.kind === 'file' || e.kind === 'archive' || e.ki
 /** Below lg, the line under a row's name: what the Size and Date columns say at lg ("6 B · 2019-08-14", "12 titles"). */
 export function subLine(e: FsEntry): string {
   // A ROM row: its version and bus too, which are columns at lg (rom boards).
-  const rom = e.rom ? [romVer(e), `${e.rom.bus}-bit`] : [];
+  const rom = e.rom ? [romVer(e), romBusWords(e)] : [];
   return [sized(e) ? paneSize(e.size!) : e.sizeText ?? null, ...rom, e.date ? e.date.slice(0, 10) : null]
     .filter((x): x is string => x !== null).join(' · ');
 }
@@ -519,6 +522,11 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                                   onClick={(ev) => { ev.stopPropagation(); p.onRowOpen(i); }} onDoubleClick={(ev) => ev.stopPropagation()}
                                   className={rowAct} style={{ color: 'var(--accent-blue)' }}>Open</button>
                         )}
+                        {/* A ROM: row whose machine is not set: which Amiga it is for (nothing reaches a board until then). */}
+                        {(() => {
+                          const c = romBusChoice(listing, e);
+                          return c && <RomBusControl name={e.name} suggested={c.suggested} className={rowAct} onSet={(bus) => p.onSetRomBus?.(i, bus)} />;
+                        })()}
                         {/* A ROM: row (rom boards): Boot once on each board of its bus that can restart into it now. */}
                         {bootOnceButtons(listing, e).map((b) => (
                           <button key={b.id} type="button" data-testid="pane-rom-boot" data-board={b.id} aria-label={`Boot ${e.name} once on ${b.name}`}
@@ -547,7 +555,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                           {e.rom ? romVer(e) : '—'}
                         </td>
                         <td data-testid="pane-rom-bus" className={`${cell} font-mono text-[12px] max-lg:hidden`} style={{ ...cellStyle, color: 'var(--muted)' }}>
-                          {e.rom ? `${e.rom.bus}-bit` : '—'}
+                          {romBusWords(e)}
                         </td>
                       </>
                     ) : (

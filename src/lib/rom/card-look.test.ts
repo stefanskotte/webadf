@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   activeJobs, bootDone, bootFits, bootOnceBoards, describeDraft, freeWords, jobDoing, jobProblem, jobState, ONCE_TAG, pickerEmptyWords,
-  pickerRoms, romBoardStatus, romHeaderLine, romImageName, restartOffer,
+  pickerRoms, PICKER_UNSET_WORDS, romBoardStatus, romHeaderLine, romImageName, restartOffer,
 } from './card-look';
 import { draftFrom, makeDefault, moveTo } from './arrange';
 import { JOB_WORDS, refusalWords } from './job-words';
@@ -16,7 +16,7 @@ const state = (over: Partial<RomState> = {}): RomState => ({
   jobAck: 0, job: null, ...over,
 });
 const rom = (id: string, crc: string, over: Partial<RomRow> = {}): RomRow => ({
-  id, name: `Lib ${id}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: crc,
+  id, name: `Lib ${id}`, detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, busConfirmed: true, crc32: crc,
   sha256: id.repeat(64).slice(0, 64), createdAt: '2026-11-01T00:00:00Z', ...over,
 });
 const LIB = [rom('a', 'aaaaaaaa'), rom('d', 'dddddddd'), rom('e', 'eeeeeeee', { bus: 32 })];
@@ -123,6 +123,19 @@ describe('describeDraft and the picker', () => {
     // A 32-bit board sees only the 32-bit ROM; the 16-bit ones are not shown at all.
     expect(pickerRoms(state({ bus: 32, images: [] }), LIB).map((x) => x.rom.id)).toEqual(['e']);
   });
+  it('lists a ROM whose machine is not set greyed (unset), whatever its guessed bus, never addable or bootable', () => {
+    const lib = [...LIB, rom('u', 'uuuuuuuu', { busConfirmed: false }), rom('v', 'vvvvvvvv', { bus: 32, busConfirmed: false })];
+    const p = pickerRoms(state(), lib);
+    expect(p.map((x) => [x.rom.id, x.unset])).toEqual([['a', false], ['d', false], ['u', true], ['v', true]]);
+    for (const x of p.filter((y) => y.unset)) expect(x).toMatchObject({ fits: false, bootFits: false });
+    // A 32-bit board too: the guess says nothing.
+    expect(pickerRoms(state({ bus: 32, images: [] }), lib).map((x) => [x.rom.id, x.unset])).toEqual([['e', false], ['u', true], ['v', true]]);
+    // A confirmed-looking bus that is not confirmed is still unset (an A1200 ROM guessed 16 never reaches an A500).
+    expect(pickerRoms(state(), [rom('g', 'gggggggg', { bus: 16, busConfirmed: false })])[0]).toMatchObject({ unset: true, fits: false });
+    expect(PICKER_UNSET_WORDS).toBe('machine not set');
+    expect(JOB_WORDS.bus_unconfirmed).toBe('Set which Amiga this ROM is for in ROM: first');
+    expect(refusalWords('bus_unconfirmed')).toBe(JOB_WORDS.bus_unconfirmed);
+  });
   it('says so when ROM: has nothing for the bus', () => {
     expect(pickerRoms(state({ bus: 32 }), LIB.slice(0, 2))).toEqual([]);
     expect(pickerEmptyWords(16)).toBe('No ROMs in ROM: for a 16-bit board');
@@ -195,9 +208,11 @@ describe('Boot once', () => {
       b('ok'), b('b32', { romState: state({ bus: 32 }) }), b('off', { lastSeenAt: new Date(NOW - 120_000) }),
       b('amiga', { romState: state({ adapters: ['unpowered'] }) }), b('none', { romState: null }), b('ok2'),
     ];
-    expect(bootOnceBoards({ bus: 16 }, boards, NOW)).toEqual([{ id: 'ok', name: 'Board ok' }, { id: 'ok2', name: 'Board ok2' }]);
+    expect(bootOnceBoards({ bus: 16, busConfirmed: true }, boards, NOW)).toEqual([{ id: 'ok', name: 'Board ok' }, { id: 'ok2', name: 'Board ok2' }]);
     // A 32-bit ROM: no 16-bit board matches, and a 32-bit board cannot restart yet.
-    expect(bootOnceBoards({ bus: 32 }, boards, NOW)).toEqual([]);
+    expect(bootOnceBoards({ bus: 32, busConfirmed: true }, boards, NOW)).toEqual([]);
+    // A ROM whose machine is not set boots nowhere, even with the right guess.
+    expect(bootOnceBoards({ bus: 16, busConfirmed: false }, boards, NOW)).toEqual([]);
   });
 });
 

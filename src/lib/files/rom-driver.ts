@@ -29,7 +29,7 @@ async function list(ctx: FsCtx, p: FsPath): Promise<Listing | null> {
   const now = Date.now();
   const entries = rows.map((r): FsEntry => ({
     name: r.name, kind: 'rom', path: romPath(r.id), size: r.size, date: r.createdAt, protection: null, comment: null, marks: [],
-    rom: { ver: r.ver, rev: r.rev, bus: r.bus, known: true, crc: r.crc32, sha256: r.sha256,
+    rom: { ver: r.ver, rev: r.rev, bus: r.bus, busConfirmed: r.busConfirmed, known: true, crc: r.crc32, sha256: r.sha256,
       onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => b.name),
       // Boot once on <board>: each board of its bus that can restart into it now (16-bit, taking jobs).
       bootOn: bootOnceBoards(r, boards, now) },

@@ -12,7 +12,9 @@ export type RomInfo = {
   ver: number | null;
   rev: number | null;
   name: string | null;
+  /** Certain for a ROM in KNOWN_ROMS; otherwise a suggestion (busFromName, else 16) the user must confirm. */
   bus: 16 | 32;
+  busKnown: boolean;
 };
 
 /**
@@ -41,5 +43,6 @@ export function recogniseRom(image: Uint8Array, sourceName?: string): RomInfo {
     rev,
     name: known?.name ?? null,
     bus: known?.bus ?? busFromName(sourceName) ?? 16,
+    busKnown: !!known,
   };
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath, romPlace, romBoardOfOp, bootOnceButtons } from './pane-rules';
+import { unsettled, holdsFiles, addToLibraryReason, offersUndo, placeOf, exactPlaceOf, acceptsCopies, netBoardOf, copyOutReason, deleteWords, netReadOnly, failedReason, FAILED_ROW, deleteText, deleteWhere, netVolumeReason, insideDiskPlace, diskPlace, isDiskCrumb, upCrumb, landedPath, romPlace, romBoardOfOp, bootOnceButtons, romBusChoice, romBusWords, romIdOf, ROM_BUS_CHOICES, ROM_BUS_UNSET } from './pane-rules';
 import { NET_OPEN_VOLUME, NET_READ_ONLY } from './net-rules';
 import type { FsEntry, Listing } from './types';
 
@@ -330,5 +330,31 @@ describe('bootOnceButtons: a ROM: row\'s Boot once on <board>', () => {
   it('only the board a Boot once is on its way to waits; none on a stand-in row', () => {
     expect(bootOnceButtons(L('ROM:'), e({ romBooting: ['b1'] }))).toEqual([{ id: 'b2', name: 'A600' }]);
     expect(bootOnceButtons(L('ROM:'), e({ romJob: { id: 'j', state: 'fetching', words: '', placeholder: true } }))).toEqual([]);
+  });
+});
+
+describe('romBusChoice: a ROM: row whose machine is not set', () => {
+  const L = (path: string): Listing => ({ path, crumbs: [], entries: [], writable: true, readOnlyReason: null, disk: null, meta: '' });
+  const e = (rom: Partial<NonNullable<FsEntry['rom']>> = {}, o: Partial<FsEntry> = {}): FsEntry => ({
+    name: 'Kick', kind: 'rom', path: 'ROM:/r1', size: 524288, date: null, protection: null, comment: null, marks: [],
+    rom: { ver: 47, rev: 111, bus: 16, known: true, crc: 'aaaaaaaa', busConfirmed: false, ...rom }, ...o,
+  });
+  it('offers the choice with the guess preselected, in ROM: only', () => {
+    expect(romBusChoice(L('ROM:'), e())).toEqual({ suggested: 16 });
+    expect(romBusChoice(L('ROM:'), e({ bus: 32 }))).toEqual({ suggested: 32 });
+    expect(romBusChoice(L('ROM:'), e({ busConfirmed: true }))).toBeNull();
+    expect(romBusChoice(L('WIFIROM:/b1'), e())).toBeNull();
+    expect(romBusChoice(L('ROM:'), e({}, { romJob: { id: 'j', state: 'fetching', words: '', placeholder: true } }))).toBeNull();
+  });
+  it('says the bus once set, not set until then; the choices name the machines', () => {
+    expect(romBusWords(e())).toBe('not set');
+    expect(romBusWords(e({ busConfirmed: true, bus: 32 }))).toBe('32-bit');
+    expect(romBusWords(e({ busConfirmed: undefined }))).toBe('16-bit');   // a board's image: the board's bus
+    expect(ROM_BUS_UNSET).toBe('Machine: not set');
+    expect(ROM_BUS_CHOICES.map((c) => c.label)).toEqual(['16-bit (A500/A600/A2000/A1000/CDTV)', '32-bit (A1200/A3000/A4000/CD32)']);
+  });
+  it('the ROM: id of a row', () => {
+    expect(romIdOf(e())).toBe('r1');
+    expect(romIdOf(e({}, { path: 'WIFIROM:/b1/aaaaaaaa-524288' }))).toBeNull();
   });
 });

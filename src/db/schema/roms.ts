@@ -1,4 +1,4 @@
-import { index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { blobs } from './catalog';
 import { devices } from './devices';
 
@@ -17,8 +17,13 @@ export const roms = pgTable('roms', {
   ver: integer('ver'),
   rev: integer('rev'),
   size: integer('size').notNull(),
-  /** 16 | 32 */
+  /** 16 | 32. Only a guess (from the file name) until busConfirmed. */
   bus: integer('bus').notNull(),
+  /**
+   * `bus` is certain: the ROM is in KNOWN_ROMS, came back from a board, or the user said which Amiga it is for. A ROM
+   * reaches a board (add, Boot once, the boot menu's library) only when this is true.
+   */
+  busConfirmed: boolean('bus_confirmed').notNull().default(false),
   crc32: text('crc32').notNull(),
   sourceName: text('source_name'),
   createdBy: text('created_by'),

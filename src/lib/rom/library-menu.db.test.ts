@@ -17,7 +17,7 @@ const { devices } = await import('@/db/schema/devices');
 const { romJobs } = await import('@/db/schema/roms');
 const { hashDeviceToken } = await import('@/lib/device-token');
 const { romStateSchema } = await import('./state');
-const { registerRom, renameRom, deleteRom } = await import('./library');
+const { registerRom, renameRom, deleteRom, setRomBus } = await import('./library');
 const { resendMenusAfterLibraryChange } = await import('./menu');
 const { makeTestRom } = await import('./test-rom');
 
@@ -66,18 +66,28 @@ describe('a ROM added to ROM:', () => {
       expect(js).toHaveLength(1);
       expect(js[0]).toMatchObject({ kind: 'menu', state: 'pending', createdBy: null });
     }
-    // The 16-bit board lists it as a library item after its own ROM; the 32-bit one gets none.
-    expect(await items('b16')).toEqual([
-      { c: 'aaaaaaaa', s: 524288, n: expect.any(String), o: '', h: 0 },
-      { c: crc, s: 524288, n: rom.name, o: '', h: 0, l: 1 },
-    ]);
+    // Its machine is not set yet: no board's menu offers it.
+    expect(rom.busConfirmed).toBe(false);
+    expect((await items('b16')).map((x) => x.c)).toEqual(['aaaaaaaa']);
     expect((await items('b32')).some((x) => x.l)).toBe(false);
     for (const id of ['boff', 'bamiga', 'bnone', 'fl', 'other']) expect(await jobsOf(id)).toHaveLength(0);
+  });
+  it('once its machine is set, the 16-bit board lists it as a library item after its own ROM; the 32-bit one gets none', async () => {
+    const r = await setRomBus('lo1', romId, 16);
+    expect(r).toMatchObject({ ok: true, rom: { bus: 16, busConfirmed: true } });
+    expect((await jobsOf('b16')).map((j) => j.state)).toEqual(['expired', 'pending']);
+    expect(await items('b16')).toEqual([
+      { c: 'aaaaaaaa', s: 524288, n: expect.any(String), o: '', h: 0 },
+      { c: crc, s: 524288, n: 'k31', o: '', h: 0, l: 1 },
+    ]);
+    expect((await items('b32')).some((x) => x.l)).toBe(false);
+    // Another org cannot set it.
+    expect(await setRomBus('lo2', romId, 32)).toEqual({ ok: false, reason: 'not_found' });
   });
   it('one ROM: had already sends nothing', async () => {
     const { existed } = await registerRom('lo1', 'u1', { files: [{ name: 'again.rom', bytes: kick }], sourceName: 'again.rom' });
     expect(existed).toBe(true);
-    expect(await jobsOf('b16')).toHaveLength(1);
+    expect(await jobsOf('b16')).toHaveLength(2);
   });
 });
 
@@ -85,9 +95,9 @@ describe('a ROM renamed in ROM:', () => {
   it('sends the new name, superseding the menu job still waiting', async () => {
     expect(await renameRom('lo1', romId, 'Kickstart v3.1 rev 40.63 (1993)(Commodore)(A500-A600-A2000)[!]')).not.toBeNull();
     const js = await jobsOf('b16');
-    expect(js.map((j) => j.state)).toEqual(['expired', 'pending']);
+    expect(js.map((j) => j.state)).toEqual(['expired', 'expired', 'pending']);
     expect((await items('b16'))[1]).toEqual({ c: crc, s: 524288, n: 'Kickstart 3.1 (40.63)', o: '', h: 0, l: 1 });
-    expect(js[1].createdBy).toBeNull();
+    expect(js[2].createdBy).toBeNull();
   });
   it('another org\'s rename of an id it does not hold sends nothing', async () => {
     const before = (await jobsOf('b16')).length;

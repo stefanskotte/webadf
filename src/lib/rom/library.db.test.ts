@@ -21,13 +21,16 @@ const { utimes } = await import('node:fs/promises');
 const { join } = await import('node:path');
 const { roms } = await import('@/db/schema/roms');
 const { diskStore } = await import('@/lib/storage');
-const { registerRom, listRoms, renameRom, deleteRom } = await import('./library');
+const { registerRom, listRoms, renameRom, deleteRom, setRomBus } = await import('./library');
 const { makeTestRom, pseudoRandom, swap16, splitWords } = await import('./test-rom');
 const { RomLayoutError } = await import('./layout');
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const add = (org: string, bytes: Uint8Array, name: string) => registerRom(org, 'u1', { files: [{ name, bytes }], sourceName: name });
 const { POST: postRom } = await import('@/app/api/roms/route');
+const { PATCH } = await import('@/app/api/roms/[id]/route');
+const { KNOWN_ROMS } = await import('./known-roms');
+const { crc32 } = await import('./recognise');
 
 beforeAll(async () => {
   await admin(`drop database if exists ${DB} with (force)`);
@@ -191,5 +194,66 @@ describe('POST /api/roms', () => {
     expect(half.status).toBe(400);
     expect(await half.json()).toMatchObject({ error: 'not_a_rom', detail: expect.stringMatching(/^hi\.bin: not a Kickstart image on its own/) });
     expect((await post('o1', makeTestRom({ ver: 40, rev: 68, size: 262144 }) as unknown as BodyInit, { name: '' })).status).toBe(400);
+  });
+});
+
+describe('which Amiga a ROM is for (roms.bus_confirmed)', () => {
+  const patch = (id: string, body: unknown) => PATCH(new Request(`http://x/api/roms/${id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), { params: Promise.resolve({ id }) });
+
+  it('an official Kickstart (known crc) is confirmed with its bus, whatever the file is called', async () => {
+    const img = makeTestRom({ ver: 40, rev: 68, size: 524288 });
+    KNOWN_ROMS[crc32(img)] = { name: 'Test A1200', bus: 32 };
+    try {
+      const { rom: r } = await add('o1', img, 'my-a500.rom');
+      expect(r).toMatchObject({ bus: 32, busConfirmed: true, name: 'Test A1200' });
+      // Its bus is the list's: it cannot be set to the other one.
+      expect(await setRomBus('o1', r.id, 16, { notify: false })).toEqual({ ok: false, reason: 'bus_known' });
+      expect((await patch(r.id, { bus: 16 })).status).toBe(409);
+      expect((await setRomBus('o1', r.id, 32, { notify: false })).ok).toBe(true);
+    } finally {
+      delete KNOWN_ROMS[crc32(img)];
+    }
+  });
+
+  it('any other ROM: bus from its file name, else 16, only as a suggestion (unconfirmed)', async () => {
+    const a = (await add('o1', makeTestRom({ ver: 46, rev: 200, size: 524288 }), 'kick.a1200.46.rom')).rom;
+    expect(a).toMatchObject({ bus: 32, busConfirmed: false });
+    const b = (await add('o1', makeTestRom({ ver: 46, rev: 201, size: 524288 }), 'my build.rom')).rom;
+    expect(b).toMatchObject({ bus: 16, busConfirmed: false });
+    // Added again by a person: still unconfirmed (only a board's copy back or the user confirms it).
+    expect((await add('o1', makeTestRom({ ver: 46, rev: 201, size: 524288 }), 'kick.a1200.rom')).rom).toMatchObject({ bus: 16, busConfirmed: false });
+  });
+
+  it('a copy back from a board (boardBus) is confirmed with the board\'s bus, also for a row the org had unconfirmed', async () => {
+    const img = makeTestRom({ ver: 46, rev: 202, size: 524288 });
+    const one = await registerRom('o2', null, { files: [{ name: 'From A1200', bytes: img }], sourceName: 'From A1200', lenient: true, boardBus: 32 });
+    expect(one.rom).toMatchObject({ bus: 32, busConfirmed: true });
+    const img2 = makeTestRom({ ver: 46, rev: 203, size: 524288 });
+    const mine = (await add('o2', img2, 'x.rom')).rom;
+    expect(mine.busConfirmed).toBe(false);
+    const back = await registerRom('o2', null, { files: [{ name: 'From A1200', bytes: img2 }], sourceName: 'From A1200', lenient: true, boardBus: 32 });
+    expect(back).toMatchObject({ existed: true, rom: { id: mine.id, bus: 32, busConfirmed: true } });
+  });
+
+  it('PATCH /api/roms/<id> { bus } sets it and confirms; org-scoped; 16 or 32 only; with a name too', async () => {
+    const r = (await add('o1', makeTestRom({ ver: 46, rev: 204, size: 524288 }), 'z.rom')).rom;
+    session = { orgId: 'o2', userId: 'u2', email: 'c@d.test' };
+    try {
+      expect((await patch(r.id, { bus: 32 })).status).toBe(404);
+    } finally {
+      session = { orgId: 'o1', userId: 'u1', email: 'a@b.test' };
+    }
+    expect((await listRoms('o1')).find((x) => x.id === r.id)).toMatchObject({ busConfirmed: false });
+    for (const bad of [{ bus: 8 }, { bus: '32' }, {}, { bus: null }]) expect((await patch(r.id, bad)).status).toBe(400);
+    const res = await patch(r.id, { bus: 32 });
+    expect(res.status).toBe(200);
+    expect((await res.json()).rom).toMatchObject({ id: r.id, bus: 32, busConfirmed: true });
+    // The user knows their ROM: a confirmed one can be set to the other bus, and renamed with it.
+    const both = await (await patch(r.id, { bus: 16, name: 'Mine' })).json();
+    expect(both.rom).toMatchObject({ bus: 16, busConfirmed: true, name: 'Mine' });
+    expect((await patch(r.id, { name: 'Renamed' })).status).toBe(200);
+    expect((await patch('nope', { bus: 16 })).status).toBe(404);
   });
 });

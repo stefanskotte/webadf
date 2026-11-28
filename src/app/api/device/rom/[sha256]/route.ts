@@ -22,14 +22,15 @@ export async function GET(request: Request, ctx: { params: Promise<{ sha256: str
   if (!SHA256_RE.test(sha256)) return Response.json({ error: 'bad_digest' }, { status: 400 });
 
   const db = getDb();
-  const [dev] = await db.select({ kind: devices.kind }).from(devices)
+  const [dev] = await db.select({ kind: devices.kind, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   // 404 throughout: a caller learns nothing about whether the ROM exists elsewhere.
   if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
-  // The org must hold the ROM (a roms row; deleted ROMs are hard-deleted).
-  const [owned] = await db.select({ id: roms.id }).from(roms)
+  // The org must hold the ROM (a roms row; deleted ROMs are hard-deleted), confirmed for the bus the board reported:
+  // a guessed bus never reaches a board (the add and boot jobs refuse it; this is the last door).
+  const [owned] = await db.select({ id: roms.id, bus: roms.bus, busConfirmed: roms.busConfirmed }).from(roms)
     .where(and(eq(roms.orgId, device.orgId), eq(roms.sha256, sha256))).limit(1);
-  if (!owned) return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!owned || !owned.busConfirmed || owned.bus !== dev.romState?.bus) return Response.json({ error: 'not_found' }, { status: 404 });
 
   let stored: Uint8Array;
   try {

@@ -262,7 +262,8 @@ export const HELP_TOPICS = {
           <strong>ROM:</strong> is your Kickstart library. Drop a Kickstart on it from your computer or copy one in from
           another place in Files; any dump layout is recognised, so a byte-swapped file becomes one ROM, and so do the two
           halves of a split pair copied together. Each row says which boards hold it. Rename, delete or download one (as a
-          .rom file) here.
+          .rom file) here. A ROM that isn’t an official Kickstart or a copy back from a board shows Machine: not set:
+          pick 16-bit or 32-bit and Set, because it reaches no board until you do.
         </p>
         <p>
           <strong>WIFIROM:</strong> lists your ROM boards; open one to see its ROMs in menu order, marked running and

@@ -69,6 +69,8 @@ beforeAll(async () => {
   ids.a = (await addRom('w1', romA, 'A.rom')).id;
   ids.b = (await addRom('w1', romB, 'B.rom')).id;
   ids.c = (await addRom('w1', romC, 'C.rom')).id;
+  // Set as 16-bit, as the ROM: row's Machine control does (a test ROM is no official Kickstart).
+  await getDb().update(roms).set({ busConfirmed: true }).where(eq(roms.orgId, 'w1'));
 });
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
@@ -158,6 +160,16 @@ describe('copy ROM: -> WIFIROM:', () => {
     const out = await runOp(ctx, { op: 'copy', sources: [`ROM:/${ids.c}`], dest: 'WIFIROM:/wb', onClash: 'ask' });
     expect(out).toMatchObject({ kind: 'refused', refusal: { detail: expect.stringMatching(/32-bit.*16-bit|bus/i) } });
     await getDb().update(roms).set({ bus: 16 }).where(eq(roms.id, ids.c));
+  });
+
+  it('refuses a ROM whose machine is not set, whatever its guessed bus', async () => {
+    const before = (await jobs('wb')).length;
+    await getDb().update(roms).set({ busConfirmed: false }).where(eq(roms.id, ids.c));
+    const out = await runOp(ctx, { op: 'copy', sources: [`ROM:/${ids.c}`], dest: 'WIFIROM:/wb', onClash: 'ask' });
+    expect(JSON.stringify(out)).toContain('Set which Amiga this ROM is for in ROM: first');
+    expect(out).not.toMatchObject({ kind: 'done', items: [{ ok: true }] });
+    expect((await jobs('wb')).length).toBe(before);
+    await getDb().update(roms).set({ busConfirmed: true }).where(eq(roms.id, ids.c));
   });
 
   it('refuses a move either way', async () => {

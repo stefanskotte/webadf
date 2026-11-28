@@ -9,7 +9,7 @@ import type { RomImage, RomState } from '@/lib/rom/state';
 import type { RomJobView, RomRow } from '@/lib/rom/types';
 import { draftFrom, isDirty, makeDefault, moveTo, reconcile, type ArrangeDraft } from '@/lib/rom/arrange';
 import {
-  activeJobs, bootDone, describeDraft, freeWords, jobDoing, jobImage, jobProblem, libraryRomOf, ONCE_TAG, pickerEmptyWords, pickerRoms,
+  activeJobs, bootDone, describeDraft, freeWords, jobDoing, jobImage, jobProblem, libraryRomOf, ONCE_TAG, pickerEmptyWords, pickerRoms, PICKER_UNSET_WORDS,
   restartOffer, romBoardStatus, romImageName, romVersion,
 } from '@/lib/rom/card-look';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -427,7 +427,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-[420px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0" style={MENU_STYLE}>
             {/* Only ROMs for this board's bus. Each: Add (not when the board holds it) and, on a 16-bit board, Boot once. */}
-            {picker.map(({ rom, onBoard: has, fits, bootFits: bootRoom }) => (
+            {picker.filter((x) => !x.unset).map(({ rom, onBoard: has, fits, bootFits: bootRoom }) => (
               <div key={rom.id} className="flex items-center gap-1 py-0.5 pl-2.5" data-testid="rom-pick">
                 {/* Library names are often dump file names: up to two lines, the whole name on hover. */}
                 <span className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere] line-clamp-2" title={rom.name}
@@ -446,7 +446,16 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                 )}
               </div>
             ))}
-            {picker.length === 0 && (
+            {/* ROMs whose machine is not set: shown greyed, never Add or Boot once; set it in ROM: first. */}
+            {picker.filter((x) => x.unset).map(({ rom }) => (
+              <div key={rom.id} className="flex items-center gap-1 py-0.5 pl-2.5" data-testid="rom-pick-unset" title={JOB_WORDS.bus_unconfirmed}>
+                <span className="min-w-0 flex-1 text-[13px] leading-snug [overflow-wrap:anywhere] line-clamp-2"
+                      style={{ color: 'var(--muted-2)' }}>{rom.name}</span>
+                <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} data-testid="rom-pick-unset-link"
+                                  onClick={() => router.push(filesHref(id))}>{PICKER_UNSET_WORDS} · ROM:</DropdownMenuItem>
+              </div>
+            ))}
+            {picker.every((x) => x.unset) && (
               <DropdownMenuItem disabled className="h-auto flex-col items-start gap-0 px-2.5 py-1.5 text-[12px] data-disabled:opacity-100" style={{ color: 'var(--muted-2)' }}>
                 <span data-testid="rom-pick-none">{pickerEmptyWords(st.bus)}</span>
                 <span>Drop a Kickstart file on ROM: in Files to add one</span>

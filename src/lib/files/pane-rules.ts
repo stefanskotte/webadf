@@ -60,6 +60,30 @@ export function bootOnceButtons(l: Listing | null, e: FsEntry): { id: string; na
   return (e.rom?.bootOn ?? []).filter((b) => !busy.has(b.id));
 }
 
+/** Which Amiga a ROM is for, as a ROM: row offers it (the PATCH /api/roms/<id> `bus`). */
+export const ROM_BUS_CHOICES: { bus: 16 | 32; label: string }[] = [
+  { bus: 16, label: '16-bit (A500/A600/A2000/A1000/CDTV)' },
+  { bus: 32, label: '32-bit (A1200/A3000/A4000/CD32)' },
+];
+export const ROM_BUS_UNSET = 'Machine: not set';
+
+/**
+ * A ROM: row whose machine is not set (its bus only guessed): the control to set it, preselecting the guess (`suggested`,
+ * the listed bus); null for a confirmed row, a stand-in row, or anywhere but ROM:. The words of a row: its bus once set,
+ * 'not set' until then.
+ */
+export function romBusChoice(l: Listing | null, e: FsEntry): { suggested: 16 | 32 } | null {
+  if (romPlace(l) !== 'rom' || e.romJob?.placeholder || !e.rom || e.rom.busConfirmed !== false) return null;
+  return { suggested: e.rom.bus };
+}
+export const romBusWords = (e: FsEntry) => (!e.rom ? '—' : e.rom.busConfirmed === false ? 'not set' : `${e.rom.bus}-bit`);
+
+/** The ROM: id a ROM: row's path names (ROM:/<id>), or null. */
+export function romIdOf(e: FsEntry): string | null {
+  const p = parsePath(e.path);
+  return p?.device === 'ROM' && p.segments.length === 1 ? p.segments[0] : null;
+}
+
 /** A ROM board's image has no bytes here: only ROM: takes a copy of it (a fetch job); anywhere else says this. */
 export const ROM_COPY_TO_ROM_FIRST = 'Copy it to ROM: first';
 

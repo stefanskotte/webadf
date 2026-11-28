@@ -36,6 +36,8 @@ export type FsEntry = {
     crc?: string;
     /** A ROM: row: its sha256 (what a Boot once job names), and the boards it can Boot once on now (bootOnceBoards). */
     sha256?: string;
+    /** A ROM: row: false while its machine is not set (`bus` is then only the suggestion); the row offers to set it. */
+    busConfirmed?: boolean;
     bootOn?: { id: string; name: string }[];
     /** On a board: a once image (Boot once), gone at the next reset. */
     once?: boolean };

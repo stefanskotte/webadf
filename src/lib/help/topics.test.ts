@@ -384,7 +384,8 @@ describe('Kickstart ROM help (2026-11-28)', () => {
   });
   it('rom-files names both volumes, adding, removing and copying back, and that ROMs are copied', () => {
     const b = bodyText('rom-files').replace(/\s+/g, ' ');
-    for (const w of ['ROM:', 'WIFIROM:', 'dump layout', 'Rename', 'download', 'add it', 'take it off', 'sends it back', 'never moved'])
+    for (const w of ['ROM:', 'WIFIROM:', 'dump layout', 'Rename', 'download', 'add it', 'take it off', 'sends it back', 'never moved',
+      'Machine: not set', '16-bit or 32-bit', 'reaches no board until you do'])
       expect(b).toContain(w);
   });
   it('boot-menu names the ways in, the keys, Set default staying open, the settings and the chip RAM kept', () => {

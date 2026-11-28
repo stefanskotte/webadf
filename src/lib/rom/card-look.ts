@@ -203,32 +203,42 @@ export function bootFits(state: Pick<RomState, 'free' | 'images' | 'running'>, s
   return state.images.length >= MAX_IMAGES || state.free + dropped.reduce((n, im) => n + im.size, 0) >= size;
 }
 
+export type PickerRom = { rom: RomRow; onBoard: boolean; fits: boolean; bootFits: boolean; unset: boolean };
+
 /**
- * The Add from ROM: picker: every ROM: entry for this board's bus (a ROM for the other width is not shown), whether the
- * board holds it already (no Add then), whether an Add fits, and whether a Boot once fits (one the board holds just
- * restarts into it). Boot once is offered on each (16-bit boards).
+ * The Add from ROM: picker: every ROM: entry confirmed for this board's bus (a ROM for the other width is not shown),
+ * whether the board holds it already (no Add then), whether an Add fits, and whether a Boot once fits (one the board
+ * holds just restarts into it). Boot once is offered on each (16-bit boards). Then every ROM whose machine is not set
+ * yet (`unset`: its bus only guessed, whatever the guess), never actionable: the card greys it and points to ROM:.
  */
-export function pickerRoms(state: RomState, library: RomRow[]): { rom: RomRow; onBoard: boolean; fits: boolean; bootFits: boolean }[] {
+export function pickerRoms(state: RomState, library: RomRow[]): PickerRom[] {
   const on = new Set(state.images.map(key));
-  return library.filter((r) => r.bus === state.bus).map((rom) => {
+  const ok = library.filter((r) => r.busConfirmed && r.bus === state.bus).map((rom) => {
     const onBoard = on.has(`${rom.crc32}-${rom.size}`);
-    return { rom, onBoard, fits: onBoard || rom.size <= state.free, bootFits: onBoard || bootFits(state, rom.size) };
+    return { rom, onBoard, fits: onBoard || rom.size <= state.free, bootFits: onBoard || bootFits(state, rom.size), unset: false };
   });
+  const unset = library.filter((r) => !r.busConfirmed)
+    .map((rom) => ({ rom, onBoard: on.has(`${rom.crc32}-${rom.size}`), fits: false, bootFits: false, unset: true }));
+  return [...ok, ...unset];
 }
 
-/** What the picker says when ROM: has nothing for this board's bus. */
+/** A picker row whose machine is not set (pickerRoms `unset`). */
+export const PICKER_UNSET_WORDS = 'machine not set';
+
+/** What the picker says when ROM: has nothing confirmed for this board's bus. */
 export const pickerEmptyWords = (bus: 16 | 32) => `No ROMs in ROM: for a ${bus}-bit board`;
 
 /** A once image's tag on the card (and WIFIROM:'s mark): Boot once put it there, the next reset takes it away. */
 export const ONCE_TAG = 'once · gone at next reset';
 
 /**
- * The boards a ROM: entry can Boot once on (Files): its bus, 16-bit (restart on 32-bit boards comes later), and able
- * to take jobs now (romBoardStatus, the server's rule). In the order given.
+ * The boards a ROM: entry can Boot once on (Files): its bus, confirmed (a guessed bus offers none), 16-bit (restart on
+ * 32-bit boards comes later), and able to take jobs now (romBoardStatus, the server's rule). In the order given.
  */
 export function bootOnceBoards<B extends { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null }>(
-  rom: { bus: 16 | 32 }, boards: B[], now: number,
+  rom: { bus: 16 | 32; busConfirmed: boolean }, boards: B[], now: number,
 ): { id: string; name: string }[] {
+  if (!rom.busConfirmed) return [];
   return boards.filter((b) => b.romState?.bus === rom.bus && rom.bus === 16 && romBoardStatus(b.lastSeenAt, b.romState, now).ok)
     .map((b) => ({ id: b.id, name: b.name }));
 }

@@ -18,7 +18,7 @@ const { organization } = await import('@/db/schema/auth');
 const { devices } = await import('@/db/schema/devices');
 const { diskStore } = await import('@/lib/storage');
 const { insertStash } = await import('@/lib/stash');
-const { registerRom, listRoms } = await import('@/lib/rom/library');
+const { registerRom, listRoms, setRomBus } = await import('@/lib/rom/library');
 const { makeTestRom, swap16, splitWords, pseudoRandom } = await import('@/lib/rom/test-rom');
 const { crc32 } = await import('@/lib/rom/recognise');
 const { listSendTargets } = await import('@/lib/send-targets');
@@ -77,7 +77,13 @@ describe('ROM: listing', () => {
     expect(l.writable).toBe(true);
   });
 
+  it('a ROM whose machine is not set offers no Boot once and says so (busConfirmed false)', async () => {
+    const l = (await romDriver.list(ctx, P('ROM:')))!;
+    for (const e of l.entries) expect(e.rom).toMatchObject({ busConfirmed: false, bootOn: [] });
+  });
+
   it('offers Boot once on the 16-bit boards that can take jobs, with the sha256 the job names', async () => {
+    for (const id of [idA, idB]) expect(await setRomBus('r1', id, 16, { notify: false })).toMatchObject({ ok: true });
     const l = (await romDriver.list(ctx, P('ROM:')))!;
     const a = l.entries.find((e) => e.path === `ROM:/${idA}`)!;
     // rb2 has not reported (no ROM state): not offered.

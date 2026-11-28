@@ -11,8 +11,8 @@ const REF_RE = /^([0-9a-f]{8})-(262144|524288)$/;
 
 // The boot menu's fetch: a ROM board downloads a ROM: library ROM by crc32 + size (what the Amiga's menu knows of it)
 // as a WROM container, exactly as /api/device/rom/<sha256> serves it, with the sha256 in X-Rom-Sha256 (the board
-// checks the image against it). Only a ROM of the board's own organisation, for the bus the board reported, on a
-// 16-bit board (as Boot once); 404 otherwise.
+// checks the image against it). Only a ROM of the board's own organisation, confirmed for the bus the board reported
+// (roms.bus_confirmed: a guessed bus never reaches a board), on a 16-bit board (as Boot once); 404 otherwise.
 export async function GET(request: Request, ctx: { params: Promise<{ ref: string }> }) {
   let device;
   try {
@@ -34,7 +34,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ ref: string
   // 404 throughout: a caller learns nothing about whether the ROM exists elsewhere.
   if (dev?.kind !== 'rom' || dev.romState?.bus !== 16) return Response.json({ error: 'not_found' }, { status: 404 });
   const [rom] = await db.select({ sha256: roms.sha256 }).from(roms)
-    .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.bus, dev.romState.bus)))
+    .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.bus, dev.romState.bus), eq(roms.busConfirmed, true)))
     .orderBy(roms.createdAt).limit(1);
   if (!rom) return Response.json({ error: 'not_found' }, { status: 404 });
 

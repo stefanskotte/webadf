@@ -20,6 +20,7 @@ import type { Added } from '@/lib/files/driver';
 import {
   acceptsCopies, addToLibraryReason, copyOutReason, deleteWhere as deleteWhereOf, failedReason, holdsFiles, netBoardOf, netReadOnly, netVolumeReason, OTHER_PANE_OPENING, PANE_OPENING, romBoardOfOp, romCopyReason, romPlace, unsettled,
   offersUndo, exactPlaceOf, placeOf, insideDiskPlace, landedPath,
+  romIdOf,
 } from '@/lib/files/pane-rules';
 import { askUntilAnswered } from '@/lib/files/ask-listing';
 import {
@@ -1157,6 +1158,35 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     setRomWatch((cur) => [...pruneDone(cur, Date.now()).filter((x) => !(x.job.kind === 'boot' && x.boardId === boardId && x.crc === w.crc && x.size === w.size)), w]);
   }
 
+  /**
+   * A ROM: row's machine set (pane.tsx RomBusControl): PATCH /api/roms/<id> { bus }, then ROM: is read again (the row's
+   * Boot once buttons and the boards' menus follow). A refusal is a toast.
+   */
+  async function setRomBus(side: Side, index: number, bus: 16 | 32) {
+    activate(side);
+    const e = rowsOf(side)[index];
+    const id = e ? romIdOf(e) : null;
+    if (!e || !id) return;
+    let res: Response;
+    try {
+      res = await fetch(`/api/roms/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bus }),
+      });
+    } catch {
+      toast.error('Could not reach the server', { description: 'Check your connection and try again.' });
+      return;
+    }
+    if (!alive.current) return;
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      toast.error(`${e.name}: the machine was not set`, {
+        description: body?.error === 'bus_known' ? 'An official Kickstart is for the machine it was made for' : `The server answered ${res.status}.`,
+      });
+      return;
+    }
+    reloadBoth({ keepPicks: true });
+  }
+
   /** Dismiss on a failed row: the row goes (a remove's row stays listed, without the words). */
   const dismissRomJob = (id: string) => setRomWatch((cur) => cur.filter((x) => x.job.id !== id));
 
@@ -1975,6 +2005,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
               onAddToLibrary={(i) => addRowToLibrary(side, i)}
               onRomRetry={(id) => void retryRomJob(id)} onRomDismiss={dismissRomJob}
               onBootOnce={(i, b) => void bootOnce(side, i, b)}
+              onSetRomBus={(i, bus) => void setRomBus(side, i, bus)}
               strip={disk && strip ? (
                 <DiskStrip key={`${disk.diskId}:${disk.volumeName}`} side={side} disk={disk} data={strip}
                            onChanged={() => stripChanged(disk.diskId)} />

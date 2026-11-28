@@ -44,6 +44,12 @@ async function fillLibrary(page: Page, roms: Array<[string, TestRom]>) {
   await openFiles(page, 'ROM:', 'STASH:');
   await dropRomFiles(page, roms.map(([name, r]) => ({ name, bytes: r.bytes })));
   for (const [name] of roms) await expect(paneRow(page, 'left', name.replace(/\.rom$/, ''))).toBeVisible(LIVE);
+  // Synthetic ROMs are no official Kickstarts: their machine is set (16-bit) before any can reach a board.
+  const list = await (await page.request.get('/api/roms')).json() as { roms: Array<{ id: string; busConfirmed: boolean }> };
+  for (const r of list.roms.filter((x) => !x.busConfirmed)) {
+    expect((await page.request.patch(`/api/roms/${r.id}`, { data: { bus: 16 } })).status()).toBe(200);
+  }
+  await page.reload();
 }
 
 /** A fresh org with a ROM board that reports A (running, default), B and C, and ROM: holding A and D. */
@@ -63,7 +69,12 @@ test('ROM: takes a Kickstart dropped from the computer in any layout, once', asy
   await expect(paneRow(page, 'left', 'Kickstart 40.63')).toBeVisible(LIVE);
   await expect(rowsOf(page, 'left')).toHaveCount(1);
   await expect(page.getByTestId('pane-rom-version').first()).toHaveText('40.63');
-  await expect(page.getByTestId('pane-rom-bus').first()).toHaveText('16-bit');
+  // No official Kickstart: its machine is not set until the person says (the guess, 16-bit, preselected).
+  await expect(page.getByTestId('pane-rom-bus').first()).toHaveText('not set');
+  await expect(page.getByTestId('pane-rom-bus-pick')).toHaveValue('16');
+  await page.getByTestId('pane-rom-bus-confirm').click();
+  await expect(page.getByTestId('pane-rom-bus').first()).toHaveText('16-bit', LIVE);
+  await expect(page.getByTestId('pane-rom-bus-set')).toHaveCount(0);
 
   // The canonical image of the same ROM hashes the same: it is "already in ROM:" and nothing new is listed.
   await dropRomFiles(page, [{ name: 'Kickstart 40.63 canonical.rom', bytes: A.bytes }]);
