@@ -265,7 +265,7 @@ export const HELP_TOPICS = {
         </p>
         <GoodToKnow items={[
           'ROMs are always copied, never moved: ROM: keeps your copy when a board gets one.',
-          'Changes to a board wait until it can take them; a board that can’t is marked in the list, with the reason.',
+          'A board that can’t take changes now (offline, or its Amiga off) is marked in the list with the reason, and refuses them until it can.',
           'A 16-bit board takes only 16-bit ROMs, and a 32-bit pair only 32-bit ones.',
         ]} />
       </>
