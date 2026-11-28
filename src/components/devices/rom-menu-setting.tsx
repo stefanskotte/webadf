@@ -1,5 +1,6 @@
 'use client';
 import type { DeviceListItem } from '@/lib/queries';
+import { HelpTip } from '@/components/help/help-tip';
 import {
   MENU_COUNTDOWN_CHOICES, MENU_DEFAULT_TITLE, MENU_STARTUP_CHOICES, MENU_TITLE_MAX, type MenuStartup,
 } from '@/lib/rom/menu-config';
@@ -24,7 +25,10 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
   const id = device.id;
   return (
     <div className="flex flex-col gap-2" data-testid={`rom-menu-setting-${id}`}>
-      <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>Boot menu</span>
+      <span className="flex items-center gap-1.5">
+        <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>Boot menu</span>
+        <HelpTip topic="boot-menu" />
+      </span>
       <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
         Title
         <input type="text" value={value.title} maxLength={MENU_TITLE_MAX} disabled={busy}

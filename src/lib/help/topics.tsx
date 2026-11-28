@@ -203,6 +203,82 @@ export const HELP_TOPICS = {
     ),
   },
 
+  // Sources: rom-board-card.tsx (the list, running / ★ / not in ROM: / hidden in menu, the row and board ⋯ menus,
+  // Arrange + Save to adapter, Add from ROM:, the free line, Remove asks when the board holds the only copy),
+  // card-look.ts romHeaderLine, job-words.ts (Board is offline / Amiga is off), menu-config.ts; the quick switch is
+  // wifi-rom/BRINGUP.md + firmware/banner/banner.S (two resets 1-3 s apart, keys, 8 s countdown saves the default,
+  // Help or the right button opens the boot menu: romswitch.c on_key).
+  'rom-boards': {
+    title: 'ROM boards',
+    short:
+      'A ROM board sits in the Amiga’s Kickstart socket and holds several Kickstarts. Its card lists them; choose which one boots from here or on the Amiga.',
+    body: (
+      <>
+        <p>
+          <strong>The card.</strong> <em>ROMs on the board</em> lists every Kickstart in the board&apos;s order:{' '}
+          <em>running</em> marks the one the Amiga uses now and ★ the default, the one it boots at power-on.{' '}
+          <em>not in ROM:</em> means the board holds the only copy. Jobs reach the board while it is online and
+          the Amiga is on.
+        </p>
+        <p>
+          <strong>Each ROM&apos;s ⋯ menu.</strong> <em>Restart into it now</em> restarts the Amiga into it once;{' '}
+          <em>★ Make default</em> and <em>Move to top</em> wait in a bar until you press <em>Save to adapter</em>,
+          as <em>Arrange</em> does for dragging. <em>Download</em> (or <em>Copy to ROM:</em>), <em>Remove from
+          board</em>, and the boot menu&apos;s <em>Name on the Amiga…</em> and <em>Hide from the Amiga&apos;s menu</em>.
+        </p>
+        <p>
+          <strong>Adding.</strong> <em>Add from ROM:</em> puts a Kickstart from your ROM: folder on the board; you can
+          add ROMs without affecting the Amiga, and the card then offers to restart into it.
+        </p>
+        <p>
+          <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM.
+          Each further reset or the arrow keys step on, 1-9 picks, Return boots it, Esc keeps the current one. Left
+          alone for 8 s it boots the ROM shown and makes it the default. Help or the right mouse button opens the{' '}
+          <a className="underline" href="/help#boot-menu">Boot menu</a>.
+        </p>
+      </>
+    ),
+  },
+
+  // Sources: rom-board-card.tsx (Show boot menu, Name on the Amiga… dialog, Hide/Show in the Amiga's menu, the
+  // default can't be hidden), rom-menu-setting.tsx + menu-config.ts (Title, countdown choices 0/5/10/15/30/60 s,
+  // MENU_STARTUP_CHOICES, saved only while the Amiga is on), adapter menu_model.h (keys, mouse, countdown, Set default
+  // keeps the menu and is saved however it ends), menu_layout.h (32 KB of chip RAM backed up and put back),
+  // romswitch.c (a reset in the menu goes back; the running ROM is always listed), peek.S (start-up check; Help waits
+  // for the keyboard, ~0.5 s more for a USB keyboard adapter). Bench: wifi-rom/BRINGUP.md 2026-11-28.
+  'boot-menu': {
+    title: 'Boot menu',
+    short:
+      'A menu on the Amiga for choosing which Kickstart to boot, in the look of the Early Startup screen. Its title, countdown, names and hidden ROMs are set from the card.',
+    body: (
+      <>
+        <p>
+          <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts the Amiga into it.
+          On the Amiga, press Help or the right mouse button in the quick-switch banner, or hold the right mouse
+          button while it starts (<em>Open the menu at start-up when…</em> in <em>Board settings</em> can make that
+          the Help key, either, or off).
+        </p>
+        <p>
+          <strong>Choosing.</strong> Up/Down or 1-9 move the highlight, or click a row. <em>Boot</em> (Return, or a
+          double-click) boots it once: ★ stays. <em>Set default</em> (D) moves ★ and the menu stays, so you can
+          make 3.1 the default and still boot 3.2 now. <em>Cancel</em> (Esc) goes back to the running ROM, as does a
+          reset. The countdown boots the highlighted ROM once; any key or click stops it.
+        </p>
+        <p>
+          <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and the countdown
+          (off, or 5-60 s). In a ROM&apos;s ⋯ menu, <em>Name on the Amiga…</em> sets its name and a short note, and{' '}
+          <em>Hide from the Amiga&apos;s menu</em> leaves it out of the menu and the banner. They are kept on the board, so
+          the menu works without Wi-Fi, and reach it only while the Amiga is on.
+        </p>
+        <GoodToKnow items={[
+          'The menu borrows 32 KB of chip RAM and puts it back before booting, so a RAD: disk survives.',
+          'The default can’t be hidden, and the running ROM is always listed.',
+          'With a USB keyboard adapter, press Help again just after the reset.',
+        ]} />
+      </>
+    ),
+  },
+
   // Sources: nfc/fob-button.tsx (flow, 120 s wait, texts), devices/page.tsx:19,59 (Next-disk card, fw 1.6.0+),
   // HANDOFF tap-to-mount (5248-5296) and Next-disk card (4968-4971).
   // Reader line: lib/i2c-scan.ts describeI2cScan (wording, 0x28 / 0x24 PN532 / 0x3c-0x3d display), device-card.tsx;
@@ -1003,7 +1079,7 @@ export const HELP_TOPICS = {
 
 export type HelpTopicId = keyof typeof HELP_TOPICS;
 
-export type HelpGroupId = 'drives' | 'disks' | 'network' | 'server';
+export type HelpGroupId = 'drives' | 'roms' | 'disks' | 'network' | 'server';
 export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTopicId[] };
 
 /**
@@ -1013,6 +1089,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'next-disk', 'nfc', 'write-protect'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },

@@ -149,7 +149,7 @@ export function DeviceCard(
                         data-testid={`device-firmware-${device.id}`}>
                     {firmwareCardText(update ?? firmwareLabel(firmware))}
                   </span>
-                  <HelpTip topic="boards" className="-mt-1" />
+                  <HelpTip topic={rom ? 'rom-boards' : 'boards'} className="-mt-1" />
                 </span>
                 {onUpdate && !update && firmware.kind === 'behind' && (
                   <button type="button" onClick={() => onUpdate(device.id)} data-testid={`device-update-${device.id}`}
