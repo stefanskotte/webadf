@@ -300,7 +300,8 @@ export const HELP_TOPICS = {
           <strong>Choosing.</strong> Up/Down or 1-9 move the highlight, or click a row. <em>Boot</em> (Return, or a
           double-click) boots it once: ★ stays. <em>Set default</em> (D) moves ★ and the menu stays, so you can
           make 3.1 the default and still boot 3.2 now. <em>Cancel</em> (Esc) goes back to the running ROM, as does a
-          reset. The countdown boots the highlighted ROM once; any key or click stops it.
+          reset. The countdown boots the highlighted ROM once; any key or click stops it. ROMs in ROM: that fit the
+          Amiga but are not on the board are listed after its own; booting one fetches it over Wi-Fi, then boots it once.
         </p>
         <p>
           <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and the countdown

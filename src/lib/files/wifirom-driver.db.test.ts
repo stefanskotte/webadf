@@ -73,7 +73,8 @@ beforeAll(async () => {
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
 const key = (b: Uint8Array) => `${crc32(b)}-${b.length}`;
-const jobs = async (id: string) => listRomJobs('w1', id, 50);
+// Without the boot menu re-sends a library change queues (automatic menu jobs, library.ts): not what this file tests.
+const jobs = async (id: string) => (await listRomJobs('w1', id, 50)).filter((j) => !(j.kind === 'menu' && j.auto));
 
 describe('WIFIROM: listing', () => {
   it('lists only the org rom boards, with offline and Amiga-off marks', async () => {

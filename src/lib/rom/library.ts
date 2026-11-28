@@ -37,6 +37,17 @@ function toRow(r: Row): RomRow {
   };
 }
 
+/**
+ * The library changed: every ROM board of the org that can take jobs gets its boot menu again (menu.ts; its library
+ * items and names come from here). Imported lazily: menu.ts reads the library through this module. Never throws.
+ */
+async function libraryChanged(orgId: string): Promise<void> {
+  try {
+    const { resendMenusAfterLibraryChange } = await import('./menu');
+    await resendMenusAfterLibraryChange(orgId);
+  } catch { /* the change stands */ }
+}
+
 function defaultName(sourceName: string): string {
   const base = (sourceName.split(/[\\/]/).pop() ?? sourceName).replace(/\.[A-Za-z0-9]{1,4}$/, '').trim();
   return (base || 'ROM').slice(0, 64);
@@ -98,7 +109,10 @@ export async function registerRom(
     sourceName: f.sourceName,
     createdBy: userId,
   }).onConflictDoNothing().returning();
-  if (inserted[0]) return { rom: toRow(inserted[0]), existed: false, warnings };
+  if (inserted[0]) {
+    await libraryChanged(orgId);
+    return { rom: toRow(inserted[0]), existed: false, warnings };
+  }
   // Lost a race with a concurrent registration of the same image.
   const [won] = await db.select().from(roms).where(mine);
   return { rom: toRow(won), existed: true, warnings };
@@ -116,7 +130,9 @@ export async function renameRom(orgId: string, id: string, name: string): Promis
   if (n.length < 1 || n.length > 64) return null;
   const [r] = await getDb().update(roms).set({ name: n })
     .where(and(eq(roms.id, id), eq(roms.orgId, orgId))).returning();
-  return r ? toRow(r) : null;
+  if (!r) return null;
+  await libraryChanged(orgId);
+  return toRow(r);
 }
 
 export async function deleteRom(orgId: string, id: string): Promise<boolean> {
@@ -132,5 +148,6 @@ export async function deleteRom(orgId: string, id: string): Promise<boolean> {
   if (!otherRom && !disk) {
     await db.delete(entitlements).where(and(eq(entitlements.orgId, orgId), eq(entitlements.sha256, r.sha256)));
   }
+  await libraryChanged(orgId);
   return true;
 }

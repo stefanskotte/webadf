@@ -21,6 +21,9 @@ const { registerRom, listRoms, deleteRom } = await import('./library');
 const { makeTestRom, swap16 } = await import('./test-rom');
 const { encodeWrom, decodeWrom } = await import('./wrom');
 const { GET } = await import('@/app/api/device/rom/[sha256]/route');
+const { GET: GET_REF } = await import('@/app/api/device/rom/by-ref/[ref]/route');
+const { roms } = await import('@/db/schema/roms');
+const { blobs } = await import('@/db/schema/catalog');
 const { POST } = await import('@/app/api/device/rom-upload/route');
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -29,6 +32,11 @@ const get = (tok: string | null, s: string) => GET(
   { params: Promise.resolve({ sha256: s }) });
 const up = (tok: string, body: Uint8Array) => POST(new Request('http://x/api/device/rom-upload', {
   method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: body as unknown as BodyInit }));
+
+const boardState = (bus: 16 | 32) => ({ bus, adapters: ['ok'], free: 600000, running: 0, default: 0, images: [], jobAck: 0, job: null }) as never;
+const getRef = (tok: string | null, ref: string) => GET_REF(
+  new Request(`http://x/api/device/rom/by-ref/${ref}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ ref }) });
 
 const rom = makeTestRom({ ver: 47, rev: 111, size: 524288 });
 const s = sha(rom);
@@ -43,6 +51,11 @@ beforeAll(async () => {
     { id: 'b1', orgId: 'd1', name: 'Board One', tokenHash: hashDeviceToken('t-b1'), kind: 'rom' },
     { id: 'b2', orgId: 'd2', name: 'Other', tokenHash: hashDeviceToken('t-b2'), kind: 'rom' },
     { id: 'f1', orgId: 'd1', name: 'Floppy', tokenHash: hashDeviceToken('t-f1') },
+    // By-ref: boards that reported a bus (never seen online, so a library change sends them no menu job).
+    { id: 'r16', orgId: 'd1', name: 'Sixteen', tokenHash: hashDeviceToken('t-r16'), kind: 'rom', romState: boardState(16) },
+    { id: 'r32', orgId: 'd1', name: 'ThirtyTwo', tokenHash: hashDeviceToken('t-r32'), kind: 'rom', romState: boardState(32) },
+    { id: 'o16', orgId: 'd2', name: 'Other16', tokenHash: hashDeviceToken('t-o16'), kind: 'rom', romState: boardState(16) },
+    { id: 'f16', orgId: 'd1', name: 'Floppy16', tokenHash: hashDeviceToken('t-f16'), romState: boardState(16) },
   ]);
   await registerRom('d1', null, { files: [{ name: 'k.rom', bytes: rom }], sourceName: 'k.rom' });
 });
@@ -146,5 +159,56 @@ describe('POST /api/device/rom-upload', () => {
     expect(j.state).toBe('sent');
     const [o] = await getDb().select().from(romJobs).where(eq(romJobs.id, 'j-old'));
     expect(o.result).toBeNull();
+  });
+});
+
+describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
+  const crcOf = async (sha256: string) => (await getDb().select().from(roms).where(eq(roms.sha256, sha256)))[0];
+  it('serves the same WROM body as the sha route, with X-Rom-Sha256, to a 16-bit board of the org', async () => {
+    const row = await crcOf(s);
+    expect(row.bus).toBe(16);
+    const ref = `${row.crc32}-${row.size}`;
+    const r = await getRef('t-r16', ref);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('x-rom-sha256')).toBe(s);
+    expect(r.headers.get('content-type')).toBe('application/octet-stream');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    const body = new Uint8Array(await r.arrayBuffer());
+    expect(r.headers.get('content-length')).toBe(String(body.length));
+    expect(body).toEqual(new Uint8Array(await (await get('t-r16', s)).arrayBuffer()));
+    expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('401 without a token, 400 on a malformed ref (upper case, bad size, no dash)', async () => {
+    const row = await crcOf(s);
+    expect((await getRef(null, `${row.crc32}-${row.size}`)).status).toBe(401);
+    for (const bad of [`${row.crc32.toUpperCase()}-524288`, `${row.crc32}-1000`, row.crc32, `${row.crc32}-524288x`, '1234567-524288']) {
+      expect((await getRef('t-r16', bad)).status).toBe(400);
+    }
+  });
+  it("404: another org's board, a floppy board, a board with no report, a 32-bit board, a wrong size, an unknown crc", async () => {
+    const row = await crcOf(s);
+    const ref = `${row.crc32}-${row.size}`;
+    expect((await getRef('t-o16', ref)).status).toBe(404);
+    expect((await getRef('t-f16', ref)).status).toBe(404);
+    expect((await getRef('t-b1', ref)).status).toBe(404);
+    expect((await getRef('t-r32', ref)).status).toBe(404);
+    expect((await getRef('t-r16', `${row.crc32}-262144`)).status).toBe(404);
+    expect((await getRef('t-r16', '00000000-524288')).status).toBe(404);
+  });
+  it('404 for a library ROM of the other bus, even on a board of that bus (16-bit boards only)', async () => {
+    await getDb().insert(blobs).values({ sha256: 'e'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'e' }).onConflictDoNothing();
+    await getDb().insert(roms).values({
+      id: 'rom-32', orgId: 'd1', sha256: 'e'.repeat(64), name: 'A1200', kind: 'kickstart', ver: 40, rev: 68, size: 524288, bus: 32, crc32: 'eeeeeeee',
+    });
+    expect((await getRef('t-r16', 'eeeeeeee-524288')).status).toBe(404);
+    expect((await getRef('t-r32', 'eeeeeeee-524288')).status).toBe(404);
+  });
+  it('404 once the ROM is deleted', async () => {
+    const r6 = makeTestRom({ ver: 41, rev: 1, size: 262144 });
+    const { rom: row } = await registerRom('d1', null, { files: [{ name: 'y.rom', bytes: r6 }], sourceName: 'y.rom' });
+    const ref = `${row.crc32}-262144`;
+    expect((await getRef('t-r16', ref)).status).toBe(200);
+    await deleteRom('d1', row.id);
+    expect((await getRef('t-r16', ref)).status).toBe(404);
   });
 });

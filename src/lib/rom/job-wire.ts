@@ -18,12 +18,13 @@ export const romJobArgsSchemas = {
   restart: z.union([romImageRef, z.object({ menu: z.literal(true) })]),
   fetch: romImageRef,
   // The boot menu's settings (menu-config.ts buildMenuArgs); short keys keep the poll body small. Strings are already
-  // Latin-1 and clamped: a longer one is refused rather than cut.
+  // Latin-1 and clamped: a longer one is refused rather than cut. `l: 1`: a ROM: library ROM not on the board (the
+  // Amiga's menu lists it after the board's; choosing it makes the main board fetch it by crc + size).
   menu: z.object({
     t: z.string().max(32),
     c: z.number().int().refine((n) => n === 0 || (n >= 3 && n <= 60)),
     k: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
-    i: z.array(z.object({ c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]) })).max(32),
+    i: z.array(z.object({ c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]), l: z.literal(1).optional() })).max(32),
   }),
 } as const;
 

@@ -3,6 +3,7 @@
 import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
+import { romBoardOnline } from './board';
 import { createRomJob } from './jobs';
 import { listRoms } from './library';
 import { buildMenuArgs, isDefaultImage, menuKey, normaliseMenu, type MenuJobArgs, type RomMenuConfig, type RomMenuItem } from './menu-config';
@@ -78,10 +79,11 @@ export async function saveRomMenu(orgId: string, userId: string | null, deviceId
 }
 
 /**
- * After an `add` job is done: send the stored settings again so the new ROM's name reaches the Amiga. The args are read
- * under the device lock, so a save that landed meanwhile is not sent stale. Null when it could not be queued.
+ * Send the stored settings again, as an automatic job (no user): after an `add` job is done, so the new ROM's name
+ * reaches the Amiga, and after the ROM: library changed (libraryChanged). The args are read under the device lock, so
+ * a save that landed meanwhile is not sent stale. Null when it could not be queued.
  */
-export async function sendMenuAfterAdd(deviceId: string): Promise<RomJobView | null> {
+export async function resendMenu(deviceId: string): Promise<RomJobView | null> {
   const [d] = await getDb().select({ orgId: devices.orgId, kind: devices.kind })
     .from(devices).where(eq(devices.id, deviceId)).limit(1);
   if (!d || d.kind !== 'rom') return null;
@@ -95,4 +97,28 @@ export async function sendMenuAfterAdd(deviceId: string): Promise<RomJobView | n
     },
   });
   return r.ok ? r.job : null;
+}
+
+export const sendMenuAfterAdd = resendMenu;
+
+/**
+ * The ROM: library changed (a ROM added, renamed or deleted): its ROMs are in every board's menu (library items on a
+ * 16-bit board; the names of the board's own ROMs on any), so each of the org's ROM boards that can take jobs now is
+ * sent its menu again. A board that can't (offline, the Amiga off) gets it with its next settings save or add. Never
+ * throws: the library change stands whatever happens here.
+ */
+export async function resendMenusAfterLibraryChange(orgId: string, now: Date = new Date()): Promise<RomJobView[]> {
+  try {
+    const boards = await getDb().select({ id: devices.id, lastSeenAt: devices.lastSeenAt, romState: devices.romState })
+      .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.kind, 'rom')));
+    const out: RomJobView[] = [];
+    for (const b of boards) {
+      if (!romBoardOnline(b, now).ok) continue;
+      const j = await resendMenu(b.id).catch(() => null);
+      if (j) out.push(j);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

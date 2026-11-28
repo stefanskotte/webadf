@@ -87,7 +87,8 @@ export function normaliseMenu(c: { title?: string; countdown?: number; startup?:
 }
 
 /** The wire form of the `menu` job (poll romJob.args), short keys. */
-export type MenuJobArgs = { t: string; c: number; k: MenuStartup; i: { c: string; s: number; n: string; o: string; h: 0 | 1 }[] };
+export type MenuJobItem = { c: string; s: number; n: string; o: string; h: 0 | 1; l?: 1 };
+export type MenuJobArgs = { t: string; c: number; k: MenuStartup; i: MenuJobItem[] };
 
 /** Is this image the board's default (the one the Amiga boots with no choice; it cannot be hidden)? */
 export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { crc: string; size: number }) => {
@@ -96,23 +97,45 @@ export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { c
 };
 
 /**
- * The menu job's args for a board: one item per image on it, in the board's order. Name = the custom name, else the
- * name the card shows for the ROM (romImageName), so the Amiga matches the card. The default is never hidden.
+ * The ROM: library's ROMs the Amiga can fetch from the menu: those of the board's bus that are not on it (crc + size),
+ * in the library's order, each once. 16-bit boards only (as Boot once); none for a 32-bit one.
  */
-export function buildMenuArgs(st: Pick<RomState, 'images' | 'default'>, library: RomRow[], cfg: RomMenuConfig | null): MenuJobArgs {
+export function libraryMenuRoms(st: Pick<RomState, 'images' | 'bus'>, library: RomRow[]): RomRow[] {
+  if (st.bus !== 16) return [];
+  const seen = new Set(st.images.map(menuKey));
+  const out: RomRow[] = [];
+  for (const r of library) {
+    const k = menuKey({ crc: r.crc32, size: r.size });
+    if (r.bus !== st.bus || seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
+}
+
+/**
+ * The menu job's args for a board: one item per image on it, in the board's order. Name = the custom name, else the
+ * name the card shows for the ROM (romImageName), so the Amiga matches the card. The default is never hidden. Then, on
+ * a 16-bit board, the library's ROMs for its bus that are not on it (`l: 1`: the Amiga fetches one when chosen), named
+ * as in ROM: made to fit (menuName); at most MENU_ITEMS_MAX items in all, the board's first.
+ */
+export function buildMenuArgs(st: Pick<RomState, 'images' | 'default' | 'bus'>, library: RomRow[], cfg: RomMenuConfig | null): MenuJobArgs {
   const c = cfg ?? DEFAULT_MENU;
+  const board: MenuJobItem[] = st.images.slice(0, MENU_ITEMS_MAX).map((im) => {
+    const it = c.items[menuKey(im)] ?? {};
+    return {
+      c: im.crc, s: im.size,
+      n: it.name?.trim() ? clampText(it.name.trim(), MENU_NAME_MAX) : menuName(romImageName(im, library)),
+      o: clampText(it.note?.trim() ?? '', MENU_NOTE_MAX),
+      h: it.hidden && !isDefaultImage(st, im) ? 1 : 0,
+    };
+  });
+  const fromLibrary: MenuJobItem[] = libraryMenuRoms(st, library).slice(0, MENU_ITEMS_MAX - board.length)
+    .map((r) => ({ c: r.crc32, s: r.size, n: menuName(r.name), o: '', h: 0, l: 1 }));
   return {
     t: clampText(c.title.trim(), MENU_TITLE_MAX) || MENU_DEFAULT_TITLE,
     c: c.countdown,
     k: c.startup,
-    i: st.images.slice(0, MENU_ITEMS_MAX).map((im) => {
-      const it = c.items[menuKey(im)] ?? {};
-      return {
-        c: im.crc, s: im.size,
-        n: it.name?.trim() ? clampText(it.name.trim(), MENU_NAME_MAX) : menuName(romImageName(im, library)),
-        o: clampText(it.note?.trim() ?? '', MENU_NOTE_MAX),
-        h: it.hidden && !isDefaultImage(st, im) ? 1 : 0,
-      };
-    }),
+    i: [...board, ...fromLibrary],
   };
 }
