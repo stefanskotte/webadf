@@ -125,7 +125,7 @@ static bool parse_arrange(const char *args, rom_job_args_t *a) {
     return take_object(d, obj, sizeof obj, &d) && parse_ref(obj, &a->def);
 }
 
-// --- the menu job: {t, c, k, i:[{c, s, n, o, h}]} -> a menu_config_t (the limits are the blob's: menu_config.h) ---
+// --- the menu job: {t, c, k, i:[{c, s, n, o, h, l, f}]} -> a menu_config_t (the limits are the blob's: menu_config.h) ---
 
 // The value of `key` among the members of the object obj itself (depth 1: the items' own c, n, ... aren't seen from
 // the top), NULL if absent.
@@ -222,6 +222,11 @@ static bool parse_menu_item(const char *obj, menu_item_t *it) {
         if (!read_u32(p, &v) || v > 1) return false;
         if (v) it->flags |= MENU_FLAG_LIBRARY;
     }
+    // f (optional): the start-up key, 0 none, 1-10 F1-F10, into the flags' bits 4-7
+    if ((p = find_top(obj, "f"))) {
+        if (!read_u32(p, &v) || v > MENU_KEY_MAX) return false;
+        it->flags |= (uint8_t)(v << MENU_FLAG_KEY_SHIFT);
+    }
     if (!(p = find_top(obj, "n")) || !read_string(p, it->name, MENU_NAME_MAX + 1, &p)) return false;
     return (p = find_top(obj, "o")) && read_string(p, it->note, MENU_NOTE_MAX + 1, &p);
 }
@@ -233,7 +238,7 @@ static bool parse_menu(const char *args, menu_config_t *m) {
     if (!(p = find_top(args, "t")) || !read_string(p, m->title, MENU_TITLE_MAX + 1, &p)) return false;
     if (!(p = find_top(args, "c")) || !read_u32(p, &v) || v > 255) return false;
     m->countdown = (uint8_t)v;
-    if (!(p = find_top(args, "k")) || !read_u32(p, &v) || v > MENU_TRIGGER_EITHER) return false;
+    if (!(p = find_top(args, "k")) || !read_u32(p, &v) || v > MENU_TRIGGER_ALL) return false;
     m->trigger = (uint8_t)v;
     if (!(p = find_top(args, "i")) || *p != '[') return false;
     static char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest

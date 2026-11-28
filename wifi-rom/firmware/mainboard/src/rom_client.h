@@ -14,7 +14,7 @@
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
 // images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.4 KB, and up to ~5.3 KB when every
 // character of the title (32), names (32) and notes (24) is a 2-byte UTF-8 Latin-1 one (5211), plus `,"l":1` on every
-// item when all are ROM: library ones (5403), hence 5632. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
+// item when all are ROM: library ones (5403), plus `,"f":10` on every item (7 x 32 = 224, and a two-digit trigger: 5628), hence 5632. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
 typedef struct {
     int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
     char kind[8];         // add | remove | arrange | restart | fetch | menu; "" when kind or args didn't parse

@@ -1232,6 +1232,58 @@ static void test_menu_parse(void) {
     CHECK_STR(a.cfg.item[0].name, "caf\xe9\xa0x");
 }
 
+// Triggers 0-15 and the per-item start-up key f (0-10, absent 0) into the flags' bits 4-7.
+static void test_menu_keys_and_triggers(void) {
+    rom_job_args_t a;
+    char j[400];
+    for (int k = 0; k <= 15; k++) {
+        snprintf(j, sizeof j, "{\"t\":\"x\",\"c\":10,\"k\":%d,\"i\":[]}", k);
+        CHECK(rom_job_parse("menu", j, &a) && a.cfg.trigger == k);
+    }
+    CHECK(rom_job_parse("menu",
+        "{\"t\":\"x\",\"c\":10,\"k\":5,\"i\":["
+        "{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":1,\"f\":10},"
+        "{\"c\":\"00000002\",\"s\":262144,\"n\":\"b\",\"o\":\"\",\"h\":0,\"f\":1},"
+        "{\"c\":\"00000003\",\"s\":262144,\"n\":\"c\",\"o\":\"\",\"h\":0,\"f\":0},"
+        "{\"c\":\"00000004\",\"s\":262144,\"n\":\"d\",\"o\":\"\",\"h\":0,\"l\":1,\"f\":3},"
+        "{\"c\":\"00000005\",\"s\":262144,\"n\":\"e\",\"o\":\"\",\"h\":0}]}", &a));
+    CHECK(a.cfg.trigger == 5 && a.cfg.n == 5);
+    CHECK(a.cfg.item[0].flags == (MENU_FLAG_HIDDEN | 0xA0));
+    CHECK(a.cfg.item[1].flags == 0x10 && a.cfg.item[2].flags == 0 && a.cfg.item[3].flags == (MENU_FLAG_LIBRARY | 0x30));
+    CHECK(a.cfg.item[4].flags == 0);
+    // through the runner: the blob's bytes
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    rc_job_result_t r = run(64, "menu",
+        "{\"t\":\"x\",\"c\":10,\"k\":13,\"i\":["
+        "{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"f\":10},"
+        "{\"c\":\"00000002\",\"s\":262144,\"n\":\"b\",\"o\":\"\",\"h\":1,\"f\":2}]}");
+    CHECK(r.ok && F[0].menu_sets == 1);
+    CHECK(F[0].menu[7] == 13);
+    // header 4+2+1+1, title (1 + 1), n; then item 0: crc, size, flags
+    CHECK(F[0].menu[8] == 1 && F[0].menu[10] == 2);
+    CHECK(F[0].menu[11 + 8] == 0xA0);
+    CHECK(F[0].menu[11 + (4 + 4 + 1 + 1 + 1 + 1) + 8] == (0x20 | MENU_FLAG_HIDDEN));
+    static menu_config_t m;
+    CHECK(menu_config_parse(F[0].menu, F[0].menu_len, &m) && menu_item_key(m.item[0].flags) == 10 && menu_item_key(m.item[1].flags) == 2);
+    // the largest job: every item with ,"l":1 and ,"f":10, long escaped text, fits rc_job_t's args
+    static char big[5632 + 512];
+    int o = snprintf(big, sizeof big, "{\"t\":\"");
+    for (int i = 0; i < 32; i++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
+    o += snprintf(big + o, sizeof big - (size_t)o, "\",\"c\":60,\"k\":15,\"i\":[");
+    for (int i = 0; i < 32; i++) {
+        o += snprintf(big + o, sizeof big - (size_t)o, "%s{\"c\":\"%08x\",\"s\":524288,\"n\":\"", i ? "," : "", 0xB0000000u + (unsigned)i);
+        for (int k = 0; k < 32; k++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
+        o += snprintf(big + o, sizeof big - (size_t)o, "\",\"o\":\"");
+        for (int k = 0; k < 24; k++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
+        o += snprintf(big + o, sizeof big - (size_t)o, "\",\"h\":1,\"l\":1,\"f\":10}");
+    }
+    snprintf(big + o, sizeof big - (size_t)o, "]}");
+    printf("  worst-case menu args: %zu of %zu\n", strlen(big), sizeof ((rc_job_t *)0)->args);
+    CHECK(strlen(big) < sizeof ((rc_job_t *)0)->args);
+    CHECK(rom_job_parse("menu", big, &a) && a.cfg.n == 32 && menu_item_key(a.cfg.item[31].flags) == 10);
+}
+
 static void test_menu_job_rejects_bad_json(void) {
     rom_job_args_t a;
     static const char *const bad[] = {
@@ -1242,7 +1294,7 @@ static void test_menu_job_rejects_bad_json(void) {
         "{\"t\":\"x\",\"c\":61,\"k\":1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":4294967306,\"k\":1,\"i\":[]}",                          // wraps to 10
         "{\"t\":\"x\",\"c\":10.5,\"k\":1,\"i\":[]}",
-        "{\"t\":\"x\",\"c\":10,\"k\":4,\"i\":[]}",                                  // trigger 4
+        "{\"t\":\"x\",\"c\":10,\"k\":16,\"i\":[]}",                                 // trigger 16
         "{\"t\":\"x\",\"c\":10,\"k\":-1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":{}}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[1]}",
@@ -1251,6 +1303,9 @@ static void test_menu_job_rejects_bad_json(void) {
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":1048576,\"n\":\"a\",\"o\":\"\",\"h\":0}]}",  // size
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":2}]}",   // hidden 2
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"h\":0}]}",             // no note
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"f\":11}]}",  // key 11
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"f\":-1}]}",  // key -1
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,\"f\":\"1\"}]}",  // key a string
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0},]}",   // trailing comma
         "{\"t\":\"x\\ny\",\"c\":10,\"k\":1,\"i\":[]}",                                 // a control (\n)
         "{\"t\":\"x\\u0007\",\"c\":10,\"k\":1,\"i\":[]}",
@@ -2123,6 +2178,7 @@ int main(void) {
     test_bad_job();
     test_frames();
     test_menu_parse();
+    test_menu_keys_and_triggers();
     test_menu_job_rejects_bad_json();
     test_menu_blob_matches_adapter_parser();
     test_menu_job_targets();
