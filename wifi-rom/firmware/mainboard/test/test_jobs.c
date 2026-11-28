@@ -1189,7 +1189,7 @@ static void test_frames(void) {
 // ---------------------------------------------------------------------------------------------------------------
 // The menu job
 
-static char margs[5632];   // rc_job_t's args
+static char margs[6656];   // rc_job_t's args
 
 // {t, c, k, i:[...]} with n items: item i named "Name i" (up to the limit's 32 characters), noted likewise.
 static void menu_args(int n, const char *title, int countdown, int trigger) {
@@ -1267,7 +1267,7 @@ static void test_menu_keys_and_triggers(void) {
     static menu_config_t m;
     CHECK(menu_config_parse(F[0].menu, F[0].menu_len, &m) && menu_item_key(m.item[0].flags) == 10 && menu_item_key(m.item[1].flags) == 2);
     // the largest job: every item with ,"l":1 and ,"f":10, long escaped text, fits rc_job_t's args
-    static char big[5632 + 512];
+    static char big[6656 + 512];
     int o = snprintf(big, sizeof big, "{\"t\":\"");
     for (int i = 0; i < 32; i++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
     o += snprintf(big + o, sizeof big - (size_t)o, "\",\"c\":60,\"k\":15,\"i\":[");
@@ -1449,7 +1449,7 @@ static void test_menu_frames(void) {
 // The worst case on the wire: a 32-character title and 32 items, names of 32 and notes of 24 characters, every one a
 // 2-byte UTF-8 Latin-1 one (U+00C0..U+00FF). It must fit rc_job_t's args and parse to the characters themselves.
 static void test_menu_worst_case(void) {
-    static char w[5632 + 512];
+    static char w[6656 + 512];
     int o = 0;
     char title[100] = "", name[100] = "", note[100] = "";
     for (int i = 0; i < 32; i++) strcat(title, "\xc3\xa9");

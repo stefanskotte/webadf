@@ -14,11 +14,11 @@
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
 // images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.4 KB, and up to ~5.3 KB when every
 // character of the title (32), names (32) and notes (24) is a 2-byte UTF-8 Latin-1 one (5211), plus `,"l":1` on every
-// item when all are ROM: library ones (5403), plus `,"f":10` on every item (7 x 32 = 224, and a two-digit trigger: 5628), hence 5632. The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
+// item when all are ROM: library ones (5403), plus `,"f":10` on every item (7 x 32 = 224, and a two-digit trigger: 5628), hence 6656 (1 KB of margin). The poll's body (BODY_MAX, rom_client.c) holds it with the rest.
 typedef struct {
     int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
     char kind[8];         // add | remove | arrange | restart | fetch | menu; "" when kind or args didn't parse
-    char args[5632];
+    char args[6656];
     bool args_too_big;    // a menu job whose args didn't fit args[]: refused as "the menu settings don't fit"
 } rc_job_t;
 
@@ -63,7 +63,7 @@ rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, u
 rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
                            uint32_t *len, char sha256[65]);
 // GET /api/device/rom/library?offset=<offset>&limit=<limit>: a page of the ROM: library for the boot menu's folder
-// (JSON, rom_jobs.h rom_lib_parse): RC_OK on a whole 200 that fits the client's body buffer (the poll's BODY_MAX, 6144
+// (JSON, rom_jobs.h rom_lib_parse): RC_OK on a whole 200 that fits the client's body buffer (the poll's BODY_MAX, 7680
 // bytes), *body then that buffer, NUL-terminated, valid until the client's next request (NULL otherwise).
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
