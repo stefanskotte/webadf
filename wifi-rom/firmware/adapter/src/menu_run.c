@@ -234,6 +234,11 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen) {
     return (menu_action_t)r->action;
 }
 
+int menu_run_new_default(const menu_run_t *r) {
+    if (!r->t_confirm || r->m.default_idx < 0 || r->m.default_idx == r->default_idx) return -1;   // (m: from the confirm)
+    return r->m.default_idx;
+}
+
 void menu_run_log(const menu_run_t *r) {
     static const char *const names[] = {"none", "redraw", "boot", "set default", "cancel"};
     printf("switch    menu: %lu of %u bytes, crc %08lx (68000 %08lx), %s\n", (unsigned long)r->stored, MENU_LEN,

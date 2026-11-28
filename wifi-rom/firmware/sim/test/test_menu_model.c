@@ -115,7 +115,10 @@ static void test_return(void) {
 static void test_d(void) {
     make_entries(4); make_cfg(0);
     menu_init(&m, ent, 4, &cfg, 1, 0, 2);
-    CHECK(menu_key(&m, K_D) == MA_SET_DEFAULT && menu_chosen(&m) == 2);
+    // Set default moves the star and the menu stays: a redraw, not an ending; again on the same row: nothing
+    CHECK(menu_key(&m, K_D) == MA_REDRAW && m.default_idx == 2 && menu_row_is_default(&m, m.hl));
+    CHECK(menu_key(&m, K_D) == MA_NONE && m.default_idx == 2);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 1 && m.default_idx == 2);
 }
 static void test_esc(void) {
     make_entries(4); make_cfg(0);
@@ -205,7 +208,7 @@ static void test_buttons(void) {
     menu_init(&m, ent, 4, &cfg, 1, 0, 2);
     int cx = MENU_BTN_X + MENU_BTN_W / 2;
     CHECK(menu_click(&m, cx, MENU_BTN_BOOT_Y + 5, 0) == MA_BOOT && menu_chosen(&m) == 2);
-    CHECK(menu_click(&m, cx, MENU_BTN_DEFAULT_Y + 5, 0) == MA_SET_DEFAULT && menu_chosen(&m) == 2);
+    CHECK(menu_click(&m, cx, MENU_BTN_DEFAULT_Y + 5, 0) == MA_REDRAW && m.default_idx == 2);
     CHECK(menu_click(&m, cx, MENU_BTN_CANCEL_Y + 5, 0) == MA_CANCEL);
     // Edges: first and last pixel are in, the next is out.
     CHECK(menu_click(&m, MENU_BTN_X, MENU_BTN_BOOT_Y, 0) == MA_BOOT);

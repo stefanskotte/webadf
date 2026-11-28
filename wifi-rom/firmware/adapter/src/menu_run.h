@@ -85,11 +85,14 @@ bool menu_run_stalled(menu_run_t *r);
 void menu_run_busy(menu_run_t *r, uint32_t us);
 
 /*
- * What the hand-over does, once the 68000 is in FINAL: MA_BOOT (boot *chosen once), MA_SET_DEFAULT (make *chosen
- * the default, then boot it) or MA_CANCEL (back to the running image: also the answer when no action was chosen,
+ * What the hand-over does, once the 68000 is in FINAL: MA_BOOT (boot *chosen once) or MA_CANCEL (back to the running image: also the answer when no action was chosen,
  * the backup never checked, or the channel was lost).
  */
 menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen);
+
+// The default the menu set (Set default), an entry index, or -1 if it set none (or never showed): romswitch saves it at
+// the hand-over, whatever the outcome.
+int menu_run_new_default(const menu_run_t *r);
 
 // printf's how it went.
 void menu_run_log(const menu_run_t *r);

@@ -24,8 +24,9 @@
  * that way: menu_more_above/below) scrolls the list a row, the highlight pushed along if it would leave the screen.
  *
  * Countdown: the config's (0 = off, else 3..60 s; no config = 10 s) boots the highlighted image when it runs out.
- * Any key or click stops it for good. Boot and the countdown are boot-once (the default does not move); only
- * MA_SET_DEFAULT moves it, and the caller then boots that image too.
+ * Any key or click stops it for good. Boot and the countdown are boot-once. Set default (D, the button) moves the
+ * default (default_idx, the ★) to the highlighted row and the menu stays open (MA_REDRAW): the caller saves the new
+ * default when the menu ends, whatever it ends with, so a default can be set and another image booted once.
  */
 #define MENU_DOUBLE_MS 400
 
@@ -36,7 +37,7 @@ typedef struct {
     const menu_config_t *c;    // the config, or NULL (defaults)
     uint32_t tick_ms, click_ms;
     uint16_t remaining_ms;     // countdown left while `counting`
-    int8_t default_idx, running_idx;   // entry indices, -1 for none
+    int8_t default_idx, running_idx;   // entry indices, -1 for none (default_idx moves with Set default)
     uint8_t nrows, hl, top;    // rows shown, the highlighted row, the first row on screen
     int8_t click_row;          // row of the last click, -1 for none
     bool counting, ticking;    // the countdown runs; menu_tick has a baseline
@@ -55,7 +56,8 @@ menu_action_t menu_key(menu_t *m, uint8_t raw);
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms);
 menu_action_t menu_tick(menu_t *m, uint32_t now_ms);
 
-// The entry index MA_BOOT / MA_SET_DEFAULT act on (the highlighted row's), -1 if there are no rows.
+// The entry index MA_BOOT acts on (the highlighted row's), -1 if there are no rows. (MA_SET_DEFAULT: no longer an
+// ending; Set default moves default_idx.)
 int menu_chosen(const menu_t *m);
 
 // For the renderer. row is 0..nrows-1 (the list), the visible ones being top..top+MENU_ROWS_VISIBLE-1.

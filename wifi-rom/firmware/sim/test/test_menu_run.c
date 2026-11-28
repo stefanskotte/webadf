@@ -511,17 +511,30 @@ static void t_boot_once_keeps_default(void) {
 }
 
 static void t_set_default_moves_star(void) {
+    // Set default moves the star and the menu stays; Esc then goes back to the running image, the new default saved
     open_menu(10, -1);
-    ev_t ev[] = {KEY(0x4d), KEY(0x4d), KEY(0x22)};   // Down, Down, D
-    run_t o = run(ev, 3);
+    ev_t ev[] = {KEY(0x4d), KEY(0x4d), KEY(0x22), KEY(0x45)};   // Down, Down, D, Esc
+    run_t o = run(ev, 4);
     CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
-    CHECK(serving(2));
-    CHECK(rom_store_selected(sw.entries, sw.count) == 2);   // the star moved
+    CHECK(serving(0));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 2);   // the star moved, saved at the hand-over
 
-    open_menu(11, -1);   // the Set default button on the running image (not the default): saved, booted again
-    ev_t ev2[] = {CLICK(MENU_ROW_X + 40, MENU_ROW_Y + MENU_ROW_H + 4), CLICK(MENU_BTN_X + 10, MENU_BTN_DEFAULT_Y + 5)};
-    run_t o2 = run(ev2, 2);
-    CHECK(o2.result == MENU_RES_PASS && serving(1) && rom_store_selected(sw.entries, sw.count) == 1);
+    // the user's case: 2 as the default, then boot 1 once
+    open_menu(11, -1);
+    ev_t ev2[] = {KEY(0x4d), KEY(0x4d), KEY(0x22), KEY(0x4c), KEY(0x44)};   // Down, Down, D, Up, Return
+    run_t o2 = run(ev2, 5);
+    CHECK(o2.result == MENU_RES_PASS && serving(1) && rom_store_selected(sw.entries, sw.count) == 2);
+
+    open_menu(12, -1);   // the Set default button, then Cancel: saved, back to the running image
+    ev_t ev3[] = {CLICK(MENU_ROW_X + 40, MENU_ROW_Y + MENU_ROW_H + 4), CLICK(MENU_BTN_X + 10, MENU_BTN_DEFAULT_Y + 5),
+                  CLICK(MENU_BTN_X + 60, MENU_BTN_CANCEL_Y + 10)};
+    run_t o3 = run(ev3, 3);
+    CHECK(o3.result == MENU_RES_PASS && serving(0) && rom_store_selected(sw.entries, sw.count) == 1);
+
+    open_menu(13, 3);   // D, then the countdown would have boots: any key stopped it; Return boots the highlight once
+    ev_t ev4[] = {KEY(0x4d), KEY(0x22), KEY(0x44)};
+    run_t o4 = run(ev4, 3);
+    CHECK(o4.result == MENU_RES_PASS && serving(1) && rom_store_selected(sw.entries, sw.count) == 1);
 }
 
 static void t_cancel_returns_running(void) {
@@ -1468,7 +1481,7 @@ int main(void) {
         {"menu run: bad CRC or no adapter: STATUS BAD, no drawing, RAM untouched", t_no_write_before_confirm},
         {"menu run: a key redraws only the dirty lines", t_key_event_redraws_dirty_lines},
         {"menu run: Boot, countdown and click+Boot boot once, default kept", t_boot_once_keeps_default},
-        {"menu run: Set default moves the star, then boots", t_set_default_moves_star},
+        {"menu run: Set default moves the star, the menu stays; saved however it ends", t_set_default_moves_star},
         {"menu run: Esc and Cancel return to the running image", t_cancel_returns_running},
         {"menu run: missed or doubled samples: slower, bit-exact", t_lossy_channel},
         {"menu run: no progress for 15 s hands back", t_no_progress_timeout_hands_back},

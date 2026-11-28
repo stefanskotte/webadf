@@ -91,6 +91,16 @@ static menu_action_t need_row(const menu_t *m, menu_action_t act, bool stopped) 
     return m->nrows ? act : (stopped ? MA_REDRAW : MA_NONE);
 }
 
+// Set default: the ★ moves to the highlighted row and the menu stays (the caller saves it when the menu ends, however
+// it ends), so one can set 3.1 as the default and then boot 3.2 once.
+static menu_action_t set_default(menu_t *m, bool stopped) {
+    if (!m->nrows) return stopped ? MA_REDRAW : MA_NONE;
+    int8_t idx = (int8_t)m->row[m->hl];
+    if (idx == m->default_idx) return stopped ? MA_REDRAW : MA_NONE;
+    m->default_idx = idx;
+    return MA_REDRAW;
+}
+
 menu_action_t menu_key(menu_t *m, uint8_t raw) {
     static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
     if (raw & 0x80) return MA_NONE;   // a key-up
@@ -99,7 +109,7 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     switch (raw) {
     case K_ESC: return MA_CANCEL;
     case K_RETURN: case K_ENTER: return need_row(m, MA_BOOT, stopped);
-    case K_D: return need_row(m, MA_SET_DEFAULT, stopped);
+    case K_D: return set_default(m, stopped);
     case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
     case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
     default:
@@ -113,7 +123,7 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     bool stopped = stop(m);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_BOOT, stopped);
-    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_SET_DEFAULT, stopped);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return set_default(m, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return MA_CANCEL;
     int scroll = MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_UP_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_above(m) ? -1
                : MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_DOWN_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_below(m) ? 1 : 0;

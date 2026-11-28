@@ -336,10 +336,10 @@ static void finish(romswitch_t *s, run_result_t r) {
         s->switches++;
         // A RESTART (the link, or the web) only changes what runs now: the default is left alone, so the next
         // power-on or reset boots what it did before. The banner's hand-over is the Amiga's own choice: saved.
-        if (restarting) {   // (the boot menu's Set default has saved the default already)
+        if (restarting) {   // (a default set in the boot menu was saved at its hand-over)
             bool def = rom_store_selected(s->entries, s->count) == next;
             printf("switch    now serving entry %d, restarted (%s; ran %lu ms)\n", next,
-                   def ? "it is the default" : "default unchanged", (unsigned long)s->shown_ms);
+                   def ? "it is the default" : "boot once, the default stays", (unsigned long)s->shown_ms);
         } else {
             bool saved = rom_store_select(&s->entries[next]);
             printf("switch    now serving entry %d%s (banner ran %lu ms)\n", next, saved ? ", saved as the default" : ", NOT saved",
@@ -536,27 +536,27 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
 }
 
 // The menu program is in its FINAL loop (or lost): put the image it chose in place around it. Boot and the countdown
-// boot once; Set default saves the default first (here, with the 68000 parked: a flash write takes a while);
-// anything else goes back to the running image.
+// boot once; anything else goes back to the running image. A default set in the menu (Set default) is saved first,
+// whatever the outcome (here, with the 68000 parked: a flash write takes a while).
 static void menu_hand_over(romswitch_t *s) {
     menu_run_t *r = menu_run_state();
     wifirom_sim_menu_event(1);
     s->shown_ms = now_ms() - s->phase_since;
     menu_run_log(r);
+    // The menu chose from its copy of the entries: the same list unless the store was rescanned meanwhile.
+#define SAME(i) ((i) >= 0 && (i) < s->count && (i) < r->n && s->entries[i].offset == r->e[i].offset && \
+                 s->entries[i].crc32 == r->e[i].crc32 && rom_entry_servable(&s->entries[i]))
+    int d = menu_run_new_default(r);
+    if (d >= 0) {
+        bool ok = SAME(d) && rom_store_select(&s->entries[d]);
+        printf("switch    menu: entry %d %s\n", d, ok ? "saved as the default" : "NOT saved as the default");
+    }
     int i;
     menu_action_t a = menu_run_outcome(r, &i);
-    // The menu chose from its copy of the entries: the same list unless the store was rescanned meanwhile.
-    bool same = i >= 0 && i < s->count && i < r->n && s->entries[i].offset == r->e[i].offset &&
-                s->entries[i].crc32 == r->e[i].crc32 && rom_entry_servable(&s->entries[i]);
     s->restarting = true;
     s->next = s->current;
-    if (a != MA_CANCEL && same) {
-        if (a == MA_SET_DEFAULT) {
-            bool ok = rom_store_select(&s->entries[i]);
-            printf("switch    menu: entry %d %s\n", i, ok ? "saved as the default" : "NOT saved as the default");
-        }
-        s->next = i;
-    }
+    if (a != MA_CANCEL && SAME(i)) s->next = i;
+#undef SAME
     s->trap_prog = PROG_NONE;
     hand_over(s);
 }

@@ -117,8 +117,9 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner);
 /*
  * The boot menu (menu_layout.h, banner/menu.S): the menu program backs up chip RAM into the adapter, shows the menu
  * with entry start_idx highlighted (not a servable entry: the running one), and hands over to what the Amiga chose:
- * Boot and the countdown boot that image once (the default stays), Set default makes it the default and boots it,
- * Cancel goes back to the running image. RAM is put back on every way out; a reset while it runs is a Cancel.
+ * Boot and the countdown boot that image once (the default stays), Cancel goes back to the running image. Set default
+ * moves the ★ and the menu stays; the new default is saved at the hand-over, whatever the menu ends with (so a default
+ * can be set and another image booted once). RAM is put back on every way out; a reset while it runs is a Cancel.
  *   from_banner false: as romswitch_trap, into the menu program (link RESTART 0xff; start_idx: the running image).
  *     The whole table is the trap's field until the CPU is caught (the block too): the menu program goes into the block
  *     only at the catch, and only fetches there after it count as the menu starting, so the running OS can never run

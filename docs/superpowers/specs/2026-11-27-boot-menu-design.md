@@ -22,7 +22,8 @@ one-line banner and never needs the menu. The full menu is one key away from tha
    menu (the restart-by-trap path the card already uses for *Restart into it now*, target "menu").
 4. **The full menu** (2.0 style, see Look): the ROMs in the board's menu order, with their names and notes; choose with
    the mouse or keys; **Boot** boots the chosen ROM once and leaves the default alone (the web app's rule); **Set
-   default** moves ★ to it; **Cancel** goes back to the ROM that was running. A countdown boots the highlighted ROM;
+   default** moves ★ to it and the menu stays open (the user's call, 2026-11-28: set 3.1 as the default, then boot
+   3.2 once; the new default is saved when the menu ends, however it ends); **Cancel** goes back to the ROM that was running. A countdown boots the highlighted ROM;
    any input stops the countdown.
 5. **Nothing kept in RAM is lost.** Like the banner, the menu must leave chip and fast RAM as it found them (RAD:,
    resident modules, other boot hooks), on every way out except power loss.
