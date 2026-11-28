@@ -302,3 +302,8 @@ unchanged (8 rows, no slider).
 **No wrap at the top level either (2026-11-28, A500+).** Up/Down stop at the ends at both levels. Bench: 3 x Up from
 Kickstart 3.1 stopped on the first row; 10 x Down stopped on ROM: (the last row); Esc restarted 3.1. (The quick-switch
 banner's stepping, a different screen, still goes round.)
+
+**Kickstart 1.3 and the boot menu on hardware (2026-11-28, A500+).** The WinUAE model resets in a loop when the menu
+is opened over a running 1.3; the real A500+ doesn't: 1.3 as default, booted, two quick resets, Help in the banner ->
+the menu ("Running: Kickstart 1.3 (A500)"), Esc -> restore PASS, 1.3's hand-and-disk screen, no further resets.
+A model-only problem (not chased). Also: a cancelled fetch now logs "cancelled (N of M bytes)" (it said "N of 0").

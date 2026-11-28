@@ -208,8 +208,10 @@ static void fetch_follow(menu_run_t *r) {
         r->fetches++;
         printf("switch    menu: fetching %08lx (%lu bytes) over Wi-Fi\n", (unsigned long)it->crc, (unsigned long)it->size);
     } else {
-        if (!r->m.fetch_failed) printf("switch    menu: fetch of %08lx cancelled\n", (unsigned long)r->f_crc);
-        r->f_crc = r->f_size = 0;
+        if (!r->m.fetch_failed)
+            printf("switch    menu: fetch of %08lx cancelled (%lu of %lu bytes)\n", (unsigned long)r->f_crc,
+                   (unsigned long)r->f_bytes, (unsigned long)r->f_size);
+        r->f_crc = r->f_size = r->f_bytes = 0;
     }
 }
 
@@ -433,10 +435,12 @@ void menu_run_log(const menu_run_t *r) {
                (unsigned long)(((r->t_done ? r->t_done : r->t_last) - r->t_confirm) / 1000));
     printf("switch    menu: longest render %lu us, longest time off the bus (LED, link) %lu us\n",
            (unsigned long)r->render_us_max, (unsigned long)r->busy_us_max);
-    if (r->fetches)
+    if (r->fetches && r->f_size)   // the last one arrived, failed or still running: how far it got
         printf("switch    menu: %lu fetch%s, the last %s (%lu of %lu bytes)\n", (unsigned long)r->fetches,
                r->fetches == 1 ? "" : "es", r->f_idx >= 0 ? "arrived" : r->m.fetch_failed ? "failed" : "dropped",
                (unsigned long)r->f_bytes, (unsigned long)r->f_size);
+    else if (r->fetches)           // cancelled: its line said how far it got
+        printf("switch    menu: %lu fetch%s, the last cancelled\n", (unsigned long)r->fetches, r->fetches == 1 ? "" : "es");
     if (r->pages || r->lp_on)
         printf("switch    menu: ROM: %lu page%s, %u entries cached (%lu skipped), library %lu%s\n", (unsigned long)r->pages,
                r->pages == 1 ? "" : "s", r->l_n, (unsigned long)r->l_skipped, (unsigned long)r->l_total,
