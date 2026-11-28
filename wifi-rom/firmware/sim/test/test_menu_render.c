@@ -241,6 +241,19 @@ static void test_markers(void) {
     CHECK(count(pl, MENU_HINT_X, MENU_HINT_Y, 400, MENU_HINT_H, 1) > 50);
 }
 
+static void test_hint_line_long_running_name(void) {
+    // a running image with a full-length name (MENU_NAME_MAX): it ends two characters short of the key hints
+    make(3, 0, 0, 1, 0);
+    name_row(1, "Kickstart 3.1 (A500/A600/A2000)x", "");
+    menu_render_full(&m, NULL, NULL, pl);
+    int keys_x = MENU_HINT_X + MENU_HINT_W - 33 * MENU_CHAR_W;   // "Esc cancel . D default . 1-9 pick"
+    int name_end = MENU_HINT_X + (9 + MENU_NAME_MAX) * MENU_CHAR_W;
+    CHECK(name_end <= keys_x - 2 * MENU_CHAR_W);
+    CHECK(count(pl, name_end, MENU_HINT_Y, keys_x - name_end, MENU_HINT_H, 1) == 0);   // the gap stays clear
+    CHECK(count(pl, name_end - MENU_CHAR_W, MENU_HINT_Y, MENU_CHAR_W, MENU_HINT_H, 1) > 0);   // the name's last char
+    CHECK(count(pl, keys_x, MENU_HINT_Y, MENU_CHAR_W, MENU_HINT_H, 1) > 0);   // the "E" of Esc
+}
+
 static void test_status_line(void) {
     make(3, 10, 0, -1, 0);
     m.counting = true; m.remaining_ms = 7000;
@@ -256,7 +269,7 @@ static void test_status_line(void) {
 
 // The look is pinned by a CRC of one fixed render (fallback font). Change the look on purpose: look at menu.ppm (make
 // menu_png), then update GOLDEN_CRC from the line this prints.
-#define GOLDEN_CRC 0xab34ccd4u   // the list box 24 px wider for the scroll arrows (none in this render)
+#define GOLDEN_CRC 0x94c36ccdu   // key hints "D default": a full-length running name fits beside them
 static void test_golden(void) {
     make(8, 10, 1, 2, 3);
     name_row(0, "Kickstart 1.3", "A500");
@@ -314,7 +327,7 @@ int main(void) {
         {"dirty_range_for_highlight_move", test_dirty_range},  {"dirty_covers_every_change", test_dirty_covers_every_change},
         {"fallback_font_when_no_topaz", test_fallback_font_when_no_topaz},
         {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
-        {"status_line", test_status_line},                     {"golden_crc", test_golden},
+        {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
     };
     return run_tests(t, sizeof t / sizeof t[0]);

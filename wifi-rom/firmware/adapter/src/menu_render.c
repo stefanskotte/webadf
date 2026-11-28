@@ -134,15 +134,18 @@ static void draw_status(ctx_t *c, const menu_t *m) {
     line_text(c, x, y, " \xb7 Up/Down choose \xb7 Return boot", 40, MENU_COL_BLACK);
 }
 
+// "Running: <name>" on the left, the keys on the right. The keys are short enough that a whole name (MENU_NAME_MAX)
+// fits with two characters to spare; the name is still held to whole characters short of them.
 static void draw_hint(ctx_t *c, const menu_t *m) {
     int y = MENU_HINT_Y + TEXT_DY;
+    static const char keys[] = "Esc cancel \xb7 D default \xb7 1-9 pick";
+    int n = (int)sizeof keys - 1, kx = MENU_HINT_X + MENU_HINT_W - n * MENU_CHAR_W;
     if (m->running_idx >= 0) {
         int x = line_text(c, MENU_HINT_X, y, "Running: ", 9, MENU_COL_BLACK);
-        line_text(c, x, y, menu_entry_name(m, m->running_idx), MENU_NAME_MAX, MENU_COL_BLACK);
+        int room = (kx - 2 * MENU_CHAR_W - x) / MENU_CHAR_W;
+        line_text(c, x, y, menu_entry_name(m, m->running_idx), room < MENU_NAME_MAX ? room : MENU_NAME_MAX, MENU_COL_BLACK);
     }
-    static const char keys[] = "Esc cancel \xb7 D set default \xb7 1-9 pick";
-    int n = (int)sizeof keys - 1;
-    line_text(c, MENU_HINT_X + MENU_HINT_W - n * MENU_CHAR_W, y, keys, n, MENU_COL_BLACK);
+    line_text(c, kx, y, keys, n, MENU_COL_BLACK);
 }
 
 void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, uint16_t *planes) {

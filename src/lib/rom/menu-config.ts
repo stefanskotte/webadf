@@ -45,6 +45,30 @@ export function transliterate(s: string): string {
 /** Transliterated, cut to `max` characters. */
 export const clampText = (s: string, max: number) => [...transliterate(s)].slice(0, max).join('');
 
+/**
+ * A card name made to fit the Amiga's menu (MENU_NAME_MAX), for the names the web sends when none is set. Library names
+ * are often dump file names ("Kickstart v2.05 rev 37.300 (1991)(Commodore)(A600HD).rom"): an over-long one loses
+ * its year and publisher tags, "vX rev Y" becomes "X (Y)", then trailing tags go, then it is cut at a word, never
+ * mid-word (a single over-long word is cut). Names that fit are kept as they are.
+ */
+export function menuName(name: string): string {
+  const max = MENU_NAME_MAX;
+  const fits = (t: string) => [...transliterate(t)].length <= max;
+  let t = name.trim().replace(/\s+/g, ' ');
+  if (fits(t)) return transliterate(t);
+  t = t.replace(/\.(rom|bin|a500|adf)$/i, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((19|20)\d\d[^)]*\)/g, ' ')
+    .replace(/\((Commodore|Amiga Technologies|Hyperion|Cloanto)[^)]*\)/gi, ' ')
+    .replace(/\bv(\d+\.\d+) rev (\d+\.\d+)\b/i, '$1 ($2)')
+    .replace(/\)\(/g, ') (').replace(/\s+/g, ' ').trim();
+  while (!fits(t) && / \([^()]*\)$/.test(t)) t = t.replace(/ \([^()]*\)$/, '');
+  if (fits(t)) return transliterate(t);
+  const chars = [...transliterate(t)];
+  const cut = chars.slice(0, max + 1).join('').lastIndexOf(' ');
+  return (cut > 0 ? chars.slice(0, cut) : chars.slice(0, max)).join('').trim();
+}
+
 /** What the web keeps of a draft: text transliterated and clamped, empty fields and false flags dropped. */
 export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; items?: Record<string, RomMenuItem> }): RomMenuConfig {
   const items: Record<string, RomMenuItem> = {};
@@ -85,7 +109,7 @@ export function buildMenuArgs(st: Pick<RomState, 'images' | 'default'>, library:
       const it = c.items[menuKey(im)] ?? {};
       return {
         c: im.crc, s: im.size,
-        n: clampText(it.name?.trim() || romImageName(im, library), MENU_NAME_MAX),
+        n: it.name?.trim() ? clampText(it.name.trim(), MENU_NAME_MAX) : menuName(romImageName(im, library)),
         o: clampText(it.note?.trim() ?? '', MENU_NOTE_MAX),
         h: it.hidden && !isDefaultImage(st, im) ? 1 : 0,
       };

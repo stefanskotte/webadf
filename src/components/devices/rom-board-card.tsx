@@ -17,7 +17,7 @@ import { MENU_ITEM } from '@/components/ui/menu-item-look';
 import { Modal } from '@/components/ui/modal';
 import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
 import { requestRomJob, saveRomMenu } from './rom-board-actions';
-import { DEFAULT_MENU, MENU_NAME_MAX, MENU_NOTE_MAX, isDefaultImage, menuKey, type RomMenuItem } from '@/lib/rom/menu-config';
+import { DEFAULT_MENU, MENU_NAME_MAX, MENU_NOTE_MAX, isDefaultImage, menuKey, menuName, type RomMenuItem } from '@/lib/rom/menu-config';
 
 /** While a job is on its way the card reads the page again this often (the page's own cadence otherwise). */
 const JOB_POLL_MS = 3_000;
@@ -426,7 +426,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
 
       <Modal open={naming !== null} onOpenChange={(o) => { if (!o) setNaming(null); }} width={440} dismissible={!asking}
              testId="rom-menu-name-dialog" closeTestId="rom-menu-name-close" title="Name on the Amiga"
-             subtitle={naming ? `${name(naming)} as the boot menu lists it. Leave the name empty to use ${name(naming)}.` : undefined}
+             subtitle={naming ? `The boot menu lists ${name(naming)} as "${menuName(name(naming))}". Leave the name empty to keep that.` : undefined}
              footer={(
                <>
                  <span className="flex-1" />
@@ -441,7 +441,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
             Name
             <input type="text" value={nameDraft.name} maxLength={MENU_NAME_MAX} data-testid="rom-menu-name-input"
-                   placeholder={naming ? name(naming) : undefined} onChange={(e) => setNameDraft((d) => ({ ...d, name: e.target.value }))}
+                   placeholder={naming ? menuName(name(naming)) : undefined} onChange={(e) => setNameDraft((d) => ({ ...d, name: e.target.value }))}
                    className="min-h-[38px] rounded-[10px] border px-3 text-[13px]"
                    style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }} />
           </label>

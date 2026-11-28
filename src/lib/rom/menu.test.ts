@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildMenuArgs, clampText, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
+  buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
 } from './menu-config';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomState } from './state';
@@ -15,6 +15,22 @@ const lib: RomRow[] = [{
   id: 'a', name: 'My Kickstart', detectedName: null, kind: 'kickstart', ver: 40, rev: 63, size: 524288, bus: 16, crc32: 'aaaaaaaa',
   sha256: 'a'.repeat(64), createdAt: '2026-11-01T00:00:00Z',
 }];
+
+describe('menuName', () => {
+  it('keeps names that fit', () => {
+    expect(menuName('Kickstart 3.1 (A500/A600/A2000)')).toBe('Kickstart 3.1 (A500/A600/A2000)');
+  });
+  it('makes a dump file name fit: no year or publisher, "vX rev Y" as "X (Y)"', () => {
+    expect(menuName('Kickstart v2.05 rev 37.300 (1991)(Commodore)(A600HD)')).toBe('Kickstart 2.05 (37.300) (A600HD)');
+    expect(menuName('Kickstart v3.1 rev 40.63 (1993)(Commodore)(A500-A600-A2000)[!].rom')).toBe('Kickstart 3.1 (40.63)');
+  });
+  it('drops trailing tags, then cuts at a word, never mid-word', () => {
+    expect(menuName('My very own Kickstart build (experimental)')).toBe('My very own Kickstart build');
+    expect(menuName('Kickstart with a really rather long description')).toBe('Kickstart with a really rather');
+    expect(menuName('x'.repeat(40))).toBe('x'.repeat(32));
+    for (const n of ['a '.repeat(30), 'Ünïcödé ✓ '.repeat(5)]) expect([...menuName(n)].length).toBeLessThanOrEqual(32);
+  });
+});
 
 describe('transliterate', () => {
   it('keeps ASCII and Latin-1, replaces the rest with ? (one per character)', () => {
