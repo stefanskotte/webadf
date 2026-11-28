@@ -30,6 +30,12 @@ function toView(r: typeof romJobs.$inferSelect, now?: Date): RomJobView {
   };
 }
 
+/** An arrange's default when it changes the board's (a reorder that keeps the default restarts into nothing new). */
+function newDefault(st: NonNullable<typeof devices.$inferSelect['romState']>, d: { crc: string; size: number } | null) {
+  const cur = st.images[st.default];
+  return d && !(cur && cur.crc === d.crc && cur.size === d.size) ? d : null;
+}
+
 /** Run inside the job's transaction, after the device row is locked. */
 export type RomJobHooks = {
   /** Args built under the lock (a re-send must read the settings as they are now); replaces `args`, validated again. */
@@ -58,6 +64,18 @@ export async function createRomJob(
   if (!online.ok) return { ok: false, reason: online.reason };
   const st = dev.romState!;   // online implies a report
   let out: unknown = parsed.data;   // what is stored and sent (a boot gains the library's crc)
+
+  // Restarting into an image on the board (restart, or making it the default): one the library holds must be confirmed
+  // for this board's bus (images placed under the old blanket 16-bit default are not proof). One only on the board, not
+  // in the library, goes as before.
+  const into = kind === 'restart' && 'crc' in a ? a as { crc: string; size: number }
+    : kind === 'arrange' ? newDefault(st, a.default as { crc: string; size: number } | null) : null;
+  if (into) {
+    const lib = await db.select({ bus: roms.bus, busConfirmed: roms.busConfirmed }).from(roms)
+      .where(and(eq(roms.orgId, orgId), eq(roms.crc32, into.crc), eq(roms.size, into.size)));
+    if (lib.some((r) => !r.busConfirmed)) return { ok: false, reason: 'bus_unconfirmed' };
+    if (lib.some((r) => r.bus !== st.bus)) return { ok: false, reason: 'bus_mismatch' };
+  }
 
   if (kind === 'add') {
     const [rom] = await db.select({ size: roms.size, bus: roms.bus, busConfirmed: roms.busConfirmed }).from(roms)

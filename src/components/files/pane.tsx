@@ -525,7 +525,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                         {/* A ROM: row whose machine is not set: which Amiga it is for (nothing reaches a board until then). */}
                         {(() => {
                           const c = romBusChoice(listing, e);
-                          return c && <RomBusControl name={e.name} suggested={c.suggested} className={rowAct} onSet={(bus) => p.onSetRomBus?.(i, bus)} />;
+                          return c && <RomBusControl name={e.name} looksLike={c.looksLike} className={rowAct} onSet={(bus) => p.onSetRomBus?.(i, bus)} />;
                         })()}
                         {/* A ROM: row (rom boards): Boot once on each board of its bus that can restart into it now. */}
                         {bootOnceButtons(listing, e).map((b) => (

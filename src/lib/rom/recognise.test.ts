@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KNOWN_ROMS } from './known-roms';
-import { busFromName, crc32, recogniseRom } from './recognise';
+import { busFromName, crc32, machineFromName, recogniseRom } from './recognise';
 import { makeTestRom, pseudoRandom } from './test-rom';
 
 describe('recogniseRom', () => {
@@ -37,6 +37,10 @@ describe('recogniseRom', () => {
     expect(recogniseRom(img).bus).toBe(16);
     expect(busFromName('A12000')).toBeNull();          // a whole token only
     expect(busFromName('xa4000y')).toBeNull();
+    expect(machineFromName('Kickstart 3.1 (A4000T).rom')).toEqual({ bus: 32, machine: 'A4000T' });
+    expect(machineFromName('kick.cd32')).toEqual({ bus: 32, machine: 'CD32' });
+    expect(machineFromName('A500 build')).toBeNull();
+    expect(machineFromName(null)).toBeNull();
   });
 
   it('a known crc\'s bus is certain (busKnown); a name\'s or the default is only a suggestion', () => {

@@ -62,9 +62,10 @@ function defaultName(sourceName: string): string {
  * is refused unless `lenient`, which only the board's copy-back sets -- the board already runs it), stored by its
  * sha256, then blobs + entitlement + roms. `existed`: the org had it already.
  *
- * Its bus: an official Kickstart's (KNOWN_ROMS), confirmed; a copy back from a board (`boardBus`, the board runs it),
- * that board's, confirmed -- also for a row the org had unconfirmed; otherwise only a suggestion (busFromName, else 16),
- * unconfirmed, until the user says which Amiga it is for (setRomBus).
+ * Its bus: an official Kickstart's (KNOWN_ROMS), confirmed. Anything else only a suggestion, unconfirmed, until the
+ * user says which Amiga it is for (setRomBus): a copy back from a board suggests that board's bus (`boardBus`; a board's
+ * images are no proof: older ones went on under a blanket 16-bit default, and the USB link checks nothing), else
+ * busFromName, else 16. A row the org has already is returned as it is (its bus and confirmation never change here).
  */
 export async function registerRom(
   orgId: string, userId: string | null,
@@ -99,22 +100,10 @@ export async function registerRom(
     .onConflictDoNothing();
 
   const mine = and(eq(roms.orgId, orgId), eq(roms.sha256, sha256));
-  // Certain: the official list first (it names the machine), then the board the image came back from.
-  const confirmedBus: 16 | 32 | null = info.busKnown ? info.bus : f.boardBus ?? null;
+  // Certain only from the official list (it names the machine); everything else is a suggestion.
+  const bus: 16 | 32 = info.busKnown ? info.bus : f.boardBus ?? info.bus;
   const [have] = await db.select().from(roms).where(mine);
-  if (have) {
-    if (!have.busConfirmed && confirmedBus !== null) {
-      const [now] = await db.update(roms).set({ bus: confirmedBus, busConfirmed: true })
-        .where(and(mine, eq(roms.busConfirmed, false))).returning();
-      if (now) {
-        if (f.notify !== false) await libraryChanged(orgId);
-        return { rom: toRow(now), existed: true, warnings };
-      }
-      const [again] = await db.select().from(roms).where(mine);
-      return { rom: toRow(again ?? have), existed: true, warnings };
-    }
-    return { rom: toRow(have), existed: true, warnings };
-  }
+  if (have) return { rom: toRow(have), existed: true, warnings };
 
   const inserted = await db.insert(roms).values({
     id: stableId('rom', orgId, sha256, crypto.randomUUID()),
@@ -126,8 +115,8 @@ export async function registerRom(
     ver: info.ver,
     rev: info.rev,
     size: image.length,
-    bus: confirmedBus ?? info.bus,
-    busConfirmed: confirmedBus !== null,
+    bus,
+    busConfirmed: info.busKnown,
     crc32: h.crc32,
     sourceName: f.sourceName,
     createdBy: userId,
@@ -162,13 +151,13 @@ export async function renameRom(orgId: string, id: string, name: string, opts: L
 
 /**
  * The user says which Amiga a ROM is for: its bus, now certain (16 or 32). Org-scoped; null when the org has no such
- * ROM ('not_found'). One the user confirmed can be set to the other bus (they know their ROM); an official Kickstart's
+ * ROM ('not_found'); a bus other than 16 or 32 is 'bad_args'. One the user confirmed can be set to the other bus (they know their ROM); an official Kickstart's
  * bus is the list's and is never changed ('bus_known'). The boards' menus follow.
  */
 export async function setRomBus(
   orgId: string, id: string, bus: 16 | 32, opts: LibraryOpts = {},
-): Promise<{ ok: true; rom: RomRow } | { ok: false; reason: 'not_found' | 'bus_known' }> {
-  if (bus !== 16 && bus !== 32) return { ok: false, reason: 'not_found' };
+): Promise<{ ok: true; rom: RomRow } | { ok: false; reason: 'not_found' | 'bus_known' | 'bad_args' }> {
+  if (bus !== 16 && bus !== 32) return { ok: false, reason: 'bad_args' };
   const db = getDb();
   const mine = and(eq(roms.id, id), eq(roms.orgId, orgId));
   const [cur] = await db.select({ crc32: roms.crc32 }).from(roms).where(mine);

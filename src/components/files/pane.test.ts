@@ -544,16 +544,21 @@ describe('Pane: Boot once on a ROM: row (rom boards)', () => {
   });
   it('no buttons when no board fits', () => {
     expect(boots(render({ listing: romL([kick({ rom: { ver: 47, rev: 111, bus: 32, known: true, crc: 'aaaaaaaa', bootOn: [] } })]) }))).toEqual([]);
-  });  it('a ROM whose machine is not set: Machine: not set, the guess preselected, Set; its bus column says not set', () => {
-    const unset = (bus: 16 | 32) => kick({ rom: { ver: 47, rev: 111, bus, busConfirmed: false, known: true, crc: 'aaaaaaaa', bootOn: [] } });
-    const html = render({ listing: romL([unset(32)]) });
+  });  it('a ROM whose machine is not set: Machine: not set, nothing chosen, Set disabled, the name\'s hint as words; its bus column says not set', () => {
+    const unset = (bus: 16 | 32, name = 'Kick 3.2') => kick({ name, rom: { ver: 47, rev: 111, bus, busConfirmed: false, known: true, crc: 'aaaaaaaa', bootOn: [] } });
+    const html = render({ listing: romL([unset(16, 'Kickstart 3.1 (A4000)')]) });
     expect(html).toContain('data-testid="pane-rom-bus-set"');
     expect(html).toContain('Machine: not set');
-    expect(html).toContain('16-bit (A500/A600/A2000/A1000/CDTV)');
-    expect(html).toMatch(/<option value="32" selected="">32-bit \(A1200\/A3000\/A4000\/CD32\)<\/option>/);
-    expect(html).toMatch(/data-testid="pane-rom-bus-confirm"[^>]*>Set<\/button>/);
+    expect(html).toMatch(/<option value="" selected="">Choose…<\/option>/);
+    expect(html).toContain('<option value="16">16-bit (A500/A600/A2000/A1000/CDTV)</option>');
+    expect(html).toContain('<option value="32">32-bit (A1200/A3000/A4000/CD32)</option>');
+    expect(html).toMatch(/<button[^>]*data-testid="pane-rom-bus-confirm" disabled=""[^>]*>Set<\/button>/);
+    expect(html).toMatch(/data-testid="pane-rom-bus-hint"[^>]*>looks like: 32-bit \(A4000\)</);
     expect(html).toMatch(/data-testid="pane-rom-bus"[^>]*>not set</);
-    expect(render({ listing: romL([unset(16)]) })).toMatch(/<option value="16" selected="">/);
+    // The stored guess (32) is never preselected, and a name that says nothing shows no hint.
+    const plain = render({ listing: romL([unset(32)]) });
+    expect(plain).toMatch(/<option value="" selected="">/);
+    expect(plain).not.toContain('pane-rom-bus-hint');
     expect(subLine(unset(16))).toContain('not set');
   });
   it('a confirmed ROM shows its bus and no control', () => {

@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   let out;
   try {
     // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not). The
-    // board runs it, so its bus is the board's: confirmed (a board that never reported leaves it for the user to set).
+    // board's bus is only a suggestion (its images are no proof of their bus): the user confirms it in ROM:.
     const boardBus = dev.romState?.bus === 16 || dev.romState?.bus === 32 ? dev.romState.bus : undefined;
     out = await registerRom(device.orgId, null, {
       files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true, boardBus,

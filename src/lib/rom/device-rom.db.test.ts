@@ -131,26 +131,25 @@ describe('POST /api/device/rom-upload', () => {
     expect(row.sha256).toBe(sha(r5));
     expect(await diskStore.stat(sha(swap16(r5)))).toBeNull();
   });
-  it('a copy back is confirmed for the bus of the board it came from; a board with no report leaves it unset', async () => {
+  it('a copy back is never confirmed: the board\'s bus is only the suggestion (a board\'s images are no proof)', async () => {
     const r32 = makeTestRom({ ver: 46, rev: 143, size: 524288 });
     const a = await (await up('t-r32', encodeWrom(r32))).json();
-    expect((await listRoms('d1')).find((x) => x.id === a.romId)).toMatchObject({ bus: 32, busConfirmed: true });
+    expect((await listRoms('d1')).find((x) => x.id === a.romId)).toMatchObject({ bus: 32, busConfirmed: false });
     const r16 = makeTestRom({ ver: 46, rev: 144, size: 524288 });
     const b = await (await up('t-r16', encodeWrom(r16))).json();
-    expect((await listRoms('d1')).find((x) => x.id === b.romId)).toMatchObject({ bus: 16, busConfirmed: true });
-    // Board One never reported: its copy-back keeps the guess, unconfirmed.
+    expect((await listRoms('d1')).find((x) => x.id === b.romId)).toMatchObject({ bus: 16, busConfirmed: false });
+    // Board One never reported: the default suggestion.
     const r0 = makeTestRom({ ver: 46, rev: 145, size: 524288 });
     const c = await (await up('t-b1', encodeWrom(r0))).json();
-    expect((await listRoms('d1')).find((x) => x.id === c.romId)).toMatchObject({ busConfirmed: false });
+    expect((await listRoms('d1')).find((x) => x.id === c.romId)).toMatchObject({ bus: 16, busConfirmed: false });
   });
-  it('a copy back of a ROM the library holds unconfirmed confirms it with the board\'s bus', async () => {
+  it('a copy back of a ROM the library holds changes neither its bus nor its confirmation', async () => {
     const r9 = makeTestRom({ ver: 46, rev: 146, size: 524288 });
     const { rom: before } = await registerRom('d1', null, { files: [{ name: 'kick.a500.rom', bytes: r9 }], sourceName: 'kick.a500.rom' });
     expect(before).toMatchObject({ bus: 16, busConfirmed: false });
-    const res = await (await up('t-r32', encodeWrom(r9))).json();
-    expect(res).toEqual({ romId: before.id, existed: true });
-    expect((await listRoms('d1')).find((x) => x.id === before.id)).toMatchObject({ bus: 32, busConfirmed: true });
-    // A confirmed row is never changed by a copy back.
+    expect(await (await up('t-r32', encodeWrom(r9))).json()).toEqual({ romId: before.id, existed: true });
+    expect((await listRoms('d1')).find((x) => x.id === before.id)).toMatchObject({ bus: 16, busConfirmed: false });
+    await setRomBus('d1', before.id, 32, { notify: false });
     await up('t-r16', encodeWrom(r9));
     expect((await listRoms('d1')).find((x) => x.id === before.id)).toMatchObject({ bus: 32, busConfirmed: true });
   });
@@ -272,7 +271,11 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
     const { rom: row } = await registerRom('d1', null, { files: [{ name: 'w.rom', bytes: r10 }], sourceName: 'w.rom' });
     expect(row).toMatchObject({ bus: 16, busConfirmed: false });
     const ref = `${row.crc32}-262144`;
-    expect((await getRef('t-r16', ref)).status).toBe(404);
+    const refused = await getRef('t-r16', ref);
+    expect(refused.status).toBe(404);
+    // Said so (the board logs the body), only to the org's own board; another org's board learns nothing.
+    expect(await refused.json()).toEqual({ error: 'bus_unconfirmed' });
+    expect(await (await getRef('t-o16', ref)).json()).toEqual({ error: 'not_found' });
     await setRomBus('d1', row.id, 16, { notify: false });
     expect((await getRef('t-r16', ref)).status).toBe(200);
     await deleteRom('d1', row.id, { notify: false });

@@ -69,9 +69,11 @@ test('ROM: takes a Kickstart dropped from the computer in any layout, once', asy
   await expect(paneRow(page, 'left', 'Kickstart 40.63')).toBeVisible(LIVE);
   await expect(rowsOf(page, 'left')).toHaveCount(1);
   await expect(page.getByTestId('pane-rom-version').first()).toHaveText('40.63');
-  // No official Kickstart: its machine is not set until the person says (the guess, 16-bit, preselected).
+  // No official Kickstart: its machine is not set until the person picks one (nothing chosen, Set waits).
   await expect(page.getByTestId('pane-rom-bus').first()).toHaveText('not set');
-  await expect(page.getByTestId('pane-rom-bus-pick')).toHaveValue('16');
+  await expect(page.getByTestId('pane-rom-bus-pick')).toHaveValue('');
+  await expect(page.getByTestId('pane-rom-bus-confirm')).toBeDisabled();
+  await page.getByTestId('pane-rom-bus-pick').selectOption('16');
   await page.getByTestId('pane-rom-bus-confirm').click();
   await expect(page.getByTestId('pane-rom-bus').first()).toHaveText('16-bit', LIVE);
   await expect(page.getByTestId('pane-rom-bus-set')).toHaveCount(0);

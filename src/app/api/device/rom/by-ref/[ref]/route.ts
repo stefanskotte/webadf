@@ -36,7 +36,12 @@ export async function GET(request: Request, ctx: { params: Promise<{ ref: string
   const [rom] = await db.select({ sha256: roms.sha256 }).from(roms)
     .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.bus, dev.romState.bus), eq(roms.busConfirmed, true)))
     .orderBy(roms.createdAt).limit(1);
-  if (!rom) return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!rom) {
+    // The org's own ROM whose machine is not set (a menu sent before it was unset lists it): said so, for the board's log.
+    const [unset] = await db.select({ id: roms.id }).from(roms)
+      .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.busConfirmed, false))).limit(1);
+    return Response.json({ error: unset ? 'bus_unconfirmed' : 'not_found' }, { status: 404 });
+  }
 
   let stored: Uint8Array;
   try {

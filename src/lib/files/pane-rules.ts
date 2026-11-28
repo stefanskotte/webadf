@@ -6,6 +6,7 @@ import { formatPath, parsePath } from './path';
 import { isNetVolume, netBoardRoot, NET_COPY_OUT, NET_OPEN_VOLUME, NET_READ_ONLY } from './net-rules';
 import { QUEUE_FOLDER } from '@/lib/remote-limits';
 import type { FsEntry, Listing } from './types';
+import { machineFromName } from '@/lib/rom/bus-name';
 
 const inStash = (path: string) => parsePath(path)?.device === 'STASH';
 const inNet = (path: string) => parsePath(path)?.device === 'NET';
@@ -68,13 +69,15 @@ export const ROM_BUS_CHOICES: { bus: 16 | 32; label: string }[] = [
 export const ROM_BUS_UNSET = 'Machine: not set';
 
 /**
- * A ROM: row whose machine is not set (its bus only guessed): the control to set it, preselecting the guess (`suggested`,
- * the listed bus); null for a confirmed row, a stand-in row, or anywhere but ROM:. The words of a row: its bus once set,
- * 'not set' until then.
+ * A ROM: row whose machine is not set: the control to set it, nothing chosen (the person picks; Set waits for that), and
+ * what its name suggests as words only ("looks like: 32-bit (A4000)"), worked out from the name as shown now (the stored
+ * guess may be an old blanket default); null when the name says nothing. Null for a confirmed row, a stand-in row, or
+ * anywhere but ROM:. The words of a row: its bus once set, 'not set' until then.
  */
-export function romBusChoice(l: Listing | null, e: FsEntry): { suggested: 16 | 32 } | null {
+export function romBusChoice(l: Listing | null, e: FsEntry): { looksLike: string | null } | null {
   if (romPlace(l) !== 'rom' || e.romJob?.placeholder || !e.rom || e.rom.busConfirmed !== false) return null;
-  return { suggested: e.rom.bus };
+  const m = machineFromName(e.name);
+  return { looksLike: m ? `looks like: ${m.bus}-bit (${m.machine})` : null };
 }
 export const romBusWords = (e: FsEntry) => (!e.rom ? '—' : e.rom.busConfirmed === false ? 'not set' : `${e.rom.bus}-bit`);
 

@@ -311,3 +311,41 @@ describe('listRomJobs: expired read-side', () => {
     expect((await listRomJobs('jo1', 'bexp2', 20, later)).map((v) => v.state)).toEqual(['done', 'done']);
   });
 });
+
+describe('restarting into an image on the board (restart, a new default)', () => {
+  it('refuses one the library holds unconfirmed or for the other bus; one only on the board goes as before', async () => {
+    const db = getDb();
+    const imgs = [
+      { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 262144, crc: 'bbbbbbbb', ver: 37, rev: 175 },
+      { size: 524288, crc: '12121212', ver: 40, rev: 68 }, { size: 524288, crc: '34343434', ver: 40, rev: 70 },
+    ];
+    await db.insert(devices).values(dev('brdef', { romState: state({ images: imgs }) }));
+    await db.insert(blobs).values([
+      { sha256: '1'.repeat(64), sizeBytes: 262144, gzipSizeBytes: 1, storageKey: '1' },
+      { sha256: '2'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: '2' },
+      { sha256: '3'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: '3' },
+    ]);
+    await db.insert(roms).values([
+      // B went on under the old blanket 16-bit default: unconfirmed now.
+      { id: 'rb', orgId: 'jo1', sha256: '1'.repeat(64), name: 'B', kind: 'kickstart', size: 262144, bus: 16, crc32: 'bbbbbbbb' },
+      { id: 'r12', orgId: 'jo1', sha256: '2'.repeat(64), name: 'A4000', kind: 'kickstart', size: 524288, bus: 32, busConfirmed: true, crc32: '12121212' },
+      { id: 'r34', orgId: 'jo1', sha256: '3'.repeat(64), name: 'ok', kind: 'kickstart', size: 524288, bus: 16, busConfirmed: true, crc32: '34343434' },
+    ]);
+    const B = { crc: 'bbbbbbbb', size: 262144 };
+    const W = { crc: '12121212', size: 524288 };
+    expect(await create('brdef', 'restart', B)).toEqual({ ok: false, reason: 'bus_unconfirmed' });
+    expect(await create('brdef', 'restart', W)).toEqual({ ok: false, reason: 'bus_mismatch' });
+    expect(await create('brdef', 'arrange', { order: imgs.map(({ crc, size }) => ({ crc, size })), default: B })).toEqual({ ok: false, reason: 'bus_unconfirmed' });
+    expect(await create('brdef', 'arrange', { order: [], default: W })).toEqual({ ok: false, reason: 'bus_mismatch' });
+    // Confirmed for this bus, or not in the library at all (only on the board): as before.
+    expect((await create('brdef', 'restart', { crc: '34343434', size: 524288 })).ok).toBe(true);
+    expect((await create('brdef', 'arrange', { order: [], default: { crc: '34343434', size: 524288 } })).ok).toBe(true);
+    expect((await create('brdef', 'restart', { crc: 'aaaaaaaa', size: 524288 })).ok).toBe(true);
+    // A reorder that keeps the board's default (A) is not a restart into anything new; the menu is not checked.
+    expect((await create('brdef', 'arrange', { order: [], default: { crc: 'aaaaaaaa', size: 524288 } })).ok).toBe(true);
+    expect((await create('brdef', 'restart', { menu: true })).ok).toBe(true);
+    // Once B's machine is set to 16-bit it can be restarted into.
+    await db.update(roms).set({ busConfirmed: true }).where(eq(roms.id, 'rb'));
+    expect((await create('brdef', 'restart', B)).ok).toBe(true);
+  });
+});

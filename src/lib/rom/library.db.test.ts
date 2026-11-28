@@ -226,15 +226,31 @@ describe('which Amiga a ROM is for (roms.bus_confirmed)', () => {
     expect((await add('o1', makeTestRom({ ver: 46, rev: 201, size: 524288 }), 'kick.a1200.rom')).rom).toMatchObject({ bus: 16, busConfirmed: false });
   });
 
-  it('a copy back from a board (boardBus) is confirmed with the board\'s bus, also for a row the org had unconfirmed', async () => {
+  it('a copy back from a board (boardBus) only suggests the board\'s bus, and leaves a row the org had as it was', async () => {
     const img = makeTestRom({ ver: 46, rev: 202, size: 524288 });
-    const one = await registerRom('o2', null, { files: [{ name: 'From A1200', bytes: img }], sourceName: 'From A1200', lenient: true, boardBus: 32 });
-    expect(one.rom).toMatchObject({ bus: 32, busConfirmed: true });
+    const one = await registerRom('o2', null, { files: [{ name: 'From A500', bytes: img }], sourceName: 'From A500', lenient: true, boardBus: 32 });
+    expect(one.rom).toMatchObject({ bus: 32, busConfirmed: false });
     const img2 = makeTestRom({ ver: 46, rev: 203, size: 524288 });
     const mine = (await add('o2', img2, 'x.rom')).rom;
-    expect(mine.busConfirmed).toBe(false);
     const back = await registerRom('o2', null, { files: [{ name: 'From A1200', bytes: img2 }], sourceName: 'From A1200', lenient: true, boardBus: 32 });
-    expect(back).toMatchObject({ existed: true, rom: { id: mine.id, bus: 32, busConfirmed: true } });
+    expect(back).toMatchObject({ existed: true, rom: { id: mine.id, bus: 16, busConfirmed: false } });
+  });
+
+  it('an official Kickstart copied back from a board of the other bus keeps the list\'s bus, confirmed', async () => {
+    const img = makeTestRom({ ver: 46, rev: 205, size: 524288 });
+    KNOWN_ROMS[crc32(img)] = { name: 'Test A4000', bus: 32 };
+    try {
+      const r = await registerRom('o2', null, { files: [{ name: 'From A500', bytes: img }], sourceName: 'From A500', lenient: true, boardBus: 16 });
+      expect(r.rom).toMatchObject({ bus: 32, busConfirmed: true });
+    } finally {
+      delete KNOWN_ROMS[crc32(img)];
+    }
+  });
+
+  it('setRomBus: a bus other than 16 or 32 is bad_args', async () => {
+    const r = (await add('o1', makeTestRom({ ver: 46, rev: 206, size: 524288 }), 'q.rom')).rom;
+    expect(await setRomBus('o1', r.id, 8 as never, { notify: false })).toEqual({ ok: false, reason: 'bad_args' });
+    expect((await listRoms('o1')).find((x) => x.id === r.id)).toMatchObject({ busConfirmed: false });
   });
 
   it('PATCH /api/roms/<id> { bus } sets it and confirms; org-scoped; 16 or 32 only; with a name too', async () => {
@@ -246,7 +262,9 @@ describe('which Amiga a ROM is for (roms.bus_confirmed)', () => {
       session = { orgId: 'o1', userId: 'u1', email: 'a@b.test' };
     }
     expect((await listRoms('o1')).find((x) => x.id === r.id)).toMatchObject({ busConfirmed: false });
-    for (const bad of [{ bus: 8 }, { bus: '32' }, {}, { bus: null }]) expect((await patch(r.id, bad)).status).toBe(400);
+    for (const bad of [{ bus: 8 }, { bus: '32' }, { bus: '16' }, {}, { bus: null }, { bus: 16, busConfirmed: true }, { bus: 16, orgId: 'o2' }]) {
+      expect((await patch(r.id, bad)).status).toBe(400);
+    }
     const res = await patch(r.id, { bus: 32 });
     expect(res.status).toBe(200);
     expect((await res.json()).rom).toMatchObject({ id: r.id, bus: 32, busConfirmed: true });

@@ -339,9 +339,12 @@ describe('romBusChoice: a ROM: row whose machine is not set', () => {
     name: 'Kick', kind: 'rom', path: 'ROM:/r1', size: 524288, date: null, protection: null, comment: null, marks: [],
     rom: { ver: 47, rev: 111, bus: 16, known: true, crc: 'aaaaaaaa', busConfirmed: false, ...rom }, ...o,
   });
-  it('offers the choice with the guess preselected, in ROM: only', () => {
-    expect(romBusChoice(L('ROM:'), e())).toEqual({ suggested: 16 });
-    expect(romBusChoice(L('ROM:'), e({ bus: 32 }))).toEqual({ suggested: 32 });
+  it('offers the choice with nothing chosen and the name\'s suggestion as words only, in ROM: only', () => {
+    expect(romBusChoice(L('ROM:'), e())).toEqual({ looksLike: null });
+    // The stored guess is not what it shows (it may be the old blanket 16): the name as shown now is.
+    expect(romBusChoice(L('ROM:'), e({ bus: 16 }, { name: 'Kickstart 3.1 (A4000)' }))).toEqual({ looksLike: 'looks like: 32-bit (A4000)' });
+    expect(romBusChoice(L('ROM:'), e({ bus: 32 }, { name: 'kick.cd32.rom' }))).toEqual({ looksLike: 'looks like: 32-bit (CD32)' });
+    expect(romBusChoice(L('ROM:'), e({ bus: 32 }, { name: 'my build' }))).toEqual({ looksLike: null });
     expect(romBusChoice(L('ROM:'), e({ busConfirmed: true }))).toBeNull();
     expect(romBusChoice(L('WIFIROM:/b1'), e())).toBeNull();
     expect(romBusChoice(L('ROM:'), e({}, { romJob: { id: 'j', state: 'fetching', words: '', placeholder: true } }))).toBeNull();
