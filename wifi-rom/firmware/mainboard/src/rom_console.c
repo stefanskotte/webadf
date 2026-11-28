@@ -189,7 +189,8 @@ static const char HELP[] =
     "                            the menu order by list index (the rest follow) and the default\n"
     "rom [a|b] read <n>          read image n back over the link and check its CRC\n"
     "rom [a|b] log               the adapter's log since the last call\n"
-    "rom reset [ms]              hold the Amiga's /RST (chips only on a 68000: use restart)\n";
+    "rom reset [ms]              hold the Amiga's /RST (chips only on a 68000: use restart)\n"
+    "rom rstwatch [s]            time the Amiga's /RST low periods for s seconds (default 10)\n";
 
 bool rom_console_line(const char *line) {
     if (strncmp(line, "rom", 3) != 0 || (line[3] != ' ' && line[3] != 0)) return false;
@@ -253,6 +254,25 @@ bool rom_console_line(const char *line) {
         if (r < 0) printf("rom: role must be 16, hi or lo\n");
         else if ((s = link_role(port, r))) report(port, s);
         else printf("rom %c: role %s from the next reset\n", 'A' + port, ROLE_NAMES[r]);
+    } else if (!strncmp(p, "rstwatch", 8)) {
+        // Times the Amiga's /RST (GP21) for n seconds: each low period and how long it lasted. For telling whether a
+        // held Ctrl+Amiga+Amiga keeps /RST low as long as the keys are held (a long-reset trigger, wifirom#25).
+        p += 8;
+        if (!number(&p, &n) || n < 1 || n > 30) n = 10;
+        printf("rom: watching /RST for %d s\n", n);
+        uint64_t t0 = time_us_64(), end = t0 + (uint64_t)n * 1000000u, low_at = 0;
+        bool low = link_amiga_in_reset();
+        if (low) { low_at = t0; printf("rom: /RST low at the start\n"); }
+        int pulses = 0;
+        for (uint64_t t = t0; t < end; t = time_us_64()) {
+            bool now = link_amiga_in_reset();
+            if (now == low) continue;
+            low = now;
+            if (low) low_at = t;
+            else { pulses++; printf("rom: /RST low %lu ms (at +%lu ms)\n", (unsigned long)((t - low_at) / 1000), (unsigned long)((low_at - t0) / 1000)); }
+        }
+        if (low) printf("rom: /RST still low after %lu ms\n", (unsigned long)((end - low_at) / 1000));
+        printf("rom: %d /RST pulse%s\n", pulses, pulses == 1 ? "" : "s");
     } else if (!strncmp(p, "reset", 5)) {
         p += 5;
         if (!number(&p, &n)) n = 500;

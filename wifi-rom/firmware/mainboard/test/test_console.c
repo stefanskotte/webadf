@@ -39,6 +39,7 @@ link_status_t link_delete(int port, int i) { (void)port; (void)i; return LINK_OK
 link_status_t link_restart(int port, int i) { (void)port; (void)i; return LINK_OK; }
 link_status_t link_log(int port, char *b, size_t max, size_t *got) { (void)port; if (max) b[0] = 0; *got = 0; return LINK_OK; }
 void link_amiga_reset(uint32_t ms) { (void)ms; }
+bool link_amiga_in_reset(void) { return false; }
 
 link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_ref_t *def) {
     (void)port;
