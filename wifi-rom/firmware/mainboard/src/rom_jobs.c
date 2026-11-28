@@ -20,7 +20,7 @@
 #define ERR_NOT_32     "not on 32-bit"     // restart: a pair is never restarted from here
 #define ERR_UPLOAD     "upload failed"     // fetch: rom-upload didn't take it
 #define ERR_BUSY       "busy: the adapter is busy, try again"
-#define ERR_BUSY_MENU  "busy: the boot menu is open on the Amiga"
+#define ERR_BUSY_MENU  "busy: the Amiga is in the boot menu or ROM switch"   // the banner, the start-up check too
 #define ERR_MENU_OLD   "the adapter's firmware is too old for the boot menu"   // it answered "unknown command"
 #define ERR_MENU_FIT   "the menu settings don't fit"                            // the blob is too big
 
@@ -384,7 +384,7 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
                 int i = link_list(ports[j], &l) ? at[j] : rom_list_find(&l, ref);
                 link_status_t ds = i >= 0 ? link_delete(ports[j], i) : LINK_E_PROTOCOL;
                 if (ds && env->note) {
-                    char m[96];
+                    char m[128];
                     snprintf(m, sizeof m, "add: taking back port %d's copy (index %d) failed: %s", ports[j], i,
                              rom_job_link_word(ds));
                     env->note(env->ctx, m);

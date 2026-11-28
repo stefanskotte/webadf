@@ -59,7 +59,7 @@ const char *link_status_str(link_status_t s) {
     case LINK_E_FLASH: return "flash write failed";
     case LINK_E_BUSY: return "busy compacting";
     case LINK_E_BUSY_LOCAL: return "link in use";
-    case LINK_E_BUSY_MENU: return "the banner or boot menu is open";
+    case LINK_E_BUSY_MENU: return "the banner, start-up check or boot menu is up";
     case LINK_E_UNPOWERED: return "adapter not powered";
     case LINK_E_TIMEOUT: return "no answer from the adapter";
     case LINK_E_PROTOCOL: return "garbled answer";

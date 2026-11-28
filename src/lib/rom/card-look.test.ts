@@ -124,7 +124,8 @@ describe('describeDraft and addable', () => {
 describe('the main board\'s menu errors in words', () => {
   const failed = (error: string) => jobProblem([job(3, 'menu', {}, { state: 'failed', error, doneAt: new Date(NOW - 1000).toISOString() })], LIB, NOW)!.words;
   it.each([
-    ['busy: the boot menu is open on the Amiga', 'Close the boot menu on the Amiga and try again'],
+    ['busy: the Amiga is in the boot menu or ROM switch', 'Close the boot menu on the Amiga and try again'],
+    ['busy: the boot menu is open on the Amiga', 'Close the boot menu on the Amiga and try again'],   // older main boards
     ['busy: the adapter is busy, try again', 'The adapter is busy: try again in a moment'],
     ["the adapter's firmware is too old for the boot menu", "The adapter's firmware is too old for the boot menu"],
     ["the menu settings don't fit", "The menu settings don't fit on the adapter"],

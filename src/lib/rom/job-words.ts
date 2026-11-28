@@ -20,7 +20,9 @@ export const JOB_WORDS: Record<RomJobRefusal, string> = {
 
 /** What the main board says when a job fails (its exact error strings), in words. */
 export const BOARD_ERROR_WORDS: Record<string, string> = {
-  'busy: the boot menu is open on the Amiga': 'Close the boot menu on the Amiga and try again',
+  // The banner, the start-up check and the boot menu: the adapter answers BUSY to changes while any of them runs.
+  'busy: the Amiga is in the boot menu or ROM switch': 'Close the boot menu on the Amiga and try again',
+  'busy: the boot menu is open on the Amiga': 'Close the boot menu on the Amiga and try again',   // older main boards
   'busy: the adapter is busy, try again': 'The adapter is busy: try again in a moment',
   "the adapter's firmware is too old for the boot menu": "The adapter's firmware is too old for the boot menu",
   "the menu settings don't fit": "The menu settings don't fit on the adapter",

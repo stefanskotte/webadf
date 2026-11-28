@@ -370,7 +370,7 @@ static void test_words(void) {
     CHECK_STR(rom_job_link_word(LINK_E_FLASH), "adapter error");
     CHECK_STR(rom_job_link_word(LINK_E_PROTOCOL), "adapter error");
     CHECK_STR(rom_job_link_word(LINK_E_BUSY), "busy: the adapter is busy, try again");
-    CHECK_STR(rom_job_link_word(LINK_E_BUSY_MENU), "busy: the boot menu is open on the Amiga");
+    CHECK_STR(rom_job_link_word(LINK_E_BUSY_MENU), "busy: the Amiga is in the boot menu or ROM switch");
     CHECK_STR(rom_job_link_word(LINK_E_BUSY_LOCAL), "busy");
 }
 
@@ -891,7 +891,7 @@ static void test_menu_job_errors(void) {
     F[0].fail_menu_set = LINK_E_TIMEOUT;
     CHECK_STR(run(74, "menu", margs).error, "no answer");
     F[0].fail_menu_set = LINK_E_BUSY_MENU;   // the menu stayed open for the whole wait
-    CHECK_STR(run(75, "menu", margs).error, "busy: the boot menu is open on the Amiga");
+    CHECK_STR(run(75, "menu", margs).error, "busy: the Amiga is in the boot menu or ROM switch");
     F[0].fail_menu_set = LINK_E_BUSY;   // BUSY with no menu up (compacting)
     CHECK_STR(run(78, "menu", margs).error, "busy: the adapter is busy, try again");
     // a pair whose second adapter is the old one: A has the settings, the job fails and says so in the log
