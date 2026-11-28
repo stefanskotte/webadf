@@ -240,3 +240,21 @@ from USB RAM in the spike's log code (the compiler merged byte reads; fixed with
 position) PASS 3 of 3: 32768 bytes, sum 85358af6 both sides, 0 words differ, backup 707 ms (21 us/byte), restore +
 verify 252 ms, 65-72 68000 retries and 4-5 repeat reads per run (sampling misses cost speed, never data). Clean hand
 back to 3.1 each time. Still to do on hardware: a RAD: disk surviving the round trip.
+
+**Boot menu on the A500+ (2026-11-28).** Driven over the link (`link.py restart menu|banner`) and PiKVM (keys and mouse
+through its HID API; `/api/hid/events/send_shortcut` Ctrl+Alt+Del is a real CPU reset through its Amiga keyboard
+converter, unlike `link.py reset`, which resets only the chips on this board). *Show boot menu* (RESTART 0xff) from
+3.1, from 2.04 and from a 2.04 hung on a white screen: the menu shows each time; 32 KB backup confirmed in ~1.1 s,
+restore PASS on every exit (countdown, Return, Esc, D, a Cancel click, a double-click, a reset while it showed: "2
+runs", restored from the adapter's copy). Longest render ~2.97 ms, longest time off the bus 48-70 us. Mouse: a click
+highlights the row under the pointer's tip (no offset seen); double-click boots once, the default untouched; Set
+default (D) saved with the 68000 parked. Start-up check: right button held at a reset opens the menu (check 3.5 ms);
+nothing held: 21 of 21 resets booted normally (check ~2.9 ms); two quick resets still open the banner and step.
+Help (F11 on PiKVM's converter) in the banner opens the menu. Bugs found and fixed: (1) restarting into the banner
+hung the Amiga (blue screen): the adapter waited for the single fetch of the banner's entry word, which sampling
+missed; now any fetch in the banner's code after the catch counts. (2) The start-up check never parked the CPU: its
+first reaction (code not run during the quiet, so XIP cache misses) took 16 us against ~2 us to the reset PC; the
+sampling loop now writes the loop word itself. (3) PiKVM's keyboard converter sends no held keys in its power-up
+stream (it ends at 862 ms): the check now listens ~0.5 s more for a Help press when Help is a trigger; F11 pressed
+after the reset opens the menu (check 1.18 s). Not done by hand: Help held on the Amiga's own keyboard; RAD: on the
+hardware (passed in WinUAE).
