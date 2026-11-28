@@ -56,17 +56,46 @@ bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
     h->phase = b[5];
     h->serving_crc = le32(b + 6); h->reads = le32(b + 10); h->late = le32(b + 14); h->switches = le32(b + 18);
     h->free = le32(b + 22);
-    if (h->proto >= LINK_PROTO_WANT && n < 26 + 1 + 8) return false;
+    if (h->proto == LINK_PROTO_WANT && n < 26 + 1 + 8) return false;
+    if (h->proto >= LINK_PROTO_PAGE && n < 26 + 1 + 1) return false;
     size_t nul = 26;   // the fw string ends at its NUL (proto 4) or at the end (before)
     while (nul < n && b[nul]) nul++;
     size_t fl = nul - 26 < sizeof h->fw - 1 ? nul - 26 : sizeof h->fw - 1;
     memcpy(h->fw, b + 26, fl);
     h->fw[fl] = 0;
-    if (h->proto >= LINK_PROTO_WANT && nul + 1 + 8 == n) {
-        h->want_crc = le32(b + nul + 1);
-        h->want_size = le32(b + nul + 5);
+    if (h->proto < LINK_PROTO_WANT || nul >= n) return true;   // no want (or no NUL: none readable)
+    const uint8_t *w = b + nul + 1;
+    size_t rest = n - nul - 1;
+    if (h->proto == LINK_PROTO_WANT) {   // proto 4: the fetch's crc and size, nothing else
+        if (rest == 8) { h->want_crc = le32(w); h->want_size = le32(w + 4); }
+    } else if (w[0] == 1 && rest == 9) {   // proto 5, kind 1: a fetch
+        h->want_crc = le32(w + 1);
+        h->want_size = le32(w + 5);
+    } else if (w[0] == 2 && rest == 6) {   // kind 2: a page of the library
+        h->want_page = true;
+        h->want_offset = le32(w + 1);
+        h->want_limit = w[5];
     }
     return true;
+}
+
+size_t link_frame_lib_page(uint8_t out[LINK_LIB_PAGE_FRAME], uint32_t total, uint32_t offset, const link_lib_entry_t *e,
+                           int n) {
+    if (n < 0 || n > LINK_LIB_PAGE_MAX) return 0;
+    uint8_t *p = out;
+    *p++ = 0x0C;
+    p = put32(p, total);
+    p = put32(p, offset);
+    *p++ = (uint8_t)n;
+    for (int k = 0; k < n; k++) {
+        if (e[k].len > LINK_LIB_NAME_MAX) return 0;
+        p = put32(p, e[k].crc);
+        p = put32(p, e[k].size);
+        *p++ = e[k].len;
+        memcpy(p, e[k].name, e[k].len);
+        p += e[k].len;
+    }
+    return (size_t)(p - out);
 }
 
 link_status_t link_upload_frames(link_send_t send, void *ctx, uint8_t req[LINK_UPLOAD_FRAME], const uint8_t *img,

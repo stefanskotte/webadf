@@ -18,6 +18,8 @@
 #define LINK_PROTO 2        // HELLO byte 0 of an adapter that has ARRANGE and READ: the least the main board uses
 #define LINK_PROTO_ONCE 3   // ... and once images (WRITE_BEGIN's flags, LIST's flag bit 2): Boot once needs it
 #define LINK_PROTO_WANT 4   // ... and HELLO's want: the image the boot menu is fetching (the menu's library rows)
+#define LINK_PROTO_PAGE 5   // ... the want's kind (a fetch, or a page of the ROM: library for the menu's folder: LIB_PAGE)
+#define LINK_PHASE_MENU 6   // HELLO's phase while the boot menu runs (romswitch.h ROMSWITCH_*)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
 typedef enum {
@@ -44,6 +46,11 @@ typedef struct {
     // proto 4: the image the boot menu is fetching over Wi-Fi (a ROM: library row chosen on the Amiga), 0, 0 when
     // none (and always before proto 4). Upload it with link_upload_fetch while it stands; the adapter boots it.
     uint32_t want_crc, want_size;
+    // proto 5: the menu's ROM: folder wants a page of the library (want kind 2): entries from want_offset, at most
+    // want_limit of them; answer with link_lib_page. want_page false when not (and always before proto 5).
+    bool want_page;
+    uint32_t want_offset;
+    uint8_t want_limit;
 } link_hello_t;
 
 typedef struct {
@@ -127,6 +134,19 @@ link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int
 #define LINK_MENU_BLOB_MAX 2304   // menu_config.h's MENU_BUF_SIZE: the most the adapter takes
 link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len);
 link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len);
+
+// LIB_PAGE (proto 5): a page of the ROM: library for the boot menu's folder, the answer to HELLO's page want: the
+// library has total entries, e[0..n) are entries offset..offset+n-1 (n <= the want's limit and LINK_LIB_PAGE_MAX;
+// names Latin-1 printable, len <= LINK_LIB_NAME_MAX). Sent ONCE, no BUSY wait: the adapter takes it only while its
+// menu waits for exactly that offset (BUSY: the want is gone or another). LINK_E_ARGS also for n or a len too big.
+#define LINK_LIB_PAGE_MAX 20
+#define LINK_LIB_NAME_MAX 32
+typedef struct {
+    uint32_t crc, size;
+    uint8_t len;
+    char name[LINK_LIB_NAME_MAX];   // Latin-1, not NUL-terminated
+} link_lib_entry_t;
+link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const link_lib_entry_t *e, int n);
 
 // Every command that can answer BUSY is asked again (link_retry.h) while the adapter's banner, start-up check or boot
 // menu holds it, for up to LINK_BUSY_WAIT_MS (LINK_BUSY_UPLOAD_MS between the pieces of an upload), then

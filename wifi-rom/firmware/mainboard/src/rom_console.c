@@ -49,6 +49,9 @@ static void cmd_status(int port) {
     if (h.want_size)   // proto 4: the boot menu is fetching a ROM: library image (net_main.c answers it)
         printf("rom %c: the boot menu wants %08lx (%lu KB) over Wi-Fi\n", 'A' + port, (unsigned long)h.want_crc,
                (unsigned long)(h.want_size / 1024));
+    if (h.want_page)   // proto 5: the menu's ROM: folder wants a page of the library (net_main.c answers it)
+        printf("rom %c: the boot menu's ROM: folder wants entries from %lu (up to %u)\n", 'A' + port,
+               (unsigned long)h.want_offset, h.want_limit);
 }
 
 static void cmd_list(int port) {

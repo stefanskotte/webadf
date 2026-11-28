@@ -264,6 +264,27 @@ rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uin
     return r;
 }
 
+rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, char *out, uint32_t cap) {
+    char path[96];
+    if (cap) out[0] = 0;
+    snprintf(path, sizeof path, "/api/device/rom/library?offset=%lu&limit=%lu", (unsigned long)offset,
+             (unsigned long)limit);
+    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
+    if (n < 0 || !exchange(c, n, READ_TIMEOUT_MS) || !s_resp.body_complete) return RC_RETRY;
+    if (s_resp.status != 200) {
+        wf_logf(WF_WARN, "rom library %lu+%lu: HTTP %d %.80s", (unsigned long)offset, (unsigned long)limit,
+                s_resp.status, s_body.buf);
+        return common_status(s_resp.status, s_body.buf);
+    }
+    if (s_body.truncated || (uint32_t)s_body.len >= cap) {
+        wf_logf(WF_WARN, "rom library %lu+%lu: over %lu bytes", (unsigned long)offset, (unsigned long)limit,
+                (unsigned long)(cap ? cap - 1 : 0));
+        return RC_RETRY;
+    }
+    memcpy(out, s_body.buf, (size_t)s_body.len + 1);
+    return RC_OK;
+}
+
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len) {
     int n = http_build_head(s_req, sizeof s_req, "POST", "/api/device/rom-upload", c->host_header, token,
                             "application/octet-stream", (int)len);

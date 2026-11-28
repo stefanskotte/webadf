@@ -737,3 +737,169 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
     else r.index = index;
     return r;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The boot menu's ROM: folder: a page of the library
+
+#define ERR_PAGE_BAD   "the server's page doesn't parse"
+
+bool rom_page_wanted(const rom_board_t *b, rom_page_want_t *want) {
+    int bus, ports[LINK_PORTS];
+    const char *why;
+    if (rom_job_targets(b, &bus, ports, &why) != 1 || bus != 16) return false;   // the folder: 16-bit boards only
+    const link_hello_t *h = &b->port[ports[0]].hello;
+    if (h->proto < LINK_PROTO_PAGE || !h->want_page || !h->want_limit) return false;
+    *want = (rom_page_want_t){ports[0], h->want_offset, h->want_limit};
+    return true;
+}
+
+// The gate's key for a page want: {offset, limit} (and the port, folded in: one adapter of a 16-bit board).
+static link_ref_t page_key(rom_page_want_t w) { return (link_ref_t){w.offset, (uint32_t)w.limit | (uint32_t)w.port << 8}; }
+
+bool rom_page_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, rom_page_want_t *want) {
+    rom_page_want_t w;
+    if (!rom_page_wanted(b, &w)) { g->seen = g->tried = false; return false; }
+    link_ref_t k = page_key(w);
+    if (!g->seen || k.crc != g->want.crc || k.size != g->want.size) {
+        g->seen = true;
+        g->tried = false;
+        g->want = k;
+        g->seen_ms = now_ms;
+    } else if (g->tried && now_ms - g->seen_ms >= ROM_FETCH_AGAIN_MS) {
+        g->tried = false;   // the adapter's 60 s no-progress rule has ended the old request: a retry (Return) stands
+        g->seen_ms = now_ms;
+    }
+    if (g->tried) return false;
+    *want = w;
+    return true;
+}
+
+void rom_page_tried(rom_fetch_gate_t *g, rom_page_want_t want, bool ok, uint32_t now_ms) {
+    if (ok) { g->seen = g->tried = false; return; }   // taken: the same offset asked again is a new request
+    link_ref_t k = page_key(want);
+    if (!g->seen || k.crc != g->want.crc || k.size != g->want.size) {
+        g->seen = true;
+        g->want = k;
+        g->seen_ms = now_ms;
+    }
+    g->tried = true;
+}
+
+// A UTF-8 sequence's code point at p (*len its bytes), or -1 for a malformed one (*len 1: the byte skipped).
+static int32_t utf8_at(const char *p, int *len) {
+    const unsigned char *u = (const unsigned char *)p;
+    int n = u[0] >= 0xC2 && u[0] <= 0xDF ? 2 : u[0] >= 0xE0 && u[0] <= 0xEF ? 3 : u[0] >= 0xF0 && u[0] <= 0xF4 ? 4 : 0;
+    *len = 1;
+    if (!n) return -1;
+    int32_t cp = u[0] & (0x7F >> n);
+    for (int i = 1; i < n; i++) {
+        if ((u[i] & 0xC0) != 0x80) return -1;
+        cp = cp << 6 | (u[i] & 0x3F);
+    }
+    *len = n;
+    return cp;
+}
+
+// A library name: the JSON string at p into out as Latin-1 bytes (*len, at most LINK_LIB_NAME_MAX: the rest cut),
+// every character that isn't printable Latin-1 (beyond U+00FF, a control, a broken sequence) as '?'. *end just past
+// the closing quote. False only if it isn't a whole JSON string.
+static bool read_name(const char *p, char *out, uint8_t *len, const char **end) {
+    if (*p != '"') return false;
+    int n = 0;
+    for (p++; *p != '"';) {
+        int32_t cp;
+        unsigned char c = (unsigned char)*p;
+        if (!c) return false;
+        if (c == '\\') {
+            c = (unsigned char)p[1];
+            if (!c) return false;
+            if (c == 'u') {
+                cp = 0;
+                for (int i = 0; i < 4; i++) {
+                    int h = hexval(p[2 + i]);
+                    if (h < 0) return false;
+                    cp = cp << 4 | h;
+                }
+                p += 6;
+                if (cp >= 0xD800 && cp < 0xDC00 && p[0] == '\\' && p[1] == 'u') {   // a surrogate pair: one '?'
+                    int lo = 0, ok = 1;
+                    for (int i = 0; i < 4; i++) {
+                        int h = hexval(p[2 + i]);
+                        if (h < 0) { ok = 0; break; }
+                        lo = lo << 4 | h;
+                    }
+                    if (ok && lo >= 0xDC00 && lo < 0xE000) p += 6;
+                }
+            } else {
+                cp = c == '"' || c == '\\' || c == '/' ? c : -1;   // \n, \t and the like: controls
+                p += 2;
+            }
+        } else if (c < 0x80) {
+            cp = c;
+            p++;
+        } else {
+            int k;
+            cp = utf8_at(p, &k);
+            p += k;
+        }
+        if (!((cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF))) cp = '?';
+        if (n < LINK_LIB_NAME_MAX) out[n++] = (char)cp;
+    }
+    *len = (uint8_t)n;
+    *end = p + 1;
+    return true;
+}
+
+static bool parse_lib_item(const char *obj, link_lib_entry_t *e) {
+    const char *p;
+    char crc[16];
+    uint32_t v = 0, size;
+    if (!(p = find_top(obj, "c")) || !read_string(p, crc, sizeof crc, &p) || strlen(crc) != 8) return false;
+    for (int i = 0; i < 8; i++) {
+        int h = hexval(crc[i]);
+        if (h < 0) return false;
+        v = v << 4 | (uint32_t)h;
+    }
+    if (!(p = find_top(obj, "s")) || !read_u32(p, &size)) return false;
+    e->crc = v;
+    e->size = size;   // any: the adapter skips a size it can't serve (it still counts for the offsets)
+    return (p = find_top(obj, "n")) && read_name(p, e->name, &e->len, &p);
+}
+
+bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page) {
+    const char *p;
+    memset(page, 0, sizeof *page);
+    if (!(p = find_top(json, "total")) || !read_u32(p, &page->total)) return false;
+    if (!(p = find_top(json, "items")) || *p != '[') return false;
+    int max = limit < LINK_LIB_PAGE_MAX ? limit : LINK_LIB_PAGE_MAX;
+    static char obj[768];   // (static: core0's stack) an item at its longest: a long name, every character \u-escaped
+    static link_lib_entry_t e;
+    p = skip_ws(p + 1);
+    if (*p == ']') return true;
+    for (;;) {
+        if (!take_object(p, obj, sizeof obj, &p) || !parse_lib_item(obj, &e)) return false;
+        if (page->n < max) page->e[page->n++] = e;   // more than asked: the first ones (still from offset on)
+        p = skip_ws(p);
+        if (*p == ']') return true;
+        if (*p != ',') return false;
+        p = skip_ws(p + 1);
+    }
+}
+
+const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env) {
+    if (!env->library) return ERR_DOWNLOAD;
+    static link_hello_t h;
+    link_status_t st = link_hello(want.port, &h);   // a fresh look (HELLO only: no LIST, ~1 ms)
+    if (st) return rom_job_link_word(st);
+    if (h.proto < LINK_PROTO_PAGE || !h.want_page || h.want_offset != want.offset || h.want_limit != want.limit)
+        return ERR_WANT_GONE;
+    static char body[ROM_LIB_BODY_MAX + 1];
+    uint8_t ask = want.limit < LINK_LIB_PAGE_MAX ? want.limit : LINK_LIB_PAGE_MAX;
+    body[0] = 0;
+    if (!env->library(env->ctx, want.offset, ask, body, sizeof body)) return ERR_DOWNLOAD;
+    static rom_lib_page_t page;
+    if (!rom_lib_parse(body, ask, &page)) return ERR_PAGE_BAD;
+    st = link_lib_page(want.port, page.total, want.offset, page.e, page.n);
+    if (st == LINK_E_BUSY) return ERR_WANT_GONE;   // the menu waits for another offset now, or has left the folder
+    return st ? rom_job_link_word(st) : NULL;
+}

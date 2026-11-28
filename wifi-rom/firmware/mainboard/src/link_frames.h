@@ -28,12 +28,20 @@ size_t link_frame_menu_set(uint8_t out[LINK_MENU_SET_FRAME], uint16_t offset, ui
 size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);
 
 // HELLO's answer (payload after cmd and status, n bytes) into h: the fixed 26 bytes, the fw string, and from proto 4 a
-// NUL then want_crc u32, want_size u32. The want is taken only when exactly 8 bytes follow the NUL that ends the fw
-// string (anything else: no want, so a garbled or clipped answer never names an image); the fw string is kept up to
-// 47 characters however long it is. False if it is too short. LINK_HELLO_MAX: the most any HELLO payload can be (the
+// NUL then the want. Proto 4: want_crc u32, want_size u32, taken only when exactly 8 bytes follow the NUL that ends the
+// fw string. Proto 5: want_kind u8, then kind 1 (a fetch) crc u32, size u32; kind 2 (a library page) offset u32,
+// limit u8; kind 0 nothing: taken only when exactly the bytes of its kind follow the NUL (1, 9 or 6). Anything else:
+// no want, so a garbled or clipped answer never names an image or a page. The fw string is kept up to 47 characters
+// however long it is. False if it is too short. LINK_HELLO_MAX: the most any HELLO payload can be (the
 // adapter's response buffer, link.h LINK_TX_MAX 600, less its 4-byte head): read into a buffer of at least that.
 #define LINK_HELLO_MAX 596
 bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h);
+
+// LIB_PAGE: 0x0C, total u32, offset u32, n u8, n x {crc u32, size u32, len u8, name[len]}. Returns its length, 0 if n
+// is out of range (over LINK_LIB_PAGE_MAX) or a name's len over LINK_LIB_NAME_MAX.
+#define LINK_LIB_PAGE_FRAME (10 + LINK_LIB_PAGE_MAX * (9 + LINK_LIB_NAME_MAX))
+size_t link_frame_lib_page(uint8_t out[LINK_LIB_PAGE_FRAME], uint32_t total, uint32_t offset, const link_lib_entry_t *e,
+                           int n);
 
 // One upload's frames: WRITE_BEGIN size crc [flags] (the flags byte only when not 0: an adapter before proto 3 takes
 // the 8-byte form only), WRITE_DATA pos + up to LINK_UPLOAD_BLOCK bytes each, WRITE_END -> *index. Each frame goes out

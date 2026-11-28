@@ -62,6 +62,10 @@ rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, u
 // when the answer had none (or not 64 characters).
 rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
                            uint32_t *len, char sha256[65]);
+// GET /api/device/rom/library?offset=<offset>&limit=<limit>: a page of the ROM: library for the boot menu's folder
+// (JSON, rom_jobs.h rom_lib_parse) into out (cap bytes, NUL-terminated). RC_OK on a whole 200 that fits (the body is
+// held to the poll's BODY_MAX, 6144 bytes, either way).
+rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, char *out, uint32_t cap);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
 

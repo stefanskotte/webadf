@@ -54,6 +54,11 @@ typedef struct {
     bool writing;
     uint32_t w_size, w_crc, w_pos;
     uint8_t *w_buf;
+    // the menu's ROM: folder (LIB_PAGE), as the adapter takes it (link.c 0x0C)
+    int lib_pages;                   // link_lib_page calls
+    uint8_t lib_frame[LINK_LIB_PAGE_FRAME];
+    size_t lib_len;                  // the last frame's bytes
+    link_status_t lib_answer;        // the adapter's status for it
 } fake_port_t;
 
 static fake_port_t F[LINK_PORTS];
@@ -222,6 +227,39 @@ link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int
     return link_upload_frames(fake_fetch_send, &port, req, img, size, LINK_UPLOAD_ONCE, index, progress);
 }
 
+// The adapter's LIB_PAGE check (link.c case 0x0C), byte for byte: taken only while the menu waits for that offset (7),
+// n at most the want's limit, every entry whole, names Latin-1 printable, len <= 32, nothing left over (2).
+static link_status_t adapter_lib_page(const fake_port_t *p, const uint8_t *req, size_t n) {
+    if (req[0] != 0x0C) return LINK_E_UNKNOWN;
+    const uint8_t *a = req + 1;
+    size_t na = n - 1;
+    if (na < 9) return LINK_E_ARGS;
+    if (!p->hello.want_page || le32(a + 4) != p->hello.want_offset) return LINK_E_BUSY;
+    uint32_t cnt = a[8], pos = 9;
+    if (cnt > p->hello.want_limit) return LINK_E_ARGS;
+    for (uint32_t k = 0; k < cnt; k++) {
+        if (pos + 9 > na) return LINK_E_ARGS;
+        uint32_t len = a[pos + 8];
+        if (len > 32 || pos + 9 + len > na) return LINK_E_ARGS;
+        for (uint32_t i = 0; i < len; i++) {
+            uint8_t ch = a[pos + 9 + i];
+            if (ch < 0x20 || (ch >= 0x7f && ch < 0xa0)) return LINK_E_ARGS;
+        }
+        pos += 9 + len;
+    }
+    return pos == na ? LINK_OK : LINK_E_ARGS;
+}
+
+link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const link_lib_entry_t *e, int n) {
+    fake_port_t *p = &F[port];
+    p->lib_pages++;
+    p->lib_len = link_frame_lib_page(p->lib_frame, total, offset, e, n);   // the real frame (link_frames.c)
+    if (!p->lib_len) return p->lib_answer = LINK_E_ARGS;
+    p->lib_answer = adapter_lib_page(p, p->lib_frame, p->lib_len);
+    if (p->lib_answer == LINK_OK) p->hello.want_page = false;   // taken: the menu shows it (asks again on scrolling)
+    return p->lib_answer;
+}
+
 link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
     fake_port_t *p = &F[port];
     p->menu_sets++;
@@ -314,7 +352,24 @@ static char s_note[128];
 static int s_notes;
 static void fake_note(void *ctx, const char *msg) { s_notes++; snprintf(s_note, sizeof s_note, "%s", msg); }
 
-static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref};
+// The fake server's library route: the JSON body it answers with (NULL: an error, nothing), what was asked.
+static const char *s_lib_body;
+static int s_lib_gets;
+static uint32_t s_lib_offset, s_lib_limit;
+static int s_lib_move_want_port = -1;   // >= 0: the menu asks for another offset during the request (scrolled on)
+
+static bool fake_library(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap) {
+    s_lib_gets++;
+    s_lib_offset = offset;
+    s_lib_limit = limit;
+    if (s_lib_move_want_port >= 0) F[s_lib_move_want_port].hello.want_offset += 20;
+    if (!s_lib_body || strlen(s_lib_body) >= cap) return false;
+    strcpy(body, s_lib_body);
+    return true;
+}
+
+static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref,
+                            fake_library};
 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -355,6 +410,10 @@ static void reset_all(void) {
     s_ref_sha[0] = 0;
     s_ref_ok = false;
     s_ref_drop_want_port = -1;
+    s_lib_body = NULL;
+    s_lib_gets = 0;
+    s_lib_offset = s_lib_limit = 0;
+    s_lib_move_want_port = -1;
 }
 
 static rc_job_result_t run(int seq, const char *kind, const char *args) {
@@ -1705,6 +1764,313 @@ static void test_fetch_gate(void) {
     CHECK(!rom_fetch_due(&g, look(), 1000, &w));
 }
 
+
+// --- proto 5: HELLO's want kinds, the ROM: folder's pages ---
+
+// A proto 5 HELLO with the given bytes after the fw string's NUL.
+static size_t hello5(uint8_t *b, const uint8_t *want, size_t wn) {
+    memset(b, 0, 96);
+    b[0] = 5; b[2] = 1; b[5] = 6;
+    const char *fw = "romserve Nov 28 2026 17:00:00";
+    size_t n = 26;
+    memcpy(b + n, fw, strlen(fw)); n += strlen(fw);
+    b[n++] = 0;
+    memcpy(b + n, want, wn);
+    return n + wn;
+}
+
+static void test_hello_parse_v5(void) {
+    uint8_t b[96], w[16];
+    link_hello_t h;
+    // kind 0: one byte, no want
+    w[0] = 0;
+    CHECK(link_parse_hello(b, hello5(b, w, 1), &h) && h.proto == 5 && !h.want_page && h.want_size == 0);
+    CHECK_STR(h.fw, "romserve Nov 28 2026 17:00:00");
+    // kind 1: a fetch, 9 bytes
+    w[0] = 1; put_le32(w + 1, 0xdeadbeef); put_le32(w + 5, K512);
+    CHECK(link_parse_hello(b, hello5(b, w, 9), &h) && h.want_crc == 0xdeadbeef && h.want_size == K512 && !h.want_page);
+    // kind 2: a page, 6 bytes
+    w[0] = 2; put_le32(w + 1, 40); w[5] = 20;
+    CHECK(link_parse_hello(b, hello5(b, w, 6), &h) && h.want_page && h.want_offset == 40 && h.want_limit == 20);
+    CHECK(h.want_size == 0 && h.want_crc == 0);
+    // wrong lengths for each kind: no want
+    w[0] = 0;
+    CHECK(link_parse_hello(b, hello5(b, w, 2), &h) && !h.want_page && h.want_size == 0);
+    w[0] = 1; put_le32(w + 1, 0xdeadbeef); put_le32(w + 5, K512); w[9] = 0;
+    CHECK(link_parse_hello(b, hello5(b, w, 8), &h) && !h.want_page && h.want_size == 0 && h.want_crc == 0);
+    CHECK(link_parse_hello(b, hello5(b, w, 10), &h) && !h.want_page && h.want_size == 0 && h.want_crc == 0);
+    w[0] = 2; put_le32(w + 1, 40); w[5] = 20; w[6] = 0;
+    CHECK(link_parse_hello(b, hello5(b, w, 5), &h) && !h.want_page && h.want_size == 0);
+    CHECK(link_parse_hello(b, hello5(b, w, 7), &h) && !h.want_page && h.want_size == 0);
+    CHECK(link_parse_hello(b, hello5(b, w, 9), &h) && !h.want_page && h.want_size == 0);   // kind 2 in kind 1's length
+    w[0] = 1;
+    CHECK(link_parse_hello(b, hello5(b, w, 6), &h) && !h.want_page && h.want_size == 0);   // kind 1 in kind 2's length
+    // an unknown kind: no want
+    w[0] = 3;
+    CHECK(link_parse_hello(b, hello5(b, w, 9), &h) && !h.want_page && h.want_size == 0);
+    CHECK(link_parse_hello(b, hello5(b, w, 6), &h) && !h.want_page && h.want_size == 0);
+    // the proto 4 layout (8 bytes: crc, size) from a proto 5 adapter: no want, never read as a fetch
+    put_le32(w, 0xdeadbeef); put_le32(w + 4, K512);
+    CHECK(link_parse_hello(b, hello5(b, w, 8), &h) && !h.want_page && h.want_size == 0 && h.want_crc == 0);
+    // nothing after the NUL (a clipped answer): no want, still a HELLO
+    CHECK(link_parse_hello(b, hello5(b, w, 0), &h) && !h.want_page && h.want_size == 0);
+    // proto 4 still reads its 8 bytes as the fetch, and a kind-2 shaped 6 bytes as nothing
+    size_t n = hello5(b, w, 8);
+    b[0] = 4;
+    CHECK(link_parse_hello(b, n, &h) && h.want_crc == 0xdeadbeef && h.want_size == K512 && !h.want_page);
+    w[0] = 2; put_le32(w + 1, 40); w[5] = 20;
+    n = hello5(b, w, 6);
+    b[0] = 4;
+    CHECK(link_parse_hello(b, n, &h) && !h.want_page && h.want_size == 0);
+}
+
+static void test_lib_parse(void) {
+    static rom_lib_page_t pg;
+    // UTF-8 to Latin-1: é (C3 A9), ß, a \u escape; € and an emoji (beyond Latin-1) as '?', one per character
+    CHECK(rom_lib_parse("{\"total\":2,\"items\":[{\"c\":\"DEADBEEF\",\"s\":524288,\"n\":\"Caf\xc3\xa9 \xc3\x9f \\u00e9\"},"
+                        "{\"c\":\"0000abcd\",\"s\":262144,\"n\":\"5\xe2\x82\xac \xf0\x9f\x98\x80 \\ud83d\\ude00 a\\nb\"}]}",
+                        20, &pg));
+    CHECK(pg.total == 2 && pg.n == 2);
+    CHECK(pg.e[0].crc == 0xdeadbeef && pg.e[0].size == K512);
+    CHECK(pg.e[0].len == 8 && !memcmp(pg.e[0].name, "Caf\xe9 \xdf \xe9", 8));
+    CHECK(pg.e[1].crc == 0xabcd && pg.e[1].size == K256);
+    CHECK(pg.e[1].len == 10 && !memcmp(pg.e[1].name, "5? ? ? a?b", 10));
+    // a name over 32 bytes: cut there (Latin-1 bytes, not UTF-8 ones)
+    CHECK(rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":524288,"
+                        "\"n\":\"\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9"
+                        "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9"
+                        "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9"
+                        "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9XYZ\"}]}", 20, &pg));
+    CHECK(pg.n == 1 && pg.e[0].len == 32);
+    for (int i = 0; i < 32; i++) CHECK((uint8_t)pg.e[0].name[i] == 0xe9);
+    // empty: total 0
+    CHECK(rom_lib_parse("{\"total\":0,\"items\":[]}", 20, &pg) && pg.total == 0 && pg.n == 0);
+    CHECK(rom_lib_parse(" { \"items\" : [ ] , \"total\" : 7 } ", 20, &pg) && pg.total == 7 && pg.n == 0);
+    // more items than the limit: the first ones
+    CHECK(rom_lib_parse("{\"total\":9,\"items\":[{\"c\":\"00000001\",\"s\":1,\"n\":\"a\"},{\"c\":\"00000002\",\"s\":2,"
+                        "\"n\":\"b\"},{\"c\":\"00000003\",\"s\":3,\"n\":\"c\"}]}", 2, &pg));
+    CHECK(pg.n == 2 && pg.e[0].crc == 1 && pg.e[1].crc == 2 && pg.e[1].name[0] == 'b');
+    // a key-shaped name never read as a key; item keys never read as the top's
+    CHECK(rom_lib_parse("{\"items\":[{\"n\":\"total\",\"c\":\"00000001\",\"s\":1}],\"total\":3}", 20, &pg) &&
+          pg.total == 3 && pg.n == 1 && pg.e[0].len == 5);
+    // refused: no total, no items, a crc that isn't 8 hex digits, no size, no name, a fractional size, not an array
+    CHECK(!rom_lib_parse("{\"items\":[]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":0}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"0000001\",\"s\":1,\"n\":\"a\"}]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"0000000g\",\"s\":1,\"n\":\"a\"}]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"n\":\"a\"}]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":1}]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":1.5,\"n\":\"a\"}]}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":{}}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":1,\"n\":\"a\"}", 20, &pg));
+    CHECK(!rom_lib_parse("{\"total\":1,\"items\":[{\"c\":\"00000001\",\"s\":1,\"n\":\"a}]}", 20, &pg));
+    CHECK(!rom_lib_parse("", 20, &pg));
+}
+
+// A 16-bit board, its one adapter of proto 5 on port A, its menu's folder wanting entries from offset.
+static void page_board(uint32_t offset, uint8_t limit) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    F[0].hello.proto = LINK_PROTO_PAGE;
+    F[0].hello.phase = LINK_PHASE_MENU;
+    put_image(LINK_PORT_A, K256, 1);
+    F[0].hello.want_page = true;
+    F[0].hello.want_offset = offset;
+    F[0].hello.want_limit = limit;
+}
+
+static void test_page_wanted(void) {
+    rom_page_want_t w;
+    page_board(20, 20);
+    CHECK(rom_page_wanted(look(), &w) && w.port == 0 && w.offset == 20 && w.limit == 20);
+    // no want, a fetch want: no page
+    F[0].hello.want_page = false;
+    CHECK(!rom_page_wanted(look(), &w));
+    F[0].hello.want_crc = 1; F[0].hello.want_size = K512;
+    CHECK(!rom_page_wanted(look(), &w));
+    // a limit of 0 (nothing would fit): none
+    page_board(0, 0);
+    CHECK(!rom_page_wanted(look(), &w));
+    // a proto 4 adapter: never (its HELLO has no kinds; one set anyway is not read)
+    page_board(0, 20);
+    F[0].hello.proto = LINK_PROTO_WANT;
+    CHECK(!rom_page_wanted(look(), &w));
+    // a pair: never
+    reset_all();
+    adapter(LINK_PORT_A, 1, 4u << 20);
+    adapter(LINK_PORT_B, 2, 4u << 20);
+    for (int p = 0; p < 2; p++) {
+        F[p].hello.proto = LINK_PROTO_PAGE;
+        F[p].hello.want_page = true;
+        F[p].hello.want_limit = 20;
+    }
+    CHECK(!rom_page_wanted(look(), &w));
+    // port B alone
+    reset_all();
+    adapter(LINK_PORT_B, 0, 4u << 20);
+    F[1].hello.proto = LINK_PROTO_PAGE;
+    F[1].hello.want_page = true;
+    F[1].hello.want_offset = 7;
+    F[1].hello.want_limit = 5;
+    CHECK(rom_page_wanted(look(), &w) && w.port == 1 && w.offset == 7 && w.limit == 5);
+}
+
+// A page want -> the server's page (offset and limit as asked) -> one LIB_PAGE, byte for byte as the adapter takes it.
+static void test_page_run(void) {
+    rom_page_want_t w;
+    page_board(20, 20);
+    s_lib_body = "{\"total\":22,\"items\":[{\"c\":\"1a2b3c4d\",\"s\":524288,\"n\":\"Kickstart 3.1 A1200\"},"
+                 "{\"c\":\"00c0ffee\",\"s\":262144,\"n\":\"Diagn\xc3\xb6stic\"}]}";
+    CHECK(rom_page_wanted(look(), &w));
+    CHECK(rom_page_run(w, &env) == NULL);
+    CHECK(s_lib_gets == 1 && s_lib_offset == 20 && s_lib_limit == 20);
+    CHECK(F[0].lib_pages == 1 && F[0].lib_answer == LINK_OK);
+    static const uint8_t want[] = {
+        0x0C, 22, 0, 0, 0, 20, 0, 0, 0, 2,
+        0x4d, 0x3c, 0x2b, 0x1a, 0x00, 0x00, 0x08, 0x00, 19,
+        'K', 'i', 'c', 'k', 's', 't', 'a', 'r', 't', ' ', '3', '.', '1', ' ', 'A', '1', '2', '0', '0',
+        0xee, 0xff, 0xc0, 0x00, 0x00, 0x00, 0x04, 0x00, 10,
+        'D', 'i', 'a', 'g', 'n', 0xf6, 's', 't', 'i', 'c',
+    };
+    CHECK(F[0].lib_len == sizeof want && !memcmp(F[0].lib_frame, want, sizeof want));
+    CHECK(!rom_page_wanted(look(), &w));   // taken: the menu wants nothing more for now
+    CHECK(F[0].uploads == 0 && F[0].fetch_calls == 0 && F[0].restarts == 0);
+
+    // a smaller limit (the adapter's cache nearly full): the server asked for that many, no more sent
+    page_board(40, 3);
+    s_lib_body = "{\"total\":50,\"items\":[{\"c\":\"00000001\",\"s\":524288,\"n\":\"a\"},{\"c\":\"00000002\",\"s\":524288,"
+                 "\"n\":\"b\"},{\"c\":\"00000003\",\"s\":524288,\"n\":\"c\"},{\"c\":\"00000004\",\"s\":524288,\"n\":\"d\"}]}";
+    CHECK(rom_page_wanted(look(), &w) && rom_page_run(w, &env) == NULL);
+    CHECK(s_lib_limit == 3 && F[0].lib_answer == LINK_OK && F[0].lib_frame[9] == 3);
+    // a limit over the server's 20: asked for 20
+    page_board(0, 200);
+    s_lib_body = "{\"total\":0,\"items\":[]}";
+    CHECK(rom_page_wanted(look(), &w) && rom_page_run(w, &env) == NULL && s_lib_limit == LINK_LIB_PAGE_MAX);
+
+    // a full page of the longest names: one frame, the adapter takes it
+    page_board(0, 20);
+    static char big[ROM_LIB_BODY_MAX];
+    int o = snprintf(big, sizeof big, "{\"total\":100,\"items\":[");
+    for (int i = 0; i < 20; i++) {
+        o += snprintf(big + o, sizeof big - (size_t)o, "%s{\"c\":\"%08x\",\"s\":524288,\"n\":\"", i ? "," : "", i);
+        for (int k = 0; k < 32; k++) o += snprintf(big + o, sizeof big - (size_t)o, "\\u00e9");
+        o += snprintf(big + o, sizeof big - (size_t)o, "\"}");
+    }
+    snprintf(big + o, sizeof big - (size_t)o, "]}");
+    s_lib_body = big;
+    CHECK(rom_page_wanted(look(), &w) && rom_page_run(w, &env) == NULL);
+    CHECK(F[0].lib_answer == LINK_OK && F[0].lib_len == 10 + 20 * (9 + 32));
+}
+
+static void test_page_empty_and_errors(void) {
+    rom_page_want_t w;
+    // an empty library (total 0): an empty LIB_PAGE, so the folder shows it's empty
+    page_board(0, 20);
+    s_lib_body = "{\"total\":0,\"items\":[]}";
+    CHECK(rom_page_wanted(look(), &w) && rom_page_run(w, &env) == NULL);
+    static const uint8_t empty[] = {0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(F[0].lib_len == sizeof empty && !memcmp(F[0].lib_frame, empty, sizeof empty) && F[0].lib_answer == LINK_OK);
+    // the library ends (n 0 with offset < total: entries were removed meanwhile)
+    page_board(40, 20);
+    s_lib_body = "{\"total\":45,\"items\":[]}";
+    CHECK(rom_page_wanted(look(), &w) && rom_page_run(w, &env) == NULL && F[0].lib_frame[9] == 0);
+    // a server error (HTTP 500, a network failure): nothing sent
+    page_board(0, 20);
+    s_lib_body = NULL;
+    const char *err;
+    CHECK(rom_page_wanted(look(), &w));
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "download failed") && s_lib_gets == 1 && F[0].lib_pages == 0);
+    // a page that doesn't parse: nothing sent
+    page_board(0, 20);
+    s_lib_body = "{\"total\":1,\"items\":[{\"c\":\"xyz\",\"s\":1,\"n\":\"a\"}]}";
+    CHECK(rom_page_wanted(look(), &w));
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "the server's page doesn't parse") && F[0].lib_pages == 0);
+    // no library hook: nothing asked
+    page_board(0, 20);
+    rom_job_env_t e = env;
+    e.library = NULL;
+    CHECK(rom_page_wanted(look(), &w));
+    err = rom_page_run(w, &e);
+    CHECK(err && s_lib_gets == 0 && F[0].lib_pages == 0);
+    // gone before the request (Back on the Amiga): not asked
+    page_board(0, 20);
+    s_lib_body = "{\"total\":0,\"items\":[]}";
+    CHECK(rom_page_wanted(look(), &w));
+    F[0].hello.want_page = false;
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it") && s_lib_gets == 0 && F[0].lib_pages == 0);
+    // another offset by the time of the fresh look: not asked (the next want is answered on its own)
+    page_board(0, 20);
+    CHECK(rom_page_wanted(look(), &w));
+    F[0].hello.want_offset = 20;
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it") && s_lib_gets == 0);
+    // changed during the request: the adapter refuses the page (BUSY), nothing changes there
+    page_board(0, 20);
+    s_lib_body = "{\"total\":30,\"items\":[{\"c\":\"00000001\",\"s\":524288,\"n\":\"a\"}]}";
+    s_lib_move_want_port = 0;
+    CHECK(rom_page_wanted(look(), &w));
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "the boot menu no longer wants it") && F[0].lib_pages == 1 && F[0].lib_answer == LINK_E_BUSY);
+    CHECK(F[0].hello.want_page && F[0].hello.want_offset == 20);
+    // the adapter unreachable at the fresh look
+    page_board(0, 20);
+    CHECK(rom_page_wanted(look(), &w));
+    F[0].hello_st = LINK_E_TIMEOUT;
+    err = rom_page_run(w, &env);
+    CHECK(err && !strcmp(err, "no answer") && s_lib_gets == 0);
+}
+
+// The page gate: one request per want; taken -> the same want again goes at once; failed -> waits while it stands
+// (gone and back, another offset, or ROM_FETCH_AGAIN_MS: at once).
+static void test_page_gate(void) {
+    rom_fetch_gate_t g;
+    memset(&g, 0, sizeof g);
+    rom_page_want_t w;
+    page_board(0, 20);
+    CHECK(rom_page_due(&g, look(), 1000, &w) && w.offset == 0);
+    rom_page_tried(&g, w, true, 1200);
+    CHECK(rom_page_due(&g, look(), 1300, &w) && w.offset == 0);   // asked again (folder entered again): at once
+    rom_page_tried(&g, w, false, 1400);
+    CHECK(!rom_page_due(&g, look(), 2400, &w));                   // failed: not again while it stands
+    CHECK(!rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS - 1, &w));
+    CHECK(rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS, &w));   // the adapter's timeout has passed: a retry
+    rom_page_tried(&g, w, false, 1300 + ROM_FETCH_AGAIN_MS + 100);
+    CHECK(!rom_page_due(&g, look(), 1300 + ROM_FETCH_AGAIN_MS + 1000, &w));
+    // another offset: at once
+    F[0].hello.want_offset = 20;
+    CHECK(rom_page_due(&g, look(), 100000, &w) && w.offset == 20);
+    rom_page_tried(&g, w, false, 100100);
+    // gone (Couldn't load) and back (Return retries): at once
+    F[0].hello.want_page = false;
+    CHECK(!rom_page_due(&g, look(), 101000, &w));
+    F[0].hello.want_page = true;
+    CHECK(rom_page_due(&g, look(), 102000, &w) && w.offset == 20);
+    // the fetch gate is apart: a page want never starts a fetch, nor a fetch want a page
+    rom_fetch_gate_t fg;
+    memset(&fg, 0, sizeof fg);
+    link_ref_t r;
+    CHECK(!rom_fetch_due(&fg, look(), 103000, &r));
+    F[0].hello.want_page = false;
+    F[0].hello.want_crc = 1; F[0].hello.want_size = K512;
+    CHECK(!rom_page_due(&g, look(), 104000, &w));
+}
+
+// Proto 5's kind-1 want is the fetch of proto 4: the same download, checks and once upload.
+static void test_fetch_proto5(void) {
+    char sha[65];
+    uint32_t crc = fetch_board(sha);
+    F[0].hello.proto = LINK_PROTO_PAGE;
+    link_ref_t w;
+    CHECK(rom_fetch_wanted(look(), &w) && w.crc == crc && w.size == K512);
+    CHECK(rom_fetch_run(w, &env) == NULL);
+    CHECK(F[0].fetch_calls == 1 && F[0].list.count == 2 && F[0].list.img[1].once && F[0].lib_pages == 0);
+    rom_page_want_t pw;
+    CHECK(!rom_page_wanted(look(), &pw));
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -1739,6 +2105,13 @@ int main(void) {
     test_fetch_want_gone();
     test_fetch_refused();
     test_fetch_gate();
+    test_hello_parse_v5();
+    test_lib_parse();
+    test_page_wanted();
+    test_page_run();
+    test_page_empty_and_errors();
+    test_page_gate();
+    test_fetch_proto5();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

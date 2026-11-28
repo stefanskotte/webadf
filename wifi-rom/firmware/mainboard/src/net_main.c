@@ -22,6 +22,10 @@
  * and size and uploaded as a once image (rom_fetch_run); the adapter boots it. One at a time, never while a job runs
  * (both run here, on core0, one after the other). A want once tried isn't tried again while it stands
  * (rom_fetch_due); every step and failure goes to the log.
+ * The menu's ROM: folder (link proto 5) the same way: a HELLO naming a page want ends the hold and, before the next
+ * poll, the page is asked of the server (GET /api/device/rom/library) and handed over as one LIB_PAGE (rom_page_run);
+ * one request at a time, fetches and pages alike (both here, one after the other). While an adapter shows its boot
+ * menu the watch looks every WATCH_MENU_MS instead of WATCH_MS, so pages follow the scrolling.
  * Core1 drains the log and runs the USB console.
  *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
@@ -66,6 +70,7 @@ volatile uint32_t g_net_step;      // how far the network's start-up got (the co
 volatile int g_net_job;            // the last job the server delivered (0: none yet)
 
 #define WATCH_MS       5000    // the adapter watch's period
+#define WATCH_MENU_MS  1000    // ... while an adapter of proto 5 shows its boot menu (its folder pages: HELLO is ~1 ms)
 // A port whose adapter didn't answer in time (HELLO within LINK_WAIT_QUICK, LIST within LINK_WAIT_LIST) (it may just be busy: writing its settings after a
 // default chosen on the Amiga's menu) is asked again at the next watch, its last answer standing meanwhile. Only
 // after PORT_MISSES misses in a row is it reported as it is, and asked only every PORT_RETRY_MS.
@@ -90,6 +95,7 @@ static char s_rom_json[2560];         // the `rom` object as last built (worst c
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 
 static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
+static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
 
 static provisioning_t prov;
 static portal_view_t s_view;
@@ -313,6 +319,17 @@ static bool watch_ms(uint32_t lock_ms, bool force) {
 
 static bool watch(void) { return watch_ms(0, false); }
 
+// The watch's period: quicker while a boot menu that pages its folder is up (the last look's HELLOs).
+static uint32_t watch_period(void) {
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        if (q->powered && q->hello_st == LINK_OK && q->hello.proto >= LINK_PROTO_PAGE &&
+            q->hello.phase == LINK_PHASE_MENU)
+            return WATCH_MENU_MS;
+    }
+    return WATCH_MS;
+}
+
 /*
  * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
  * answer has started to arrive: the server marks a job sent as it answers. Two parts narrow that window:
@@ -326,16 +343,20 @@ static bool watch(void) { return watch_ms(0, false); }
  * ended (s_hold_end).
  */
 static bool s_hold_end;
+static bool s_page_end;   // the hold ended for a page want only (the poll loop answers it; nothing to report)
 static bool fetch_due(link_ref_t *want);
+static bool page_due(rom_page_want_t *want);
 static bool watch_hook(void *ctx) {
     (void)ctx;
     net_reboot_service();
     if (rc_answer_started()) return false;
-    if (s_hold_end) return true;
-    if (now_ms() - s_watch_at < WATCH_MS) return false;
+    if (s_hold_end || s_page_end) return true;
+    if (now_ms() - s_watch_at < watch_period()) return false;
     link_ref_t w;
+    rom_page_want_t pw;
     s_hold_end = watch();
     s_hold_end |= fetch_due(&w);   // the boot menu waits for a ROM: end the hold, the poll loop fetches it
+    s_page_end = page_due(&pw);    // ... or for a page of its folder: the same (no status owed for that)
     return false;
 }
 
@@ -345,7 +366,7 @@ static bool watch_sleep(uint32_t ms) {
     uint32_t end = now_ms() + ms;
     while ((int32_t)(end - now_ms()) > 0) {
         net_reboot_service();
-        if (now_ms() - s_watch_at >= WATCH_MS) changed |= watch();
+        if (now_ms() - s_watch_at >= watch_period()) changed |= watch();
         sleep_ms(50);
     }
     return changed;
@@ -477,6 +498,36 @@ static void run_fetch(rom_client_t *c, const char *token, link_ref_t want) {
     watch_ms(5000, true);
 }
 
+static bool lib_page(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap) {
+    job_net_t *n = ctx;
+    rc_result_t r = rc_get_library(n->c, n->token, offset, limit, body, cap);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "menu folder: page %lu+%u failed (%d, HTTP %lu)", (unsigned long)offset, limit,
+                            (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
+// The menu's ROM: folder: is a page to ask for now (from the watch's look)?
+static bool page_due(rom_page_want_t *want) { return rom_page_due(&s_page_gate, &s_board, now_ms(), want); }
+
+// Answers a page want (rom_page_run): the page from the server, one LIB_PAGE. Then a quick look (HELLO; LIST only if
+// it changed), so the next page want is seen at once and this one isn't taken for a new one. True if the adapters
+// changed meanwhile (to be reported).
+static bool run_page(rom_client_t *c, const char *token, rom_page_want_t want) {
+    static job_net_t net;
+    net.c = c;
+    net.token = token;
+    rom_job_env_t env = {job_download, job_upload, job_note, &net, NULL, 0, job_download_ref, lib_page};
+    uint32_t t0 = now_ms();
+    const char *err = rom_page_run(want, &env);
+    rom_page_tried(&s_page_gate, want, err == NULL, now_ms());
+    if (err) wf_logf(WF_WARN, "menu folder: page %lu (up to %u) not sent: %s (%lu ms)", (unsigned long)want.offset,
+                     want.limit, err, (unsigned long)(now_ms() - t0));
+    else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)want.offset,
+                 (unsigned long)(now_ms() - t0));
+    return watch();
+}
+
 // The poll loop. Returns when the board must pair again (its token was refused).
 static void poll_loop(rom_client_t *c, const char *token) {
     g_net_state = NET_ONLINE;
@@ -492,6 +543,11 @@ static void poll_loop(rom_client_t *c, const char *token) {
             run_fetch(c, token, want);
             owe_status = true;
         }
+        rom_page_want_t page;
+        while (page_due(&page)) {   // the folder waits for it (one request at a time)
+            net_reboot_service();
+            owe_status |= run_page(c, token, page);
+        }
         uint32_t now = now_ms();
         if (owe_status || now - last_status >= STATUS_MS) {
             rc_result_t sr = report_status(c, token);
@@ -502,12 +558,14 @@ static void poll_loop(rom_client_t *c, const char *token) {
         t->interrupted = watch_hook;
         t->interrupt_ctx = NULL;
         s_hold_end = false;
+        s_page_end = false;
         rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, &job);
         t->interrupted = reboot_hook;
         owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
-        if (r == RC_INTERRUPTED) { owe_status = true; continue; }   // the adapters changed: report it now
+        // the adapters changed: report it now (not when only a page want ended the hold: the loop's top answers it)
+        if (r == RC_INTERRUPTED) { owe_status |= s_hold_end || !s_page_end; continue; }
         if (r == RC_RETRY) {
             wf_logf(WF_WARN, "poll: failed (HTTP %lu), retry in %lu s", (unsigned long)c->http_status,
                     (unsigned long)backoff / 1000);

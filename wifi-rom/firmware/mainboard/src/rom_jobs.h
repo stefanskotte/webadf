@@ -26,6 +26,10 @@
  * by crc and size (GET /api/device/rom/by-ref/<crc>-<size>, its sha256 in the X-Rom-Sha256 header), checks it as an
  * add does and uploads it as a once image (link_upload_fetch: no BUSY wait, no RESTART; the adapter boots it).
  *
+ * Nor the menu's ROM: folder (rom_page_*, below): while it wants a page of the library, the adapter's HELLO says from
+ * which offset and how many at most (link proto 5); between polls the main board asks the server for that page
+ * (GET /api/device/rom/library?offset=&limit=, JSON) and hands it to the adapter as one LIB_PAGE.
+ *
  * The network goes through rom_job_env_t, so this runs on the host against a fake link and fake transfers
  * (test/test_jobs.c). Errors are short words for the web: see the ERR_ list in rom_jobs.c.
  */
@@ -55,6 +59,9 @@ typedef struct {
     // The boot menu's fetch (may be NULL: never fetched): GET the WROM container of the library ROM {crc, size} into
     // buf; true with *len on a whole 200 answer, sha256 its X-Rom-Sha256 header ("" if none).
     bool (*download_ref)(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]);
+    // The boot menu's ROM: folder (may be NULL: no pages): GET a page of the library (offset, at most limit entries)
+    // into body (cap bytes, NUL-terminated); true on a whole 200 answer that fits.
+    bool (*library)(void *ctx, uint32_t offset, uint8_t limit, char *body, uint32_t cap);
 } rom_job_env_t;
 
 // --- the parsed arguments (exposed for the host tests) ---
@@ -119,3 +126,37 @@ void rom_fetch_tried(rom_fetch_gate_t *g, link_ref_t want, uint32_t now_ms);
 // (link_upload_fetch), stopped at the first frame the adapter refuses (the want gone). Never a RESTART. NULL when the
 // image is in (the adapter boots it), else a short word for the log.
 const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env);
+
+// --- the boot menu's ROM: folder: a page of the library ---
+
+typedef struct {
+    int port;          // the adapter that wants it
+    uint32_t offset;
+    uint8_t limit;     // as the adapter asked (1..255); the server is asked for at most LINK_LIB_PAGE_MAX
+} rom_page_want_t;
+
+// The page the board's menu wants, from a look at the board: a 16-bit board whose one adapter speaks proto 5 and
+// names a page want with a limit of at least 1. False for anything else.
+bool rom_page_wanted(const rom_board_t *b, rom_page_want_t *want);
+// As rom_fetch_due/rom_fetch_tried, for page wants (keyed by offset and limit; the gate is the caller's own, apart
+// from the fetch's). rom_page_tried with ok (the adapter took the page): the gate forgets it, so the same offset asked
+// again later (the folder entered again) goes at once; else it waits while it stands, as a fetch does.
+bool rom_page_due(rom_fetch_gate_t *g, const rom_board_t *b, uint32_t now_ms, rom_page_want_t *want);
+void rom_page_tried(rom_fetch_gate_t *g, rom_page_want_t want, bool ok, uint32_t now_ms);
+
+// The server's page, {"total":N,"items":[{"c":"crc 8 hex","s":size,"n":"name"},...]}: at most limit (and
+// LINK_LIB_PAGE_MAX) items taken, in order (more: the first ones; a prefix is still entries offset.. on). Names from
+// UTF-8 (or \u escapes) to Latin-1, anything not printable Latin-1 as '?', cut at LINK_LIB_NAME_MAX bytes. False if
+// the JSON doesn't fit that shape (an item without a crc of 8 hex digits, a size or a name; no total).
+typedef struct {
+    uint32_t total;
+    int n;
+    link_lib_entry_t e[LINK_LIB_PAGE_MAX];
+} rom_lib_page_t;
+bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page);
+
+// Answers a page want: a fresh HELLO (still that want), the page from the server (env->library), parsed, then one
+// LIB_PAGE (link_lib_page: no BUSY wait). NULL when the adapter took it, else a short word for the log (nothing sent
+// on a server error or a page that doesn't parse).
+#define ROM_LIB_BODY_MAX 6144
+const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env);

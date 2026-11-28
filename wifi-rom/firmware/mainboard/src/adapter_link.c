@@ -12,6 +12,7 @@
 
 #define LINK_BAUD   1000000
 #define FRAME_MAX   1100          // the largest request: WRITE_DATA, 6 + 1024 bytes
+_Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= 1040, "a full LIB_PAGE must fit (the adapter: LINK_RX_MAX 1040)");
 #define RESP_MAX    1100
 
 typedef struct {
@@ -292,6 +293,15 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
     link_status_t s = link_call(port, r, link_frame_read(r, img, pos, len), buf, len, &got);
     if (s) return s;
     return got == len ? LINK_OK : LINK_E_PROTOCOL;
+}
+
+link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const link_lib_entry_t *e, int n) {
+    static uint8_t r[LINK_LIB_PAGE_FRAME];   // (static: core0's stack; the lock keeps the console's core out of it)
+    link_lock(UINT32_MAX);
+    size_t k = link_frame_lib_page(r, total, offset, e, n);
+    link_status_t s = k ? call_ms(port, r, k, NULL, 0, NULL, LINK_WAIT_LONG) : LINK_E_ARGS;   // once: BUSY is the want gone
+    link_unlock();
+    return s;
 }
 
 // An upload's frames (link_frames.c link_upload_frames) through one of these. The adapter may first compact its store
