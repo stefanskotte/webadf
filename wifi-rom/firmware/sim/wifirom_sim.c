@@ -61,6 +61,10 @@ static void (*host_menu)(int ev);
 void wifirom_sim_set_host(uint64_t (*us)(void), void (*menu)(int ev)) { host_us = us; host_menu = menu; }
 uint32_t wifirom_sim_fine_us(void) { return (uint32_t)(host_us ? host_us() : now_us); }
 void wifirom_sim_menu_event(int ev) { if (host_menu) host_menu(ev); }
+// The adapters stop seeing ROM reads until this time (the reads still happen and are counted): as an adapter whose
+// sampling sees nothing, to play a menu that makes no progress (the script's `deaf <ms>`).
+static uint64_t deaf_until;
+void wifirom_sim_deaf(unsigned ms) { deaf_until = now_us + (uint64_t)ms * 1000u; }
 uint32_t rom_bus_reads(void) { return cur->reads; }
 uint32_t rom_bus_last_word_index(void) { return cur->last_idx; }
 uint32_t rom_bus_late(void) { return 0; }
@@ -164,7 +168,7 @@ static uint32_t read_impl(uint32_t ofs, int size) {
                 ad[k].reads++;
                 ad[k].last_idx = idx;
                 w[k] = ad[k].table[idx];
-                romswitch_read(&ad[k].sw, idx);
+                if (now_us >= deaf_until) romswitch_read(&ad[k].sw, idx);
             }
         }
         uint16_t word = n_ad == 1 ? w[0] : w[(o >> 1) & 1];
@@ -206,6 +210,17 @@ int wifirom_sim_restart(int i) {
         romswitch_t *s = &ad[k].sw;
         ok &= i == -1 ? romswitch_menu(s, false, s->current) : i == -4 ? romswitch_trap(s, -1, true)
             : i < 0 ? 0 : romswitch_trap(s, i, false);
+    }
+    return ok;
+}
+
+// As the link's SELECT: image i boots from the next reset (the default moves; what runs doesn't).
+int wifirom_sim_select(int i) {
+    int ok = 1;
+    for (int k = 0; k < n_ad; k++) {
+        select_adapter(&ad[k]);
+        romswitch_t *s = &ad[k].sw;
+        ok &= i >= 0 && i < s->count && rom_store_select(&s->entries[i]);
     }
     return ok;
 }
