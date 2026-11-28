@@ -584,8 +584,10 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         printf("switch    menu: running (entry seen at word %05lx)%s\n", (unsigned long)idx, font ? "" : ", no Topaz");
         return;
     }
-    if (s->trap_banner && s->trap_prog != PROG_MENU && s->trap_at != ~0u && idx == BLOCK_IDX) {
-        // At the banner's entry, once the CPU is caught (before, a fetch there is the OS's own): it runs from here.
+    if (s->trap_banner && s->trap_prog != PROG_MENU && s->trap_at != ~0u && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+        // In the banner's code, once the CPU is caught (before, a fetch there is the OS's own; after, the catch's jmp
+        // is the way in): it runs from here. Any of its words, not only the entry: on the adapter, sampling may miss
+        // the entry's single fetch, and the banner would then run unseen until the trap's timeout pulled it away.
         // Put the current image back around the banner (it reads only its own words), so the banner ends
         // as any other: switched, or back to the current image.
         const rom_entry_t *e = &s->entries[s->current];
@@ -687,7 +689,7 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
     wifirom_sim_menu_event(2);
     s->peek = PEEK_PARKED;
     s->peek_idx = idx;
-    s->peek_said = 0;   // (while PARKED: the loop's turns seen)
+    s->peek_said = idx << 8;   // (while PARKED: the loop's turns seen, bits 0-7; the first read seen, bits 8+)
     s->peek_t0 = fine_us();
     s->peek_reads = rom_bus_reads();
     s->phase = SW_PEEK;
@@ -740,7 +742,7 @@ static void peek_read(romswitch_t *s, uint32_t idx) {
         // within about 1.2 us. Until then nothing but the loop's word has been touched.
         if (idx < 4) { s->peek_idx = idx; return; }   // still the vectors (or a stale sample of them)
         if (idx == s->peek_pc || idx == s->peek_pc + 1) {
-            if (idx == s->peek_pc && s->peek_idx == s->peek_pc + 1 && ++s->peek_said >= PEEK_TURNS) peek_start(s);
+            if (idx == s->peek_pc && s->peek_idx == s->peek_pc + 1 && (++s->peek_said & 0xff) >= PEEK_TURNS) peek_start(s);
             else s->peek_idx = idx;
             return;
         }
@@ -749,7 +751,10 @@ static void peek_read(romswitch_t *s, uint32_t idx) {
         peek_restore(s, false, false);
         s->peek = PEEK_NONE;
         s->phase = SW_IDLE;
-        printf("switch    start-up check: the CPU went on to word %05lx, not its reset PC: left alone\n", (unsigned long)idx);
+        printf("switch    start-up check: the CPU went on to word %05lx, not its reset PC %05lx: left alone (first read "
+               "word %lu, then %lu us, %lu reads; loop word now %04x)\n", (unsigned long)idx, (unsigned long)s->peek_pc,
+               (unsigned long)(s->peek_said >> 8), (unsigned long)(fine_us() - s->peek_t0),
+               (unsigned long)(rom_bus_reads() - s->peek_reads), rom_table_get(s->peek_pc));
         return;
     }
     if (idx == MAGIC_IDX) {   // in FINAL: the menu, or the image
@@ -1059,6 +1064,12 @@ void romswitch_poll(romswitch_t *s) {
         // While the start-up check watches a quiet bus, the DMA's last address is the last read before the quiet: the
         // first that differs is the first read after it (the reset's vector fetch, or not). Some 1.5 us to answer it.
         uint32_t idx = rom_bus_last_word_index();
+        if (s->peek == PEEK_WATCH && idx != s->peek_idx && idx < 4) {
+            // The reset's vector fetch: the loop goes in at the reset PC here, at once. The CPU fetches it some 1.5 us
+            // on, and romswitch_read's code (peek_first), not run during the quiet, comes from flash (XIP cache
+            // misses): measured 16 us on the A500+, too late. peek_first writes it again, and does the rest.
+            rom_table_put(s->peek_pc, TRAP_LOOP);
+        }
         if (s->peek != PEEK_WATCH || idx != s->peek_idx) romswitch_read(s, idx);
         uint64_t now = time_us_64();
         if (now - tick >= 1000) {

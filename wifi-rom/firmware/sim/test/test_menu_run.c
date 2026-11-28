@@ -926,6 +926,18 @@ static void t_os_in_the_block_before_the_catch(void) {
     CHECK(o.result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
 }
 
+static void t_banner_trap_entry_fetch_missed(void) {
+    // A RESTART 0xfc on the adapter: sampling misses the banner entry's single fetch and sees its next words first.
+    // The banner still counts as running (SHOWING), so the trap's 3 s timeout doesn't pull the table from under it.
+    setup(45, -1);
+    CHECK(romswitch_trap(&sw, -1, true));
+    uint32_t at = catch_at(0x1000);
+    CHECK(at != ~0u);
+    for (uint32_t k = 0; k < 6; k++) bus(at + k);   // move, reset, jmp entry
+    bus(BANNER_BLOCK / 2 + 1); bus(BANNER_BLOCK / 2 + 2);   // the entry word's fetch not seen
+    CHECK(sw.phase == ROMSWITCH_SHOWING && sw.next == 1);
+}
+
 static void t_caught_in_user_mode_menu_waits(void) {
     // A RESTART 0xff with a program running in user mode: caught, its move.w #$2700,sr is a privilege violation. The
     // menu isn't in the block yet (only a CPU parked after the move puts it there): an exception or interrupt handler
@@ -1475,6 +1487,7 @@ int main(void) {
         {"banner: keys never re-check the config record (no flush, no CRC)", t_banner_keys_never_recheck_the_config},
         {"menu run: an OS fetch in the block before the catch: no menu code, no start", t_os_in_the_block_before_the_catch},
         {"menu run: caught in user mode: the menu goes in only once the CPU is parked", t_caught_in_user_mode_menu_waits},
+        {"banner trap: the entry's fetch missed, the banner's next words: it shows", t_banner_trap_entry_fetch_missed},
         {"banner: the running image is listed even when hidden", t_banner_lists_the_running_image_even_hidden},
         {"start-up: nothing held: the image boots, under a ms late, at every reset", t_peek_nothing_held_boots_the_image},
         {"start-up: the right button opens the menu, the default highlighted", t_peek_right_button_opens_menu_default_highlighted},
