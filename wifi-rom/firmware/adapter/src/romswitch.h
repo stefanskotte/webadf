@@ -140,9 +140,6 @@ void romswitch_request(romswitch_t *s, int i);
 // re-validating the record on their quick paths (menu_config_ref).
 void romswitch_menu_changed(romswitch_t *s);
 
-// A Topaz 8 for the boot menu: the running image's, else the first stored image that has one. False if none has.
-bool romswitch_font(romswitch_t *s, topaz_t *t);
-
 // True while the banner or the boot menu is in the table (armed, showing, handing over, a trap): for the LED, and the
 // link answers BUSY to anything that would change the store or the table meanwhile.
 bool romswitch_banner_up(const romswitch_t *s);

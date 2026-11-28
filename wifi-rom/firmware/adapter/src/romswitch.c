@@ -238,13 +238,6 @@ static bool find_topaz(romswitch_t *s, int i, topaz_t *t) {
     return true;
 }
 
-bool romswitch_font(romswitch_t *s, topaz_t *t) {
-    if (s->current >= 0 && s->current < s->count && find_topaz(s, s->current, t)) return true;
-    for (int i = 0; i < s->count; i++)
-        if (find_topaz(s, i, t)) return true;
-    return false;
-}
-
 // A fallback for images without Topaz: digits, '.', '/', space; 5x7 in an 8x8 cell.
 static uint8_t tiny_row(uint8_t c, int y) {
     static const uint8_t digits[10][7] = {
@@ -608,13 +601,13 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
         s->prog_in_reset = false;
-        topaz_t t;
-        bool font = romswitch_font(s, &t);
+        // Always the built-in font (menu_font8.h), never a Topaz read out of a stored image: the menu must look the
+        // same whatever is on the board, a faulty or unusual Kickstart included (bench 2026-11-28).
         menu_run_start(menu_run_state(), s->entries, s->count, rom_store_selected(s->entries, s->count), s->current,
-                       s->next, font ? &t : NULL);
+                       s->next, NULL);
         menu_run_state()->t_last = fine_us();
         s->phase = SW_MENU;
-        printf("switch    menu: running (entry seen at word %05lx)%s\n", (unsigned long)idx, font ? "" : ", no Topaz");
+        printf("switch    menu: running (entry seen at word %05lx)\n", (unsigned long)idx);
         return;
     }
     if (s->trap_banner && s->trap_prog != PROG_MENU && s->trap_at != ~0u && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
