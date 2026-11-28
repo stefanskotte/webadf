@@ -30,6 +30,16 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
       items: { 'abcdef01:524288': { name: 'KS 3.2', note: 'A1200', hidden: true } },
     });
   });
+  it('takes only the fields sent: an item alone, or the board settings alone (the server merges them)', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValue({ ok: true, job: { id: 'j1' }, config: {} });
+    expect((await PUT(put({ items: [{ crc: 'ABCDEF01', size: 524288, name: 'X' }] }), ctx)).status).toBe(200);
+    expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', {
+      title: undefined, countdown: undefined, startup: undefined, items: { 'abcdef01:524288': { name: 'X', note: undefined, hidden: undefined } },
+    });
+    expect((await PUT(put({ title: 'T', countdown: 5, startup: 0 }), ctx)).status).toBe(200);
+    expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', { title: 'T', countdown: 5, startup: 0, items: {} });
+  });
   it('takes countdown 0 and 3..60 only', async () => {
     const { PUT } = await import('./route');
     saveRomMenu.mockResolvedValue({ ok: true, job: {}, config: {} });

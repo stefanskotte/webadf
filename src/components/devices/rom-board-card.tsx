@@ -159,7 +159,8 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   async function saveItem(im: RomImage, patch: RomMenuItem, done: string) {
     setAsking(true);
     try {
-      if (await saveRomMenu(id, menuCfg, { [menuKey(im)]: { ...itemOf(im), ...patch } })) { toast.success(done); refresh(); return true; }
+      // Only this ROM's item: the board settings are not sent (the server keeps what is stored; Board settings owns them).
+      if (await saveRomMenu(id, {}, { [menuKey(im)]: { ...itemOf(im), ...patch } })) { toast.success(done); refresh(); return true; }
       return false;
     } finally {
       setAsking(false);
@@ -480,7 +481,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
 
   async function resendMenu() {
     setAsking(true);
-    try { if (await saveRomMenu(id, menuCfg)) refresh(); } finally { setAsking(false); }
+    try { if (await saveRomMenu(id, {})) refresh(); } finally { setAsking(false); }   // the server sends what is stored
   }
 
   function addRom(rom: RomRow) {

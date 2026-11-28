@@ -4,9 +4,11 @@ import { getRomMenu, saveRomMenu } from '@/lib/rom/menu';
 import { MENU_ITEMS_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '@/lib/rom/menu-config';
 
 // Same session-cookie CSRF stance as the rom-jobs route. Text is cut and made Latin-1 on the way in (menu-config.ts).
+// Every field is optional: a save sends only what it changes (a ROM's item from the card, or the board settings), and
+// the server merges it over the stored settings under the device lock (saveRomMenu).
 const body = z.object({
-  title: z.string().max(200),
-  countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60'),
+  title: z.string().max(200).optional(),
+  countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60').optional(),
   startup: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
   items: z.array(z.object({
     crc: z.string().regex(/^[0-9a-fA-F]{8}$/),
@@ -14,7 +16,7 @@ const body = z.object({
     name: z.string().max(200).optional(),
     note: z.string().max(200).optional(),
     hidden: z.boolean().optional(),
-  })).max(MENU_ITEMS_MAX),
+  })).max(MENU_ITEMS_MAX).default([]),
 });
 
 /** The stored boot menu settings (defaults when none): 200 {menu}, 404 not_found. */

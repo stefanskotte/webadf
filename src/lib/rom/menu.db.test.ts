@@ -46,7 +46,7 @@ beforeAll(async () => {
     { id: 'mo1', name: 'mo1', slug: 'mo1', createdAt: new Date() }, { id: 'mo2', name: 'mo2', slug: 'mo2', createdAt: new Date() },
   ]);
   await db.insert(devices).values([
-    dev('m1'), dev('m2'), dev('m3'), dev('m4'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
+    dev('m1'), dev('m2'), dev('m3'), dev('m4'), dev('m5'), dev('m6'), dev('moff', { lastSeenAt: new Date(now.getTime() - 3_600_000) }),
     dev('mfloppy', { kind: 'floppy', romState: null }), dev('mnone', { romState: null }),
   ]);
   await db.insert(blobs).values({ sha256: 'a'.repeat(64), sizeBytes: 524288, gzipSizeBytes: 1, storageKey: 'a' });
@@ -154,6 +154,49 @@ describe('saveRomMenu', () => {
     expect(await saveRomMenu('mo1', 'u1', 'mfloppy', cfg())).toEqual({ ok: false, reason: 'not_found' });
     expect(await saveRomMenu('mo2', 'u1', 'm3', cfg())).toEqual({ ok: false, reason: 'not_found' });
     expect(await getRomMenu('mo1', 'moff')).toBeNull();
+  });
+});
+
+describe('item saves and board-setting saves (each sends only its own fields; merged under the device lock)', () => {
+  const pendingArgs = async (id: string) => {
+    const js = await jobsOf(id);
+    return js.filter((j) => j.state === 'pending').map((j) => j.args as { t: string; c: number; k: number; i: { n: string; h: number }[] });
+  };
+  it('an item save keeps the board settings stored, and a board save keeps the items', async () => {
+    await saveRomMenu('mo1', 'u1', 'm5', { title: 'Board', countdown: 30, startup: 2 });
+    await saveRomMenu('mo1', 'u1', 'm5', { items: { 'bbbbbbbb:262144': { name: 'Item' } } });
+    expect(await getRomMenu('mo1', 'm5')).toEqual({ title: 'Board', countdown: 30, startup: 2, items: { 'bbbbbbbb:262144': { name: 'Item' } } });
+    await saveRomMenu('mo1', 'u1', 'm5', { title: 'Board 2' });
+    expect(await getRomMenu('mo1', 'm5')).toEqual({ title: 'Board 2', countdown: 30, startup: 2, items: { 'bbbbbbbb:262144': { name: 'Item' } } });
+    const [a] = await pendingArgs('m5');
+    expect(a).toMatchObject({ t: 'Board 2', c: 30, k: 2 });
+    expect(a.i[1].n).toBe('Item');
+    // a re-send with nothing in it sends what is stored
+    await saveRomMenu('mo1', 'u1', 'm5', {});
+    expect((await pendingArgs('m5'))[0]).toEqual(a);
+  });
+  it('concurrent item and board saves both survive, and the job sent last carries both', async () => {
+    for (let round = 0; round < 5; round++) {
+      const title = `T${round}`, name = `N${round}`, note = `O${round}`;
+      const rs = await Promise.all([
+        saveRomMenu('mo1', 'u1', 'm6', { items: { 'bbbbbbbb:262144': { name } } }),
+        saveRomMenu('mo1', 'u1', 'm6', { title, countdown: 5 }),
+        saveRomMenu('mo1', 'u1', 'm6', { items: { 'aaaaaaaa:524288': { note } } }),
+      ]);
+      expect(rs.every((r) => r.ok)).toBe(true);
+      expect(await getRomMenu('mo1', 'm6')).toMatchObject({
+        title, countdown: 5, items: { 'bbbbbbbb:262144': { name }, 'aaaaaaaa:524288': { note } },
+      });
+      const p = await pendingArgs('m6');
+      expect(p).toHaveLength(1);   // the others superseded
+      expect(p[0]).toMatchObject({ t: title, c: 5 });
+      expect(p[0].i.map((x) => x.n)).toEqual(['Library name', name]);
+      expect((p[0].i[0] as unknown as { o: string }).o).toBe(note);
+    }
+  });
+  it('hiding the default is still refused when only the item is sent', async () => {
+    expect(await saveRomMenu('mo1', 'u1', 'm6', { items: { 'aaaaaaaa:524288': { hidden: true } } }))
+      .toEqual({ ok: false, reason: 'default_hidden' });
   });
 });
 

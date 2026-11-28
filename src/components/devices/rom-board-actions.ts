@@ -40,12 +40,14 @@ export async function loadRomJobs(deviceId: string, limit?: number): Promise<Rom
 }
 
 /**
- * Save the boot menu settings and send them to the adapter (PUT /api/devices/[id]/rom-menu). `items` (keyed "crc:size")
- * are only the ones changed: the server merges them over what is stored. A refusal is said in words (nothing is saved
- * then). Returns the job or null.
+ * Save the boot menu settings and send them to the adapter (PUT /api/devices/[id]/rom-menu). Only what changed is sent:
+ * the board settings in `cfg` (Board settings), and `items` (keyed "crc:size", the card's per-ROM menu); the server
+ * merges them over what is stored under the device lock, so a save never overwrites another one's fields with values
+ * this page cached. Both empty: what is stored is sent again. A refusal is said in words (nothing is saved then).
+ * Returns the job or null.
  */
 export async function saveRomMenu(
-  deviceId: string, cfg: Pick<RomMenuConfig, 'title' | 'countdown' | 'startup'>, items: Record<string, RomMenuItem> = {},
+  deviceId: string, cfg: Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup'>>, items: Record<string, RomMenuItem> = {},
   failTitle = 'The boot menu was not saved',
 ): Promise<RomJobView | null> {
   const list = Object.entries(items).map(([k, v]) => {
@@ -56,7 +58,7 @@ export async function saveRomMenu(
   try {
     res = await fetch(`/api/devices/${deviceId}/rom-menu`, {
       method: 'PUT', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: cfg.title, countdown: cfg.countdown, startup: cfg.startup, items: list }),
+      body: JSON.stringify({ ...cfg, items: list }),
     });
   } catch {
     toast.error('Could not reach the server', { description: 'Check your connection and try again.' });

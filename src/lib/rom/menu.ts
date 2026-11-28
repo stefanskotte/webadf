@@ -5,7 +5,7 @@ import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { createRomJob } from './jobs';
 import { listRoms } from './library';
-import { buildMenuArgs, isDefaultImage, menuKey, normaliseMenu, type MenuJobArgs, type RomMenuConfig } from './menu-config';
+import { buildMenuArgs, isDefaultImage, menuKey, normaliseMenu, type MenuJobArgs, type RomMenuConfig, type RomMenuItem } from './menu-config';
 import type { RomJobRefusal } from './job-words';
 import type { RomJobView } from './types';
 
@@ -34,26 +34,44 @@ export type SaveMenuResult =
   | { ok: true; job: RomJobView; config: RomMenuConfig }
   | { ok: false; reason: RomJobRefusal };
 
+/** What a save sends: only the fields it changes. Board settings (title, countdown, startup) and per-ROM items. */
+export type MenuInput = Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup'>> & { items?: Record<string, RomMenuItem> };
+
+/** `input` over `stored`: a board field not sent keeps its stored value; items merge (an entry replaces its key). */
+function mergeMenu(stored: RomMenuConfig | null, input: MenuInput): RomMenuConfig {
+  return normaliseMenu({
+    title: input.title ?? stored?.title,
+    countdown: input.countdown ?? stored?.countdown,
+    startup: input.startup ?? stored?.startup,
+    items: { ...(stored?.items ?? {}), ...(input.items ?? {}) },
+  });
+}
+
 /**
- * Store the settings and send them: a `menu` job (superseding one still waiting). The settings are written in the job's
- * own transaction, and nothing is stored when the job is refused (the board offline, the Amiga off...). Hiding the
- * default is refused. `input.items` is merged over the stored ones (an entry replaces its key, an empty one clears it),
- * so a name survives its ROM being removed and added again.
+ * Store the settings and send them: a `menu` job (superseding one still waiting). `input` carries only what changed (a
+ * ROM's item from the card, or the board settings from Board settings); it is merged over the stored settings inside
+ * the job's transaction, under the device lock, so concurrent saves never drop each other's fields, and the job's args
+ * are built from that merge. Nothing is stored when the job is refused (the board offline, the Amiga off...). Hiding the
+ * default is refused. An empty input re-sends what is stored. An item merged over the stored ones replaces its key (an
+ * empty one clears it), so a name survives its ROM being removed and added again.
  */
-export async function saveRomMenu(
-  orgId: string, userId: string | null, deviceId: string, input: Parameters<typeof normaliseMenu>[0],
-): Promise<SaveMenuResult> {
+export async function saveRomMenu(orgId: string, userId: string | null, deviceId: string, input: MenuInput): Promise<SaveMenuResult> {
   const d = await loadBoard(orgId, deviceId);
   if (!d) return { ok: false, reason: 'not_found' };
   const st = d.romState;
   if (!st) return { ok: false, reason: 'no_report' };
-  const config = normaliseMenu({
-    ...input, startup: input.startup ?? d.romMenu?.startup, items: { ...(d.romMenu?.items ?? {}), ...(input.items ?? {}) },
-  });
-  for (const im of st.images) {
-    if (isDefaultImage(st, im) && config.items[menuKey(im)]?.hidden) return { ok: false, reason: 'default_hidden' };
-  }
-  const r = await createRomJob(orgId, userId, deviceId, 'menu', buildMenuArgs(st, await listRoms(orgId), config), new Date(), {
+  const hidesDefault = (c: RomMenuConfig, s: NonNullable<typeof st>) => s.images.some((im) => isDefaultImage(s, im) && c.items[menuKey(im)]?.hidden);
+  const first = mergeMenu(d.romMenu, input);
+  if (hidesDefault(first, st)) return { ok: false, reason: 'default_hidden' };
+  const library = await listRoms(orgId);
+  let config = first;
+  const r = await createRomJob(orgId, userId, deviceId, 'menu', buildMenuArgs(st, library, first), new Date(), {
+    // Under the lock: the settings as they are now (another save may have landed since `d` was read).
+    rebuildArgs: async (tx) => {
+      const [row] = await tx.select({ romState: devices.romState, romMenu: devices.romMenu }).from(devices).where(eq(devices.id, deviceId));
+      config = mergeMenu(row.romMenu, input);
+      return buildMenuArgs(row.romState ?? st, library, config);
+    },
     store: async (tx) => { await tx.update(devices).set({ romMenu: config }).where(eq(devices.id, deviceId)); },
   });
   return r.ok ? { ok: true, job: r.job, config } : r;

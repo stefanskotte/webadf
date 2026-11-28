@@ -48,6 +48,9 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
         What the Amiga&apos;s boot menu shows. Names and hiding are set per ROM, from its ⋯ menu on the card.
       </span>
+      <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-menu-amiga-on-${id}`}>
+        These settings are saved to the adapter only while the Amiga is on.
+      </span>
     </div>
   );
 }
