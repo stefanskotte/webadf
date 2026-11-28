@@ -1101,8 +1101,8 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     setRomWatch((w) => [...pruneDone(w, Date.now()).filter((x) => !ids.has(x.job.id)), ...added]);
   }
 
-  /** A watched job's place: a board's volume for an add or a remove, ROM: for a fetch. */
-  const romJobPlace = (w: WatchedRomJob) => (w.job.kind === 'fetch' ? 'ROM:' : `WIFIROM:/${w.boardId}`);
+  /** A watched job's place: a board's volume for an add or a remove, ROM: for a fetch or a Boot once. */
+  const romJobPlace = (w: WatchedRomJob) => (w.job.kind === 'fetch' || w.job.kind === 'boot' ? 'ROM:' : `WIFIROM:/${w.boardId}`);
 
   // While a watched job waits or is on its way, its board's job list is read every 3 s (as the ROM card does); a job that
   // settles has the panes showing its place, ROM: and WIFIROM: read again. One that failed where no pane shows it is a toast.
@@ -1117,7 +1117,8 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
       setRomTick((n) => n + 1);   // ask again in 3 s while one still waits, changed or not
       if (!settled.length) return;
       const { panes: cur } = latest.current;
-      const places = new Set(settled.flatMap((w) => [romJobPlace(w), 'ROM:', 'WIFIROM:']));
+      // A Boot once changes the board too (its once image): its volume is read again as well.
+      const places = new Set(settled.flatMap((w) => [romJobPlace(w), 'ROM:', 'WIFIROM:', `WIFIROM:/${w.boardId}`]));
       for (const side of ['left', 'right'] as const) if (places.has(cur[side].path)) void load(side, cur[side].path, { keep: true });
       const unseen = settled.filter((w) => romJobFailedWords(w, Date.now()) !== null && cur.left.path !== romJobPlace(w) && cur.right.path !== romJobPlace(w));
       if (unseen.length) {
@@ -1137,6 +1138,22 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     const job = await requestRomJob(w.boardId, w.job.kind, w.job.args);
     if (!job || !alive.current) return;
     setRomWatch((cur) => cur.map((x) => (x.job.id === id ? { ...x, job, settledSeenAt: null } : x)));
+  }
+
+  /**
+   * A ROM: row's Boot once on <board> (pane.tsx): a boot job for that ROM alone, whatever is picked; its row then says how
+   * it goes (romJobRows: Booting <name> once…, Booted <name> once, or why not with Try again). A refusal is a toast.
+   */
+  async function bootOnce(side: Side, index: number, boardId: string) {
+    activate(side);
+    const e = rowsOf(side)[index];
+    const board = e?.rom?.bootOn?.find((b) => b.id === boardId);
+    if (!e || !board || !e.rom?.sha256 || !e.rom.crc || e.size === null || busy) return;
+    const args = { sha256: e.rom.sha256, size: e.size, bus: e.rom.bus, crc: e.rom.crc };
+    const job = await requestRomJob(boardId, 'boot', args, `${e.name} cannot boot on ${board.name} now`);
+    if (!job || !alive.current) return;
+    const w: WatchedRomJob = { job, boardId, boardName: board.name, name: e.name, crc: e.rom.crc, size: e.size, bus: e.rom.bus, settledSeenAt: null };
+    setRomWatch((cur) => [...pruneDone(cur, Date.now()).filter((x) => !(x.job.kind === 'boot' && x.crc === w.crc && x.size === w.size)), w]);
   }
 
   /** Dismiss on a failed row: the row goes (a remove's row stays listed, without the words). */
@@ -1956,6 +1973,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
               onDragStartRows={(ix, e) => dragStart(side, ix, e)} onDropRows={(e) => drop(side, e)}
               onAddToLibrary={(i) => addRowToLibrary(side, i)}
               onRomRetry={(id) => void retryRomJob(id)} onRomDismiss={dismissRomJob}
+              onBootOnce={(i, b) => void bootOnce(side, i, b)}
               strip={disk && strip ? (
                 <DiskStrip key={`${disk.diskId}:${disk.volumeName}`} side={side} disk={disk} data={strip}
                            onChanged={() => stripChanged(disk.diskId)} />

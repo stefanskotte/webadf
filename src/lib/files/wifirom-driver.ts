@@ -36,12 +36,14 @@ async function listBoard(ctx: FsCtx, b: RomBoard): Promise<Listing> {
   const roms = await listRoms(ctx.orgId);
   const entries = (st?.images ?? []).map((im, i): FsEntry => {
     const known = roms.find((r) => r.crc32 === im.crc && r.size === im.size);
-    const marks = [...(i === st!.running ? ['running'] : []), ...(i === st!.default ? ['default'] : [])];
+    // A once image (Boot once) is marked "once": gone at the next reset.
+    const marks = [...(i === st!.running ? ['running'] : []), ...(i === st!.default ? ['default'] : []), ...(im.once ? ['once'] : [])];
     return {
       // Named as the ROM card names it: ROM:'s name, a known Kickstart, its version, else its crc.
       name: romImageName(im, roms), kind: 'rom', path: imagePath(b.id, im.crc, im.size), size: im.size,
       date: null, protection: null, comment: null, marks,
-      rom: { ver: im.ver, rev: im.rev, bus: st!.bus, running: i === st!.running, isDefault: i === st!.default, known: !!known, menu: i + 1, crc: im.crc },
+      rom: { ver: im.ver, rev: im.rev, bus: st!.bus, running: i === st!.running, isDefault: i === st!.default, known: !!known, menu: i + 1, crc: im.crc,
+        ...(im.once ? { once: true } : {}) },
     };
   });
   const online = romBoardOnline(b);

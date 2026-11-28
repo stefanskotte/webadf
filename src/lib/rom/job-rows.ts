@@ -1,12 +1,13 @@
 // Live ROM job state on Files rows (rom boards, Task 10): the ROM jobs this tab started -- an add onto a board, a remove
-// from it, a fetch of a board image into ROM: -- drawn on the pane's rows from the board's job list, as NET: draws a
+// from it, a fetch of a board image into ROM:, a Boot once of a ROM: entry -- drawn on the pane's rows from the board's job list, as NET: draws a
 // copy's queue rows on the drawer it is bound for. An add or a fetch is a stand-in row until the board reports the image
-// (and the pane has read that); a remove marks the listed row. A job that failed keeps its row, with why, to try again.
+// (and the pane has read that); a remove marks the listed row; a Boot once marks its ROM: row ("Booting <name> once…",
+// then "Booted <name> once" until it is pruned). A job that failed keeps its row, with why, to try again.
 // Pure and client-safe (no @/db).
 import { formatPath, parsePath } from '@/lib/files/path';
 import type { FsEntry, Listing, RomRowJob } from '@/lib/files/types';
 import { jobState } from './card-look';
-import { failedWords, fetchingWords, jobFailure, ROW_WORDS } from './job-words';
+import { bootedWords, bootingWords, failedWords, fetchingWords, jobFailure, ROW_WORDS } from './job-words';
 import type { RomJobView } from './types';
 
 /** A job Files follows: its newest view, the board, and the image it is about as the pane named it. */
@@ -73,6 +74,13 @@ const entryKey = (e: FsEntry) => (e.kind === 'rom' && e.rom?.crc && e.size !== n
 function rowJob(w: WatchedRomJob, listed: boolean, upToDate: boolean, now: number): RomRowJob | null {
   const s = jobState(w.job, now);
   const id = w.job.id;
+  // A Boot once marks the ROM: row it was started from (no stand-in: the ROM stays in ROM:), done too until pruned.
+  if (w.job.kind === 'boot') {
+    if (!listed) return null;
+    if (s === 'failed' || s === 'expired') return { id, state: 'failed', words: romJobFailedWords(w, now)!, placeholder: false };
+    return s === 'done' ? { id, state: 'booted', words: bootedWords(w.name), placeholder: false }
+      : { id, state: 'booting', words: bootingWords(w.name), placeholder: false };
+  }
   if (s === 'failed' || s === 'expired') {
     // An add or a fetch that failed but whose image is there anyway (the board had it): nothing to say.
     if (w.job.kind !== 'remove' && listed) return null;
@@ -91,7 +99,7 @@ function rowJob(w: WatchedRomJob, listed: boolean, upToDate: boolean, now: numbe
 
 /**
  * The listing as a pane draws it with the watched jobs on its rows: on a board (WIFIROM:/<board>) its adds and removes,
- * on ROM: the fetches. `listedAt`: when this tab read the listing (undefined: the server's first, older than any job).
+ * on ROM: the fetches and the Boot onces. `listedAt`: when this tab read the listing (undefined: the server's first, older than any job).
  * A stand-in row goes after the listed images (an added image lands at the end of the Amiga's menu). Nothing to draw:
  * the same listing.
  */
@@ -101,8 +109,8 @@ export function romJobRows(l: Listing | null, watched: WatchedRomJob[], listedAt
   if (!p) return l;
   const onBoard = p.device === 'WIFIROM' && p.segments.length === 1 ? p.segments[0] : null;
   const inRom = p.device === 'ROM' && p.segments.length === 0;
-  const here = watched.filter((w) => (onBoard !== null ? w.boardId === onBoard && w.job.kind !== 'fetch'
-    : inRom ? w.job.kind === 'fetch' : false));
+  const toRom = (w: WatchedRomJob) => w.job.kind === 'fetch' || w.job.kind === 'boot';
+  const here = watched.filter((w) => (onBoard !== null ? w.boardId === onBoard && !toRom(w) : inRom ? toRom(w) : false));
   if (here.length === 0) return l;
 
   const entries = [...l.entries];

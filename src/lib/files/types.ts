@@ -12,7 +12,7 @@ import type { ExistingEntry } from '@/lib/staging';
  */
 export type EntryKind = 'title' | 'disk' | 'dir' | 'file' | 'archive' | 'board' | 'collection' | 'volume' | 'rom' | 'romboard';
 /** A ROM row's job state (job-rows.ts). */
-export type RomRowJob = { id: string; state: 'waiting' | 'copying' | 'removing' | 'fetching' | 'failed'; words: string; placeholder: boolean };
+export type RomRowJob = { id: string; state: 'waiting' | 'copying' | 'removing' | 'fetching' | 'booting' | 'booted' | 'failed'; words: string; placeholder: boolean };
 
 export type FsEntry = {
   name: string; kind: EntryKind; path: string;
@@ -33,7 +33,12 @@ export type FsEntry = {
     /** On a board (WIFIROM:/<board>): its place in the Amiga's ROM menu, 1-based (its 1-9 key); the pane keeps this order. */
     menu?: number;
     /** The image's crc32 (with `size`, how a board names it): a job's live row is matched to its listed row by it. */
-    crc?: string };
+    crc?: string;
+    /** A ROM: row: its sha256 (what a Boot once job names), and the boards it can Boot once on now (bootOnceBoards). */
+    sha256?: string;
+    bootOn?: { id: string; name: string }[];
+    /** On a board: a once image (Boot once), gone at the next reset. */
+    once?: boolean };
   /**
    * A ROM job this tab started, drawn on its row (job-rows.ts, client side only): its words, whether it failed (Try
    * again), and whether the row stands in for one not listed yet (nothing to pick, drag or open).

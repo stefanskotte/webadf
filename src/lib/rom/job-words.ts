@@ -26,6 +26,12 @@ export const BOARD_ERROR_WORDS: Record<string, string> = {
   'busy: the adapter is busy, try again': 'The adapter is busy: try again in a moment',
   "the adapter's firmware is too old for the boot menu": "The adapter's firmware is too old for the boot menu",
   "the menu settings don't fit": "The menu settings don't fit on the adapter",
+  // Boot once (rom_jobs.c ERR_BOOT_32, ERR_BOOT_OLD, ERR_CRC, ERR_NO_ROOM, ERR_WRONG_BUS).
+  'restart on 32-bit boards comes later': JOB_WORDS.restart_32_later,
+  "the adapter's firmware is too old for Boot once": "The adapter's firmware is too old for Boot once: update the adapter",
+  'crc mismatch': 'The ROM arrived damaged: try again',
+  'no room': JOB_WORDS.no_room,
+  'wrong bus': 'The board is now a different bus width than this ROM',
 };
 
 /** A refusal code from the jobs route in words; anything unknown as itself. */
@@ -39,6 +45,10 @@ export const ROW_WORDS = {
   copying: 'Copying…',
   removing: 'Removing…',
 } as const;
+
+/** A Boot once in Files (job-rows.ts) and on the card (card-look.ts): on its way, and done. */
+export const bootingWords = (name: string) => `Booting ${name} once…`;
+export const bootedWords = (name: string) => `Booted ${name} once`;
 
 /** A board image on its way to ROM: (a fetch job). */
 export const fetchingWords = (board: string) => `Fetching from ${board}…`;

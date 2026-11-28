@@ -7,7 +7,11 @@ export const romImageSchema = z.object({
   crc: z.string().transform((s) => s.toLowerCase()).pipe(z.string().regex(/^[0-9a-f]{8}$/)),
   ver: z.number().int().nullable(),
   rev: z.number().int().nullable(),
-});
+  // A once image (Boot once: gone at the next reset). The board reports "o":1, only when set; a stored state carries
+  // `once: true` (parsed again, it stays). Absent for a kept image.
+  o: z.literal(1).optional(),
+  once: z.literal(true).optional(),
+}).transform(({ o, once, ...im }) => ({ ...im, ...(o === 1 || once ? { once: true as const } : {}) }));
 
 export const romStateSchema = z.object({
   bus: z.union([z.literal(16), z.literal(32)]),

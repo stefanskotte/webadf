@@ -9,8 +9,8 @@ import type { RomImage, RomState } from '@/lib/rom/state';
 import type { RomJobView, RomRow } from '@/lib/rom/types';
 import { draftFrom, isDirty, makeDefault, moveTo, reconcile, type ArrangeDraft } from '@/lib/rom/arrange';
 import {
-  activeJobs, addable, describeDraft, freeWords, jobDoing, jobImage, jobProblem, libraryRomOf, restartOffer, romBoardStatus,
-  romImageName, romVersion,
+  activeJobs, bootDone, describeDraft, freeWords, jobDoing, jobImage, jobProblem, libraryRomOf, ONCE_TAG, pickerEmptyWords, pickerRoms,
+  restartOffer, romBoardStatus, romImageName, romVersion,
 } from '@/lib/rom/card-look';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { MENU_ITEM } from '@/components/ui/menu-item-look';
@@ -57,7 +57,8 @@ export function RomChipTile({ online }: { online: boolean }) {
  * The ROM board card's body (spec "Devices: the ROM board card", layout A): the board's ROMs in menu order with ★ for
  * the default and a `running` tag, each row's ⋯ menu (Restart into it now, Make default, Move to top, Download, Remove
  * from board), Arrange mode (drag handles) with the blue bar that saves the order and default as one `arrange` job, +
- * Add from ROM:, the restart offer after an add, and a failed or expired job with Try again. Simple by default:
+ * Add from ROM: (this board's bus only; each ROM with Add and, on a 16-bit board, Boot once: a once image, tagged
+ * "once · gone at next reset"), the restart offer after an add, and a failed or expired job with Try again. Simple by default:
  * reordering only shows in Arrange mode; ★ and Move to top from the ⋯ menu wait in the same bar. Nothing is queued
  * for a board that is offline, has not reported yet (no red strip, just the waiting line) or whose Amiga is off: the list greys and every job control is off.
  */
@@ -124,15 +125,22 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   }, [waiting, router]);
 
   const doing = new Map<string, string>();
+  const onBoard = new Set(st.images.map(key));
   for (const j of active) {
     const im = jobImage(j, library);
     if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library));
   }
-  const adding = active.filter((j) => j.kind === 'add');
+  // A row of its own for an add, and for a Boot once of a ROM the board does not hold yet (it arrives as a once image).
+  const adding = active.filter((j) => {
+    if (j.kind === 'add') return true;
+    const im = j.kind === 'boot' ? jobImage(j, library) : null;
+    return j.kind === 'boot' && !(im && onBoard.has(key(im)));
+  });
   const saving = active.some((j) => j.kind === 'arrange');
   const offer = restartOffer(jobs, st, library, now);
   const problem = jobProblem(jobs, library, now);
-  const canAdd = addable(st, library);
+  const booted = bootDone(jobs, library, now);
+  const picker = pickerRoms(st, library);
   const off = !online || asking;
 
   // The rows in the order shown: the draft's while there is one, else the board's.
@@ -275,6 +283,10 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
                     <span className="font-medium" style={{ overflowWrap: 'anywhere' }}>{name(im)}</span>
                     {isDefault && <span className="ml-1.5" style={{ color: 'var(--accent-amber)' }} title="Default: boots at power-on">★<span className="sr-only"> default</span></span>}
                     {!lib && <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }}>not in ROM:</span>}
+                    {im.once && (
+                      <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-row-once"
+                            title="Booted once from ROM: — the next reset or power-on boots the default and removes it">{ONCE_TAG}</span>
+                    )}
                     {itemOf(im).hidden && !isDefaultImage(st, im) && (
                       <span className="ml-1.5 text-[11px]" style={{ color: 'var(--muted-2)' }} data-testid="rom-row-hidden">hidden in menu</span>
                     )}
@@ -381,6 +393,15 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
         </div>
       )}
 
+      {booted && !dismissed.has(booted.job.id) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] px-3.5 py-2.5 text-[13px]"
+             style={{ background: 'var(--success-bg)', color: 'var(--success-fg)' }} data-testid={`rom-booted-${id}`}>
+          <span className="min-w-0 flex-1">{booted.words} · the next reset boots the default again</span>
+          <button type="button" onClick={() => setDismissed((s) => new Set(s).add(booted.job.id))}
+                  className="text-[13px] underline" style={{ color: 'var(--muted)' }}>Dismiss</button>
+        </div>
+      )}
+
       {problem && !dismissed.has(problem.job.id) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] px-3.5 py-2.5 text-[13px]"
              style={{ background: 'var(--danger-bg)', color: 'var(--ink)' }} data-testid={`rom-problem-${id}`}>
@@ -403,17 +424,28 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
           <DropdownMenuTrigger data-testid={`rom-add-${id}`} disabled={off} className={BOX_BTN} style={BOX_BTN_STYLE}>
             <Plus size={14} aria-hidden />Add from ROM:
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className={MENU_BOX} style={MENU_STYLE}>
-            {canAdd.map(({ rom, fits }) => (
-              <DropdownMenuItem key={rom.id} className={MENU_ITEM} disabled={!fits} data-testid="rom-add-pick"
-                                onClick={() => void addRom(rom)}>
-                <span className="min-w-0 flex-1 truncate">{rom.name}</span>
-                {!fits && <span className="text-[11px]" style={{ color: 'var(--muted-2)' }}>no room</span>}
-              </DropdownMenuItem>
+          <DropdownMenuContent align="start" className="w-[300px] max-w-[calc(100vw-2rem)] rounded-xl p-1.5 ring-0" style={MENU_STYLE}>
+            {/* Only ROMs for this board's bus. Each: Add (not when the board holds it) and, on a 16-bit board, Boot once. */}
+            {picker.map(({ rom, onBoard: has, fits }) => (
+              <div key={rom.id} className="flex items-center gap-1 pl-2.5" data-testid="rom-pick">
+                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--ink)' }}>{rom.name}</span>
+                {has ? (
+                  <span className="shrink-0 px-1 text-[11px]" style={{ color: 'var(--muted-2)' }}>on the board</span>
+                ) : (
+                  <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} disabled={!fits} data-testid="rom-add-pick"
+                                    onClick={() => void addRom(rom)}>{fits ? 'Add' : 'no room'}</DropdownMenuItem>
+                )}
+                {!is32 && (
+                  <DropdownMenuItem className={`${MENU_ITEM} shrink-0`} data-testid="rom-boot-pick"
+                                    title="The Amiga restarts into it now; the next reset boots the default again"
+                                    onClick={() => void bootRom(rom)}>Boot once</DropdownMenuItem>
+                )}
+              </div>
             ))}
-            {canAdd.length === 0 && (
-              <DropdownMenuItem disabled className="h-auto px-2.5 py-1.5 text-[12px] data-disabled:opacity-100" style={{ color: 'var(--muted-2)' }}>
-                No other {st.bus}-bit ROMs in ROM: — drop a Kickstart file on ROM: in Files to add one
+            {picker.length === 0 && (
+              <DropdownMenuItem disabled className="h-auto flex-col items-start gap-0 px-2.5 py-1.5 text-[12px] data-disabled:opacity-100" style={{ color: 'var(--muted-2)' }}>
+                <span data-testid="rom-pick-none">{pickerEmptyWords(st.bus)}</span>
+                <span>Drop a Kickstart file on ROM: in Files to add one</span>
               </DropdownMenuItem>
             )}
             <DropdownMenuItem className={MENU_ITEM} onClick={() => router.push(filesHref(id))}>Open ROM: in Files</DropdownMenuItem>
@@ -486,5 +518,9 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
 
   function addRom(rom: RomRow) {
     return job('add', { sha256: rom.sha256, size: rom.size, bus: rom.bus }, `Adding ${rom.name} to the board`);
+  }
+
+  function bootRom(rom: RomRow) {
+    return job('boot', { sha256: rom.sha256, size: rom.size, bus: rom.bus, crc: rom.crc32 }, `Booting ${rom.name} once`);
   }
 }

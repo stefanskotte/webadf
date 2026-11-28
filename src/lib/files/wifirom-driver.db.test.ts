@@ -62,6 +62,7 @@ beforeAll(async () => {
     dev('wamiga', { romState: state({ adapters: ['ok', 'absent'] }) }),
     dev('werror', { romState: state({ adapters: ['ok', 'error'] }) }),
     dev('w32', { romState: state({ bus: 32, images: [] }) }),
+    dev('wonce'),
     dev('wother', { orgId: 'w2' }),
     { id: 'wfloppy', orgId: 'w1', name: 'Floppy', tokenHash: hashDeviceToken('tf') },
   ]);
@@ -78,7 +79,7 @@ describe('WIFIROM: listing', () => {
   it('lists only the org rom boards, with offline and Amiga-off marks', async () => {
     const l = (await wifiromDriver.list(ctx, P('WIFIROM:')))!;
     const by = new Map(l.entries.map((e) => [e.path, e]));
-    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/werror', 'WIFIROM:/wnoreport', 'WIFIROM:/woff']);
+    expect([...by.keys()].sort()).toEqual(['WIFIROM:/w32', 'WIFIROM:/wamiga', 'WIFIROM:/wb', 'WIFIROM:/werror', 'WIFIROM:/wnoreport', 'WIFIROM:/woff', 'WIFIROM:/wonce']);
     expect(by.get('WIFIROM:/wb')).toMatchObject({ kind: 'romboard', name: 'Board wb', marks: [] });
     expect(by.get('WIFIROM:/woff')!.marks).toEqual(['offline']);
     expect(by.get('WIFIROM:/wamiga')!.marks).toEqual(['amiga-off']);
@@ -101,6 +102,16 @@ describe('WIFIROM: listing', () => {
     expect(l.entries[1].rom).toMatchObject({ running: false, isDefault: true, known: true });
     expect(l.entries[2]).toMatchObject({ name: 'Unknown ROM (deadbeef)', rom: { known: false } });
     expect(l.writable).toBe(true);
+  });
+
+  it('marks a once image (Boot once) "once", and only that one', async () => {
+    const st = state();
+    await getDb().update(devices).set({ romState: { ...st, images: [st.images[0], { ...st.images[1], once: true }, st.images[2]] } as never })
+      .where(eq(devices.id, 'wonce'));
+    const l = (await wifiromDriver.list(ctx, P('WIFIROM:/wonce')))!;
+    expect(l.entries.map((e) => e.marks.includes('once'))).toEqual([false, true, false]);
+    expect(l.entries[1].rom?.once).toBe(true);
+    expect(l.entries[0].rom).not.toHaveProperty('once');
   });
 
   it('an offline board lists read-only with its mark; another org board is not found', async () => {

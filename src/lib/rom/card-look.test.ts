@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  activeJobs, addable, describeDraft, freeWords, jobDoing, jobProblem, jobState, romBoardStatus, romHeaderLine, romImageName,
-  restartOffer,
+  activeJobs, bootDone, bootOnceBoards, describeDraft, freeWords, jobDoing, jobProblem, jobState, ONCE_TAG, pickerEmptyWords,
+  pickerRoms, romBoardStatus, romHeaderLine, romImageName, restartOffer,
 } from './card-look';
 import { draftFrom, makeDefault, moveTo } from './arrange';
 import { JOB_WORDS, refusalWords } from './job-words';
@@ -108,16 +108,67 @@ describe('restartOffer', () => {
   });
 });
 
-describe('describeDraft and addable', () => {
+describe('describeDraft and the picker', () => {
   it('names the moved ROM and a new default', () => {
     const d = draftFrom(state());
     expect(describeDraft(moveTo(d, 2, 1), state(), LIB)).toBe('Kickstart 47.102 moved to 2');
     expect(describeDraft(makeDefault(d, 1), state(), LIB)).toBe('★ Kickstart 3.1 (A500/A600/A2000) becomes the default');
     expect(describeDraft(makeDefault(moveTo(d, 2, 0), 0), state(), LIB)).toBe('Kickstart 47.102 moved to 1 · ★ Kickstart 47.102 becomes the default');
   });
-  it('lists the ROM: entries of the board bus that are not on it, and whether they fit', () => {
-    expect(addable(state(), LIB).map((x) => x.rom.id)).toEqual(['d']);
-    expect(addable(state({ free: 1000 }), LIB)[0].fits).toBe(false);
+  it('lists the ROM: entries of the board bus only, whether each is on the board, and whether an Add fits', () => {
+    expect(pickerRoms(state(), LIB).map((x) => [x.rom.id, x.onBoard])).toEqual([['a', true], ['d', false]]);
+    const tight = pickerRoms(state({ free: 1000 }), LIB);
+    expect(tight.find((x) => x.rom.id === 'd')?.fits).toBe(false);
+    expect(tight.find((x) => x.rom.id === 'a')?.fits).toBe(true);   // on the board: nothing to fit
+    // A 32-bit board sees only the 32-bit ROM; the 16-bit ones are not shown at all.
+    expect(pickerRoms(state({ bus: 32, images: [] }), LIB).map((x) => x.rom.id)).toEqual(['e']);
+  });
+  it('says so when ROM: has nothing for the bus', () => {
+    expect(pickerRoms(state({ bus: 32 }), LIB.slice(0, 2))).toEqual([]);
+    expect(pickerEmptyWords(16)).toBe('No ROMs in ROM: for a 16-bit board');
+    expect(pickerEmptyWords(32)).toBe('No ROMs in ROM: for a 32-bit board');
+  });
+});
+
+describe('Boot once', () => {
+  const boot = (over: Partial<RomJobView> = {}) => job(7, 'boot', { sha256: LIB[1].sha256, size: 524288, bus: 16, crc: 'dddddddd' }, over);
+  it('in flight, done, and failed', () => {
+    expect(jobDoing(boot(), LIB)).toBe('Booting Lib d once…');
+    expect(jobDoing(boot({ state: 'sent' }), LIB)).toBe('Booting Lib d once…');
+    const done = boot({ state: 'done', doneAt: new Date(NOW - 1000).toISOString() });
+    expect(bootDone([done], LIB, NOW)?.words).toBe('Booted Lib d once');
+    expect(bootDone([boot()], LIB, NOW)).toBeNull();
+    expect(bootDone([done, job(8, 'remove', {})], LIB, NOW)).toBeNull();   // a newer job came
+    expect(bootDone([{ ...done, doneAt: new Date(NOW - 61 * 60_000).toISOString() }], LIB, NOW)).toBeNull();
+    // No restart offer after a boot: it restarted already.
+    expect(restartOffer([done], state({ images: [img('aaaaaaaa'), { ...img('dddddddd'), once: true }] }), LIB, NOW)).toBeNull();
+    const failed = boot({ state: 'failed', error: "the adapter's firmware is too old for Boot once", doneAt: new Date(NOW - 1000).toISOString() });
+    expect(jobProblem([failed], LIB, NOW)?.words)
+      .toBe("Booting Lib d once did not work: The adapter's firmware is too old for Boot once: update the adapter.");
+  });
+  it.each([
+    ['restart on 32-bit boards comes later', JOB_WORDS.restart_32_later],
+    ["the adapter's firmware is too old for Boot once", "The adapter's firmware is too old for Boot once: update the adapter"],
+    ['crc mismatch', 'The ROM arrived damaged: try again'],
+    ['no room', JOB_WORDS.no_room],
+    ['wrong bus', 'The board is now a different bus width than this ROM'],
+    ['busy: the adapter is busy, try again', 'The adapter is busy: try again in a moment'],
+  ])('the main board says %s', (error, words) => {
+    expect(refusalWords(error)).toBe(words);
+  });
+  it('the once tag', () => {
+    expect(ONCE_TAG).toBe('once · gone at next reset');
+  });
+  it('the boards a ROM: entry can Boot once on: its bus, 16-bit, able to take jobs', () => {
+    const b = (id: string, over: Partial<{ lastSeenAt: Date | null; romState: RomState | null }> = {}) =>
+      ({ id, name: `Board ${id}`, lastSeenAt: new Date(NOW - 5000), romState: state(), ...over });
+    const boards = [
+      b('ok'), b('b32', { romState: state({ bus: 32 }) }), b('off', { lastSeenAt: new Date(NOW - 120_000) }),
+      b('amiga', { romState: state({ adapters: ['unpowered'] }) }), b('none', { romState: null }), b('ok2'),
+    ];
+    expect(bootOnceBoards({ bus: 16 }, boards, NOW)).toEqual([{ id: 'ok', name: 'Board ok' }, { id: 'ok2', name: 'Board ok2' }]);
+    // A 32-bit ROM: no 16-bit board matches, and a 32-bit board cannot restart yet.
+    expect(bootOnceBoards({ bus: 32 }, boards, NOW)).toEqual([]);
   });
 });
 

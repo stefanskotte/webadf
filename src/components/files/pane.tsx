@@ -51,6 +51,8 @@ export type PaneProps = {
   /** A ROM row whose job failed (job-rows.ts): Try again asks for the job afresh; Dismiss lets the row's words go. */
   onRomRetry?(jobId: string): void;
   onRomDismiss?(jobId: string): void;
+  /** A ROM: row's Boot once on <board> (one per board it can boot on now, `rom.bootOn`): that row alone. */
+  onBootOnce?(index: number, boardId: string): void;
   strip?: ReactNode;   // the disk strip of the disk the pane is in (also one whose image could not be read)
   /** Inside a disk, below lg: Add files to <disk> (add-files-button.tsx), under the strip. */
   addFiles?: ReactNode;
@@ -497,6 +499,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                           <span data-testid="pane-rom-job" data-state={e.romJob.state} role="status" title={e.romJob.words}
                                 className="shrink-0 rounded-full px-[7px] text-[11px] max-lg:min-w-0 max-lg:shrink max-lg:truncate"
                                 style={e.romJob.state === 'failed' ? { background: 'var(--danger-bg)', color: 'var(--danger-fg)' }
+                                  : e.romJob.state === 'booted' ? { background: 'var(--success-bg)', color: 'var(--success-fg)' }
                                   : { background: 'var(--warning-bg)', color: 'var(--warning-fg)' }}>{e.romJob.words}</span>
                         )}
                         {e.romJob?.state === 'failed' && (
@@ -516,6 +519,13 @@ export function Pane({ filterRef, ...p }: PaneProps) {
                                   onClick={(ev) => { ev.stopPropagation(); p.onRowOpen(i); }} onDoubleClick={(ev) => ev.stopPropagation()}
                                   className={rowAct} style={{ color: 'var(--accent-blue)' }}>Open</button>
                         )}
+                        {/* A ROM: row (rom boards): Boot once on each board of its bus that can restart into it now. */}
+                        {rom === 'rom' && !standIn && e.romJob?.state !== 'booting' && e.rom?.bootOn?.map((b) => (
+                          <button key={b.id} type="button" data-testid="pane-rom-boot" data-board={b.id} aria-label={`Boot ${e.name} once on ${b.name}`}
+                                  title="The Amiga restarts into it now; the next reset boots the default again"
+                                  onClick={(ev) => { ev.stopPropagation(); p.onBootOnce?.(i, b.id); }} onDoubleClick={(ev) => ev.stopPropagation()}
+                                  className={rowAct} style={{ color: 'var(--accent-blue)' }}>Boot once on {b.name}</button>
+                        ))}
                         {addable(e) && (
                           <button type="button" data-testid={`pane-addlib-${e.name}`} aria-label={`Add ${e.name} to the library`}
                                   onClick={(ev) => { ev.stopPropagation(); p.onAddToLibrary(i); }} onDoubleClick={(ev) => ev.stopPropagation()}

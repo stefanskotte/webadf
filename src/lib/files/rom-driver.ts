@@ -8,6 +8,7 @@ import { diskStore } from '@/lib/storage';
 import { deleteRom, listRoms, registerRom, renameRom, RomRegisterError } from '@/lib/rom/library';
 import { normaliseRom, RomLayoutError } from '@/lib/rom/layout';
 import { createRomJob } from '@/lib/rom/jobs';
+import { bootOnceBoards } from '@/lib/rom/card-look';
 import type { RomRow } from '@/lib/rom/types';
 import { formatPath, parsePath, type FsPath } from './path';
 import {
@@ -25,10 +26,13 @@ export const downloadName = (r: RomRow) => `${r.name}.rom`;
 async function list(ctx: FsCtx, p: FsPath): Promise<Listing | null> {
   if (p.segments.length) return null;   // a ROM is a file
   const [rows, boards] = await Promise.all([listRoms(ctx.orgId), listRomBoards(ctx.orgId)]);
+  const now = Date.now();
   const entries = rows.map((r): FsEntry => ({
     name: r.name, kind: 'rom', path: romPath(r.id), size: r.size, date: r.createdAt, protection: null, comment: null, marks: [],
-    rom: { ver: r.ver, rev: r.rev, bus: r.bus, known: true, crc: r.crc32,
-      onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => b.name) },
+    rom: { ver: r.ver, rev: r.rev, bus: r.bus, known: true, crc: r.crc32, sha256: r.sha256,
+      onBoards: boards.filter((b) => b.romState?.images.some((i) => i.crc === r.crc32 && i.size === r.size)).map((b) => b.name),
+      // Boot once on <board>: each board of its bus that can restart into it now (16-bit, taking jobs).
+      bootOn: bootOnceBoards(r, boards, now) },
   }));
   return { path: 'ROM:', crumbs: [ROOT], entries, writable: true, readOnlyReason: null, disk: null, meta: count(rows.length, 'ROM') };
 }

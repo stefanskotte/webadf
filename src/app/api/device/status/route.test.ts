@@ -26,6 +26,14 @@ vi.mock('@/lib/mount', () => ({
   recordStatus: (deviceId: string, s: RecordStatusArg) => recordStatus(deviceId, s),
 }));
 
+// The ROM board report (rom boards): the device's kind is read, then the parsed state stored.
+const recordRomState = vi.fn<(deviceId: string, st: unknown) => Promise<{ addDone: boolean }>>(async () => ({ addDone: false }));
+vi.mock('@/lib/rom/board', () => ({ recordRomState: (id: string, st: unknown) => recordRomState(id, st) }));
+vi.mock('@/lib/rom/menu', () => ({ sendMenuAfterAdd: async () => undefined }));
+vi.mock('@/db', () => ({
+  getDb: () => ({ select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ kind: 'rom' }] }) }) }) }),
+}));
+
 const SHA = 'a'.repeat(64);
 const post = (body: unknown) => new Request('http://test/api/device/status', {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -300,5 +308,22 @@ describe('POST /api/device/status -- origDrive', () => {
       expect(s.mountedSha256).toBe(SHA);
       expect(s.origDrive).toBeUndefined();
     }
+  });
+});
+
+// Boot once (2026-11-28): the board marks a once image "o":1 (rom_report.c), only when set.
+describe('POST /api/device/status -- rom once images', () => {
+  const rom = (images: unknown[]) => ({
+    bus: 16, adapters: ['ok'], free: 0, running: 0, default: 0, images, jobAck: 0, job: null,
+  });
+  it('stores a once image as once: true and a kept one without it', async () => {
+    const { POST } = await import('./route');
+    const res = await POST(post({ mountedSha256: null, rom: rom([
+      { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 262144, crc: 'bbbbbbbb', ver: null, rev: null, o: 1 },
+    ]) }));
+    expect(res.status).toBe(204);
+    const st = recordRomState.mock.calls[0]![1] as { images: Record<string, unknown>[] };
+    expect(st.images[0]).toEqual({ size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 });
+    expect(st.images[1]).toEqual({ size: 262144, crc: 'bbbbbbbb', ver: null, rev: null, once: true });
   });
 });

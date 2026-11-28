@@ -165,3 +165,36 @@ describe('pruneDone', () => {
     expect(pruneDone(none, NOW)).toBe(none);
   });
 });
+
+describe('romJobRows: a Boot once from ROM:', () => {
+  const rom = romListing([A, D]);
+  it('marks the ROM: row while it waits or is on its way: "Booting <name> once…"', () => {
+    for (const state of ['pending', 'sent'] as const) {
+      expect(jobsOf(romJobRows(rom, [watched('boot', state)], 0, NOW))).toEqual([
+        { name: 'Kickstart D', id: 'j1', state: 'booting', words: 'Booting Kickstart D once…', placeholder: false },
+      ]);
+    }
+    // The row is marked, never a stand-in: the ROM stays in ROM:.
+    expect(romJobRows(rom, [watched('boot', 'pending')], 0, NOW)!.entries).toHaveLength(2);
+  });
+  it('done: "Booted <name> once", even after the pane read again (until it is pruned)', () => {
+    const done = watched('boot', 'done', { settledSeenAt: NOW - 1000 });
+    expect(jobsOf(romJobRows(rom, [done], NOW - 500, NOW))).toEqual([
+      { name: 'Kickstart D', id: 'j1', state: 'booted', words: 'Booted Kickstart D once', placeholder: false },
+    ]);
+    expect(pruneDone([{ ...done, settledSeenAt: NOW - DONE_KEEP_MS - 1 }], NOW)).toEqual([]);
+  });
+  it('failed: the main board\'s words, to try again', () => {
+    const failed = watched('boot', 'failed', {}, { error: "the adapter's firmware is too old for Boot once" });
+    expect(jobsOf(romJobRows(rom, [failed], 0, NOW))).toEqual([{
+      name: 'Kickstart D', id: 'j1', state: 'failed', placeholder: false,
+      words: "Failed: The adapter's firmware is too old for Boot once: update the adapter",
+    }]);
+    const expired = watched('boot', 'sent', {}, { createdAt: new Date(NOW - 6 * 60_000).toISOString() });
+    expect(jobsOf(romJobRows(rom, [expired], 0, NOW))[0]).toMatchObject({ state: 'failed', words: 'Failed: the board did not answer within 5 minutes' });
+  });
+  it('says nothing on the board\'s own listing, nor when the ROM left ROM:', () => {
+    expect(jobsOf(romJobRows(boardListing([A, D]), [watched('boot', 'pending')], 0, NOW))).toEqual([]);
+    expect(romJobRows(romListing([A]), [watched('boot', 'pending')], 0, NOW)!.entries).toHaveLength(1);
+  });
+});

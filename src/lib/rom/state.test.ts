@@ -40,6 +40,14 @@ describe('romStateSchema', () => {
     expect(romStateSchema.safeParse({ ...good, images: [{ size: 262144, crc: 'xyz', ver: null, rev: null }] }).success).toBe(false);
     expect(romStateSchema.safeParse({ ...good, images: [{ size: 1048576, crc: 'fc24ae0d', ver: null, rev: null }] }).success).toBe(false);
   });
+  it('takes "o":1 as a once image, absent as a kept one, and keeps once when a stored state is parsed again', () => {
+    const r = romStateSchema.parse({ ...good, images: [{ size: 262144, crc: 'abcdef01', ver: null, rev: null, o: 1 }, good.images[0]] });
+    expect(r.images[0]).toEqual({ size: 262144, crc: 'abcdef01', ver: null, rev: null, once: true });
+    expect(r.images[1]).toEqual(good.images[0]);
+    expect('once' in r.images[1]).toBe(false);
+    expect(romStateSchema.parse(r).images[0].once).toBe(true);
+    expect(romStateSchema.safeParse({ ...good, images: [{ ...good.images[0], o: 2 }] }).success).toBe(false);
+  });
   it('rejects an unknown adapter word or bus', () => {
     expect(romStateSchema.safeParse({ ...good, adapters: ['ok', 'bogus'] }).success).toBe(false);
     expect(romStateSchema.safeParse({ ...good, bus: 8 }).success).toBe(false);

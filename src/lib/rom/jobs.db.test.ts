@@ -55,6 +55,11 @@ beforeAll(async () => {
     dev('berror', { romState: state({ adapters: ['error'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
     dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'), dev('bboot'), dev('bnob'), dev('bkind'),
+    dev('bonce'), dev('bonce2'), dev('bonceboot'),
+    // Full, but holding a once image the adapter drops before a once upload (not the running one).
+    dev('boncefull', { romState: state({ free: 1000, images: [
+      { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 524288, crc: 'eeeeeeee', ver: null, rev: null, once: true },
+    ] }) }),
     { id: 'floppy1', orgId: 'jo1', name: 'f', tokenHash: hashDeviceToken('tok-f') },
   ]);
   await db.insert(blobs).values([
@@ -116,6 +121,56 @@ describe('createRomJob refusals', () => {
   it('refusals leave no row and no version bump', async () => {
     expect(await listRomJobs('jo1', 'boff')).toHaveLength(0);
     expect(await version('boff')).toBe(0);
+  });
+});
+
+describe('createRomJob boot (Boot once)', () => {
+  const boot16 = { sha256: sha('a'), size: 524288, bus: 16 };
+  it('a ROM of the library for the board\'s bus: the args carry the library row\'s crc', async () => {
+    const r = await create('bonce', 'boot', boot16);
+    expect(r.ok && r.job).toMatchObject({ kind: 'boot', state: 'pending', args: { ...boot16, crc: 'cccccccc' } });
+    // The crc sent along must be the library's; upper case reads as lower.
+    expect((await create('bonce', 'boot', { ...boot16, crc: 'CCCCCCCC' })).ok).toBe(true);
+    expect(await create('bonce', 'boot', { ...boot16, crc: 'deadbeef' })).toEqual({ ok: false, reason: 'bad_args' });
+  });
+  it('not in the library (or another org\'s), or the wrong size: bad_args', async () => {
+    expect(await create('bonce', 'boot', { ...boot16, sha256: sha('f') })).toEqual({ ok: false, reason: 'bad_args' });
+    expect(await create('bonce', 'boot', { ...boot16, size: 262144 })).toEqual({ ok: false, reason: 'bad_args' });
+    expect(await create('bonce', 'boot', { sha256: sha('a') })).toEqual({ ok: false, reason: 'bad_args' });
+  });
+  it('bus_mismatch: a 32-bit ROM on a 16-bit board, a 16-bit ROM on a 32-bit board', async () => {
+    expect(await create('bonce', 'boot', { sha256: sha('b'), size: 524288, bus: 32 })).toEqual({ ok: false, reason: 'bus_mismatch' });
+    expect(await create('bonce', 'boot', { ...boot16, bus: 32 })).toEqual({ ok: false, reason: 'bus_mismatch' });
+    expect(await create('b32', 'boot', boot16)).toEqual({ ok: false, reason: 'bus_mismatch' });
+  });
+  it('restart_32_later: a 32-bit ROM on a 32-bit board', async () => {
+    expect(await create('b32', 'boot', { sha256: sha('b'), size: 524288, bus: 32 })).toEqual({ ok: false, reason: 'restart_32_later' });
+  });
+  it('a board that cannot take jobs', async () => {
+    expect(await create('boff', 'boot', boot16)).toEqual({ ok: false, reason: 'offline' });
+    expect(await create('bamiga', 'boot', boot16)).toEqual({ ok: false, reason: 'amiga_off' });
+    expect(await create('bnoreport', 'boot', boot16)).toEqual({ ok: false, reason: 'no_report' });
+  });
+  it('room: needed only when the board lacks it, counting the once images the adapter drops', async () => {
+    expect(await create('bfull', 'boot', boot16)).toEqual({ ok: false, reason: 'no_room' });
+    expect((await create('boncefull', 'boot', boot16)).ok).toBe(true);
+    // Running the once image: it stays, so it gives no room.
+    await getDb().update(devices).set({ romState: state({ free: 1000, running: 1, images: [
+      { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 524288, crc: 'eeeeeeee', ver: null, rev: null, once: true },
+    ] }) as never }).where(eq(devices.id, 'bonce2'));
+    expect(await create('bonce2', 'boot', boot16)).toEqual({ ok: false, reason: 'no_room' });
+    // On the board already: it just restarts into it, nothing to fit.
+    await getDb().update(devices).set({ romState: state({ free: 0, images: [{ size: 524288, crc: 'cccccccc', ver: 47, rev: 111 }] }) as never })
+      .where(eq(devices.id, 'bonce2'));
+    expect((await create('bonce2', 'boot', boot16)).ok).toBe(true);
+  });
+  it('a sent boot goes out again only to the same boot (it restarts the Amiga, as a restart does)', async () => {
+    expect((await create('bonceboot', 'boot', boot16)).ok).toBe(true);
+    await create('bonceboot', 'arrange', { order: [], default: null });
+    expect(await nextRomJob('bonceboot', 0, NOW, '0a1b2c3d')).toMatchObject({ seq: 1, kind: 'boot', args: { ...boot16, crc: 'cccccccc' } });
+    expect(await nextRomJob('bonceboot', 0, NOW, '0a1b2c3d')).toMatchObject({ seq: 1, kind: 'boot' });
+    expect(await nextRomJob('bonceboot', 0, NOW, 'ffffffff')).toMatchObject({ seq: 2, kind: 'arrange' });
+    expect(await nextRomJob('bonceboot', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });
   });
 });
 

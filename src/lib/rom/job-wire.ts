@@ -10,6 +10,9 @@ export type RomImageRef = z.infer<typeof romImageRef>;
 
 export const romJobArgsSchemas = {
   add: z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), size, bus: z.union([z.literal(16), z.literal(32)]) }),
+  // Boot once: as add, plus the library row's crc32 (createRomJob always sets it): a board that holds that crc + size
+  // already restarts into it without downloading; else it adds it as a once image (gone at the next reset) and restarts.
+  boot: z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), size, bus: z.union([z.literal(16), z.literal(32)]), crc: crc.optional() }),
   remove: romImageRef,
   arrange: z.object({ order: z.array(romImageRef).max(32), default: romImageRef.nullable() }),
   restart: z.union([romImageRef, z.object({ menu: z.literal(true) })]),

@@ -1,6 +1,6 @@
 // The ROM boards' job queue: create (with the refusals), deliver in the poll, list. (Imports @/db: never from a
 // client component.)
-import { and, desc, eq, gt, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { romJobs, roms } from '@/db/schema/roms';
@@ -56,6 +56,7 @@ export async function createRomJob(
   const online = romBoardOnline(dev, now);
   if (!online.ok) return { ok: false, reason: online.reason };
   const st = dev.romState!;   // online implies a report
+  let out: unknown = parsed.data;   // what is stored and sent (a boot gains the library's crc)
 
   if (kind === 'add') {
     const [rom] = await db.select({ size: roms.size, bus: roms.bus }).from(roms)
@@ -68,6 +69,19 @@ export async function createRomJob(
     if (run && run.crc === a.crc && run.size === a.size) return { ok: false, reason: 'running' };
   } else if (kind === 'restart' && st.bus === 32) {
     return { ok: false, reason: 'restart_32_later' };
+  } else if (kind === 'boot') {
+    // Boot once: a ROM of the library, for this board's bus, on a 16-bit board (restart is 16-bit only for now).
+    const [rom] = await db.select({ size: roms.size, bus: roms.bus, crc32: roms.crc32 }).from(roms)
+      .where(and(eq(roms.orgId, orgId), eq(roms.sha256, a.sha256 as string)));
+    if (!rom || rom.size !== a.size || (a.crc !== undefined && a.crc !== rom.crc32)) return { ok: false, reason: 'bad_args' };
+    if (rom.bus !== st.bus || a.bus !== st.bus) return { ok: false, reason: 'bus_mismatch' };
+    if (st.bus === 32) return { ok: false, reason: 'restart_32_later' };
+    // Not on the board: it needs the room, counting the once images the adapter drops first (all but the running one).
+    const on = st.images.some((im) => im.crc === rom.crc32 && im.size === rom.size);
+    const dropped = st.images.reduce((n, im, i) => n + (im.once && i !== st.running ? im.size : 0), 0);
+    if (!on && rom.size > st.free + dropped) return { ok: false, reason: 'no_room' };
+    // The board is always told the crc: one that holds the image restarts into it without downloading.
+    out = { ...(parsed.data as object), crc: rom.crc32 };
   }
 
   // seq = max+1 per device. The device row is locked first so two concurrent creates cannot take the same seq.
@@ -75,7 +89,7 @@ export async function createRomJob(
     await tx.select({ id: devices.id }).from(devices).where(eq(devices.id, deviceId)).for('update');
     const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${romJobs.seq}), 0) + 1` })
       .from(romJobs).where(eq(romJobs.deviceId, deviceId));
-    let data = parsed.data;
+    let data = out;
     if (hooks.rebuildArgs) {
       const again = romJobArgsSchemas[kind].safeParse(await hooks.rebuildArgs(tx));
       if (!again.success) throw new Error('rebuilt job args are invalid');
@@ -97,6 +111,9 @@ export async function createRomJob(
   return { ok: true, job: toView(job) };
 }
 
+/** The kinds that restart the Amiga (a Boot once ends in a restart too): delivered again only to the same boot. */
+const RESTARTS: RomJobKind[] = ['restart', 'boot'];
+
 /** A board's per-boot id as the poll carries it (`romBoot`): 8 lowercase hex digits. */
 export const ROM_BOOT_RE = /^[0-9a-f]{8}$/;
 
@@ -104,7 +121,7 @@ export const ROM_BOOT_RE = /^[0-9a-f]{8}$/;
  * The job the poll should deliver: expire what is older than 5 minutes (pending or sent), then the lowest
  * pending/sent job above `romAck`, marked sent when first delivered, with the boot id it went to (result.sentBoot).
  *
- * A restart goes out again only to the SAME boot it was sent to: a board that rebooted before acking it must not
+ * A restart (or a boot: Boot once restarts the Amiga too) goes out again only to the SAME boot it was sent to: a board that rebooted before acking it must not
  * restart the Amiga a second time (its romAck is in RAM, 0 after a reboot; the restart expires if never reported).
  * The same boot polling again with romAck below the restart's seq never read it (the board reports every job before
  * it polls again; its watch can end a poll before the answer is read), so it gets it again. A board that sends no
@@ -121,13 +138,13 @@ export async function nextRomJob(
       lt(romJobs.createdAt, new Date(now.getTime() - ROM_JOB_EXPIRY_MS)),
     ));
   const sentRestartToThisBoot = boot !== null
-    ? and(eq(romJobs.state, 'sent'), eq(romJobs.kind, 'restart'), sql`${romJobs.result}->>'sentBoot' = ${boot}`)
+    ? and(eq(romJobs.state, 'sent'), inArray(romJobs.kind, RESTARTS), sql`${romJobs.result}->>'sentBoot' = ${boot}`)
     : undefined;
   const [row] = await db.select().from(romJobs)
     .where(and(
       eq(romJobs.deviceId, deviceId), gt(romJobs.seq, romAck),
       or(
-        eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), ne(romJobs.kind, 'restart')),
+        eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), notInArray(romJobs.kind, RESTARTS)),
         sentRestartToThisBoot,
       ),
     ))

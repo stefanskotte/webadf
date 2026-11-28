@@ -40,7 +40,7 @@ export const romJobs = pgTable('rom_jobs', {
   orgId: text('org_id').notNull(),
   deviceId: text('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
   seq: integer('seq').notNull(),
-  /** 'add' | 'remove' | 'arrange' | 'restart' | 'fetch' */
+  /** 'add' | 'remove' | 'arrange' | 'restart' | 'fetch' | 'menu' | 'boot' */
   kind: text('kind').notNull(),
   args: jsonb('args').notNull(),
   /** 'pending' | 'sent' | 'done' | 'failed' | 'expired' */

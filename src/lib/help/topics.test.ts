@@ -379,7 +379,7 @@ describe('Kickstart ROM help (2026-11-28)', () => {
     const b = bodyText('rom-boards').replace(/\s+/g, ' ');
     for (const w of ['running', '★', 'not in ROM:', 'Restart into it now', 'Make default', 'Save to adapter', 'Arrange',
       'Add from ROM:', 'Remove from board', 'Ctrl+Amiga+Amiga', '8 s', 'Boot menu', 'Pair a device', 'wifirom-', 'wifirom-setup',
-      'Board is offline', 'Amiga is off']) expect(b).toContain(w);
+      'Board is offline', 'Amiga is off', 'Boot once', 'once', 'next reset']) expect(b).toContain(w);
   });
   it('rom-files names both volumes, adding, removing and copying back, and that ROMs are copied', () => {
     const b = bodyText('rom-files').replace(/\s+/g, ' ');

@@ -4,7 +4,7 @@ import { KNOWN_ROMS } from './known-roms';
 import type { ArrangeDraft, RomRef } from './arrange';
 import type { RomImage, RomState } from './state';
 import { ROM_JOB_EXPIRY_MS, type RomJobView, type RomRow } from './types';
-import { JOB_WORDS, jobFailure } from './job-words';
+import { JOB_WORDS, bootedWords, bootingWords, jobFailure } from './job-words';
 
 /** How long after a job settled its problem strip or restart offer still shows (an old one is history, not news). */
 export const SETTLED_NEWS_MS = 60 * 60_000;
@@ -111,6 +111,7 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
     case 'arrange': return 'Saving to adapter…';
     case 'fetch': return 'Copying to ROM:…';
     case 'menu': return 'Saving the boot menu to the adapter…';
+    case 'boot': return bootingWords(jobName(j, library));
   }
 }
 
@@ -131,6 +132,7 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     add: `Adding ${jobName(newest, library)}`, remove: `Removing ${jobName(newest, library)}`,
     restart: a.menu ? 'Opening the boot menu' : `Restarting into ${jobName(newest, library)}`,
     arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
+    boot: `Booting ${jobName(newest, library)} once`,
   }[newest.kind];
   const why = jobFailure(s, newest.error);
   if (newest.kind === 'menu' && newest.auto) return { job: newest, words: `The new ROM's name didn't reach the Amiga's boot menu: ${why}.` };
@@ -155,6 +157,14 @@ export function restartOffer(
   return { job: newest, image: state.images[i], name: romImageName(state.images[i], library) };
 }
 
+/** After a Boot once is done: "Booted Kickstart 3.2 once", while it is the newest job asked for (done within the hour). */
+export function bootDone(jobs: RomJobView[], library: RomRow[], now: number): { job: RomJobView; words: string } | null {
+  const newest = newestAsked(jobs);
+  if (!newest || newest.kind !== 'boot' || newest.state !== 'done') return null;
+  if (now - settledAt(newest) > SETTLED_NEWS_MS) return null;
+  return { job: newest, words: bootedWords(jobName(newest, library)) };
+}
+
 /** The Arrange bar's words: "Kickstart 3.2.1 moved to 2 · ★ Kickstart 3.2.1 becomes the default". */
 export function describeDraft(d: ArrangeDraft, state: RomState, library: RomRow[]): string {
   const name = (r: RomRef) => romImageName(state.images.find((im) => key(im) === key(r)) ?? r, library);
@@ -175,9 +185,31 @@ export function describeDraft(d: ArrangeDraft, state: RomState, library: RomRow[
   return parts.join(' · ');
 }
 
-/** ROM: entries that can go onto this board: its bus, not on it already. */
-export function addable(state: RomState, library: RomRow[]): { rom: RomRow; fits: boolean }[] {
+/**
+ * The Add from ROM: picker: every ROM: entry for this board's bus (a ROM for the other width is not shown), whether the
+ * board holds it already (no Add then), and whether it fits for an Add. Boot once is offered on each (16-bit boards).
+ */
+export function pickerRoms(state: RomState, library: RomRow[]): { rom: RomRow; onBoard: boolean; fits: boolean }[] {
   const on = new Set(state.images.map(key));
-  return library.filter((r) => r.bus === state.bus && !on.has(`${r.crc32}-${r.size}`))
-    .map((rom) => ({ rom, fits: rom.size <= state.free }));
+  return library.filter((r) => r.bus === state.bus).map((rom) => {
+    const onBoard = on.has(`${rom.crc32}-${rom.size}`);
+    return { rom, onBoard, fits: onBoard || rom.size <= state.free };
+  });
+}
+
+/** What the picker says when ROM: has nothing for this board's bus. */
+export const pickerEmptyWords = (bus: 16 | 32) => `No ROMs in ROM: for a ${bus}-bit board`;
+
+/** A once image's tag on the card (and WIFIROM:'s mark): Boot once put it there, the next reset takes it away. */
+export const ONCE_TAG = 'once · gone at next reset';
+
+/**
+ * The boards a ROM: entry can Boot once on (Files): its bus, 16-bit (restart on 32-bit boards comes later), and able
+ * to take jobs now (romBoardStatus, the server's rule). In the order given.
+ */
+export function bootOnceBoards<B extends { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null }>(
+  rom: { bus: 16 | 32 }, boards: B[], now: number,
+): { id: string; name: string }[] {
+  return boards.filter((b) => b.romState?.bus === rom.bus && rom.bus === 16 && romBoardStatus(b.lastSeenAt, b.romState, now).ok)
+    .map((b) => ({ id: b.id, name: b.name }));
 }

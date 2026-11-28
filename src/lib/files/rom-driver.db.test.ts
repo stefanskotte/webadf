@@ -77,6 +77,14 @@ describe('ROM: listing', () => {
     expect(l.writable).toBe(true);
   });
 
+  it('offers Boot once on the 16-bit boards that can take jobs, with the sha256 the job names', async () => {
+    const l = (await romDriver.list(ctx, P('ROM:')))!;
+    const a = l.entries.find((e) => e.path === `ROM:/${idA}`)!;
+    // rb2 has not reported (no ROM state): not offered.
+    expect(a.rom).toMatchObject({ sha256: sha(romA), bootOn: [{ id: 'rb1', name: 'Kick board' }] });
+    expect(l.entries.find((e) => e.path === `ROM:/${idB}`)!.rom!.bootOn).toEqual([{ id: 'rb1', name: 'Kick board' }]);
+  });
+
   it('does not show another org its ROMs, nor read them', async () => {
     const l = (await romDriver.list({ orgId: 'r2', userId: 'u2' }, P('ROM:')))!;
     expect(l.entries).toHaveLength(1);

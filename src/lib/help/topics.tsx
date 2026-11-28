@@ -204,7 +204,8 @@ export const HELP_TOPICS = {
   },
 
   // Sources: rom-board-card.tsx (the list, running / ★ / not in ROM: / hidden in menu, the row and board ⋯ menus,
-  // Arrange + Save to adapter, Add from ROM:, the free line, Remove asks when the board holds the only copy),
+  // Arrange + Save to adapter, Add from ROM: with Boot once and the once tag, the free line, Remove asks when the board
+// holds the only copy; Files' Boot once on <board> on a ROM: row, pane.tsx),
   // card-look.ts romHeaderLine, job-words.ts (Board is offline / Amiga is off), menu-config.ts; the quick switch is
   // wifi-rom/BRINGUP.md + firmware/banner/banner.S (two resets 1-3 s apart, keys, 8 s countdown saves the default,
   // Help or the right button opens the boot menu: romswitch.c on_key).
@@ -225,6 +226,10 @@ export const HELP_TOPICS = {
           <em>Copy to ROM:</em>), <em>Remove from board</em> and the boot menu&apos;s name and hiding. Order and default
           changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> puts
           one of your ROMs on it without affecting the Amiga.
+        </p>
+        <p>
+          <strong>Boot once</strong> (in <em>Add from ROM:</em>, or on a ROM: row in Files) restarts the Amiga into a ROM
+          without keeping it: tagged <em>once</em>, it is gone at the next reset, which boots the default.
         </p>
         <p>
           <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
