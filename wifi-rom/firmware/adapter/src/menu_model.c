@@ -21,6 +21,19 @@ static bool hidden(const menu_t *m, int idx) {
     return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx && idx != m->running_idx;
 }
 
+// A library item gets a row if it is one, not hidden, servable by its size, and no entry is that image.
+static bool library_row(const menu_item_t *it, const rom_entry_t *e, int n) {
+    if (!(it->flags & MENU_FLAG_LIBRARY) || (it->flags & MENU_FLAG_HIDDEN)) return false;
+    rom_entry_t probe = {.size = it->size};
+    if (!rom_entry_servable(&probe)) return false;
+    for (int i = 0; i < n; i++)
+        if (e[i].crc32 == it->crc && e[i].size == it->size) return false;
+    return true;
+}
+
+static bool is_lib(const menu_t *m, int row) { return (m->row[row] & MENU_ROW_LIB) != 0; }
+static const menu_item_t *lib_item(const menu_t *m, int row) { return &m->c->item[m->row[row] & ~MENU_ROW_LIB]; }
+
 void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,
                int start_idx) {
     memset(m, 0, sizeof *m);
@@ -30,10 +43,14 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
     m->default_idx = (int8_t)(default_idx >= 0 && default_idx < n ? default_idx : -1);
     m->running_idx = (int8_t)(running_idx >= 0 && running_idx < n ? running_idx : -1);
     m->click_row = -1;
+    m->fetch = m->fetch_pct = -1;
     for (int i = 0; i < n; i++)
         if (rom_entry_servable(&e[i]) && !hidden(m, i)) m->row[m->nrows++] = (uint8_t)i;
+    for (int k = 0; c && k < c->n && k < MENU_ITEMS_MAX; k++)
+        if (library_row(&c->item[k], e, n)) m->row[m->nrows++] = (uint8_t)(MENU_ROW_LIB | k);
     int hl = -1, def = -1;
     for (int r = 0; r < m->nrows; r++) {
+        if (is_lib(m, r)) continue;
         if (m->row[r] == start_idx) hl = r;
         if (m->row[r] == m->default_idx) def = r;
     }
@@ -44,9 +61,22 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
     m->counting = secs > 0 && m->nrows > 0;
 }
 
-int menu_chosen(const menu_t *m) { return m->nrows ? m->row[m->hl] : -1; }
+int menu_chosen(const menu_t *m) { return m->nrows && !is_lib(m, m->hl) ? m->row[m->hl] : -1; }
+int menu_row_library(const menu_t *m, int row) { return is_lib(m, row) ? (int)(m->row[row] & ~MENU_ROW_LIB) : -1; }
 
-const char *menu_row_name(const menu_t *m, int row) { return menu_entry_name(m, m->row[row]); }
+void menu_fetch_progress(menu_t *m, int pct) {
+    if (m->fetch >= 0) m->fetch_pct = (int8_t)(pct < 0 ? 0 : pct > 100 ? 100 : pct);
+}
+void menu_fetch_failed(menu_t *m) {
+    if (m->fetch < 0) return;
+    m->fetch = m->fetch_pct = -1;
+    m->fetch_failed = true;
+}
+
+const char *menu_row_name(const menu_t *m, int row) {
+    if (is_lib(m, row)) { const menu_item_t *it = lib_item(m, row); return it->name[0] ? it->name : "Kickstart"; }
+    return menu_entry_name(m, m->row[row]);
+}
 const char *menu_entry_name(const menu_t *m, int idx) {
     const menu_item_t *it = item_of(m, idx);
     if (it && it->name[0]) return it->name;
@@ -55,21 +85,22 @@ const char *menu_entry_name(const menu_t *m, int idx) {
     return k ? k : (e->kick ? "Kickstart" : "ROM image");
 }
 const char *menu_row_note(const menu_t *m, int row) {
+    if (is_lib(m, row)) { const menu_item_t *it = lib_item(m, row); return it->note[0] ? it->note : "from ROM:"; }
     const menu_item_t *it = item_of(m, m->row[row]);
     return it ? it->note : "";
 }
-bool menu_row_is_default(const menu_t *m, int row) { return m->row[row] == m->default_idx; }
-bool menu_row_is_running(const menu_t *m, int row) { return m->row[row] == m->running_idx; }
+bool menu_row_is_default(const menu_t *m, int row) { return !is_lib(m, row) && m->row[row] == m->default_idx; }
+bool menu_row_is_running(const menu_t *m, int row) { return !is_lib(m, row) && m->row[row] == m->running_idx; }
 
 bool menu_more_above(const menu_t *m) { return m->top > 0; }
 bool menu_more_below(const menu_t *m) { return m->top + MENU_ROWS_VISIBLE < m->nrows; }
 
 int menu_countdown_secs(const menu_t *m) { return m->counting ? (m->remaining_ms + 999) / 1000 : 0; }
 
-// Stops the countdown; true if it was running (the status line changes).
+// Stops the countdown, and clears "Fetch failed": true if the status line changes.
 static bool stop(menu_t *m) {
-    bool was = m->counting;
-    m->counting = false;
+    bool was = m->counting || m->fetch_failed;
+    m->counting = m->fetch_failed = false;
     return was;
 }
 
@@ -91,10 +122,27 @@ static menu_action_t need_row(const menu_t *m, menu_action_t act, bool stopped) 
     return m->nrows ? act : (stopped ? MA_REDRAW : MA_NONE);
 }
 
+// Boot (Return, Enter, the button, a double click): the highlighted board image ends the menu; a library row starts
+// its fetch; while one runs, nothing.
+static menu_action_t boot(menu_t *m, bool stopped) {
+    if (!m->nrows || m->fetch >= 0) return stopped ? MA_REDRAW : MA_NONE;
+    if (!is_lib(m, m->hl)) return MA_BOOT;
+    m->fetch = (int8_t)(m->row[m->hl] & ~MENU_ROW_LIB);
+    m->fetch_pct = -1;
+    return MA_REDRAW;
+}
+
+// Esc, the Cancel button: a fetch running is cancelled (the menu stays), else the menu is.
+static menu_action_t cancel(menu_t *m) {
+    if (m->fetch < 0) return MA_CANCEL;
+    m->fetch = m->fetch_pct = -1;
+    return MA_REDRAW;
+}
+
 // Set default: the ★ moves to the highlighted row and the menu stays (the caller saves it when the menu ends, however
 // it ends), so one can set 3.1 as the default and then boot 3.2 once.
 static menu_action_t set_default(menu_t *m, bool stopped) {
-    if (!m->nrows) return stopped ? MA_REDRAW : MA_NONE;
+    if (!m->nrows || is_lib(m, m->hl)) return stopped ? MA_REDRAW : MA_NONE;
     int8_t idx = (int8_t)m->row[m->hl];
     if (idx == m->default_idx) return stopped ? MA_REDRAW : MA_NONE;
     m->default_idx = idx;
@@ -107,8 +155,8 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     bool stopped = stop(m);
     int n = -1;
     switch (raw) {
-    case K_ESC: return MA_CANCEL;
-    case K_RETURN: case K_ENTER: return need_row(m, MA_BOOT, stopped);
+    case K_ESC: return cancel(m);
+    case K_RETURN: case K_ENTER: return boot(m, stopped);
     case K_D: return set_default(m, stopped);
     case K_DOWN: case K_RIGHT: return m->nrows ? go(m, (m->hl + 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
     case K_UP: case K_LEFT: return m->nrows ? go(m, (m->hl + m->nrows - 1) % m->nrows, stopped) : need_row(m, MA_NONE, stopped);
@@ -122,9 +170,9 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
 
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     bool stopped = stop(m);
-    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return need_row(m, MA_BOOT, stopped);
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return boot(m, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return set_default(m, stopped);
-    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return MA_CANCEL;
+    if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return cancel(m);
     int scroll = MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_UP_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_above(m) ? -1
                : MENU_IN(x, y, MENU_ARROW_X, MENU_ARROW_DOWN_Y, MENU_ARROW_W, MENU_ARROW_H) && menu_more_below(m) ? 1 : 0;
     if (scroll) {   // a row up or down; the highlight stays on screen
@@ -139,7 +187,11 @@ menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
         if (r < m->nrows) {
             bool dbl = m->click_row == r && now_ms - m->click_ms <= MENU_DOUBLE_MS;   // uint32 arithmetic: wraps right
             m->click_row = -1;
-            if (dbl) { m->hl = (uint8_t)r; return MA_BOOT; }
+            if (dbl) {
+                if (m->fetch >= 0) return go(m, r, stopped);   // a fetch runs: no second Boot
+                m->hl = (uint8_t)r;
+                return boot(m, true);
+            }
             m->click_row = (int8_t)r;
             m->click_ms = now_ms;
             return go(m, r, stopped);
@@ -155,7 +207,11 @@ menu_action_t menu_tick(menu_t *m, uint32_t now_ms) {
     m->tick_ms = now_ms;
     if (!m->counting || dt == 0) return MA_NONE;
     int before = menu_countdown_secs(m);
-    if (dt >= m->remaining_ms) { m->remaining_ms = 0; m->counting = false; return MA_BOOT; }
+    if (dt >= m->remaining_ms) {   // run out: boots a board image; on a library row it only stops (never a fetch)
+        m->remaining_ms = 0;
+        m->counting = false;
+        return m->nrows && !is_lib(m, m->hl) ? MA_BOOT : MA_REDRAW;
+    }
     m->remaining_ms = (uint16_t)(m->remaining_ms - dt);
     return menu_countdown_secs(m) != before ? MA_REDRAW : MA_NONE;
 }

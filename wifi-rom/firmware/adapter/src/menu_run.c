@@ -58,6 +58,7 @@ void menu_run_start(menu_run_t *r, const rom_entry_t *e, int n, int default_idx,
     if ((r->has_font = font != NULL)) r->font = *font;
     r->has_cfg = menu_config_load(&r->cfg);   // false: the defaults are in it
     r->chosen = -1;
+    r->f_idx = -1;
     r->runs = 1;
     for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
     // The program runs, so it isn't in a FINAL loop: its own FINAL and MAGIC go in (they are the banner's, unless it
@@ -97,18 +98,95 @@ static void confirm(menu_run_t *r, uint32_t us) {
     r->t_confirm = us;
 }
 
+// The menu ends with action a on entry `chosen` (-1 for a Cancel).
+static void end(menu_run_t *r, menu_action_t a, int chosen, uint32_t us) {
+    r->action = (uint8_t)a;
+    r->chosen = (int8_t)(a == MA_CANCEL ? -1 : chosen);
+    put16(MP_TARGET, a == MA_CANCEL ? MENU_TG_CANCEL : MENU_TG_BOOT);
+    put16(MP_STATUS, MENU_ST_DONE);
+    r->status = MR_DONE;
+    r->t_done = us;
+}
+
 // The model's answer to an event: redraw what changed, or end with an action.
 static void act(menu_run_t *r, menu_action_t a, uint32_t us) {
     if (a == MA_REDRAW) {
         menu_lines_t d = menu_render_dirty(&r->prev, &r->m);
         if (d.first <= d.last) redraw(r, d.first, d.last);
     } else if (a == MA_BOOT || a == MA_SET_DEFAULT || a == MA_CANCEL) {
-        r->action = (uint8_t)a;
-        r->chosen = (int8_t)(a == MA_CANCEL ? -1 : menu_chosen(&r->m));
-        put16(MP_TARGET, a == MA_CANCEL ? MENU_TG_CANCEL : MENU_TG_BOOT);
-        put16(MP_STATUS, MENU_ST_DONE);
-        r->status = MR_DONE;
-        r->t_done = us;
+        end(r, a, menu_chosen(&r->m), us);
+    }
+}
+
+// ---- the fetch (menu_run.h)
+
+bool menu_run_want(const menu_run_t *r, uint32_t *crc, uint32_t *size) {
+    bool on = r->status == MR_SHOWN && r->m.fetch >= 0 && r->f_size && r->f_idx < 0 && !r->f_failed;
+    *crc = on ? r->f_crc : 0;
+    *size = on ? r->f_size : 0;
+    return on;
+}
+
+void menu_run_fetch_bytes(menu_run_t *r, uint32_t bytes) {
+    if (bytes > r->f_bytes || bytes == 0) r->f_ms = r->ms;   // progress (or a new start): the timeout starts over
+    r->f_bytes = bytes;
+}
+
+void menu_run_fetch_failed(menu_run_t *r) { r->f_failed = true; }
+
+// The entry at old index i, found in e[0..n) by where it is and its CRC: its new index, or -1.
+static int carry(const menu_run_t *r, int i, const rom_entry_t *e, int n) {
+    if (i < 0 || i >= r->n) return -1;
+    for (int j = 0; j < n; j++)
+        if (e[j].offset == r->e[i].offset && e[j].crc32 == r->e[i].crc32) return j;
+    return -1;
+}
+
+void menu_run_fetched(menu_run_t *r, const rom_entry_t *e, int n, int idx) {
+    if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
+    if (idx < 0 || idx >= n) { r->f_failed = true; return; }
+    // The menu's indices follow their images into the new list (Set default's star is saved at the hand-over).
+    int def = carry(r, r->default_idx, e, n), run = carry(r, r->running_idx, e, n), start = carry(r, r->start_idx, e, n);
+    int mdef = carry(r, r->m.default_idx, e, n), mrun = carry(r, r->m.running_idx, e, n);
+    for (int i = 0; i < n; i++) r->e[i] = e[i];   // a struct copy: aligned word accesses, also from the USB RAM
+    r->n = n;
+    r->default_idx = def; r->running_idx = run; r->start_idx = start;
+    r->m.default_idx = (int8_t)mdef; r->m.running_idx = (int8_t)mrun;
+    r->f_idx = (int8_t)idx;
+}
+
+// Before an event: what the link reported, into the model. MA_BOOT: the image is in, the menu ends; MA_REDRAW: the
+// status line changes (progress, or failed: no progress for MENU_FETCH_IDLE_MS, or a WRITE failed).
+static menu_action_t fetch_step(menu_run_t *r) {
+    if (r->m.fetch < 0) return MA_NONE;
+    if (r->f_idx >= 0) return MA_BOOT;
+    if (r->f_failed || r->ms - r->f_ms > MENU_FETCH_IDLE_MS) {
+        printf("switch    menu: fetch of %08lx FAILED (%s, %lu of %lu bytes)\n", (unsigned long)r->f_crc,
+               r->f_failed ? "the upload failed" : "no progress for 60 s", (unsigned long)r->f_bytes,
+               (unsigned long)r->f_size);
+        menu_fetch_failed(&r->m);
+        return MA_REDRAW;
+    }
+    if (r->f_bytes) menu_fetch_progress(&r->m, (int)((uint64_t)r->f_bytes * 100u / r->f_size));
+    return r->m.fetch_pct != r->prev.fetch_pct ? MA_REDRAW : MA_NONE;
+}
+
+// After an event: the model started a fetch (want it) or dropped one (Esc, or failed: want nothing).
+static void fetch_follow(menu_run_t *r) {
+    if (r->m.fetch == r->prev.fetch) return;
+    if (r->m.fetch >= 0) {
+        const menu_item_t *it = &r->cfg.item[r->m.fetch];
+        r->f_crc = it->crc;
+        r->f_size = it->size;
+        r->f_bytes = 0;
+        r->f_ms = r->ms;
+        r->f_idx = -1;
+        r->f_failed = false;
+        r->fetches++;
+        printf("switch    menu: fetching %08lx (%lu bytes) over Wi-Fi\n", (unsigned long)it->crc, (unsigned long)it->size);
+    } else {
+        if (!r->m.fetch_failed) printf("switch    menu: fetch of %08lx cancelled\n", (unsigned long)r->f_crc);
+        r->f_crc = r->f_size = 0;
     }
 }
 
@@ -127,7 +205,14 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
     uint8_t op = r->ev;
     r->ev = 0;
     r->prev = r->m;
-    // The countdown first, on the adapter's clock: whatever the event, the time has passed.
+    // The fetch's news first (the image in: the menu ends, booting it), then the countdown, on the adapter's clock:
+    // whatever the event, the time has passed.
+    menu_action_t f = fetch_step(r);
+    if (f == MA_BOOT) {
+        printf("switch    menu: fetched %08lx: entry %d, booting it once\n", (unsigned long)r->f_crc, r->f_idx);
+        end(r, MA_BOOT, r->f_idx, us);
+        return;
+    }
     menu_action_t a = menu_tick(&r->m, r->ms);
     if (a == MA_BOOT) { act(r, a, us); return; }
     menu_action_t b2 = MA_NONE;
@@ -143,7 +228,8 @@ static void event_byte(menu_run_t *r, uint8_t b, uint32_t us) {
     } else {
         r->ticks++;
     }
-    act(r, b2 != MA_NONE ? b2 : a, us);
+    act(r, b2 != MA_NONE ? b2 : a != MA_NONE ? a : f, us);
+    fetch_follow(r);
 }
 
 // A control byte (R, P, F: the restore) after the confirm. While the menu shows it means the 68000 took the way out
@@ -253,6 +339,10 @@ void menu_run_log(const menu_run_t *r) {
                (unsigned long)(((r->t_done ? r->t_done : r->t_last) - r->t_confirm) / 1000));
     printf("switch    menu: longest render %lu us, longest time off the bus (LED, link) %lu us\n",
            (unsigned long)r->render_us_max, (unsigned long)r->busy_us_max);
+    if (r->fetches)
+        printf("switch    menu: %lu fetch%s, the last %s (%lu of %lu bytes)\n", (unsigned long)r->fetches,
+               r->fetches == 1 ? "" : "es", r->f_idx >= 0 ? "arrived" : r->m.fetch_failed ? "failed" : "dropped",
+               (unsigned long)r->f_bytes, (unsigned long)r->f_size);
     if (r->status == MR_DONE)
         printf("switch    menu: %s%s%s%s, restore %s, %u run%s\n", names[r->action < 5 ? r->action : 0],
                r->chosen >= 0 ? " (entry chosen)" : "", r->lost ? " (the 68000 took the way out: lost or a chip reset)" : "",

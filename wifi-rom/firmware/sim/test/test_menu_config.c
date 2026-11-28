@@ -416,6 +416,28 @@ static void test_stage_pieces(void) {
     CHECK(!menu_config_commit(MENU_BUF_SIZE + 1));
 }
 
+// Library items (flag bit 1): board items first, then the ROM: library's, flags kept byte for byte; the in-place
+// readers (hidden, trigger) don't trip over them; 32 in all still fits.
+static void test_library_items(void) {
+    make_small(&cfg, "lib", 10);
+    cfg.n = 4;
+    cfg.item[2] = (menu_item_t){.crc = 0x33333333u, .size = 524288u, .flags = MENU_FLAG_LIBRARY, .name = "Kickstart 3.1", .note = ""};
+    cfg.item[3] = (menu_item_t){.crc = 0x44444444u, .size = 262144u, .flags = MENU_FLAG_LIBRARY, .name = "1.3", .note = "mine"};
+    uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n > 0);
+    memset(&got, 0x5a, sizeof got);
+    CHECK(menu_config_parse(blob, n, &got) && same(&got, &cfg));
+    CHECK(got.item[2].flags == MENU_FLAG_LIBRARY && got.item[3].flags == MENU_FLAG_LIBRARY && got.item[0].flags == 0);
+    CHECK(menu_config_find(&got, 0x44444444u, 262144u) == &got.item[3]);
+    CHECK(!menu_config_blob_hidden(blob, n, 0x33333333u, 524288u));
+    CHECK(menu_config_blob_hidden(blob, n, 0x22222222u, 524288u));   // the board's hidden item still read past them
+    CHECK(menu_config_blob_trigger(blob, n) == MENU_TRIGGER_DEF);
+    make_max(&cfg);   // 32 in all, the second half library items
+    for (int i = 16; i < MENU_ITEMS_MAX; i++) cfg.item[i].flags = MENU_FLAG_LIBRARY;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n == MENU_BLOB_MAX && menu_config_parse(blob, n, &got) && same(&got, &cfg));
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"parse_roundtrip: build then parse, at the limits", test_roundtrip},
@@ -425,6 +447,7 @@ int main(void) {
         {"the start-up trigger read in place", test_blob_trigger},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
+        {"library items (flag bit 1) parse, build and read in place", test_library_items},
         {"defaults_when_empty", test_defaults_when_empty},
         {"save + load alternate sectors, newest wins", test_save_load},
         {"save_power_cut (all ops x tear lengths, from A and B)", test_save_power_cut},

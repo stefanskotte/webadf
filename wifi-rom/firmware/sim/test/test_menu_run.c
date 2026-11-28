@@ -9,6 +9,7 @@
 #include "banner_layout.h"
 #include "banner_rom.h"
 #include "crc32.h"
+#include "flash_host.h"
 #include "harness.h"
 #include "link.h"
 #include "linkstub/link_stub.h"
@@ -290,6 +291,9 @@ untouched:
 // ---- the rig
 
 static uint8_t img[3][K256];
+static menu_item_t setup_lib[4];   // library items setup puts in the config (after none for the board), setup_nlib of them
+static int setup_nlib;
+static void (*setup_extra)(void);   // more for the store, after the three images (before the config and the scan)
 
 // Three images in the store, entry 0 the default and running. countdown: a config with that countdown (-1: none
 // stored). The region in RAM pseudo-random from the seed.
@@ -308,17 +312,19 @@ static void setup(unsigned seed, int countdown) {
         memcpy(img[i] + 4, pc, 4);
         CHECK(host_add_image(img[i], K256) != HOST_ADD_FAIL);
     }
+    if (setup_extra) setup_extra();
     if (countdown >= 0) {
         menu_config_t c;
         menu_config_defaults(&c);
         c.countdown = (uint8_t)countdown;
+        for (int k = 0; k < setup_nlib; k++) c.item[c.n++] = setup_lib[k];
         uint8_t blob[MENU_BUF_SIZE];
         uint32_t len = menu_config_build(&c, blob, sizeof blob);
         CHECK(len && menu_config_save(blob, len));
     }
     CHECK(romswitch_init(&sw));
     CHECK(romswitch_load(&sw, sw.current));
-    CHECK(sw.count == 3 && sw.current == 0 && rom_store_selected(sw.entries, sw.count) == 0);
+    CHECK((setup_extra || sw.count == 3) && sw.current == 0 && rom_store_selected(sw.entries, sw.count) == 0);
     romswitch_poll(&sw);   // started: the bus reads, no reset seen yet
     srand(seed);
     for (uint32_t i = 0; i < MENU_LEN; i++) orig[i] = ram[i] = (uint8_t)rand();
@@ -1521,7 +1527,7 @@ static void t_link_once_upload(void) {
     setup(70, -1);
     link_init(&lb, &sw);
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 3);   // HELLO: protocol 3
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 4);   // HELLO: protocol 4 (3: once images)
     for (int i = 0; i < 3; i++) make_payload(extra[i], K256, 40, (uint16_t)(70 + i), 700u + (unsigned)i);
     int idx = -1, cnt = 0;
     bool once = false;
@@ -1595,6 +1601,229 @@ static void t_once_gone_at_power_on(void) {
     CHECK(romswitch_load(&sw, sw.current));
 }
 
+// ---- the menu's fetch: a library row chosen, the main board uploads it over the link as a once image meanwhile
+
+static uint8_t libimg[2][K256];
+
+// Two ROM: library items (not on the board) in the config: libimg[0] "Kickstart 3.1", libimg[1] unnamed.
+static void lib_setup(unsigned seed, int countdown) {
+    for (int k = 0; k < 2; k++) {
+        make_payload(libimg[k], K256, 40, (uint16_t)(90 + k), 900u + seed * 2 + (unsigned)k);
+        memcpy(libimg[k] + 4, (const uint8_t[]){0x00, 0xfc, 0x00, 0xd2}, 4);   // the reset PC, as setup's
+        setup_lib[k] = (menu_item_t){.crc = crc32_update(0, libimg[k], K256), .size = K256, .flags = MENU_FLAG_LIBRARY};
+    }
+    strcpy(setup_lib[0].name, "Kickstart 3.1");
+    setup_nlib = 2;
+    open_menu(seed, countdown);
+    setup_nlib = 0;
+    link_init(&lb, &sw);
+}
+
+// The 68000's side by hand (run() would start over): the backup and the confirm; then events, each one's redraw copied.
+static void backup(cpu_t *c) {
+    c->crc = crc32_update(0, ram, MENU_LEN);
+    for (uint32_t i = 0; i < MENU_LEN; i++) CHECK(send(c, ram[i]));
+    for (int i = 3; i >= 0; i--) CHECK(send(c, (uint8_t)(c->crc >> (8 * i))));
+    CHECK(P(MP_STATUS) == MENU_ST_OK);
+    c->confirmed = true;
+    copy(c);
+}
+static int ev_key(cpu_t *c, uint8_t k) { CHECK(send(c, MENU_EV_KEY) && send(c, k)); return copy(c); }
+static int ev_tick(cpu_t *c, uint32_t ms) { now_us += ms * 1000u; CHECK(send(c, MENU_EV_TICK)); return copy(c); }
+
+static uint32_t le32_at(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+// HELLO's want (proto 4: the last 8 bytes, after the fw string's NUL). Also checks the frame's shape: what older main
+// boards read (26 bytes, then the fw string, up to the NUL) is as before.
+static void hello_want(uint32_t *crc, uint32_t *size) {
+    uint32_t n;
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 4);
+    const uint8_t *b = lb.tx + 4;
+    size_t fl = strlen((const char *)b + 26);
+    CHECK(fl > 9 && !memcmp(b + 26, "romserve ", 9) && n == 26 + fl + 1 + 8);
+    *crc = le32_at(b + n - 8);
+    *size = le32_at(b + n - 4);
+}
+
+static int write_begin(const uint8_t *p, uint32_t crc, int flags) {
+    uint8_t req[10] = {0x10};
+    uint32_t n;
+    for (int i = 0; i < 4; i++) { req[1 + i] = (uint8_t)(K256 >> (8 * i)); req[5 + i] = (uint8_t)(crc >> (8 * i)); }
+    req[9] = (uint8_t)flags;
+    (void)p;
+    return link_call(req, flags < 0 ? 9 : 10, &n);
+}
+static int write_data(const uint8_t *p, uint32_t from, uint32_t to) {
+    static uint8_t req[1 + 4 + 1024];
+    uint32_t n;
+    for (uint32_t pos = from; pos < to; pos += 1024) {
+        uint32_t len = to - pos < 1024 ? to - pos : 1024;
+        req[0] = 0x11;
+        for (int i = 0; i < 4; i++) req[1 + i] = (uint8_t)(pos >> (8 * i));
+        memcpy(req + 5, p + pos, len);
+        int st = link_call(req, 5 + len, &n);
+        if (st) return st;
+    }
+    return 0;
+}
+static int write_end(int *idx) {
+    uint32_t n;
+    int st = link_call((uint8_t[]){0x12}, 1, &n);
+    if (!st) *idx = (int8_t)lb.tx[4];
+    return st;
+}
+
+static const menu_run_t *R(void) { return menu_run_state(); }
+
+static void t_fetch_boots_once(void) {
+    lib_setup(80, 0);
+    cpu_t c = {0};
+    backup(&c);
+    uint32_t wc, ws, n;
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);                       // nothing wanted yet
+    CHECK(R()->m.nrows == 5 && menu_row_library(&R()->m, 3) == 0 && menu_row_library(&R()->m, 4) == 1);
+    // Set default on row 1 (img[1]) first: it must survive the store changing under the menu.
+    ev_key(&c, 0x4d);
+    ev_key(&c, 0x22);
+    ev_key(&c, 0x4d); ev_key(&c, 0x4d);              // the library's 3.1
+    CHECK(ev_key(&c, 0x44) > 0 && copied_first == MENU_STATUS_Y && copied_last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    CHECK(P(MP_STATUS) == MENU_ST_OK && R()->m.fetch == 0 && R()->fetches == 1);   // the menu stays
+    hello_want(&wc, &ws);
+    CHECK(wc == setup_lib[0].crc && ws == K256);
+    CHECK(ev_key(&c, 0x44) == 0 && P(MP_STATUS) == MENU_ST_OK && R()->fetches == 1);   // a second Boot: ignored
+    // Still BUSY for anything else: another image, the right one but kept (no once flag), the older 8-byte form, SELECT.
+    CHECK(write_begin(img[0], crc32_update(0, img[0], K256), 1) == 7);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 0) == 7 && write_begin(libimg[0], setup_lib[0].crc, -1) == 7);
+    CHECK(link_call((uint8_t[]){0x03, 2}, 2, &n) == 7);
+    CHECK(write_data(libimg[0], 0, 1024) == 7);      // no upload begun: BUSY, not "out of order"
+    // The upload: half, a tick (the percentage on the status line only), the rest, the end.
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0);
+    CHECK(write_data(libimg[0], 0, K256 / 2) == 0);
+    CHECK(R()->f_bytes == K256 / 2 && R()->m.fetch_pct == -1);   // into the model at the next event
+    CHECK(ev_tick(&c, 160) > 0 && copied_first == MENU_STATUS_Y && copied_last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    CHECK(R()->m.fetch_pct == 50);
+    CHECK(ev_tick(&c, 160) == 0);                    // no change: no redraw
+    CHECK(write_data(libimg[0], K256 / 2, K256) == 0);
+    int idx = -1;
+    CHECK(write_end(&idx) == 0 && idx == 3);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);                       // arrived: wanted no more
+    CHECK(P(MP_STATUS) == MENU_ST_OK);               // the menu ends at its next event
+    ev_tick(&c, 160);
+    CHECK(P(MP_STATUS) == MENU_ST_DONE && P(MP_TARGET) == MENU_TG_BOOT);
+    CHECK(R()->action == MA_BOOT && R()->chosen == 3 && R()->n == 4);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));
+    CHECK(serving(3) && sw.entries[3].once && sw.entries[3].crc32 == setup_lib[0].crc);
+    CHECK(rom_store_selected(sw.entries, sw.count) == 1);   // the default set in the menu: img[1], saved
+    // A reset: the once image goes, the default boots.
+    amiga_runs(100);
+    held_in_reset(600);
+    CHECK(stored(libimg[0], NULL) < 0 && sw.count == 3 && serving(1));
+}
+
+static void t_fetch_cancel(void) {
+    lib_setup(81, 0);
+    cpu_t c = {0};
+    backup(&c);
+    uint32_t wc, ws;
+    ev_key(&c, 0x05);                                // 5: the fifth row, the unnamed library item
+    ev_key(&c, 0x44);
+    hello_want(&wc, &ws);
+    CHECK(R()->m.fetch == 1 && wc == setup_lib[1].crc);
+    CHECK(write_begin(libimg[1], setup_lib[1].crc, 1) == 0 && write_data(libimg[1], 0, 8192) == 0);
+    CHECK(ev_key(&c, 0x45) > 0 && P(MP_STATUS) == MENU_ST_OK);   // Esc: the fetch, not the menu
+    CHECK(R()->m.fetch == -1 && !R()->m.fetch_failed);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);
+    CHECK(write_data(libimg[1], 8192, 9216) == 7);   // the upload's next frame: BUSY
+    int idx;
+    CHECK(write_end(&idx) == 7 && stored(libimg[1], NULL) < 0);
+    // Back to choosing: the same row again starts it over, and a board row boots as ever.
+    ev_key(&c, 0x44);
+    hello_want(&wc, &ws);
+    CHECK(R()->m.fetch == 1 && wc == setup_lib[1].crc && R()->fetches == 2);
+    ev_key(&c, 0x45);
+    ev_key(&c, 0x02);
+    ev_key(&c, 0x44);
+    CHECK(P(MP_STATUS) == MENU_ST_DONE && R()->chosen == 1);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(1) && sw.count == 3);
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0);
+}
+
+static void t_fetch_fails(void) {
+    // No progress for 60 s: "Fetch failed", back to choosing. Progress keeps it alive.
+    lib_setup(82, 0);
+    cpu_t c = {0};
+    backup(&c);
+    uint32_t wc, ws;
+    ev_key(&c, 0x04);
+    ev_key(&c, 0x44);
+    for (int t = 0; t < 250; t++) ev_tick(&c, 160);   // 40 s
+    CHECK(R()->m.fetch == 0);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[0], 0, 4096) == 0);
+    for (int t = 0; t < 300; t++) ev_tick(&c, 160);   // 48 s more, with bytes 40 s in: alive
+    CHECK(R()->m.fetch == 0 && R()->m.fetch_pct == 1);
+    int lines = 0;
+    for (int t = 0; t < 100 && R()->m.fetch == 0; t++) lines = ev_tick(&c, 160);   // past 60 s since the bytes
+    CHECK(R()->m.fetch == -1 && R()->m.fetch_failed && P(MP_STATUS) == MENU_ST_OK);
+    CHECK(lines > 0 && copied_first == MENU_STATUS_Y && copied_last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);
+    CHECK(write_data(libimg[0], 4096, 5120) == 7);
+    CHECK(ev_key(&c, 0x4c) > 0 && !R()->m.fetch_failed);   // the next key clears it
+    // A failed upload (a CRC mismatch at the end): failed at the next event.
+    ev_key(&c, 0x04);
+    ev_key(&c, 0x44);
+    CHECK(R()->m.fetch == 0);
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 0 && write_data(libimg[1], 0, K256) == 0);
+    int idx;
+    CHECK(write_end(&idx) == 4);
+    hello_want(&wc, &ws);
+    CHECK(wc == 0 && ws == 0);                       // failed: wanted no more, at once
+    ev_tick(&c, 160);
+    CHECK(R()->m.fetch == -1 && R()->m.fetch_failed && P(MP_STATUS) == MENU_ST_OK);
+    ev_key(&c, 0x45);                                // Esc: now the menu
+    CHECK(P(MP_STATUS) == MENU_ST_DONE);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(0) && sw.count == 3);
+}
+
+// The store filled with 512 KB images until no 256 KB one fits at the end, then one of them deleted: room only after
+// a compaction.
+static uint8_t big[512u * 1024u];
+static void fill_but_compactable(void) {
+    int k = 0;
+    while (rom_store_fits(K256)) {
+        make_payload(big, sizeof big, 40, (uint16_t)k, 5000u + (unsigned)k);
+        CHECK(host_add_image(big, sizeof big) != HOST_ADD_FAIL);
+        k++;
+    }
+    rom_entry_t e[ROM_STORE_MAX];
+    int n = rom_store_scan(e, ROM_STORE_MAX);
+    CHECK(n == 3 + k && rom_store_delete(&e[5]));
+    CHECK(!rom_store_fits(K256) && rom_store_free() >= K256);
+}
+
+static void t_fetch_never_compacts(void) {
+    // No room without a compaction (seconds of flash work beside the bus): no space (3), "Fetch failed", nothing moved.
+    setup_extra = fill_but_compactable;
+    lib_setup(83, 0);
+    setup_extra = NULL;
+    cpu_t c = {0};
+    backup(&c);
+    ev_key(&c, 0x4c);
+    ev_key(&c, 0x4c);                                // up, wrapping: the last but one row, the library's 3.1
+    ev_key(&c, 0x44);
+    CHECK(R()->m.fetch == 0);
+    uint32_t end0 = rom_store_end(), ops = (uint32_t)flash_host_ops();
+    CHECK(write_begin(libimg[0], setup_lib[0].crc, 1) == 3);
+    CHECK(rom_store_end() == end0 && (uint32_t)flash_host_ops() == ops);
+    ev_tick(&c, 160);
+    CHECK(R()->m.fetch == -1 && R()->m.fetch_failed);
+    ev_key(&c, 0x45);
+    CHECK(restore_and_leave(&c) == MENU_RES_PASS && serving(0));
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"menu run: program installed, state in the table's scratch", t_install},
@@ -1636,9 +1865,13 @@ int main(void) {
         {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
         {"start-up: a park store that lands late: no check, a plain boot", t_peek_late_park_store},
         {"start-up: the link answers while it watches; busy while it runs", t_peek_link_answers},
-        {"boot once: WRITE_BEGIN's once flag, LIST's bit 2, older form as today, proto 3", t_link_once_upload},
+        {"boot once: WRITE_BEGIN's once flag, LIST's bit 2, older form as today, proto 4", t_link_once_upload},
         {"boot once: runs after a RESTART, gone at the next reset, the default boots", t_once_gone_at_reset},
         {"boot once: gone at power-on (kept if nothing else can boot)", t_once_gone_at_power_on},
+        {"fetch: a library row fetched over the link while the menu shows, booted once, gone at the reset", t_fetch_boots_once},
+        {"fetch: Esc cancels it (the upload BUSY again), back to choosing", t_fetch_cancel},
+        {"fetch: no progress for 60 s, or a failed upload: Fetch failed, back to choosing", t_fetch_fails},
+        {"fetch: never compacts beside the bus (no space: Fetch failed)", t_fetch_never_compacts},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

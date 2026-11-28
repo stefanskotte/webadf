@@ -11,9 +11,13 @@
  *
  * Commands (payloads little-endian):
  *   0x01 HELLO        -> proto u8, role u8, count u8, current i8, selected i8, phase u8,
- *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string
- *                        (free: the largest image an upload can add now or after a compaction)
- *                        proto: 3 (2 before once images: no WRITE_BEGIN flags, no LIST bit 2).
+ *                        serving crc u32, reads u32, late u32, switches u32, free u32, fw string,
+ *                        then (proto 4) a NUL, want_crc u32, want_size u32: the last 8 bytes
+ *                        (free: the largest image an upload can add now or after a compaction; want: the image the
+ *                        boot menu is fetching (a library row chosen: menu_model.h), 0, 0 when none: upload it with
+ *                        WRITE_BEGIN's once flag while the menu runs, see BUSY. Older main boards read the fw string up
+ *                        to the NUL, so the want never shows in it.)
+ *                        proto: 4 (3 before the want; 2 before once images: no WRITE_BEGIN flags, no LIST bit 2).
  *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
  *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 5 the start-up check
  *                        runs (at a reset: well under a ms, or until the keyboard's power-up stream ends), 6 the boot
@@ -75,6 +79,13 @@
  * answers 7 too (it re-checks the config record: ~1 ms inside the loop that follows the Amiga). HELLO, LIST, LOG and
  * READ answer as ever (LIST and READ from the list as it is: the store can't change meanwhile; HELLO's free is the
  * value from before).
+ * The one exception, the boot menu's fetch: while HELLO's want names an image, WRITE_BEGIN of exactly it (size, crc,
+ * flags 1: a once image), and WRITE_DATA/END of that upload, are taken (the store changes then: an image added, other
+ * once images deleted). No compaction then (it could take seconds beside the bus): no room without one is 3. Each
+ * frame's flash work holds the adapter's loop for a few ms at most (a sector erase); the menu's channel is
+ * handshaked, so the 68000 just waits. The bytes are the menu's progress; a failure (any status but 0) its "Fetch
+ * failed"; WRITE_END's image is what the menu boots, once, at its next event. Once the want is gone (Esc on the
+ * Amiga, the fetch failed, the image in), the upload's next frame is 7 again.
  * While the start-up check only watches (the Amiga held in reset, phase 0) everything is answered as ever: romswitch
  * follows the bus then too, so link_poll is called from that loop.
  */
@@ -103,10 +114,11 @@
 #include "pico/platform.h"
 #include "rom_bus.h"
 #include "menu_config.h"
+#include "menu_run.h"
 #include "rom_store.h"
 
 #define LINK_SPI spi1
-#define PROTO 3   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2
+#define PROTO 4   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch)
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -296,13 +308,41 @@ static bool busy_refused(uint8_t cmd) {
     }
 }
 
+// The boot menu's state while it runs (its fetch: menu_run.h), else NULL.
+static menu_run_t *menu_now(void) { return SW->phase == ROMSWITCH_MENU ? menu_run_state() : NULL; }
+
+// While the menu runs: is this WRITE_* part of the upload of the image it wants (BUSY's exception)?
+static bool fetch_write(uint8_t cmd, const uint8_t *a, uint32_t na) {
+    menu_run_t *r = menu_now();
+    uint32_t crc, size;
+    if (!r || !menu_run_want(r, &crc, &size)) return false;
+    if (cmd == 0x10) return na == 9 && get32(a) == size && get32(a + 4) == crc && a[8] == 1;
+    if (cmd == 0x11 || cmd == 0x12) return L->writing && L->w_once && L->w_size == size && L->w_crc == crc;
+    return false;
+}
+
+static int handle_cmd(uint32_t n, uint32_t *plen, bool busy);
+
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
 static int handle(uint32_t n, uint32_t *plen) {
+    uint8_t cmd = L->rx[0];
+    bool busy = romswitch_banner_up(SW), fetching = busy && fetch_write(cmd, L->rx + 1, n - 1);
+    if (busy && busy_refused(cmd) && !fetching) return ST_BUSY;
+    int st = handle_cmd(n, plen, busy);
+    if (fetching) {   // the menu's fetch: its progress, its failure, its image
+        menu_run_t *r = menu_now();
+        if (st != ST_OK) menu_run_fetch_failed(r);
+        else if (cmd == 0x10) menu_run_fetch_bytes(r, 0);
+        else if (cmd == 0x11) menu_run_fetch_bytes(r, L->w_pos);
+        else menu_run_fetched(r, SW->entries, SW->count, (int8_t)*(volatile uint8_t *)(L->tx + 4));
+    }
+    return st;
+}
+
+static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
     const uint8_t *a = L->rx + 1;
     uint8_t *o = L->tx + 4, *p = o;
     uint32_t na = n - 1;
-    bool busy = romswitch_banner_up(SW);
-    if (busy && busy_refused(L->rx[0])) return ST_BUSY;
     switch (L->rx[0]) {
     case 0x01: {   // HELLO
         *p++ = PROTO;
@@ -321,6 +361,11 @@ static int handle(uint32_t n, uint32_t *plen) {
         if (!busy) L->free = rom_store_free();
         p = put32(p, L->free);
         for (const char *fw = "romserve " __DATE__ " " __TIME__; *fw; fw++) *(volatile uint8_t *)p++ = (uint8_t)*fw;
+        *(volatile uint8_t *)p++ = 0;   // proto 4: the fw string ends; the want follows (the last 8 bytes)
+        uint32_t wcrc = 0, wsize = 0;
+        menu_run_t *r = menu_now();
+        if (r) menu_run_want(r, &wcrc, &wsize);
+        p = put32(put32(p, wcrc), wsize);
         break;
     }
     case 0x02: {   // LIST
@@ -446,7 +491,7 @@ static int handle(uint32_t n, uint32_t *plen) {
         }
         if (rom_store_full()) return ST_SPACE;   // ROM_STORE_MAX live: a scan would never list another
         if (!rom_store_fits(size)) {   // compact first, if that would make it fit
-            if (rom_store_free() < size) return ST_SPACE;
+            if (busy || rom_store_free() < size) return ST_SPACE;   // (the menu's fetch: never beside the bus)
             printf("link      upload: compacting the store to make room\n");
             uint32_t t0 = time_us_32();
             int r = 1;

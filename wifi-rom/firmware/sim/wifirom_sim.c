@@ -17,7 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "crc32.h"
 #include "hardware/flash.h"
+#include "link.h"
+#include "link_stub.h"
 #include "rom_bus.h"
 #include "rom_image_sim.h"
 #include "romswitch.h"
@@ -225,6 +228,94 @@ int wifirom_sim_select(int i) {
     return ok;
 }
 
+// ---- a main board on adapter A's link (link.c, on the host stand-ins of sim/test/linkstub)
+
+link_stub_dma_t link_stub_dma;
+bool link_stub_ncs = true, link_stub_ready;
+static link_buf_t lb;
+static bool link_up;
+
+// One exchange as the main board makes it (request, READY, the response read): the status, or -1 (no READY).
+static int link_call(const uint8_t *req, uint32_t n, uint32_t *plen) {
+    memcpy(lb.rx, req, n);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - n;   // the receive DMA (channel 0) took n bytes
+    link_poll();
+    if (!link_stub_ready) return -1;
+    uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+    *plen = len - 2;
+    int st = lb.tx[3];
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);   // the response read: idle again
+    link_poll();
+    return st;
+}
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+
+/*
+ * The script's `fetch <file>[,<KB per frame>]`: a main board that answers the boot menu's want (HELLO proto 4) with
+ * that image, as Task 2's watch will: once the menu wants exactly it (crc32 and size), WRITE_BEGIN (once), WRITE_DATA
+ * a few KB a frame (default 16: about 800 KB/s), WRITE_END; a want that goes (Esc) stops the upload; afterwards it is
+ * armed again (the next time the menu wants it). 16-bit (one adapter) only.
+ */
+static struct { uint8_t *img; uint32_t size, crc, pos, per_frame; bool on; } fx;
+
+int wifirom_sim_fetch(const char *arg) {
+    char path[512];
+    unsigned kb = 16;
+    snprintf(path, sizeof path, "%s", arg);
+    char *comma = strrchr(path, ',');
+    if (comma) { kb = (unsigned)atoi(comma + 1); *comma = 0; }
+    FILE *f = fopen(path, "rb");
+    if (!f || n_ad != 1) { if (f) fclose(f); fprintf(stderr, "wifirom: fetch: can't open %s (or not one adapter)\n", path); return 0; }
+    free(fx.img);
+    memset(&fx, 0, sizeof fx);
+    fx.img = malloc(1024u * 1024u);
+    fx.size = (uint32_t)fread(fx.img, 1, 1024u * 1024u, f);
+    fclose(f);
+    fx.crc = crc32_update(0, fx.img, fx.size);
+    fx.per_frame = (kb ? kb : 1) * 1024u;
+    select_adapter(&ad[0]);
+    if (!link_up) { link_init(&lb, &ad[0].sw); link_up = true; }
+    fprintf(stderr, "wifirom: fetch: %s armed (crc32 %08x, %u bytes, %u KB a frame)\n", path, fx.crc, fx.size, kb);
+    return 1;
+}
+
+static void fetch_frame(void) {
+    static uint8_t req[1 + 4 + 1024];
+    uint32_t n;
+    if (link_call((uint8_t[]){0x01}, 1, &n) != 0 || n < 26 + 9 || lb.tx[4] < 4) return;
+    uint32_t wcrc = le32(lb.tx + 4 + n - 8), wsize = le32(lb.tx + 4 + n - 4);
+    bool wanted = wcrc == fx.crc && wsize == fx.size;
+    if (!fx.on) {
+        if (!wanted) return;
+        req[0] = 0x10;
+        put_le32(req + 1, fx.size);
+        put_le32(req + 5, fx.crc);
+        req[9] = 1;   // once
+        int st = link_call(req, 10, &n);
+        fprintf(stderr, "wifirom: fetch: the menu wants it: WRITE_BEGIN %s (%d)\n", st ? "FAILED" : "ok", st);
+        fx.on = st == 0;
+        fx.pos = 0;
+        return;
+    }
+    if (!wanted) { fprintf(stderr, "wifirom: fetch: the want went (at %u bytes): upload stopped\n", fx.pos); fx.on = false; return; }
+    for (uint32_t sent = 0; sent < fx.per_frame && fx.pos < fx.size;) {
+        uint32_t len = fx.size - fx.pos < 1024 ? fx.size - fx.pos : 1024;
+        req[0] = 0x11;
+        put_le32(req + 1, fx.pos);
+        memcpy(req + 5, fx.img + fx.pos, len);
+        int st = link_call(req, 5 + len, &n);
+        if (st) { fprintf(stderr, "wifirom: fetch: WRITE_DATA at %u: %d, stopped\n", fx.pos, st); fx.on = false; return; }
+        fx.pos += len;
+        sent += len;
+    }
+    if (fx.pos < fx.size) return;
+    int st = link_call((uint8_t[]){0x12}, 1, &n);
+    fprintf(stderr, "wifirom: fetch: WRITE_END %s (%d), image %d\n", st ? "FAILED" : "ok", st, st ? -1 : (int8_t)lb.tx[4]);
+    fx.on = false;
+}
+
 // Once per frame, with the emulated time since start.
 void wifirom_sim_frame(uint64_t us) {
     now_us = us;
@@ -232,4 +323,5 @@ void wifirom_sim_frame(uint64_t us) {
         select_adapter(&ad[k]);
         if (ad[k].serving) romswitch_poll(&ad[k].sw);
     }
+    if (fx.img && n_ad == 1) { select_adapter(&ad[0]); fetch_frame(); }
 }

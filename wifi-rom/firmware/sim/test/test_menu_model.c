@@ -242,7 +242,107 @@ static void test_sizes(void) {
     make_entries(32); make_cfg(60);
     menu_init(&m, ent, 32, &cfg, 31, 31, 31);
     CHECK(m.nrows == 32 && m.hl == 31 && m.top == 20 && menu_countdown_secs(&m) == 60);
-    CHECK(sizeof(menu_t) <= 100);
+    CHECK(sizeof(menu_t) <= 140);   // 64 rows: the board's and the library's
+}
+
+// ---- library rows (MENU_FLAG_LIBRARY) and the fetch
+
+static void lib(uint32_t crc, uint32_t size, const char *name, const char *note) {
+    menu_item_t *it = &cfg.item[cfg.n++];
+    *it = (menu_item_t){.crc = crc, .size = size, .flags = MENU_FLAG_LIBRARY};
+    strcpy(it->name, name);
+    strcpy(it->note, note);
+}
+
+static void test_library_rows(void) {
+    make_entries(3); make_cfg(0);
+    hide(2);                                        // a board item, hidden
+    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
+    lib(ent[1].crc32, ent[1].size, "on the board", "");   // matches a stored image: skipped
+    lib(0xaaaa0003u, 1024u * 1024u, "too big", "");      // a 16-bit adapter can't serve 1 MB: skipped
+    lib(0xaaaa0004u, 256u * 1024u, "", "my note");
+    cfg.item[cfg.n] = (menu_item_t){.crc = 0xaaaa0005u, .size = 256u * 1024u, .flags = MENU_FLAG_LIBRARY | MENU_FLAG_HIDDEN};
+    cfg.n++;                                        // a hidden library item: skipped
+    menu_init(&m, ent, 3, &cfg, 0, 0, 0);
+    CHECK(m.nrows == 4);                            // entries 0, 1, then the library's 3.1 and the unnamed one
+    CHECK(menu_row_library(&m, 0) == -1 && menu_row_library(&m, 1) == -1);
+    CHECK(menu_row_library(&m, 2) == 1 && menu_row_library(&m, 3) == 4);
+    CHECK(!strcmp(menu_row_name(&m, 2), "Kickstart 3.1") && !strcmp(menu_row_note(&m, 2), "from ROM:"));
+    CHECK(!strcmp(menu_row_name(&m, 3), "Kickstart") && !strcmp(menu_row_note(&m, 3), "my note"));
+    CHECK(!menu_row_is_default(&m, 2) && !menu_row_is_running(&m, 2));
+    CHECK(!strcmp(menu_row_name(&m, 1), "on the board"));   // the matching item names the board's image
+    // The digits pick library rows too; menu_chosen has no entry for one.
+    CHECK(menu_key(&m, 0x03) == MA_REDRAW && m.hl == 2 && menu_chosen(&m) == -1);
+    // No config: no library rows (and none without the flag).
+    menu_init(&m, ent, 3, NULL, 0, 0, 0);
+    CHECK(m.nrows == 3);
+    // Only library rows (nothing on the board servable): the first highlighted.
+    make_cfg(0);
+    lib(0xaaaa0001u, 512u * 1024u, "a", "");
+    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
+    CHECK(m.nrows == 1 && m.hl == 0 && menu_chosen(&m) == -1);
+    // 32 entries and 32 library items: 64 rows.
+    make_entries(32); make_cfg(0);
+    for (int k = 0; k < MENU_ITEMS_MAX; k++) lib(0xbbbb0000u + (uint32_t)k, 256u * 1024u, "x", "");
+    menu_init(&m, ent, 32, &cfg, 0, 0, 0);
+    CHECK(m.nrows == 64 && menu_row_library(&m, 63) == 31);
+}
+
+static void test_fetch_keys(void) {
+    make_entries(2); make_cfg(0);
+    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 2);
+    CHECK(menu_key(&m, K_D) == MA_NONE && m.default_idx == 0);   // Set default on a library row: nothing
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_DEFAULT_Y + 5, 0) == MA_NONE && m.default_idx == 0);
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.fetch == 0 && m.fetch_pct == -1);   // a fetch, not the end
+    CHECK(menu_key(&m, K_RETURN) == MA_NONE && m.fetch == 0);    // a second Boot: ignored
+    CHECK(menu_key(&m, 0x43) == MA_NONE);                        // keypad Enter too
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_NONE && m.fetch == 0);
+    menu_fetch_progress(&m, 42);
+    CHECK(m.fetch_pct == 42);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 1 && m.fetch == 0);   // moving on is fine; the fetch goes on
+    CHECK(menu_key(&m, K_RETURN) == MA_NONE);                    // no Boot of a board row while it runs either
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && m.fetch == -1 && !m.fetch_failed);   // Esc: cancels the fetch only
+    CHECK(menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 1);       // back to choosing
+    // The Cancel button cancels a fetch the same way; the Boot button starts one.
+    menu_init(&m, ent, 2, &cfg, 0, 0, 2);
+    CHECK(m.hl == 0);                               // start_idx 2 is no entry: the default's row
+    m.hl = 2;
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_BOOT_Y + 5, 0) == MA_REDRAW && m.fetch == 0);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_REDRAW && m.fetch == -1);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 0) == MA_CANCEL);
+    // A double click on the library row starts it; a further double click (any row) doesn't end the menu.
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    menu_action_t a;
+    click_row(2, 1000, &a);
+    click_row(2, 1100, &a);
+    CHECK(a == MA_REDRAW && m.fetch == 0);
+    click_row(0, 2000, &a);
+    click_row(0, 2100, &a);
+    CHECK(a != MA_BOOT && m.fetch == 0 && m.hl == 0);
+    // Failed: back to choosing, "Fetch failed" until the next key.
+    menu_fetch_failed(&m);
+    CHECK(m.fetch == -1 && m.fetch_failed);
+    CHECK(menu_key(&m, K_HELP) == MA_REDRAW && !m.fetch_failed);
+    menu_fetch_failed(&m);                          // no fetch: nothing
+    menu_fetch_progress(&m, 10);
+    CHECK(!m.fetch_failed && m.fetch_pct == -1);
+}
+
+static void test_countdown_never_fetches(void) {
+    make_entries(2); make_cfg(3);
+    lib(0xaaaa0001u, 512u * 1024u, "Kickstart 3.1", "");
+    make_entries(0);                                // only the library row
+    menu_init(&m, ent, 0, &cfg, -1, -1, -1);
+    CHECK(menu_countdown_secs(&m) == 3);
+    menu_tick(&m, 0);
+    CHECK(menu_tick(&m, 3000) == MA_REDRAW && m.fetch == -1 && menu_countdown_secs(&m) == 0);   // it just stops
+    CHECK(menu_tick(&m, 9000) == MA_NONE);
+    make_entries(2);                                // a board image highlighted: it boots as ever
+    menu_init(&m, ent, 2, &cfg, 0, 0, 1);
+    menu_tick(&m, 0);
+    CHECK(menu_tick(&m, 3000) == MA_BOOT && menu_chosen(&m) == 1);
 }
 
 // The banner's stepping skips what ok() refuses, wrapping, and comes back to `from` if nothing else is usable.
@@ -390,6 +490,9 @@ int main(void) {
         {"geometry fits the screen", test_geometry},
         {"no rows", test_empty},
         {"32 rows, size", test_sizes},
+        {"library rows: after the board's, matching or unservable or hidden ones skipped", test_library_rows},
+        {"fetch: Boot on a library row, Esc/Cancel cancel it, a second Boot ignored, Set default nothing", test_fetch_keys},
+        {"fetch: the countdown never fetches (on a library row it only stops)", test_countdown_never_fetches},
         {"quick_switch_skips_hidden", test_quick_switch_skips_hidden},
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},

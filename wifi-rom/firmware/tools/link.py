@@ -180,7 +180,7 @@ def menu_build(cfg):
         if "crc" not in it or "size" not in it:
             raise ValueError(f"item {i}: needs crc and size")
         crc, size = _menu_u32(it["crc"], f"item {i} crc", 16), _menu_u32(it["size"], f"item {i} size", 10)
-        flags = 1 if it.get("hidden") else 0
+        flags = (1 if it.get("hidden") else 0) | (2 if it.get("library") else 0)   # bit 1: a ROM: library item
         body += struct.pack("<IIB", crc, size, flags)
         body += _menu_text(it.get("name", ""), MENU_NAME_MAX, f"item {i} name")
         body += _menu_text(it.get("note", ""), MENU_NOTE_MAX, f"item {i} note")
@@ -229,6 +229,8 @@ def menu_parse(b):
         crc, size, flags = struct.unpack("<IIB", take(9))
         cfg["items"].append({"crc": f"{crc:08x}", "size": size, "name": text(MENU_NAME_MAX, f"item {i} name"),
                              "note": text(MENU_NOTE_MAX, f"item {i} note"), "hidden": bool(flags & 1)})
+        if flags & 2:
+            cfg["items"][-1]["library"] = True   # fetched over Wi-Fi from ROM: when chosen in the menu
     if pos != len(b) - 4:
         raise ValueError("menu blob: bytes left over")
     return cfg
@@ -268,10 +270,17 @@ def cmd_hello(l):
     b = l.call(0x01)
     proto, role, count, cur, sel, phase = struct.unpack_from("<BBBbbB", b)
     crc, reads, late, switches, free = struct.unpack_from("<5I", b, 6)
-    print(f"{b[26:].decode(errors='replace')}  (link protocol {proto})")
+    fw, want = b[26:], None
+    if proto >= 4 and len(fw) >= 9 and fw[-9] == 0:   # proto 4: fw NUL, then want_crc, want_size (the last 8 bytes)
+        want = struct.unpack_from("<2I", fw, len(fw) - 8)
+        fw = fw[:-9]
+    name = fw.split(b"\0")[0].decode(errors="replace")
+    print(f"{name}  (link protocol {proto})")
     print(f"role {ROLE_NAMES[role]}; {count} image(s); serving {cur} (crc32 {crc:08x}); selected {sel}")
     print(f"free {free // 1024} KB (removed images' space included: an upload compacts first)")
     print(f"bus {reads} reads, {late} late; {switches} switches; phase {phase} ({PHASES.get(phase, '?')})")
+    if want and want[1]:
+        print(f"the boot menu is fetching crc32 {want[0]:08x}, {want[1]} bytes (upload it once while the menu runs)")
 
 
 def cmd_list(l):

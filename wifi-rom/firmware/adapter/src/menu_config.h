@@ -10,8 +10,12 @@
  *
  * The blob (the flash record's body and the link's MENU_SET/MENU_GET payload), little-endian:
  *   'WMN2' u32 magic, u16 total length (the whole blob, CRC included), u8 countdown, u8 trigger,
- *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden), u8 name_len + name,
+ *   u8 title_len + title, u8 n, n x { u32 crc32, u32 size, u8 flags (bit 0 hidden, bit 1 library), u8 name_len + name,
  *   u8 note_len + note }, u32 CRC-32 (crc32.h) of all the bytes before it.
+ * A library item (MENU_FLAG_LIBRARY) names a ROM of webadf's ROM: library that is not on the board: the menu lists it
+ * after the board's images (unless an entry has its crc and size: then it is that entry) and, chosen, fetches it over
+ * Wi-Fi (menu_model.h). The board's items come first, then the library's, n <= 32 in all. Flags are not checked:
+ * older adapters parse a library item as any other, and it names no entry, so they skip it.
  * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
  * writes 'WMN2'.
  * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger 0 = off,
@@ -34,6 +38,7 @@
 #define MENU_COUNTDOWN_MAX 60
 #define MENU_TITLE_DEF    "wifirom"
 #define MENU_FLAG_HIDDEN  0x01u
+#define MENU_FLAG_LIBRARY 0x02u   // a ROM: library item, fetched over Wi-Fi when chosen
 #define MENU_TRIGGER_OFF    0           // no start-up check
 #define MENU_TRIGGER_RMB    1           // the right mouse button held at a power-on or reset opens the menu
 #define MENU_TRIGGER_HELP   2           // Help held

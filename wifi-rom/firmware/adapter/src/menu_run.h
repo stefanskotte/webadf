@@ -41,7 +41,19 @@ typedef struct {
     uint8_t runs;                   // program starts seen (more than 1: a reset while it ran)
     bool lost;                      // it ended because the 68000 took the way out itself (a timeout, a chip reset)
     bool stalled;                   // no byte for the no-progress timeout after the confirm: waiting for a restore
+    // The fetch of a library row (menu_model.h), carried out by the main board over the link (link.c): the want is
+    // the model's fetch item while the menu shows; link.c reports bytes, a failure and the image's arrival here, and
+    // the menu's event path (the 68000's next event, a tick at the latest) turns them into the model's progress,
+    // "Fetch failed" or the end (MA_BOOT of the new image), so the screen only ever changes through the dirty lines.
+    uint32_t f_crc, f_size;         // the image wanted (the item's), 0 when none
+    uint32_t f_bytes;               // received so far
+    uint32_t f_ms;                  // menu clock at the fetch's start or its last bytes (MENU_FETCH_IDLE_MS)
+    uint32_t fetches;               // fetches started
+    int8_t f_idx;                   // the new image's entry index (in e[], refreshed) once it is in the store, else -1
+    bool f_failed;                  // link.c: a WRITE of it failed
 } menu_run_t;
+
+#define MENU_FETCH_IDLE_MS 60000u   // a fetch with no progress (no bytes) for this long fails
 
 // MR_LEFT: a reset before the confirm; the program, started again, leaves (STATUS LEAVE), RAM untouched.
 enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE, MR_LEFT };
@@ -93,6 +105,20 @@ menu_action_t menu_run_outcome(const menu_run_t *r, int *chosen);
 // The default the menu set (Set default), an entry index, or -1 if it set none (or never showed): romswitch saves it at
 // the hand-over, whatever the outcome.
 int menu_run_new_default(const menu_run_t *r);
+
+/*
+ * The fetch, for link.c (only while romswitch's phase is ROMSWITCH_MENU: the state is the table's then).
+ * want: true and the image {crc, size} while the menu shows and a fetch of it runs (not yet arrived or failed): HELLO
+ *   reports it, and the link takes WRITE_BEGIN/DATA/END (once) of exactly that image meanwhile.
+ * bytes: bytes of it received so far (progress; also resets the no-progress timeout).
+ * failed: a WRITE of it failed (no space, a CRC mismatch, a flash write): "Fetch failed", back to choosing.
+ * fetched: it is in the store: e[0..n) the store's entries now (menu order; they replace the menu's copy, whose
+ *   indices are carried over), idx the new image's. The menu ends at its next event, booting it once.
+ */
+bool menu_run_want(const menu_run_t *r, uint32_t *crc, uint32_t *size);
+void menu_run_fetch_bytes(menu_run_t *r, uint32_t bytes);
+void menu_run_fetch_failed(menu_run_t *r);
+void menu_run_fetched(menu_run_t *r, const rom_entry_t *e, int n, int idx);
 
 // printf's how it went.
 void menu_run_log(const menu_run_t *r);

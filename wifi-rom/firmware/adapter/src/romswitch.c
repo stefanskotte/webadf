@@ -561,6 +561,15 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
     return true;
 }
 
+// Where the menu's entry i (an index into its copy) is in the list now, if it is still there and servable; else -1.
+static int menu_entry_now(const romswitch_t *s, const menu_run_t *r, int i) {
+    if (i < 0 || i >= r->n) return -1;
+    for (int j = 0; j < s->count; j++)
+        if (s->entries[j].offset == r->e[i].offset && s->entries[j].crc32 == r->e[i].crc32)
+            return rom_entry_servable(&s->entries[j]) ? j : -1;
+    return -1;
+}
+
 // The menu program is in its FINAL loop (or lost): put the image it chose in place around it. Boot and the countdown
 // boot once; anything else goes back to the running image. A default set in the menu (Set default) is saved first,
 // whatever the outcome (here, with the 68000 parked: a flash write takes a while).
@@ -569,20 +578,19 @@ static void menu_hand_over(romswitch_t *s) {
     wifirom_sim_menu_event(1);
     s->shown_ms = now_ms() - s->phase_since;
     menu_run_log(r);
-    // The menu chose from its copy of the entries: the same list unless the store was rescanned meanwhile.
-#define SAME(i) ((i) >= 0 && (i) < s->count && (i) < r->n && s->entries[i].offset == r->e[i].offset && \
-                 s->entries[i].crc32 == r->e[i].crc32 && rom_entry_servable(&s->entries[i]))
+    // The menu chose from its copy of the entries (refreshed when a fetched image came in); the store may have been
+    // rescanned meanwhile (a fetch: once images deleted, one added), so its choices are found again by where they are.
     int d = menu_run_new_default(r);
     if (d >= 0) {
-        bool ok = SAME(d) && rom_store_select(&s->entries[d]);
-        printf("switch    menu: entry %d %s\n", d, ok ? "saved as the default" : "NOT saved as the default");
+        int j = menu_entry_now(s, r, d);
+        bool ok = j >= 0 && rom_store_select(&s->entries[j]);
+        printf("switch    menu: entry %d %s\n", j, ok ? "saved as the default" : "NOT saved as the default");
     }
     int i;
     menu_action_t a = menu_run_outcome(r, &i);
     s->restarting = true;
     s->next = s->current;
-    if (a != MA_CANCEL && SAME(i)) s->next = i;
-#undef SAME
+    if (a != MA_CANCEL && (i = menu_entry_now(s, r, i)) >= 0) s->next = i;
     s->trap_prog = PROG_NONE;
     hand_over(s);
 }

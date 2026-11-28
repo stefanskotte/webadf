@@ -267,6 +267,72 @@ static void test_status_line(void) {
     CHECK(count(pl, MENU_STATUS_X, MENU_STATUS_Y, MENU_STATUS_W, MENU_STATUS_H, 1) > 50);
 }
 
+static bool rows_same(const uint16_t *a, const uint16_t *b, int y0, int h) {
+    for (int y = y0; y < y0 + h; y++)
+        if (memcmp(&a[y * 40], &b[y * 40], 80) || memcmp(&a[MENU_PLANE_WORDS + y * 40], &b[MENU_PLANE_WORDS + y * 40], 80))
+            return false;
+    return true;
+}
+
+// A library row looks like a board row named the same with the note "from ROM:" and no marker; the fetch's status
+// line; a progress step redraws the status line only.
+static void test_library_and_fetch(void) {
+    make(3, 0, 0, 0, 0);
+    name_row(2, "Kickstart 3.1", "from ROM:");   // the reference: a board row
+    menu_init(&m, ent, 3, &cfg, 0, 0, 0);
+    menu_render_full(&m, NULL, NULL, pl2);
+    make(2, 0, 0, 0, 0);
+    cfg.item[cfg.n++] = (menu_item_t){.crc = 0xabcd0001u, .size = 512u * 1024u, .flags = MENU_FLAG_LIBRARY, .name = "Kickstart 3.1"};
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    CHECK(m.nrows == 3 && menu_row_library(&m, 2) == 0);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(rows_same(pl, pl2, row_y(2), MENU_ROW_H));
+    CHECK(rows_same(pl, pl2, 0, MENU_SCREEN_H));   // and the whole screen is the same
+    // Fetching: the status line changes, nothing else.
+    m2 = m;
+    m.hl = 2;
+    m2.hl = 2;
+    CHECK(menu_key(&m, 0x44) == MA_REDRAW && m.fetch == 0);
+    menu_lines_t d = menu_render_dirty(&m2, &m);
+    CHECK(d.first == MENU_STATUS_Y && d.last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    menu_render_full(&m2, NULL, NULL, pl2);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(rows_same(pl, pl2, 0, MENU_STATUS_Y) && !rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
+    CHECK(rows_same(pl, pl2, MENU_STATUS_Y + MENU_STATUS_H, MENU_SCREEN_H - MENU_STATUS_Y - MENU_STATUS_H));
+    // Progress: only the status line, and only when the percentage moves.
+    m2 = m;
+    menu_fetch_progress(&m, 0);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first == MENU_STATUS_Y && d.last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    m2 = m;
+    menu_fetch_progress(&m, 0);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first > d.last);
+    for (int p = 0; p <= 100; p += 7) {   // the text grows with the digits, and stays on the line
+        menu_fetch_progress(&m, p);
+        menu_render_full(&m, NULL, NULL, pl);
+        CHECK(count(pl, MENU_STATUS_X, MENU_STATUS_Y, MENU_STATUS_W, MENU_STATUS_H, 1) > 100);
+    }
+    menu_fetch_progress(&m, 100);
+    menu_render_full(&m, NULL, NULL, pl);
+    menu_fetch_progress(&m, 99);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
+    // A full-length name at 100% fits the status line.
+    strcpy(cfg.item[0].name, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_STATUS_X + MENU_STATUS_W, MENU_STATUS_Y, MENU_SCREEN_W - MENU_STATUS_X - MENU_STATUS_W, MENU_STATUS_H, 1) == 0);
+    CHECK(count(pl, MENU_STATUS_X + 70 * MENU_CHAR_W, MENU_STATUS_Y, 3 * MENU_CHAR_W, MENU_STATUS_H, 1) > 0);   // "cancel"'s end
+    // Failed: the status line again, different from both.
+    m2 = m;
+    menu_fetch_failed(&m);
+    d = menu_render_dirty(&m2, &m);
+    CHECK(d.first == MENU_STATUS_Y && d.last == MENU_STATUS_Y + MENU_STATUS_H - 1);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));
+    CHECK(count(pl2, MENU_STATUS_X, MENU_STATUS_Y, 12 * MENU_CHAR_W, MENU_STATUS_H, 1) > 30);
+}
+
 // The look is pinned by a CRC of one fixed render (fallback font). Change the look on purpose: look at menu.ppm (make
 // menu_png), then update GOLDEN_CRC from the line this prints.
 #define GOLDEN_CRC 0x94c36ccdu   // key hints "D default": a full-length running name fits beside them
@@ -329,6 +395,7 @@ int main(void) {
         {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
         {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
+        {"library row and the fetch's status line (dirty: that line only)", test_library_and_fetch},
     };
     return run_tests(t, sizeof t / sizeof t[0]);
 }

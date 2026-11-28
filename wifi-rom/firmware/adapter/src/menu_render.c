@@ -118,9 +118,33 @@ static void draw_button(ctx_t *c, int y, const char *label) {
          MENU_BTN_X + 2, MENU_BTN_X + MENU_BTN_W - 2);
 }
 
+// A fetch: "Fetching <name> over Wi-Fi... NN% · Esc cancel" (the percentage from the first bytes on).
+static void draw_fetch(ctx_t *c, const menu_t *m, int x, int y) {
+    const char *name = m->c ? m->c->item[m->fetch].name : "";
+    x = line_text(c, x, y, "Fetching ", 9, MENU_COL_BLACK);
+    x = line_text(c, x, y, name[0] ? name : "Kickstart", MENU_NAME_MAX, MENU_COL_BLACK);
+    x = line_text(c, x, y, " over Wi-Fi...", 14, MENU_COL_BLACK);
+    if (m->fetch_pct >= 0) {
+        char d[5] = {' '};
+        int n = 1, p = m->fetch_pct;
+        if (p >= 100) d[n++] = '1';
+        if (p >= 10) d[n++] = (char)('0' + p / 10 % 10);
+        d[n++] = (char)('0' + p % 10);
+        d[n++] = '%';
+        x = text(c, x, y, d, n, MENU_COL_BLACK, 0, MENU_SCREEN_W);
+    }
+    line_text(c, x, y, " \xb7 Esc cancel", 14, MENU_COL_BLACK);
+}
+
 static void draw_status(ctx_t *c, const menu_t *m) {
     int x = MENU_STATUS_X, y = MENU_STATUS_Y + TEXT_DY, secs = menu_countdown_secs(m);
-    if (secs > 0) {
+    if (m->fetch >= 0) {
+        draw_fetch(c, m, x, y);
+        return;
+    }
+    if (m->fetch_failed) {
+        x = line_text(c, x, y, "Fetch failed", 12, MENU_COL_BLACK);
+    } else if (secs > 0) {
         x = line_text(c, x, y, "Boots in ", 9, MENU_COL_BLACK);
         char d[3] = {0};
         int n = 0;
@@ -192,7 +216,9 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
         if (row_differs(a, b, r)) ADD(MENU_ROW_Y + r * MENU_ROW_H, MENU_ROW_H);
     if (menu_more_above(a) != menu_more_above(b)) ADD(MENU_ARROW_UP_Y, MENU_ARROW_H);
     if (menu_more_below(a) != menu_more_below(b)) ADD(MENU_ARROW_DOWN_Y, MENU_ARROW_H);
-    if (menu_countdown_secs(a) != menu_countdown_secs(b)) ADD(MENU_STATUS_Y, MENU_STATUS_H);
+    if (menu_countdown_secs(a) != menu_countdown_secs(b) || a->fetch != b->fetch || a->fetch_pct != b->fetch_pct ||
+        a->fetch_failed != b->fetch_failed)
+        ADD(MENU_STATUS_Y, MENU_STATUS_H);
     if (a->running_idx != b->running_idx) ADD(MENU_HINT_Y, MENU_HINT_H);
     if (d.last < d.first) return (menu_lines_t){0, -1};
     return d;
