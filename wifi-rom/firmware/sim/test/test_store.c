@@ -1,5 +1,6 @@
 // Host tests for the adapter's image store (rom_store.c). Run: make -C wifi-rom/firmware/sim/test
 #include <setjmp.h>
+#include <stdlib.h>
 #include <string.h>
 #include "crc32.h"
 #include "hardware/flash.h"
@@ -697,13 +698,15 @@ static void test_once_survives_compaction(void) {
 // Power cut during a keep or a delete of a once image, with each tear length: the store stays whole (every image
 // listed, good CRCs), the image is once or kept (keep) / there or gone (delete), and doing it again finishes it.
 static void test_cut_during_once_keep_delete(void) {
+    static const size_t more[] = {1, 2, 3, 5, 6, 7};   // inside the magic and inside the version word too
     for (int del = 0; del < 2; del++)
-        for (unsigned t = 0; t < NTEARS; t++) {
+        for (unsigned t = 0; t < NTEARS + 6; t++) {
+            size_t tear = t < NTEARS ? tears[t] : more[t - NTEARS];
             uint32_t offs[3];
             once3(offs);
             rom_entry_t e[ROM_STORE_MAX];
             rom_store_scan(e, ROM_STORE_MAX);
-            flash_host_cut_after(1, tears[t]);
+            flash_host_cut_after(1, tear);
             int cut = setjmp(flash_host_cut_jmp);
             if (!cut) { if (del) rom_store_delete(&e[1]); else rom_store_keep(&e[1]); }
             flash_host_cut_after(0, 0);
@@ -723,6 +726,51 @@ static void test_cut_during_once_keep_delete(void) {
             else CHECK(n == 3 && !e[1].once);
             CHECK(host_add_image(img[0], K256) != HOST_ADD_FAIL);   // and the store still takes an image
         }
+}
+
+// A delete torn inside the magic word (a bit-subset of WROM, not 0) is a removed image: the chain walks on over it by
+// its size word, so the later images stay listed and the end stays past them. A header torn while being written (bits
+// outside WROM: from erased towards WROM) still ends the chain.
+static void test_torn_magic(void) {
+    uint32_t magics[8] = {0x4D4F5200u, 0x4D4F0000u, 0x00005257u, 0x4D000057u};
+    srand(42);
+    for (int i = 4; i < 8; i++) magics[i] = WROM_MAGIC & (uint32_t)rand() & ~(1u << (rand() % 32));
+    for (int k = 0; k < 8; k++) {
+        if (magics[k] == WROM_MAGIC) magics[k] &= ~1u;
+        uint32_t offs[3];
+        once3(offs);
+        uint8_t page[FLASH_PAGE_SIZE];
+        memset(page, 0xff, sizeof page);
+        memcpy(page, &magics[k], 4);   // (little-endian host, as the RP2350)
+        flash_range_program(offs[1], page, FLASH_PAGE_SIZE);
+        CHECK(hdr_word(offs[1], 0) == magics[k]);
+        rom_entry_t e[ROM_STORE_MAX];
+        int n = rom_store_scan(e, ROM_STORE_MAX);
+        CHECK(n == 2 && e[0].offset == offs[0] && e[1].offset == offs[2] && rom_entry_crc_ok(&e[1]));
+        CHECK(rom_store_end() == offs[2] + span_of(K256));
+        uint32_t o = host_add_image(img[1], K256);   // the next upload goes past them, nothing overwritten
+        CHECK(o == offs[2] + span_of(K256));
+        n = rom_store_scan(e, ROM_STORE_MAX);
+        CHECK(n == 3 && rom_entry_crc_ok(&e[0]) && rom_entry_crc_ok(&e[1]) && rom_entry_crc_ok(&e[2]));
+        CHECK(rom_store_compact());   // and compaction reclaims it like any removed image
+        n = rom_store_scan(e, ROM_STORE_MAX);
+        CHECK(n == 3 && rom_store_end() == ROM_STORE_START + 3 * span_of(K256));
+    }
+    // A header half written: a bit-superset of WROM, version, size and CRC words all good: the chain ends there.
+    static const uint32_t supers[3] = {0xFF4F5257u, 0x4D4F52FFu, 0xFFFFFFFFu & ~0x00b00000u};
+    for (int k = 0; k < 3; k++) {
+        uint32_t offs[3];
+        once3(offs);
+        uint32_t end = rom_store_end();
+        flash_range_erase(end, FLASH_SECTOR_SIZE);
+        uint32_t w[4] = {supers[k], WROM_VERSION, K256, crc32_update(0, img[0], K256)};
+        uint8_t page[FLASH_PAGE_SIZE];
+        memset(page, 0xff, sizeof page);
+        memcpy(page, w, 16);
+        flash_range_program(end, page, FLASH_PAGE_SIZE);
+        rom_entry_t e[ROM_STORE_MAX];
+        CHECK(rom_store_scan(e, ROM_STORE_MAX) == 3 && rom_store_end() == end);
+    }
 }
 
 int main(void) {
@@ -753,6 +801,7 @@ int main(void) {
         {"once: delete clears the magic and the once mark", test_once_delete},
         {"once: compaction moves it still once", test_once_survives_compaction},
         {"once: cut during keep / delete (tear lengths)", test_cut_during_once_keep_delete},
+        {"a delete torn inside the magic is a removed image; a torn header still ends the chain", test_torn_magic},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }

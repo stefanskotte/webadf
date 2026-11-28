@@ -198,7 +198,8 @@ int rom_store_order(rom_entry_t *e, int n) {
     for (int j = 0; j < st.n; j++) {
         uint32_t want = st.order[j];
         for (int i = k; i < n; i++)
-            if (e[i].offset == want && !e[i].once) {   // (a once image is never placed by the order)   // bubble it down to k, keeping the rest in store order
+            // bubble it down to k, keeping the rest in store order (a once image is never placed by the order)
+            if (e[i].offset == want && !e[i].once) {
                 // (swaps, not a shift: GCC makes a shift into memmove, which the SDK puts in the full RAM)
                 for (int m = i; m > k; m--) { rom_entry_t t = e[m]; e[m] = e[m - 1]; e[m - 1] = t; }
                 k++;
@@ -242,10 +243,14 @@ static void walk_begin(walk_t *w) {
 
 // True if there is a header (live or removed) at w->off. A header is written last, so an image cut off by a
 // power loss has none and the chain ends there (the next write reuses the space).
+// Removed: any magic that is a bit-subset of 'WROM' other than 'WROM' itself (0, and every delete torn by a power cut:
+// a delete only clears WROM's bits, and never touches the size word, so the walk can still step over it). A header
+// being written goes from erased (0xFFFFFFFF) towards WROM, so a torn one has bits outside WROM: the chain ends there,
+// as an erased word does. Only the exact magic is live (served, listed, kept).
 static bool walk_node(walk_t *w) {
     if (w->stop || w->off + 16 > ROM_STORE_END) return false;
     const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + w->off);
-    if ((h[0] != WROM_MAGIC && h[0] != 0) || (h[1] & 0xffffu) != WROM_VERSION) return false;   // 1 or once
+    if ((h[0] & ~WROM_MAGIC) != 0 || (h[1] & 0xffffu) != WROM_VERSION) return false;   // version 1 or once
     uint32_t size = h[2];
     if (size == 0 || size > ROM_STORE_END - w->off - 16 || (size & 3)) return false;
     w->size = size;

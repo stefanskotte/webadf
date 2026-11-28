@@ -109,7 +109,9 @@ The server always sends `version` 1. In the adapter's own flash store the same h
 image (Boot once: deleted at the next reset or power-on): `version` 0xFFFF0001. Keeping it (Make default)
 programs the word to 1, which flash can do without an erase (bits 1 -> 0 only); deleting it does the same
 alongside clearing the magic. A reader of the store takes any `version` whose low half is 1, and treats only
-0xFFFF0001 as once (adapter/src/rom_bus.h).
+0xFFFF0001 as once (adapter/src/rom_bus.h). A once image is deleted at any reset the adapter detects, and
+that includes 300 ms with no ROM reads, such as a program running from RAM with the OS off. A magic word that
+is a bit-subset of 'WROM' but not 'WROM' itself (0, or a delete cut short by a power loss) is a removed image.
 
 **The server normalises, the device lays out.** webadf turns every upload into this one canonical form
 (section 6). The Pico takes care of the machine-specific layout:
