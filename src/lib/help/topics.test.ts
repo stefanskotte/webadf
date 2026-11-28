@@ -226,7 +226,7 @@ describe('second-drive states every caveat the operator asked for', () => {
     expect(all()).toMatch(/second internal drive/i);
   });
   it('big boxes: the external port is DF2 there', () => expect(all()).toMatch(/DF2/));
-  it('DF1 empties for about five seconds on Next disk', () => expect(all()).toMatch(/five seconds|5 seconds/i));
+  it('DF1 empties for a few seconds on Next disk (until the following disk has loaded)', () => expect(all()).toMatch(/few seconds after\s+Next disk/i));
   it('the next disk of the set, or a disk you mount into DF1 (spec 2026-10-14)', () => {
     expect(all()).toMatch(/next disk of the set/i);
     expect(all()).toMatch(/mount[^.]*into DF1/i);
@@ -236,7 +236,7 @@ describe('second-drive states every caveat the operator asked for', () => {
   });
   // A4 (2026-10-23) brings back the approved board's names in place of D4's "On": both choices are the stored 'df1'.
   it('names the choices Next disk of the set and Any disk', () => {
-    expect(bodyText('second-drive')).toMatch(/Choose\s+Next disk of the set\s+under/);
+    expect(bodyText('second-drive')).toMatch(/choose\s+Next disk of the set/);
     expect(bodyText('second-drive')).toMatch(/choose\s+Any disk\s+and mount/);
     expect(bodyText('second-drive')).not.toMatch(/Choose\s+On\s+under/);
   });
@@ -309,7 +309,10 @@ describe('cover-image says what the upload accepts and what Revert does', () => 
   it('names both buttons as they read on the page', () => {
     expect(all()).toMatch(/Change image/); expect(all()).toMatch(/Revert to default/);
   });
-  it('says the choice is per organization', () => expect(all()).toMatch(/your organization only/i));
+  it('says the choice is per organization, and that people you share with see it', () => {
+    expect(all()).toMatch(/belongs to your organization/i);
+    expect(all()).toMatch(/share your library with see yours/i);
+  });
 });
 
 // Disk at startup (2026-10-19, src/lib/boot-disk.ts): the setting, what No disk does, and when it does not apply.

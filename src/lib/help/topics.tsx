@@ -46,7 +46,7 @@ export const HELP_TOPICS = {
         <p>
           <strong>Folders.</strong> In the table, the library&apos;s first page lists each collection as a folder,
           before the titles that are in no collection. Open a folder to
-          see its titles; <em>↑ Library</em> takes you back. <em>All titles</em> does too. Collection names must differ, ignoring case.
+          see its titles; <em>↑ Library</em> takes you back (from <em>All titles</em> too). Collection names must differ, ignoring case.
         </p>
         <p>
           <strong>Pages.</strong> 48 titles to a page, unless you change <em>Per page</em> or{' '}
@@ -175,8 +175,8 @@ export const HELP_TOPICS = {
         <p>
           <strong>Firmware updates.</strong> Press <em>Update to &lt;version&gt;</em> on the card (several boards:
           tick <em>Select for update</em>), then confirm with your password (unless you turned that off in Settings).
-          The card shows <em>Downloading</em>, then <em>Applying — do not power off</em>. A version that
-          doesn&apos;t check in within 5 minutes is undone: <em>Update failed</em>.
+          The card shows <em>downloading</em>, then <em>applying — do not power off</em>; a version that doesn&apos;t
+          check in within 5 minutes is undone (<em>update failed</em>).
         </p>
         <p>
           <strong>Disk at startup.</strong> In <em>Board settings</em>, <em>Last disk</em> puts the
@@ -522,8 +522,8 @@ export const HELP_TOPICS = {
           leaves it alone.
         </p>
         <p>
-          <strong>Mounting.</strong> The mount button on a set&apos;s library card asks which disk, and which board if
-          you have more than one.
+          <strong>Mounting.</strong> <em>Mount…</em> in a set&apos;s ⋯ menu asks which disk, and which board if you have
+          more than one. The pencil by the set&apos;s name renames it.
         </p>
         <p>
           <strong>On the board&apos;s screen.</strong> A mounted disk of a set shows as <em>2/13</em> followed by its
@@ -549,8 +549,9 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>HFE images.</strong> Some games use tracks longer or stranger than a normal disk&apos;s (Turrican is
-          one), which an ADF cannot hold. An HFE image keeps them. If a board&apos;s firmware is too old for a
-          disk&apos;s longest track, mounting it says so.
+          one), which an ADF cannot hold. An HFE image keeps them. Only HFE v1 Amiga disks are taken: v3 and
+          non-Amiga images are refused when you add them. If a board&apos;s firmware is too old for a disk&apos;s
+          longest track, mounting it says so.
         </p>
         <p>
           <strong>Extract as ADF</strong> makes an ordinary, editable ADF copy of an HFE disk, when every part of it
@@ -609,8 +610,8 @@ export const HELP_TOPICS = {
           <em>Reset to default</em> restores the standard layout and keeps the rotation.
         </p>
         <p>
-          Your layout is used while the board runs; other screens use the standard
-          128×32 layout, with your status choice.
+          Your layout is used while a disk runs; other screens use the standard layout for your panel size, with your
+          status choice.
         </p>
         <GoodToKnow items={[
           'Display layouts need board firmware 1.7.1 or newer; the NFC icon 1.10.0; the status icon 1.15.0; rotation 1.17.0; the side arrow 1.18.0.',
@@ -649,8 +650,8 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          Choose <em>Next disk of the set</em> under <em>Second drive (DF1)</em> on the board&apos;s card and DF1 holds the
-          next disk of the set (an HD disk leaves it empty, as do the five seconds after <em>Next disk</em>). The other
+          Open <em>Second drive (DF1)</em> on the board&apos;s card with its arrow and choose <em>Next disk of the set</em>:
+          DF1 holds the next disk of the set (an HD disk leaves it empty, as do the few seconds after <em>Next disk</em>). The other
           radios are <em>Off</em>, <em>Network (PaulaNET)</em> and <em>Any disk</em>.
         </p>
         <p>
@@ -699,7 +700,8 @@ export const HELP_TOPICS = {
         <p>
           The board looks for the drive only when the Amiga is switched on, and a change of setting waits for that too:
           a warm restart (Ctrl-Amiga-Amiga) changes nothing. The status line says what the board does now:{' '}
-          <em>In use as DF0</em>, <em>No drive found at power-on</em> or <em>Off</em>.
+          <em>In use as DF0</em>, <em>No drive found at power-on</em>, <em>Off</em>, or <em>Drive found, not in use until
+          the Amiga is switched on again</em>.
         </p>
         <p>
           <strong>Drive numbers.</strong> While the original drive is in use, <em>Drive numbers</em> shows DF1 + DF2 and
@@ -732,7 +734,7 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          Choose <em>Network (PaulaNET)</em> in the <em>Second drive (DF1)</em> box on the board&apos;s card, then restart
+          Open <em>Second drive (DF1)</em> on the board&apos;s card, choose <em>Network (PaulaNET)</em>, then restart
           the Amiga. DF1 then holds the PaulaNET driver disk, whatever is in DF0. You need a TCP/IP stack such as
           AmiTCP_NG or Roadshow, and no other drive answering as DF1. If the board has seen another drive answer as DF1, the
           setting refuses to switch on; once you have removed that drive, override it with <em>Switch on anyway…</em>.
@@ -781,7 +783,7 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>NET:</strong> lists your boards on firmware 1.15.0 or newer. Copy files or folders into a board&apos;s{' '}
-          <em>Queue</em> to send them to its Amiga: each waits there until Transfer takes it, marked waiting, sending, delivered or failed.
+          <em>Queue</em> to send them to its Amiga: each waits there until Transfer takes it, marked waiting, sending, delivered or failed (or expired after 24 hours).
           Delete cancels a file still waiting or sending, or clears a finished one. Its Amiga&apos;s volumes are listed beside
           Queue: see <em>The Amiga’s disks</em>. On firmware 1.19.0 or newer a board&apos;s row shows
           four digits of its key (<em>key AB12</em>), the digits Transfer shows.
@@ -832,6 +834,7 @@ export const HELP_TOPICS = {
         <GoodToKnow items={[
           'Unticking Write while a file is being copied onto a volume stops it: the old file stays as it was, and the copy fails with “Writing is off in Transfer”. Files going into Transfer’s own folder carry on.',
           'Write needs Read: unticking Read stops both.',
+          'A drawer lists its first 1,000 entries.',
         ]} />
       </>
     ),
@@ -904,9 +907,10 @@ export const HELP_TOPICS = {
         </p>
         <GoodToKnow items={[
           'Up to 4 MB a file. The area holds up to 500 files or 256 MB for your organization, and keeps each file 30 days.',
-          'A file cut off by a reset or a lost connection continues where it stopped when you send it again within 24 hours. A stopped file can be sent again in that time, or deleted in STASH:.',
+          'A file cut off by a reset or a lost connection continues where it stopped when you send it again within 24 hours. Or delete it in STASH:.',
           'Add to library is offered for ADF, DSK, ADZ, DMS, DMZ and HFE files; nothing is added on its own.',
           'Download always saves the file; a web page is never opened in the browser.',
+          'A drawer sends at most 64 files.',
         ]} />
       </>
     ),
@@ -935,7 +939,8 @@ export const HELP_TOPICS = {
           cover returns. Nothing else about the title changes.
         </p>
         <GoodToKnow items={[
-          'The image belongs to your organization only: other people who have the same disk keep seeing their own cover.',
+          'The image belongs to your organization: others who hold the same disk keep their own cover, but people you share your library with see yours.',
+          'Photo details such as location are removed from the stored image.',
           'An image no title uses any more is deleted from storage within two weeks.',
         ]} />
       </>
@@ -949,13 +954,15 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Sharing.</strong> In Settings, Library, choose what to share and press Share. You get a link to send to
-          the other person; it works once and expires after seven days. Revoke ends their access at any time.
+          <strong>Sharing.</strong> In Settings, Library, press <em>New share…</em>, name the person, choose everything or
+          some collections, and press <em>Make link</em>. Send them the link: it works once, and expires if nobody claims
+          it within seven days. Once claimed, access lasts until you press <em>Revoke…</em>; <em>Edit collections…</em>
+          changes what they see.
         </p>
         <p>
           <strong>Reachable.</strong> Their WebFloppy must be able to open yours. On a home server forward port 443 from
-          your router, put a reverse proxy in front, or use Tailscale Funnel or a Cloudflare Tunnel. On the same network
-          nothing needs forwarding. Settings, Library checks the address once you share something or open New share;
+          your router, put a reverse proxy in front, or use Tailscale Funnel or a Cloudflare Tunnel. Two self-hosted servers on
+          the same network need no forwarding; this hosted site cannot reach a private address. Settings, Library checks the address once you share something or open New share;
           before that, press Check.
         </p>
         <p>
@@ -976,11 +983,11 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Add.</strong> Open Remote and press Add, then paste the link someone sent you. It asks before it
+          <strong>Add.</strong> Open Remote, press <em>Add a shared library</em>, paste the link and press <em>Add library</em>. It asks before it
           connects, and the link only works once.
         </p>
         <p>
-          <strong>Using a disk.</strong> Mount puts it in a drive on one of your boards. Send puts the files on an Amiga
+          <strong>Using a disk.</strong> <em>Mount</em> puts it in a drive on one of your boards. <em>Send to Amiga</em> puts the files on an Amiga
           board. Download gives you the disk file. Remote disks stay out of your own library and search.
         </p>
         <p>
@@ -988,8 +995,8 @@ export const HELP_TOPICS = {
           in your library. The original stays as its owner shared it.
         </p>
         <p>
-          <strong>Access ended.</strong> If the owner revokes your access, the library shows Access ended. Remove it to
-          tidy up; copies you already made stay yours.
+          <strong>Access ended.</strong> If the owner revokes your access, the library shows Access ended and its disks
+          are taken out of your drives. <em>Remove…</em> clears it; disks you saved stay yours.
         </p>
         <p>
           <strong>Can&apos;t be opened on this server.</strong> The key your server keeps for a remote library is locked
@@ -1039,8 +1046,8 @@ export const HELP_TOPICS = {
           You find it in Settings, under Server.
         </p>
         <p>
-          <strong>Web app.</strong> The commit the site was built from, and when. On our own site the commit links to
-          the change that produced it.
+          <strong>Web app.</strong> The commit the site was built from, and when; it links to the change on GitHub
+          when the build recorded a full commit.
         </p>
         <p>
           <strong>Hosting.</strong> <em>Hosted</em> is this site, run by us. Anything else says <em>Self-hosted</em>:
@@ -1052,7 +1059,7 @@ export const HELP_TOPICS = {
           are behind it. The Devices page has the Update button.
         </p>
         <p>
-          <strong>Your library.</strong> Your titles, disks and saved versions, and the space their disk images take.
+          <strong>Your library.</strong> <em>Titles</em>, <em>Disks</em>, <em>History versions</em> and <em>Stored</em>, the space their disk images take.
           A disk image you hold twice is counted once. Other people&apos;s libraries are never included.
         </p>
       </>
