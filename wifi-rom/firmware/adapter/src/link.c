@@ -17,7 +17,7 @@
  *                        boot menu is fetching a ROM: entry not on the board) crc u32, size u32: upload it with
  *                        WRITE_BEGIN's once flag while the menu runs, see BUSY; for kind 2 (MENU_WANT_PAGE: the menu's
  *                        ROM: folder wants a page of the library) offset u32, limit u8: answer with LIB_PAGE; kind 0:
- *                        nothing more. So 1, 10 or 6 bytes follow the NUL, never 8: a proto-4 main board (which takes a
+ *                        nothing more. So 1 (none), 9 (kind 1: kind, crc, size) or 6 (kind 2) bytes follow the NUL, never 8: a proto-4 main board (which takes a
  *                        want only when exactly 8 bytes follow) sees none. (Proto 4 had want_crc, want_size there.)
  *                        Older main boards read the fw string up to the NUL, so the want never shows in it.
  *                        proto: 5 (4: the want was only a fetch's crc and size; 3 before the want; 2 before once
@@ -63,7 +63,7 @@
  *   0x0C LIB_PAGE     total u32, offset u32, n u8, n x {crc u32, size u32, len u8, name[len]} (proto 5): a page of
  *                     the ROM: library for the boot menu's folder (menu_model.h), the answer to HELLO's kind-2 want:
  *                     the library has total entries; these are entries offset..offset+n-1 (the main board's order:
- *                     the same at every request), n <= the want's limit, names Latin-1 printable, len <= 32. Taken only
+ *                     the same at every request), n <= the want's limit (more: 2), names Latin-1 printable, len <= 32. Taken only
  *                     while the menu waits for exactly that offset (else 7, nothing changes); a frame that doesn't add
  *                     up (lengths, a name) is 2. An entry whose size this adapter can't serve is skipped (it still
  *                     counts for the offsets). n = 0 with offset < total: the library ends at offset.
@@ -492,6 +492,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         menu_run_t *r = menu_now();
         if (na < 9 || !r || !menu_run_lib_waits(r, get32(a + 4))) return na < 9 ? ST_ARGS : ST_BUSY;
         uint32_t total = get32(a), cnt = a[8], pos = 9;
+        if (cnt > menu_run_lib_limit(r)) return ST_ARGS;   // more than the want asked for
         for (uint32_t k = 0; k < cnt; k++) {   // the whole frame checked first: nothing taken from a bad one
             if (pos + 9 > na) return ST_ARGS;
             uint32_t len = a[pos + 8];

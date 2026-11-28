@@ -139,9 +139,8 @@ int menu_run_want(const menu_run_t *r, uint32_t *a, uint32_t *b) {
         return MENU_WANT_FETCH;
     }
     if (r->lp_on) {
-        uint32_t room = MENU_LIB_CAP - r->l_n;
         *a = r->lp_off;
-        *b = room < MENU_LIB_PAGE ? room : MENU_LIB_PAGE;
+        *b = menu_run_lib_limit(r);
         return MENU_WANT_PAGE;
     }
     return MENU_WANT_NONE;
@@ -215,6 +214,11 @@ static void fetch_follow(menu_run_t *r) {
 }
 
 // ---- the ROM: folder's pages (menu_run.h)
+
+uint32_t menu_run_lib_limit(const menu_run_t *r) {
+    uint32_t room = MENU_LIB_CAP - r->l_n;
+    return room < MENU_LIB_PAGE ? room : MENU_LIB_PAGE;
+}
 
 bool menu_run_lib_waits(const menu_run_t *r, uint32_t off) { return r->status == MR_SHOWN && r->lp_on && r->lp_off == off; }
 

@@ -1737,6 +1737,7 @@ static void t_folder_pages(void) {
     bad[19] = 'a'; bad[20] = 0x01; bad[21] = 'c';
     CHECK(link_call(bad, sizeof bad, &n) == 2);      // a control character
     CHECK(link_call(bad, 9, &n) == 2);               // no n
+    CHECK(lib_page_n((uint32_t)srv_n, 0, 21) == 2);  // more entries than the want's limit (20): refused
     CHECK(R()->l_n == 0 && R()->lp_on && R()->pages == 0);
     CHECK(lib_page(0, 20) == 0);
     CHECK(lib_page(0, 20) == 7);                     // taken once: the same page again is refused

@@ -133,7 +133,7 @@ int menu_run_new_default(const menu_run_t *r);
  * fetch_failed: a WRITE of it failed (no space, a CRC mismatch, a flash write): "Fetch failed", back to choosing.
  * fetched: it is in the store: e[0..n) the store's entries now (menu order; they replace the menu's copy, whose
  *   indices are carried over), idx the new image's. The menu ends at its next event, booting it once.
- * lib_waits: a page request for offset `off` is out (LIB_PAGE is taken only then).
+ * lib_waits: a page request for offset `off` is out (LIB_PAGE is taken only then, with at most lib_limit entries).
  * lib_put: one entry of that page, in order (name[0..len), len <= MENU_LIB_NAME_MAX, checked by the caller); one
  *   whose size this adapter can't serve is skipped. lib_end: the page is in (n entries, the library has total).
  */
@@ -143,6 +143,8 @@ void menu_run_fetch_bytes(menu_run_t *r, uint32_t bytes);
 void menu_run_fetch_failed(menu_run_t *r);
 void menu_run_fetched(menu_run_t *r, const rom_entry_t *e, int n, int idx);
 bool menu_run_lib_waits(const menu_run_t *r, uint32_t off);
+// The most entries a page may bring (the want's limit: MENU_LIB_PAGE, or the cache's room if less).
+uint32_t menu_run_lib_limit(const menu_run_t *r);
 void menu_run_lib_put(menu_run_t *r, uint32_t crc, uint32_t size, const char *name, int len);
 void menu_run_lib_end(menu_run_t *r, uint32_t total, uint32_t n);
 // The cache (MENU_LIB_CAP entries), right after the state.

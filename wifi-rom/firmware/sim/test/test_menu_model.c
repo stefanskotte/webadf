@@ -365,6 +365,10 @@ static void test_folder_on_board(void) {
     CHECK(menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 1 && m.fetch == -1);         // boots it, as its row
     m.hl = 3;
     CHECK(menu_chosen(&m) == 2 && menu_key(&m, K_RETURN) == MA_BOOT);
+    // Set default on the entry that is the hidden board image: allowed (the user chose it), the star on that row.
+    CHECK(menu_key(&m, K_D) == MA_REDRAW && m.default_idx == 2 && menu_row_is_default(&m, 3) && !menu_row_is_default(&m, 1));
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && menu_key(&m, K_UP) == MA_REDRAW && m.hl == 1);
+    CHECK(menu_key(&m, K_D) == MA_REDRAW && m.default_idx == 1);   // and back
     // Not on the board: Set default nothing, Boot fetches it.
     m.hl = 2;
     CHECK(menu_chosen(&m) == -1 && menu_key(&m, K_D) == MA_NONE && m.default_idx == 1);
