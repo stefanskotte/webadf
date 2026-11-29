@@ -323,3 +323,17 @@ status line reads "Return boot once · K keep · Esc back"; Return fetches it as
 same way ("Fetching ... to keep...") and at the hand-over the adapter keeps it (rom_store_keep: the header's once word
 programmed to 1, no erase). Bench: K on Kickstart 1.2 (33.180) -> "entry 7 kept on the board", 1.2 booted; a reset
 booted the default 3.1 and entry 7 stayed. The default answer stays "no" (Return).
+
+**wifirom OTA, first install on the bench (2026-11-29, A500+; plan 2026-11-29-wifirom-ota.md, wifirom#22, webadf#5).**
+- Adapter: `swd.sh install` (main board as debugprobe; backup of flash 0-1 MB first): partition table, blank 0x1000,
+  romserve_install.bin into slot A (verified 114820 bytes), blank 0x80000. ROM list and menu settings identical before and
+  after (8 images, 3.1 default). HELLO: `romserve 0.2.0+g845364e7`, link protocol 7.
+- Main board: `picotool save -a` backup (16 MB), then `picotool load -x wifirom-main-install.uf2` (the one-step install):
+  rejoined Wi-Fi with its saved settings, paired as before; the server sees `firmwareVersion 0.2.0+g845364e7`,
+  `updateProtocol 1`. The card: "Firmware 0.2.0 · No releases published", "Adapter firmware 0.2.0 · up to date".
+- Migration 0065 (firmware_releases.product) applied to production: 147 floppy releases kept as 'floppy'.
+- TEST release `0.2.1+g9843cc17` (product rom, sequence 1, not on GitHub) published; the card offers
+  "Update to 0.2.1+g9843cc17" (password: the owner's step). Next: that update, then the adapter staging and switch.
+- CI `wifirom-firmware.yml` green after: `-D_DEFAULT_SOURCE` for the host tests on glibc, the Arm GNU Toolchain 14.3.rel1,
+  and the adapter's heap reservation 0x40 (nothing links malloc; other toolchains' newlib needs ~32 bytes more RAM).
+- Backups: /Users/sfs/Devel/wifirom/adapter-A-before-install-20261129.bin, mainboard-before-install-20261129.bin.
