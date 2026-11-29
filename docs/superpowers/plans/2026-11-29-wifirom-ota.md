@@ -76,7 +76,12 @@ then updates each adapter over the link into the adapter's own A/B slots.
   booting, FW_BOOT refused before a good FW_END. Bench later (Task 6).
 
 ### Task 3: main board A/B and OTA (the floppy's path)
-- Partition table as the floppy's; TBYB build plus install UF2 (the floppy's make_install_uf2.py); compile the floppy's
+- Partition table as the floppy's; TBYB build plus a non-TBYB install build, packed into ONE drag-and-drop first-install
+  UF2 exactly as the floppy does (user, 2026-11-29: "the same approach"): reuse wifi-floppy/firmware/tools/
+  make_install_uf2.py unchanged if it takes the paths as arguments (partition table, image, out; it already refuses
+  the top six 4 KB sectors, so the main board's Wi-Fi config and device token survive; check the main board uses no
+  flash outside those and the partitions), producing `wifirom-main-install.uf2`; the CMake wiring as the floppy's
+  (CMakeLists ~:513-591: TBYB on the OTA target only, `picotool partition create`, the install target). Compile the floppy's
   fw_* modules in place with a main-board fw_rom-style layer (early buy, other slot, flash ops, reboot); wire
   fwu_ops_t: fetch from `/api/device/firmware/<version>` (stage into PSRAM), apply, save state, reboot; parse the poll's
   `update` offer (fw_offer) and ack the instruction; report `updateProtocol: 1`, `firmwareUpdateState/Error` in status.
@@ -108,7 +113,8 @@ then updates each adapter over the link into the adapter's own A/B slots.
 - Tests: vitest for every reader's product filter, the card states, the publish script's pure parts.
 
 ### Task 6: bench (A500+, the user's boards)
-- First partitioned install: main board via picotool (the install UF2), adapter via swd.sh install; both boot, the
+- First partitioned install: main board by dropping `wifirom-main-install.uf2` on it in BOOTSEL (one step, as the
+  floppy), adapter via swd.sh install; both boot, the main board rejoins Wi-Fi with its saved settings, the
   Amiga boots, ROM store and settings intact (list before/after equal).
 - Publish a TEST release `0.2.1-test` (product rom); the card offers it; Update: the main board downloads, reboots on
   trial, buys; then (Amiga off, or Update adapters now) the adapter updates and comes back with the new version.
