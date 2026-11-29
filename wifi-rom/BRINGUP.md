@@ -96,7 +96,10 @@ CRC-checked), then PIO + DMA answer every ROM read without the CPU: /OE low to v
   even/odd pairs (in either order), zip downloads, and Amiga Forever encrypted ROMs (with `rom.key` next to
   them). `tools/romslot.py` finds the layout from the Kickstart checksum and writes the one canonical `WROM`
   container, the same format webadf will send. `tools/test_romslot.py <your.rom>` checks every layout.
-- Load the firmware: `firmware/tools/swd.sh flash firmware/adapter/build/romserve.elf`.
+- Load the firmware: `firmware/tools/swd.sh install` (once per adapter: backs up flash 0-1 MB, writes the partition
+  table and `romserve_install.bin` into slot A; later updates come from the main board over the link into the other
+  slot). `swd.sh flash` is for the bench images only: it writes at flash 0 over the partition table, and refuses
+  `romserve.elf`, the TBYB update build, which the boot ROM never starts from there.
 - `swd.sh rtt firmware/adapter/build/romserve.elf` (add `RTT_SECS=6` to stop by itself) shows the image, how many reads the bus has seen, and any
   "late" words (data that arrived after /OE had gone high: should stay 0).
 - LED: 1 Hz = serving, 8 Hz = no valid image (not driving).

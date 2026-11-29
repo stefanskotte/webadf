@@ -16,7 +16,11 @@ test_%: test_%.c $(COMMON) $(DEPS)
 # and of the banner's keys; and the link (link.c, on stand-ins for DMA/SPI/GPIO: linkstub/) answering meanwhile.
 MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/link.c
 test_menu_run: test_menu_run.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
-	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC)
+	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
+
+# The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.
+test_fw: test_fw.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_slot.h $(SRC)/fw_sha256.c $(SRC)/fw_sha256.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
+	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
 # The boot menu's model: pure logic, on top of the config and the store's names.
 test_menu_model: test_menu_model.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_geometry.h $(SRC)/rom_step.h $(SRC)/rom_listed.h

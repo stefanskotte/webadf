@@ -50,11 +50,38 @@ function(wifirom_rom_target name main_src)
     pico_enable_stdio_rtt(${name} 1)
     pico_enable_stdio_uart(${name} 0)
     pico_enable_stdio_usb(${name} 0)
-    pico_add_extra_outputs(${name})
+    if (NOT ARGN STREQUAL "NO_EXTRA_OUTPUTS")
+        pico_add_extra_outputs(${name})
+    endif ()
 endfunction()
 
-wifirom_rom_target(romserve src/romserve.c)
-target_sources(romserve PRIVATE src/led.c src/link.c src/menu_config.c src/menu_model.c src/menu_render.c src/menu_run.c)
+# The firmware itself, in two builds that differ only in the IMAGE_DEF's TBYB flag (and nothing else: the install
+# build's binary-info program name is pinned to "romserve"):
+#   romserve          the update image: TBYB (PICO_CRT0_IMAGE_TYPE_TBYB), written by the main board into the slot not
+#                     running (link FW_*) and started on trial; it buys itself (src/fw_slot.h) or the boot ROM reverts it.
+#   romserve_install  the first install over SWD (tools/swd.sh install): not TBYB, so it boots on every power-on from
+#                     slot A of the partition table (romserve_pt.uf2), as a bought image does. A TBYB image there would
+#                     never boot: the boot ROM starts one only through a flash-update reboot into its slot.
+function(romserve_target name)
+    wifirom_rom_target(${name} src/romserve.c ${ARGN})
+    target_sources(${name} PRIVATE src/led.c src/link.c src/menu_config.c src/menu_model.c src/menu_render.c src/menu_run.c
+                   src/fw_slot.c src/fw_rp2350.c src/fw_sha256.c)
+    target_link_libraries(${name} hardware_pwm hardware_spi pico_bootrom)
+    # The firmware must fit an A/B slot with its stage sector (FW_IMAGE_MAX, fw_slot.h): an implicit linker script with
+    # an ASSERT on __flash_binary_end.
+    target_link_options(${name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
+    set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
+endfunction()
+romserve_target(romserve)
+target_compile_definitions(romserve PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+romserve_target(romserve_install NO_EXTRA_OUTPUTS)
+target_compile_definitions(romserve_install PRIVATE PICO_TARGET_NAME="romserve")
+# pico_add_extra_outputs minus its PICO_TARGET_NAME (it would name the program "romserve_install"): the .bin swd.sh
+# install writes, the map, and the .dis to compare the two builds by.
+picotool_postprocess_binary(romserve_install)
+pico_add_bin_output(romserve_install)
+pico_add_map_output(romserve_install)
+pico_add_dis_output(romserve_install)
 # link.c works on frames in the USB RAM (device memory): an unaligned access there faults (see link.c's top).
 set_source_files_properties(src/link.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # menu_config.c parses MENU_SET's blob and copies blobs a byte at a time; built the same way so a merged access to a
@@ -68,10 +95,29 @@ set_source_files_properties(src/romswitch.c src/topaz.c PROPERTIES COMPILE_OPTIO
 set_source_files_properties(src/menu_run.c src/menu_model.c src/menu_render.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # romserve.c too: it reads the switch state and the link's counters in the USB RAM (romserve's status report).
 set_source_files_properties(src/romserve.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
-target_link_libraries(romserve hardware_pwm hardware_spi)
-# The firmware must end below ROM_MENU_A (rom_store.h): an implicit linker script with an ASSERT on __flash_binary_end.
-target_link_options(romserve PRIVATE ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
-set_property(TARGET romserve APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/flash_limit.ld)
+# fw_slot.c and fw_rp2350.c keep their state (fw_slot_t) in the USB RAM, and the buy's page is the link's buffer there.
+set_source_files_properties(src/fw_slot.c src/fw_rp2350.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+
+# The partition table (partitions.json: slots A and B, the store, settings and menu config unpartitioned) as a UF2,
+# for the first install (tools/swd.sh install writes its payload at flash 0). Built with the SDK's picotool, found or
+# fetched as for every UF2 (the floppy's CMakeLists does the same).
+pico_init_picotool()
+if (TARGET picotool)
+    set(ROMSERVE_PICOTOOL $<TARGET_FILE:picotool>)
+else ()
+    find_program(ROMSERVE_PICOTOOL picotool REQUIRED)
+endif ()
+# (The .bin is the same table as raw bytes for flash 0: what openocd writes.)
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.uf2 ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.bin
+    COMMAND ${ROMSERVE_PICOTOOL} partition create ${CMAKE_CURRENT_LIST_DIR}/partitions.json ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.uf2
+    COMMAND ${ROMSERVE_PICOTOOL} partition create ${CMAKE_CURRENT_LIST_DIR}/partitions.json ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.bin
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/partitions.json
+    COMMENT "partition table -> romserve_pt.uf2, romserve_pt.bin")
+add_custom_target(romserve_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.uf2 ${CMAKE_CURRENT_BINARY_DIR}/romserve_pt.bin)
+if (TARGET picotool)
+    add_dependencies(romserve_pt picotool)
+endif ()
 # BENCH ONLY: drives the socket's /OE and address pins. Never in an Amiga.
 wifirom_rom_target(benchtest src/benchtest.c)
 # The bench test's RAM-resident measuring loop needs the room: a 512-byte RTT buffer is plenty for it.

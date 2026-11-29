@@ -209,9 +209,9 @@ _Static_assert(REC_BODY + MENU_BUF_SIZE <= FLASH_SECTOR_SIZE, "a record must fit
 typedef struct { int where; uint32_t off, seq, len; } rec_t;   // where: 0 A, 1 B, -1 none
 
 static bool rec_read(uint32_t off, int where, rec_t *r) {
-    const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + off);
+    const volatile uint32_t *w = (const volatile uint32_t *)(ROM_FLASH_RAW + off);
     if (w[0] != REC_MAGIC || w[3] != ~(w[0] ^ w[1] ^ w[2]) || w[2] > MENU_BUF_SIZE) return false;
-    if (!menu_config_parse((const uint8_t *)(XIP_BASE + off + REC_BODY), w[2], NULL)) return false;
+    if (!menu_config_parse((const uint8_t *)(ROM_FLASH_RAW + off + REC_BODY), w[2], NULL)) return false;
     r->where = where; r->off = off; r->seq = w[1]; r->len = w[2];
     return true;
 }
@@ -229,7 +229,7 @@ static rec_t rec_now(void) {
 const uint8_t *menu_config_blob(uint32_t *len) {
     rec_t r = rec_now();
     *len = r.where < 0 ? 0 : r.len;
-    return r.where < 0 ? NULL : (const uint8_t *)(XIP_BASE + r.off + REC_BODY);
+    return r.where < 0 ? NULL : (const uint8_t *)(ROM_FLASH_RAW + r.off + REC_BODY);
 }
 
 _Static_assert(MENU_BUF_SIZE < 0x1000, "a ref keeps the length in 12 bits");
@@ -242,7 +242,7 @@ uint16_t menu_config_ref(void) {
 const uint8_t *menu_config_ref_blob(uint16_t ref, uint32_t *len) {
     if (!(ref & 0x8000u)) { *len = 0; return NULL; }
     *len = ref & 0xfffu;
-    return (const uint8_t *)(XIP_BASE + (ref & 0x4000u ? ROM_MENU_B : ROM_MENU_A) + REC_BODY);
+    return (const uint8_t *)(ROM_FLASH_RAW + (ref & 0x4000u ? ROM_MENU_B : ROM_MENU_A) + REC_BODY);
 }
 
 bool menu_config_load(menu_config_t *out) {
@@ -285,7 +285,7 @@ bool menu_config_stage(uint32_t pos, const uint8_t *data, uint32_t len) {
         }
         program_page(off + REC_BODY + pg, page);
     }
-    const volatile uint8_t *got = (const volatile uint8_t *)(XIP_BASE + off + REC_BODY + pos);
+    const volatile uint8_t *got = (const volatile uint8_t *)(ROM_FLASH_RAW + off + REC_BODY + pos);
     for (uint32_t i = 0; i < len; i++) if (got[i] != src[i]) return false;
     return true;
 }
@@ -293,8 +293,8 @@ bool menu_config_stage(uint32_t pos, const uint8_t *data, uint32_t len) {
 bool menu_config_commit(uint32_t len) {
     rec_t cur = rec_now();
     uint32_t off = cur.where == 0 ? ROM_MENU_B : ROM_MENU_A, seq = cur.where < 0 ? 1 : cur.seq + 1;
-    if (len > MENU_BUF_SIZE || !menu_config_parse((const uint8_t *)(XIP_BASE + off + REC_BODY), len, NULL)) return false;
-    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + off);
+    if (len > MENU_BUF_SIZE || !menu_config_parse((const uint8_t *)(ROM_FLASH_RAW + off + REC_BODY), len, NULL)) return false;
+    const volatile uint32_t *h = (const volatile uint32_t *)(ROM_FLASH_RAW + off);
     for (int i = 0; i < 4; i++) if (h[i] != 0xffffffffu) return false;   // the header's page must still be erased
     uint32_t hdr[FLASH_PAGE_SIZE / 4];
     memset(hdr, 0xff, sizeof hdr);

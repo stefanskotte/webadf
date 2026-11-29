@@ -68,7 +68,7 @@
 #define SELECT_MAGIC 0x4c455357u  // 'WSEL'
 
 const uint8_t *rom_entry_data(const rom_entry_t *e) {
-    return (const uint8_t *)(XIP_BASE + e->offset + 16);
+    return (const uint8_t *)(ROM_FLASH_RAW + e->offset + 16);
 }
 
 bool rom_store_read(const rom_entry_t *e, uint32_t pos, uint32_t len, uint8_t *out) {
@@ -89,7 +89,7 @@ bool rom_store_delete(const rom_entry_t *e) {
     flash_range_program(e->offset, page, FLASH_PAGE_SIZE);
     restore_interrupts(irq);
     xip_cache_invalidate_all();
-    return *(const volatile uint32_t *)(XIP_BASE + e->offset) == 0;
+    return *(const volatile uint32_t *)(ROM_FLASH_RAW + e->offset) == 0;
 }
 
 bool rom_entry_crc_ok(const rom_entry_t *e) {
@@ -124,7 +124,7 @@ typedef struct {
 } settings_t;
 
 static bool read_set(uint32_t off, settings_t *o, int where) {
-    const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + off);
+    const volatile uint32_t *w = (const volatile uint32_t *)(ROM_FLASH_RAW + off);
     uint32_t hdr = 6;
     o->bfrom = o->bto = NONE;
     if (w[0] == SET_MAGIC) {
@@ -157,7 +157,7 @@ static settings_t settings_now(void) {
     if (va && vb) return a.seq - b.seq < 0x80000000u ? a : b;   // newer by sequence (wrap-safe)
     if (va) return a;
     if (vb) return b;
-    const volatile uint32_t *s = (const volatile uint32_t *)(XIP_BASE + ROM_SELECT_OFFSET);   // old format
+    const volatile uint32_t *s = (const volatile uint32_t *)(ROM_FLASH_RAW + ROM_SELECT_OFFSET);   // old format
     if (s[0] == SELECT_MAGIC && s[3] == ~s[1]) { d.sel_off = s[1]; d.sel_crc = s[2]; }
     if (s[4] == ROLE_MAGIC && s[6] == ~s[5] && s[5] <= ROM_ROLE_32_LO) d.role = s[5];
     return d;
@@ -249,7 +249,7 @@ static void walk_begin(walk_t *w) {
 // as an erased word does. Only the exact magic is live (served, listed, kept).
 static bool walk_node(walk_t *w) {
     if (w->stop || w->off + 16 > ROM_STORE_END) return false;
-    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + w->off);
+    const volatile uint32_t *h = (const volatile uint32_t *)(ROM_FLASH_RAW + w->off);
     if ((h[0] & ~WROM_MAGIC) != 0 || (h[1] & 0xffffu) != WROM_VERSION) return false;   // version 1 or once
     uint32_t size = h[2];
     if (size == 0 || size > ROM_STORE_END - w->off - 16 || (size & 3)) return false;
@@ -365,7 +365,7 @@ const char *rom_role_name(rom_role_t r) {
 
 bool rom_store_keep(const rom_entry_t *e) {
     xip_cache_invalidate_all();
-    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + e->offset);
+    const volatile uint32_t *h = (const volatile uint32_t *)(ROM_FLASH_RAW + e->offset);
     if (e->offset < ROM_STORE_START || e->offset + 16 > ROM_STORE_END || h[0] != WROM_MAGIC || h[3] != e->crc32 ||
         (h[1] & 0xffffu) != WROM_VERSION)
         return false;
@@ -449,7 +449,7 @@ static bool __attribute__((noinline)) write_header(uint32_t off, uint32_t magic,
     memset(page, 0xff, sizeof page);
     page[0] = magic; page[1] = version; page[2] = size; page[3] = crc;
     program_page(off, (const uint8_t *)page);
-    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + off);
+    const volatile uint32_t *h = (const volatile uint32_t *)(ROM_FLASH_RAW + off);
     return h[0] == magic && h[1] == version && h[2] == size && h[3] == crc;
 }
 
@@ -459,7 +459,7 @@ static void __attribute__((noinline)) copy_payload(uint32_t src, uint32_t dst, u
     uint8_t buf[FLASH_PAGE_SIZE];
     uint32_t end = 16 + size;
     for (uint32_t pos = 0; pos < end; pos += FLASH_PAGE_SIZE) {
-        const volatile uint8_t *from = (const volatile uint8_t *)(XIP_BASE + src + pos);
+        const volatile uint8_t *from = (const volatile uint8_t *)(ROM_FLASH_RAW + src + pos);
         bool blank = true;
         for (uint32_t i = 0; i < FLASH_PAGE_SIZE; i++) {
             uint32_t at = pos + i;
@@ -471,7 +471,7 @@ static void __attribute__((noinline)) copy_payload(uint32_t src, uint32_t dst, u
 }
 
 static bool payload_ok(uint32_t off, uint32_t size, uint32_t crc) {
-    const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + off + 16);
+    const volatile uint32_t *w = (const volatile uint32_t *)(ROM_FLASH_RAW + off + 16);
     uint32_t c = 0xffffffffu;
     for (uint32_t i = 0; i < size / 4; i++) c = crc32_step_word(c, w[i]);
     return ~c == crc;
@@ -522,7 +522,7 @@ bool rom_store_settle(void) {
 
 // Moves the image at src to dst: a SLIDE (dst below it, in the gap before it) or a DETOUR (dst = the end).
 static int move_image(uint32_t src, uint32_t dst) {
-    const volatile uint32_t *h = (const volatile uint32_t *)(XIP_BASE + src);
+    const volatile uint32_t *h = (const volatile uint32_t *)(ROM_FLASH_RAW + src);
     uint32_t size = h[2], crc = h[3], span = span_of(size);
     uint32_t version = h[1] == WROM_VERSION_ONCE ? WROM_VERSION_ONCE : WROM_VERSION;   // a once image moves still once
     bool detour = dst > src;
@@ -603,7 +603,7 @@ uint32_t rom_store_next_step_bytes(void) {
     uint32_t src, to;
     int k = plan_store(&which, &src, &to);
     if (k != P_SLIDE && k != P_DETOUR) return 0;
-    return span_of(((const volatile uint32_t *)(XIP_BASE + src))[2]);
+    return span_of(((const volatile uint32_t *)(ROM_FLASH_RAW + src))[2]);
 }
 
 int rom_store_compact_step(void) {

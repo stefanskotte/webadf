@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "romswitch.h"
 
+struct fw_slot;   // fw_slot.h
+
 /*
  * The link to the main board over the FFC: SPI1 slave (mode 3, the main board clocks it at about 1 MHz)
  * on GP40-43, and READY (GP44) to say a response is waiting. See link.c for the frames and commands.
@@ -24,9 +26,13 @@ typedef struct {
     uint32_t free;             // rom_store_free() as last worked out, for HELLO while the banner or menu runs
     uint8_t log[LINK_LOG_SIZE];   // ring of recent printf output
     uint32_t log_head, log_tail;  // write and read positions (free-running)
+    struct fw_slot *fw;           // link_fw_init: the firmware slots (FW_*, HELLO's slot), or NULL
 } link_buf_t;
 
 void link_init(link_buf_t *b, romswitch_t *sw);
+// The firmware slots' state (fw_slot.h), for FW_* and HELLO's slot, after link_init. Without it FW_* answer "unknown
+// command" and HELLO reports no slot (0xff), as on an unpartitioned adapter.
+void link_fw_init(struct fw_slot *f);
 // Call from the main loop: handles a finished request and a consumed response.
 void link_poll(void);
 

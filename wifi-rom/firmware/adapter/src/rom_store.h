@@ -25,6 +25,15 @@
 #define ROM_MENU_A        0x000FC000u   // flash_limit.ld: the romserve link fails if the firmware reaches it
 #define ROM_MENU_B        0x000FD000u
 #define ROM_STORE_MAX     32  // a 16 MB flash holds about 29 x 512 KB
+/*
+ * Where the store, the settings and the menu config are READ: the untranslated, uncached flash window. The firmware
+ * runs from an A/B slot of the partition table (fw_slot.h), and the boot ROM's address translation maps only that slot
+ * at XIP_BASE: a read of XIP_BASE + 1 MB would land in the slot (or fault past its end), not on the store. This window
+ * reads physical flash offsets whatever was booted (and the same bytes as XIP_BASE on an unpartitioned board). Being
+ * uncached, nothing needs flushing after a write; sequential reads (an image's copy into the table) still stream, the
+ * QMI appending each access to the transfer it has open (M0_TIMING.COOLDOWN). Writes take physical offsets anyway.
+ */
+#define ROM_FLASH_RAW     XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
 
 typedef struct rom_entry {
     uint32_t offset;   // of the WROM header, from the start of flash

@@ -1,4 +1,6 @@
-/* Added to romserve's link (CMakeLists.txt) beside the SDK's script: the firmware must end below the boot menu's
-   config sectors (ROM_MENU_A in src/rom_store.h, 0xFC000 from the start of flash = 0x100FC000 through XIP), or
-   flashing it would overwrite the menu config and the settings above it. */
-ASSERT(__flash_binary_end <= 0x100FC000, "romserve reaches ROM_MENU_A (0xFC000): the firmware would overwrite the boot menu config and settings")
+/* Added to romserve's link (CMakeLists.txt) beside the SDK's script. The firmware runs from an A/B slot of the
+   partition table (partitions.json, src/fw_slot.h): 480 KB each, the last 4 KB of which stage an update's first sector
+   while it is written (FW_IMAGE_MAX = 0x77000). The image is linked at 0x10000000 (the boot ROM maps the booted slot
+   there), so it must end at 0x10077000 or below: then it fits either slot with room for the stage, and an install into
+   slot A (0x8000) can never reach slot B, nor the boot menu's config and the settings at 0xFC000. */
+ASSERT(__flash_binary_end <= 0x10077000, "romserve is larger than FW_IMAGE_MAX (476 KB): it would not fit an A/B slot with its stage sector")

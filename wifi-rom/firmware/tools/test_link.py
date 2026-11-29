@@ -91,5 +91,34 @@ class RestartWaits(unittest.TestCase):
         self.assertEqual(fake.before, [])
 
 
+class HelloProto6(unittest.TestCase):
+    """HELLO's fw byte (proto 6) after the want: the want is still read by its kind, the slot is shown."""
+
+    @staticmethod
+    def frame(tail, proto=6):
+        import struct
+        return struct.pack("<BBBbbB5I", proto, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0) + b"romserve 0.2.0 Nov 29 2026\0" + tail
+
+    def run_hello(self, b):
+        l = mock.Mock()
+        l.call.return_value = b
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            link.cmd_hello(l)
+        return out.getvalue()
+
+    def test_slot_and_want(self):
+        import struct
+        out = self.run_hello(self.frame(b"\0" + bytes([1])))
+        self.assertIn("firmware slot B", out)
+        out = self.run_hello(self.frame(b"\1" + struct.pack("<2I", 0x1234, 524288) + bytes([0 | 4 | 8])))
+        self.assertIn("fetching crc32 00001234, 524288 bytes", out)
+        self.assertIn("slot A, ON TRIAL; a new image waits", out)
+        out = self.run_hello(self.frame(b"\2" + struct.pack("<IB", 5, 3) + bytes([3])))
+        self.assertIn("3 entries from offset 5", out)
+        self.assertIn("unpartitioned", out)
+        self.assertNotIn("firmware", self.run_hello(self.frame(b"\0", proto=5)))
+
+
 if __name__ == "__main__":
     unittest.main()

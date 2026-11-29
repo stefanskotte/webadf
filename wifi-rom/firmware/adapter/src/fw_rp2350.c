@@ -1,0 +1,48 @@
+// The boot ROM and watchdog under fw_slot.c, on the adapter (the host tests bring their own fw_hw_*).
+#include <stdio.h>
+#include "pico/stdlib.h"
+#include "boot/bootrom_constants.h"
+#include "boot/picoboot_constants.h"
+#include "fw_slot.h"
+#include "hardware/structs/psm.h"
+#include "hardware/structs/watchdog.h"
+#include "pico/bootrom.h"
+
+void fw_rp2350_init(fw_slot_t *f) {
+    boot_info_t bi = {0};
+    int partition = -1;
+    bool pending = false;
+    if (rom_get_boot_info(&bi)) {   // a quick boot ROM query: no flash access
+        partition = bi.partition;
+        pending = (bi.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
+    }
+    fw_slot_init(f, partition, pending);
+    if (f->slot == FW_SLOT_NONE) printf("fw        booted unpartitioned: no update over the link (swd.sh install)\n");
+    else printf("fw        slot %c%s\n", "AB"[f->slot], f->trial ? ", ON TRIAL (buys at the first HELLO or after 60 s serving)" : "");
+}
+
+// The watchdog by its registers, as the SDK's watchdog_enable/update/disable do, but without its static load value
+// (4 bytes of .bss the adapter's RAM hasn't got): the load is always FW_WATCHDOG_MS. Paused while a debugger halts the
+// cores: openocd halts the adapter for its flash work (swd.sh roms, rom, ...), which must not revert a trial. (The
+// floppy runs its watchdog unpaused; it has no debugger attached in the field.)
+#define WD_LOAD (FW_WATCHDOG_MS * 1000u)   // RP2350: one tick per us (no RP2040-E1 doubling)
+_Static_assert(WD_LOAD <= WATCHDOG_LOAD_BITS, "the watchdog's load is 24 bits");
+void fw_hw_watchdog_start(uint32_t ms) {
+    (void)ms;   // always FW_WATCHDOG_MS (the only caller): fw_hw_watchdog_feed reloads WD_LOAD
+    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+    hw_set_bits(&psm_hw->wdsel, PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS));   // all but the oscillators
+    hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_PAUSE_DBG0_BITS | WATCHDOG_CTRL_PAUSE_DBG1_BITS | WATCHDOG_CTRL_PAUSE_JTAG_BITS);
+    watchdog_hw->load = WD_LOAD;
+    hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+}
+void fw_hw_watchdog_feed(void) { watchdog_hw->load = WD_LOAD; }
+void fw_hw_watchdog_stop(void) { hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS); }
+
+void fw_hw_reboot_flash_update(uint32_t slot_off) {
+    stdio_flush();
+    // A flash-update boot of the slot: the boot ROM starts its TBYB image on trial (buy pending). The address is an XIP
+    // one, the start of the updated region. rom_reboot schedules the reset on the watchdog: nothing may feed it now
+    // (NO_RETURN_ON_SUCCESS: it doesn't come back), the 10 ms let the link's last bytes go.
+    int rc = rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, 10, XIP_BASE + slot_off, 0);
+    printf("fw        reboot into the new slot refused by the boot ROM (%d)\n", rc);
+}

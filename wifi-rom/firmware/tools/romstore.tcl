@@ -26,8 +26,10 @@ proc wrom_safe_workarea {} {
 
 proc wrom_word {addr} { return [lindex [read_memory $addr 32 1] 0] }
 
-# Reads go through the RP2350's uncached flash window (0x14000000): the cached one (0x10000000) can
-# return what was there before a write openocd just made.
+# Reads go through the RP2350's uncached, untranslated flash window (0x1c000000): the cached one (0x10000000) can
+# return what was there before a write openocd just made, and once the adapter boots from a partition-table slot
+# (swd.sh install) both 0x10000000 and 0x14000000 are translated to that slot (the store would read wrong or fault).
+# Writes (flash write_image / erase_address / fillw at 0x10000000 + offset) take physical offsets either way.
 #
 # openocd's RP2350 flash algorithm leaves the coprocessors (FPU, GPIO/RCP) disabled in CPACR; the
 # firmware's next FPU instruction would then fault. And a core left halted pauses the system timer
@@ -65,7 +67,7 @@ proc wrom_resume {} {
 # v1 (still read): [0] 'WSET' [1] seq [2] sel offset [3] crc [4] role [5] check, no order.
 
 proc wrom_set_read {off} {
-    set w [read_memory [expr {0x14000000 + $off}] 32 6]
+    set w [read_memory [expr {0x1c000000 + $off}] 32 6]
     lassign $w m seq so sc role n
     if {$role > 2} { return {} }
     if {$m == 0x54455357} {
@@ -74,7 +76,7 @@ proc wrom_set_read {off} {
     }
     set hdr [expr {$m == 0x33545357 ? 8 : 6}]
     if {($m != 0x32545357 && $m != 0x33545357) || $n > 32} { return {} }
-    set all [read_memory [expr {0x14000000 + $off}] 32 [expr {$hdr + 1 + $n}]]
+    set all [read_memory [expr {0x1c000000 + $off}] 32 [expr {$hdr + 1 + $n}]]
     set x 0
     foreach v [lrange $all 0 [expr {$hdr - 1 + $n}]] { set x [expr {$x ^ $v}] }
     if {[lindex $all [expr {$hdr + $n}]] != (~$x & 0xffffffff)} { return {} }
@@ -98,7 +100,7 @@ proc wrom_settings {} {
     if {[llength $a]} { return [wrom_set_where $a A] }
     if {[llength $b]} { return [wrom_set_where $b B] }
     # the older single-sector format in B: 'WSEL' off crc ~off 'ROLE' role ~role
-    set w [read_memory [expr {0x14000000 + $SET_B}] 32 7]
+    set w [read_memory [expr {0x1c000000 + $SET_B}] 32 7]
     set so 0xffffffff; set sc 0; set role 0
     if {[lindex $w 0] == 0x4c455357 && [lindex $w 3] == (~[lindex $w 1] & 0xffffffff)} { set so [lindex $w 1]; set sc [lindex $w 2] }
     if {[lindex $w 4] == 0x454c4f52 && [lindex $w 6] == (~[lindex $w 5] & 0xffffffff) && [lindex $w 5] <= 2} { set role [lindex $w 5] }
@@ -150,7 +152,7 @@ proc wrom_entries {} {
             set off [lindex $bridge 1]
         }
         if {$off + 16 > $WROM_END} break
-        set h [read_memory [expr {0x14000000 + $off}] 32 4]
+        set h [read_memory [expr {0x1c000000 + $off}] 32 4]
         lassign $h m v size crc
         # magic: 'WROM' live; any other bit-subset of it (0, or a delete torn by a power cut) removed (rom_store.c
         # walk_node). version: 1, or 0xFFFF0001 for a once image (Boot once; rom_bus.h): the low half is 1
@@ -167,7 +169,7 @@ proc wrom_list {} {
     set st [wrom_settings]
     foreach e [wrom_entries] {
         lassign $e i off size crc
-        set p [read_memory [expr {0x14000000 + $off + 16}] 8 16]
+        set p [read_memory [expr {0x1c000000 + $off + 16}] 8 16]
         set kick ""
         if {[lindex $p 0] == 0x11 && [lindex $p 2] == 0x4e && [lindex $p 3] == 0xf9} {
             set kick [format "Kickstart %d.%d" [expr {[lindex $p 12] * 256 + [lindex $p 13]}] [expr {[lindex $p 14] * 256 + [lindex $p 15]}]]
@@ -195,14 +197,14 @@ proc wrom_append {file} {
     binary scan [string range $data 12 15] i crc
     set crc [expr {$crc & 0xffffffff}]
     flash write_image erase $body [expr {0x10000000 + $off + 16}] bin   ; # payload (erases from $off)
-    flash verify_image $body [expr {0x10000000 + $off + 16}] bin
+    verify_image $body [expr {0x1c000000 + $off + 16}] bin   ; # (read back through the untranslated window)
     set next [expr {($off + $size + 0xfff) & ~0xfff}]
     if {$next < $WROM_END} { flash erase_address [expr {0x10000000 + $next}] 0x1000 }   ; # the list ends here
     flash write_image $hdr [expr {0x10000000 + $off}] bin              ; # header last: now it exists
     # (openocd's verify_image misreports a 16-byte image here: compare the header words directly)
     binary scan [string range $data 0 15] iiii h0 h1 h2 h3
     set want [list [expr {$h0 & 0xffffffff}] [expr {$h1 & 0xffffffff}] [expr {$h2 & 0xffffffff}] [expr {$h3 & 0xffffffff}]]
-    foreach got [read_memory [expr {0x14000000 + $off}] 32 4] w $want {
+    foreach got [read_memory [expr {0x1c000000 + $off}] 32 4] w $want {
         if {$got != $w} { error [format "header at 0x%x did not program" $off] }
     }
     return [list $off $crc]

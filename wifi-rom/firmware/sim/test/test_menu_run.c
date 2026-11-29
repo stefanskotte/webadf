@@ -982,6 +982,11 @@ static void t_caught_in_user_mode_menu_waits(void) {
 static link_buf_t lb;
 link_stub_dma_t link_stub_dma;
 bool link_stub_ncs = true, link_stub_ready;
+// link.c's firmware slots (fw_slot.c) are linked in but never given here (link_fw_init): their hardware, unused.
+void fw_hw_watchdog_start(uint32_t ms) { (void)ms; }
+void fw_hw_watchdog_feed(void) {}
+void fw_hw_watchdog_stop(void) {}
+void fw_hw_reboot_flash_update(uint32_t off) { (void)off; }
 
 // One exchange as the main board makes it: the request, READY, the response read. Returns the status; the payload
 // is at lb.tx + 4, *plen bytes.
@@ -1034,8 +1039,8 @@ static void t_link_answers_while_menu_shows(void) {
     // Everything that would change the store, the settings or the table: BUSY, and nothing changes.
     static const uint8_t busy_reqs[][10] = {{0x03, 1}, {0x04, 1}, {0x05, 0}, {0x07, 0xff}, {0x07, 1}, {0x08, 0, 0},
                                             {0x0A, 0, 0, 4, 0, 1, 2, 3, 4}, {0x10, 0, 0, 4, 0, 1, 2, 3, 4}, {0x11, 0},
-                                            {0x12}};
-    static const uint8_t busy_len[] = {2, 2, 2, 2, 2, 3, 9, 9, 2, 1};
+                                            {0x12}, {0x13, 0, 4}, {0x14, 0}, {0x15}, {0x16}};   // and FW_* (proto 6)
+    static const uint8_t busy_len[] = {2, 2, 2, 2, 2, 3, 9, 9, 2, 1, 3, 2, 1, 1};
     for (unsigned k = 0; k < sizeof busy_len; k++) CHECK(link_call(busy_reqs[k], busy_len[k], &n) == 7 && n == 0);
     CHECK(sw.count == 3 && rom_store_selected(sw.entries, sw.count) == 0 && rom_role() == ROM_ROLE_16);
     const uint8_t *cfg = menu_config_blob(&n);
@@ -1810,7 +1815,7 @@ static void t_link_once_upload(void) {
     setup(70, -1);
     link_init(&lb, &sw);
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 5);   // HELLO: protocol 5 (3: once images)
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 6);   // HELLO: protocol 6 (3: once images; 6: FW_*)
     for (int i = 0; i < 3; i++) make_payload(extra[i], K256, 40, (uint16_t)(70 + i), 700u + (unsigned)i);
     int idx = -1, cnt = 0;
     bool once = false;
@@ -1937,12 +1942,12 @@ static int ev_tick(cpu_t *c, uint32_t ms) { now_us += ms * 1000u; CHECK(send(c, 
 
 static uint32_t le32_at(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
-// HELLO's want (proto 5: after the fw string's NUL, the kind and its fields): the kind, *a and *b its fields. Also
-// checks the frame's shape: what older main boards read (26 bytes, then the fw string, up to the NUL) is as before,
-// and never exactly 8 bytes after the NUL (a proto-4 main board's want).
+// HELLO's want (proto 5: after the fw string's NUL, the kind and its fields; proto 6: then the fw byte): the kind, *a
+// and *b its fields. Also checks the frame's shape: what older main boards read (26 bytes, then the fw string, up to the
+// NUL) is as before, and never exactly 8 bytes after the NUL (a proto-4 main board's want).
 static int hello(uint32_t *a, uint32_t *b) {
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 5);
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 6);
     const uint8_t *p = lb.tx + 4;
     size_t fl = strlen((const char *)p + 26);
     CHECK(fl > 9 && !memcmp(p + 26, "romserve ", 9));
@@ -1950,10 +1955,11 @@ static int hello(uint32_t *a, uint32_t *b) {
     int kind = w[0];
     uint32_t after = n - (uint32_t)(26 + fl + 1);
     *a = *b = 0;
-    if (kind == 1) { CHECK(after == 9); *a = le32_at(w + 1); *b = le32_at(w + 5); }
-    else if (kind == 2) { CHECK(after == 6); *a = le32_at(w + 1); *b = w[5]; }
-    else CHECK(kind == 0 && after == 1);
-    CHECK(after != 8);
+    if (kind == 1) { CHECK(after == 10); *a = le32_at(w + 1); *b = le32_at(w + 5); }
+    else if (kind == 2) { CHECK(after == 7); *a = le32_at(w + 1); *b = w[5]; }
+    else CHECK(kind == 0 && after == 2);
+    CHECK(after != 8 && after != 9 && after != 6);   // nor a proto-5 main board's (kind 1: 9, kind 2: 6)
+    CHECK(p[n - 1] == 3);   // the fw byte: no slots given here (link_fw_init): none, no trial, nothing waiting
     return kind;
 }
 // The fetch's want: crc and size (0, 0 if it isn't a fetch).

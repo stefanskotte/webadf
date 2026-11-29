@@ -80,6 +80,30 @@
  *   0x12 WRITE_END                          -> index i8 of the new image
  *        The payload streams into flash a page at a time, each sector erased as the stream reaches it;
  *        at the end the CRC is checked over flash and only then the WROM header is written (issue #11).
+ *        A firmware upload left open (FW_BEGIN without its FW_END) is dropped by WRITE_BEGIN: the idle slot stays empty.
+ *   The adapter's own firmware (proto 6), into the slot not running (fw_slot.h: the layout, the power-safe order, the
+ *   trial). An adapter booted unpartitioned (never given `swd.sh install`) answers all four 1 (unknown command), as
+ *   firmware older than proto 6 does: it needs one SWD install.
+ *   0x13 FW_BEGIN    size u32, sha256[32]          -> slot u8 (the idle one: 0 A, 1 B)
+ *        Erases the idle slot's first sector and its stage sector (two sector erases, ~100 ms). Bad arguments for size 0,
+ *        3 (no space) above FW_IMAGE_MAX; 7 (busy) while a ROM upload (WRITE_*) is open, while this boot is still on
+ *        trial (the idle slot is the firmware to go back to), or while the banner or the menu runs (as WRITE_BEGIN).
+ *        Starts over an upload left open.
+ *   0x14 FW_DATA     pos u32, data (up to 1024 bytes, pos = bytes sent so far): as WRITE_DATA (5 without a FW_BEGIN)
+ *   0x15 FW_END                                    -> nothing
+ *        The SHA-256 over what is in flash against FW_BEGIN's: 4 (CRC mismatch) if it differs, 2 if the image is no
+ *        TBYB image (PICO_CRT0_IMAGE_TYPE_TBYB: only one can be tried and reverted; the first install's non-TBYB build
+ *        goes in over SWD), 6 if the copy of its first sector didn't program; the upload is closed either way. OK: the
+ *        idle slot holds the image (HELLO's fw bit 3) until the next FW_BEGIN or reset.
+ *   0x16 FW_BOOT     -> nothing; 5 (out of order) unless the last FW_END was OK. Answered first: the adapter reboots
+ *        into the idle slot on trial (a flash-update reboot) once the answer has been read (or 2 s after, if it never is).
+ *        The socket goes quiet for the reboot (~tens of ms) and the image's load: an Amiga running then needs a reset.
+ *        The new image answers HELLO with fw bit 2 (trial) set until it has bought itself (at that HELLO).
+ * HELLO's tail (proto 6): after the want, one byte, fw: bits 0-1 the slot running (0 A, 1 B, 3 none: unpartitioned),
+ * bit 2 on trial (not bought yet), bit 3 the idle slot holds an image FW_END checked (FW_BOOT may start it). One byte,
+ * so 2 (no want), 10 (kind 1) or 7 (kind 2) bytes follow the fw string's NUL: never 8 (a proto-4 main board's want),
+ * nor 9 or 6 (a proto-5 one's): older main boards see no want (the boot menu's fetch and folder need a proto-6 main
+ * board; nothing else changes for them).
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
  *
@@ -134,10 +158,13 @@
 #include "menu_config.h"
 #include "menu_run.h"
 #include "rom_store.h"
+#ifndef LINK_NO_FW   // the WinUAE model (sim/rom_image_sim.h) has no firmware slots: FW_* answer "unknown command"
+#include "fw_slot.h"
+#endif
 
 #define LINK_SPI spi1
-#define PROTO 5   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
-                  // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE)
+#define PROTO 6   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
+                  // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE); 6: FW_*, HELLO's slot
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -160,6 +187,12 @@ _Static_assert(1 + 4 + MENU_PIECE <= LINK_RX_MAX, "a MENU_SET request must fit i
 
 static link_buf_t *L;
 static romswitch_t *SW;
+#ifndef LINK_NO_FW
+// The slots' state: NULL until link_fw_init (and in the tests that don't give one): FW_* unknown, slot 0xff. Kept in
+// link_buf_t (the USB RAM), not in a static: the adapter's RAM is full.
+#define F (L->fw)
+void link_fw_init(fw_slot_t *f) { L->fw = f; }
+#endif
 static int rx_dma = -1, tx_dma = -1;
 static bool responding;
 
@@ -287,6 +320,36 @@ static void put_bytes(const uint8_t *d, uint32_t n) {
     L->w_pos += n;
 }
 
+#ifndef LINK_NO_FW
+// A firmware upload's stream (FW_DATA): as put_bytes, but image byte x goes to slot + x, except the first sector's,
+// which go to the stage (the slot's last sector, erased by FW_BEGIN) until FW_END (fw_slot.h).
+static void fw_flush(void) {
+    if (L->page_addr == ~0u) return;
+    uint32_t stage = L->w_off + FW_SLOT_LEN - FW_STAGE_LEN;
+    if (L->page_addr < stage && L->page_addr >= L->w_erased_to) {   // a slot sector reached for the first time
+        uint32_t sector = L->page_addr & ~(FLASH_SECTOR_SIZE - 1);
+        flash_erase_sector(sector);
+        L->w_erased_to = sector + FLASH_SECTOR_SIZE;
+    }
+    flash_program_page(L->page_addr, L->page);
+    L->page_addr = ~0u;
+}
+
+static void fw_put(const uint8_t *d, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t x = L->w_pos + i, addr = (x < FW_STAGE_LEN ? L->w_off + FW_SLOT_LEN - FW_STAGE_LEN : L->w_off) + x;
+        uint32_t page = addr & ~(FLASH_PAGE_SIZE - 1);
+        if (page != L->page_addr) {
+            fw_flush();
+            L->page_addr = page;
+            memset(L->page, 0xff, sizeof L->page);
+        }
+        L->page[addr & (FLASH_PAGE_SIZE - 1)] = d[i];
+    }
+    L->w_pos += n;
+}
+#endif
+
 static int find_selected(void) {
     return rom_store_selected(SW->entries, SW->count);
 }
@@ -322,7 +385,8 @@ static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->e
 // settings or the table, and MENU_GET (its record checks, ~1 ms with an XIP flush, would run inside their loop).
 static bool busy_refused(uint8_t cmd) {
     switch (cmd) {
-    case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x0B: case 0x10: case 0x11: case 0x12: return true;
+    case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x0B: case 0x10: case 0x11: case 0x12:
+    case 0x13: case 0x14: case 0x15: case 0x16: return true;
     default: return false;
     }
 }
@@ -391,6 +455,14 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         *(volatile uint8_t *)p++ = (uint8_t)kind;
         if (kind == MENU_WANT_FETCH) p = put32(put32(p, wa), wb);
         else if (kind == MENU_WANT_PAGE) { p = put32(p, wa); *(volatile uint8_t *)p++ = (uint8_t)wb; }
+        uint8_t fwb = 3;   // proto 6: the slot running (3: none), on trial, an image waiting
+#ifndef LINK_NO_FW
+        if (F) {
+            fwb = (uint8_t)((F->slot == FW_SLOT_NONE ? 3 : F->slot) | (F->trial ? 4 : 0) | (F->ready ? 8 : 0));
+            F->hello = true;   // a trial's proof: it buys from the main loop (fw_slot_poll), never in here
+        }
+#endif
+        *(volatile uint8_t *)p++ = fwb;
         break;
     }
     case 0x02: {   // LIST
@@ -530,6 +602,12 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         uint32_t size = get32(a), crc = get32(a + 4), flags = na == 9 ? a[8] : 0;
         if (size == 0 || (size & 3) || (flags & ~1u)) return ST_ARGS;
         L->writing = false;
+#ifndef LINK_NO_FW
+        if (F && F->open) {   // a firmware upload left open: the page buffer is this upload's now (the slot stays empty)
+            F->open = false;
+            printf("link      fw upload dropped (a ROM upload starts)\n");
+        }
+#endif
         if (rom_store_compacting() && !rom_store_settle()) return ST_FLASH;   // a step cut short: closed first
         if (flags & 1) {   // a once image: the other once images go first (their space counts for this one), but
             rescan();      // not the one running: a RESTART needs a running image to catch (romswitch_trap); it goes
@@ -550,6 +628,9 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             for (bool first = true; !rom_store_fits(size) && r > 0; first = false) {
                 uint32_t est = COMPACT_STEP_US + (rom_store_next_step_bytes() + 0xffffu) / 0x10000u * COMPACT_US_PER_64K;
                 if (!first && time_us_32() - t0 + est > COMPACT_BUDGET_US) { rescan(); return ST_BUSY; }
+#ifndef LINK_NO_FW
+                fw_slot_feed(F);   // (a trial's watchdog: a step is a few s at most, the budget 15 s)
+#endif
                 r = rom_store_compact_step();
             }
             rescan();
@@ -581,7 +662,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         uint32_t next = (L->w_off + 16 + L->w_size + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
         if (next < ROM_STORE_END && next >= L->w_erased_to) flash_erase_sector(next);   // the list ends here
         xip_cache_invalidate_all();
-        const volatile uint32_t *w = (const volatile uint32_t *)(XIP_BASE + L->w_off + 16);
+        const volatile uint32_t *w = (const volatile uint32_t *)(ROM_FLASH_RAW + L->w_off + 16);
         uint32_t crc = 0xffffffffu;
         for (uint32_t i = 0; i < L->w_size / 4; i++) crc = crc32_step_word(crc, w[i]);
         if (~crc != L->w_crc) {
@@ -601,6 +682,71 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         printf("link      upload: image %d added (crc32 %08lx)\n", idx, (unsigned long)L->w_crc);
         break;
     }
+#ifndef LINK_NO_FW
+    case 0x13: {   // FW_BEGIN size sha256
+        uint32_t slot;
+        if (!F || !fw_slot_idle(F, &slot)) return ST_UNKNOWN;   // unpartitioned: needs an SWD install
+        if (na != 36) return ST_ARGS;
+        uint32_t size = get32(a);
+        if (size == 0) return ST_ARGS;
+        if (size > FW_IMAGE_MAX) return ST_SPACE;
+        if (L->writing || F->trial) return ST_BUSY;   // a ROM upload open; or the idle slot is the one to go back to
+        F->open = F->ready = false;
+        for (int i = 0; i < 32; i++) F->sha[i] = a[4 + i];
+        flash_erase_sector(slot);                               // from here the slot holds no image
+        flash_erase_sector(slot + FW_SLOT_LEN - FW_STAGE_LEN);  // the stage for its first sector
+        L->w_off = slot;
+        L->w_size = size;
+        L->w_pos = 0;
+        L->w_erased_to = slot + FW_STAGE_LEN;   // the first sector is erased: the rest as the stream reaches it
+        L->page_addr = ~0u;
+        F->open = true;
+        *p++ = (uint8_t)(F->slot ^ 1);
+        printf("link      fw upload: %lu bytes to slot %c\n", (unsigned long)size, "AB"[F->slot ^ 1]);
+        break;
+    }
+    case 0x14: {   // FW_DATA pos data
+        if (!F || F->slot == FW_SLOT_NONE) return ST_UNKNOWN;
+        if (!F->open) return ST_ORDER;
+        if (na < 4 || get32(a) != L->w_pos || L->w_pos + (na - 4) > L->w_size) return ST_ARGS;
+        fw_put(a + 4, na - 4);
+        break;
+    }
+    case 0x15: {   // FW_END
+        if (!F || F->slot == FW_SLOT_NONE) return ST_UNKNOWN;
+        if (!F->open || L->w_pos != L->w_size) return ST_ORDER;
+        F->open = false;
+        fw_flush();
+        uint32_t slot = L->w_off, stage = slot + FW_SLOT_LEN - FW_STAGE_LEN, first = L->w_size < FW_STAGE_LEN ? L->w_size : FW_STAGE_LEN;
+        uint8_t got[32];
+        fw_slot_hash(slot, stage, L->w_size, got);
+        uint8_t diff = 0;
+        for (int i = 0; i < 32; i++) diff |= got[i] ^ F->sha[i];
+        if (diff) { printf("link      fw upload: SHA-256 mismatch, slot left empty\n"); return ST_CRC; }
+        int32_t t = fw_image_type(stage, first, NULL);
+        if (t < 0 || !(t & FW_TYPE_TBYB)) { printf("link      fw upload: not a TBYB image, slot left empty\n"); return ST_ARGS; }
+        // The first sector last, its last page first: the page with the IMAGE_DEF (and the vectors) go in at the end.
+        for (uint32_t pg = (first + FLASH_PAGE_SIZE - 1) & ~(FLASH_PAGE_SIZE - 1); pg;) {
+            pg -= FLASH_PAGE_SIZE;
+            for (uint32_t i = 0; i < FLASH_PAGE_SIZE; i++) L->page[i] = *(const volatile uint8_t *)(ROM_FLASH_RAW + stage + pg + i);
+            flash_program_page(slot + pg, L->page);
+        }
+        for (uint32_t i = 0; i < first; i += 4)
+            if (*(const volatile uint32_t *)(ROM_FLASH_RAW + slot + i) != *(const volatile uint32_t *)(ROM_FLASH_RAW + stage + i)) {
+                printf("link      fw upload: the first sector didn't program\n");
+                return ST_FLASH;
+            }
+        F->ready = true;
+        printf("link      fw upload: slot %c holds the new firmware (FW_BOOT starts it)\n", "AB"[F->slot ^ 1]);
+        break;
+    }
+    case 0x16:   // FW_BOOT: answered now, rebooted once the answer is read (link_poll)
+        if (!F || F->slot == FW_SLOT_NONE) return ST_UNKNOWN;
+        if (!F->ready) return ST_ORDER;
+        F->boot_req = true;
+        F->boot_req_ms = time_us_32() / 1000;
+        break;
+#endif
     default:
         return ST_UNKNOWN;
     }
@@ -624,6 +770,9 @@ void link_poll(void) {
     if (n == 0 || !gpio_get(WIFIROM_LINK_NCS_PIN)) return;   // nothing yet, or the transaction is still going
     if (responding) {   // the main board has read the response
         idle();
+#ifndef LINK_NO_FW
+        if (F && F->boot_req) fw_slot_reboot(F);   // FW_BOOT's answer is out: now
+#endif
         return;
     }
     L->frames++;
