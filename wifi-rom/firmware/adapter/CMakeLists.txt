@@ -45,7 +45,9 @@ function(wifirom_rom_target name main_src)
     pico_set_linker_script_var(${name} SCRATCH_X_LENGTH 0x200)
     pico_set_linker_script_var(${name} SCRATCH_Y_ORIGIN 0x20081700)
     pico_set_linker_script_var(${name} SCRATCH_Y_LENGTH 0x900)
-    target_compile_definitions(${name} PRIVATE PICO_CORE1_STACK_SIZE=0x100 PICO_HEAP_SIZE=0x100
+    # PICO_HEAP_SIZE: nothing links malloc (checked with nm); 0x40 leaves RAM headroom for another toolchain's newlib
+    # (CI's Arm 14.3 / Ubuntu gcc need ~32 bytes more .data/.bss than 15.3).
+    target_compile_definitions(${name} PRIVATE PICO_CORE1_STACK_SIZE=0x100 PICO_HEAP_SIZE=0x40
         ROMSERVE_SYS_KHZ=${ROMSERVE_SYS_KHZ} ROM_BUS_SYNC_BYPASS=${ROM_BUS_SYNC_BYPASS})
     pico_enable_stdio_rtt(${name} 1)
     pico_enable_stdio_uart(${name} 0)
