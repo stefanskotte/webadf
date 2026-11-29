@@ -1,7 +1,10 @@
 # Generates a version header for the wifirom firmware (main board and adapter share ../VERSION).
 # Run with `cmake -P` as a BUILD step (as the floppy's cmake/gen_version_header.cmake: a version fixed at configure
 # time would outlive a commit). Required: -DVERSION_FILE=<VERSION> -DSRC_DIR=<dir in the git tree> -DOUT=<header>
-#   -DMACRO=<macro name>. The version is "<semver>" from a clean, committed tree's point of view plus "+g<hash>" (the
+#   -DMACRO=<macro name>
+# [-DPATHS=<pathspec;pathspec...>] (default "."): the git pathspecs, relative to SRC_DIR, whose last commit and
+# uncommitted changes make the suffix. The main board and the adapter pass the same ones (cmake/wifirom_version.cmake),
+# so one commit gives both the same string. The version is "<semver>" from a clean, committed tree's point of view plus "+g<hash>" (the
 # last commit touching the firmware tree), "+g<hash>-dirty" with uncommitted changes there, "+nogit" without git.
 # A release takes only a plain "+g<hash>" build of a committed tree; the suffix is what a dev build is refused by.
 if (NOT DEFINED VERSION_FILE OR NOT DEFINED SRC_DIR OR NOT DEFINED OUT OR NOT DEFINED MACRO)
@@ -13,14 +16,17 @@ if (NOT _semver MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
   message(FATAL_ERROR "gen_version_header: ${VERSION_FILE} must hold x.y.z, got '${_semver}'")
 endif ()
 
+if (NOT DEFINED PATHS)
+  set(PATHS ".")
+endif ()
 set(_suffix "+nogit")
 find_package(Git QUIET)
 if (GIT_FOUND)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" log -1 --format=%h -- .
+  execute_process(COMMAND "${GIT_EXECUTABLE}" log -1 --format=%h -- ${PATHS}
     WORKING_DIRECTORY "${SRC_DIR}" OUTPUT_VARIABLE _hash OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET RESULT_VARIABLE _hash_rc)
   if (_hash_rc EQUAL 0 AND _hash)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain -- .
+    execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain -- ${PATHS}
       WORKING_DIRECTORY "${SRC_DIR}" OUTPUT_VARIABLE _dirty OUTPUT_STRIP_TRAILING_WHITESPACE
       ERROR_QUIET RESULT_VARIABLE _dirty_rc)
     if (_dirty_rc EQUAL 0 AND _dirty STREQUAL "")

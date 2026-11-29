@@ -232,6 +232,9 @@ static void test_full_board_fits_and_overflow(void) {
     memset(&b, 0, sizeof b);
     adapter(&b.port[0], 1, 0xffffffffu, 31, 31);
     adapter(&b.port[1], 2, 0xffffffffu, 31, 31);
+    // the longest version the report carries (FW_VERSION_MAX - 1 = 31 characters), on both ports: adapterFw in the worst case
+    strcpy(b.port[0].hello.fw, "romserve 0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d x");
+    strcpy(b.port[1].hello.fw, "romserve 0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d x");
     for (int i = 0; i < LINK_MAX_IMAGES; i++) {
         img(&b.port[0].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
         img(&b.port[1].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
@@ -241,6 +244,7 @@ static void test_full_board_fits_and_overflow(void) {
     memset(f.error, 'x', sizeof f.error - 1);
     f.error[sizeof f.error - 1] = 0;
     int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
+    CHECK(strstr(out, "\"adapterFw\":[\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\",\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\"]") != NULL);
     CHECK(n > 0 && n < 2560);   // net_main's s_rom_json has room for the worst case
     printf("  worst case: %d bytes\n", n);
     CHECK(rom_report_json(out, n, &b, 4000000000u, &f) == -1);   // one byte short (the NUL)
