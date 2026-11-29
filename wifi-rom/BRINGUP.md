@@ -364,3 +364,8 @@ kept serving the Amiga throughout (0 late reads). Then the main board saw adapte
 embedded 0.2.1 image into the adapter's idle slot A: 114820 bytes, SHA-256 checked, `staged 0.2.1+g9843cc17` at
 19:48:31 (about 30 s), the Amiga still running 3.1 from slot B. The adapter starts it at the next power-on, or at once on
 "Update adapters now".
+"Update adapters now" (job 110, sent 19:50:14, done 19:50:15.6): the adapter rebooted into slot A on trial, answered
+HELLO and bought it; by 19:50:19 it ran romserve 0.2.1+g9843cc17, the main board reports A `current`, the Amiga booted
+3.1 again (0 late reads). Both directions of the adapter's A/B switch work (B on job 109, A on job 110). Not yet benched:
+the boot-to-first-read time on a partitioned adapter (needs the sampler), and a link cut mid-upload (needs a newer
+adapter image than the one embedded: the next release).
