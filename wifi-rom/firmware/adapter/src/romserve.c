@@ -51,6 +51,11 @@ void romswitch_busy_ms(const romswitch_t *s) {
     led_update(romswitch_banner_up(s) ? LED_BANNER : LED_SERVING, time_us_32() / 1000);
     link_poll();
     fw_slot_feed(FW_RAM);
+    // A trial's buy from here too, once a HELLO proved it, where nothing beside the bus is timed: the banner armed (the
+    // machine held in reset) or the boot menu (its channel is handshaked: the 68000 waits, as for the menu's fetch,
+    // whose frames do the same flash work). Not while the banner shows, the start-up check or a hand-over runs: their
+    // key and vector windows are sub-millisecond. Otherwise the main loop buys, as ever.
+    if (s->phase == ROMSWITCH_ARMED || s->phase == ROMSWITCH_MENU) fw_slot_buy_early(FW_RAM);
 }
 
 int main(void) {
@@ -65,7 +70,7 @@ int main(void) {
     fw_rp2350_init(fw);
     {
         uint32_t pagew[64];   // the taken word's page program (main's stack, once)
-        fw_slot_power_on(fw, fw_hw_power_on(), (uint8_t *)pagew);
+        fw_slot_at_boot(fw, (uint8_t *)pagew);   // a power-on with a staged image: reboots into it (fw_slot.h)
     }
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);
     // Keep the timers running while a debugger has a core halted (e.g. while openocd writes an image

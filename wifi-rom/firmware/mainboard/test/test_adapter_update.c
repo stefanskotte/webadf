@@ -34,7 +34,11 @@ typedef struct {
     link_status_t info_answer;  // FW_INFO answers this instead (BUSY: the menu up)
     bool damage;                // a byte goes wrong on the way: FW_END's SHA-256 doesn't match
     bool not_tbyb;              // FW_END: not a TBYB image (2)
+    bool end_flash;             // FW_END: the image verified, its staged marker didn't program (6)
     boot_mode_t mode;
+    int menu_at_frame;          // > 0: the menu comes up at this FW_DATA frame (BUSY from then on)
+    bool menu_stays;            // ... and stays up whatever the wait
+    uint32_t menu_ms;           // a menu up closes after this long of waiting
     uint32_t down_until;        // restarting: no answer before this
     bool rebooted, hello_since_boot;
     uint8_t sha[32];
@@ -125,8 +129,19 @@ static void power_cycle(int p) {
     if (f->proto >= LINK_PROTO_STAGE && staged_ok(f) && !f->taken) start_new(p);
 }
 
-static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+static uint32_t s_busy_ms[0x20];   // the BUSY wait asked for, per command (the last one)
+static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                            uint32_t busy_ms) {
     fake_t *f = &A[p];
+    if (req[0] < 0x20) s_busy_ms[req[0]] = busy_ms;
+    if (f->menu_at_frame && f->datas + 1 == f->menu_at_frame && req[0] == 0x14) { f->phase = 6; f->menu_at_frame = 0; }
+    // the banner or the menu up: every FW_* BUSY; with a wait given, it closes after menu_ms of it (the fake's clock)
+    if (f->phase && f->proto >= LINK_PROTO_FW && f->slot != 3) {
+        if (!busy_ms || f->menu_stays) return LINK_E_BUSY_MENU;
+        s_now += busy_ms < f->menu_ms ? busy_ms : f->menu_ms;
+        if (busy_ms < f->menu_ms) return LINK_E_BUSY_MENU;
+        f->phase = 0;
+    }
     s_now += 2;
     CHECK(s_lock > 0);   // every FW frame under the lock
     if (got) *got = 0;
@@ -176,6 +191,7 @@ static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint
         if (memcmp(d, f->sha, 32)) return LINK_E_CRC;
         if (f->not_tbyb) return LINK_E_ARGS;
         f->ready = true;
+        if (f->end_flash) return LINK_E_FLASH;
         if (f->proto >= LINK_PROTO_STAGE) {
             f->mark = true;
             f->taken = false;
@@ -654,7 +670,73 @@ static void test_status_arrays(void) {
     CHECK(strstr(out, "\"adapterFwState\":[null,\"staged " NEW "\"]") != NULL);
 }
 
+// Item 2 (review): staging never holds the link while the banner, the check or the menu runs: not started while HELLO
+// shows a phase, no BUSY wait at any frame, given up when the menu comes up mid-way (not a failure), started over
+// cleanly later. The job waits for the menu at most AU_JOB_BUSY_MS a frame, then fails "busy".
+static void test_menu_not_blocked(void) {
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].phase = 6;   // the boot menu up
+    int n;
+    for (int i = 0; i < 10; i++) { CHECK(pass(&u, &n) == NULL && n == 0); s_now += 5000; }
+    CHECK(A[0].begins == 0 && A[0].infos == 0);
+    A[0].phase = 0;
+    // the menu comes up at the 40th piece: given up there, the link free, nothing counted
+    A[0].menu_at_frame = 40;
+    CHECK_STR(pass(&u, &n), "busy: the Amiga is in the boot menu or ROM switch");
+    CHECK(n == 1 && A[0].datas == 39 && A[0].ends == 0 && s_lock == 0);
+    CHECK(s_busy_ms[0x13] == 0 && s_busy_ms[0x14] == 0);   // no BUSY wait anywhere
+    CHECK_STR(state(&u, 0), "due");
+    CHECK(!u.rec_dirty && u.port[0].tries == 0 && u.port[0].backoffs == 0);
+    for (int i = 0; i < 10; i++) { CHECK(pass(&u, &n) == NULL && n == 0); s_now += 5000; }   // the menu still up
+    A[0].phase = 0;   // closed: started over from FW_BEGIN after the short wait
+    CHECK(pass(&u, &n) == NULL && n == 1);
+    CHECK(A[0].begins == 2 && A[0].data_in_order && !memcmp(A[0].got, s_img, sizeof s_img));
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    // the job: a menu that closes within the wait is waited out; one that stays fails it after AU_JOB_BUSY_MS
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].phase = 6;
+    A[0].menu_ms = 3000;
+    CHECK(au_job(&u, &env, -1) == NULL);
+    CHECK_STR(state(&u, 0), "current");
+    CHECK(s_busy_ms[0x13] == AU_JOB_BUSY_MS);
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].phase = 6;
+    A[0].menu_stays = true;
+    uint32_t t0 = s_now;
+    CHECK_STR(au_job(&u, &env, -1), "busy: the Amiga is in the boot menu or ROM switch");
+    CHECK(s_now - t0 < AU_JOB_BUSY_MS + 1000 && s_lock == 0 && A[0].boots == 0);
+}
+
+// FW_END's 6 (the image verified, only the staged marker didn't program): the job restarts into it all the same; the
+// automatic path counts it (nothing staged: it tries again).
+static void test_end_marker_failed(void) {
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].end_flash = true;
+    CHECK(au_job(&u, &env, -1) == NULL);
+    CHECK_STR(s_seq, "BAEARA");
+    CHECK_STR(state(&u, 0), "current");
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].end_flash = true;
+    CHECK_STR(pass(&u, NULL), "adapter error");
+    CHECK_STR(state(&u, 0), "due");
+    CHECK(u.port[0].tries == 1);
+}
+
 int main(void) {
+    test_menu_not_blocked();
+    test_end_marker_failed();
     test_stage_then_power_on();
     test_staged_found_after_reboot();
     test_reverted_not_restaged();

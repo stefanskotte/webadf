@@ -38,7 +38,7 @@ static uint32_t reboot_off, reboot_ms;
 void fw_hw_watchdog_start(uint32_t ms) { CHECK(ms == FW_WATCHDOG_MS); wd_starts++; }
 void fw_hw_watchdog_feed(void) { wd_feeds++; }
 void fw_hw_watchdog_stop(void) { wd_stops++; }
-void fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { reboots++; reboot_off = off; reboot_ms = ms; }
+int fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { reboots++; reboot_off = off; reboot_ms = ms; return 0; }
 
 #define SLOT_BOOTS(s) (1 << (s))
 // Which slots an ordinary power-on can boot (bit 0 A, bit 1 B): those whose first 4 KB holds an IMAGE_DEF that is no
@@ -424,7 +424,8 @@ static void t_cut_upload(void) {
             CHECK(bootable() == SLOT_BOOTS(0) && slot_is(0, old_img, OLD_SIZE));
             boot(0, false);   // the adapter restarts on A (a power-on): it takes B only if B is the whole new image
             uint8_t pg[FLASH_PAGE_SIZE];
-            if (fw_slot_power_on(&fw, true, pg)) CHECK(slot_is(1, new_img, NEW_SIZE) && reboot_off == FW_SLOT_B);
+            fw.reset = FW_RESET_POWER_ON;
+            if (fw_slot_at_boot(&fw, pg)) CHECK(slot_is(1, new_img, NEW_SIZE) && reboot_off == FW_SLOT_B);
             boot(0, false);   // an upload from scratch works
             CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0 && slot_is(1, new_img, NEW_SIZE));
         }
@@ -494,89 +495,153 @@ static void t_cut_begin_over_plain(void) {
         }
 }
 
+static int s_info_tries;   // the last FW_INFO's attempts used
+// The adapter booting by reset kind (FW_RESET_*): fw_slot_at_boot's decision, as the first lines of main make it.
+static bool at_boot(uint8_t kind) {
+    uint8_t pg[FLASH_PAGE_SIZE];
+    fw.reset = kind;
+    return fw_slot_at_boot(&fw, pg);
+}
 static int fw_info(uint32_t *size, uint8_t sha[32]) {
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x17}, 1, &n) == 0 && n == 37);
+    CHECK(link_call((uint8_t[]){0x17}, 1, &n) == 0 && n == 38);
     const uint8_t *a = lb.tx + 4;
     *size = a[1] | a[2] << 8 | a[3] << 16 | (uint32_t)a[4] << 24;
     memcpy(sha, a + 5, 32);
+    s_info_tries = a[37];
     return a[0];
 }
 
 // Staged (proto 7): FW_END stages the image; at the next POWER-ON the adapter reboots into it on trial before it
-// serves (fw_slot_power_on, 1 ms); a watchdog or RUN reset (power_on false) never does; the trial's HELLO buys it.
+// serves (fw_slot_at_boot, 1 ms); a RUN or debugger reset (OTHER) never does; the trial's HELLO buys it.
 static void t_staged_power_on(void) {
     setup();
     uint32_t size;
     uint8_t sha[32];
     CHECK(fw_info(&size, sha) == FW_STAGE_NONE && size == 0);
     CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
-    CHECK(fw_info(&size, sha) == FW_STAGE_STAGED && size == NEW_SIZE && !memcmp(sha, new_sha, 32));
+    CHECK(fw_info(&size, sha) == FW_STAGE_STAGED && size == NEW_SIZE && !memcmp(sha, new_sha, 32) && s_info_tries == 0);
     CHECK(slot_is(1, new_img, NEW_SIZE) && bootable() == SLOT_BOOTS(0));   // the marker took the stage, not the image
-    uint8_t pg[FLASH_PAGE_SIZE];
-    boot(0, false);   // a reset that isn't a power-on (the watchdog, RUN): the old firmware serves on, staged kept
-    CHECK(!fw_slot_power_on(&fw, false, pg) && reboots == 0 && hello_flags() == F_STAGED);
+    boot(0, false);   // a reset that isn't a power-on: the old firmware serves on, staged kept
+    CHECK(!at_boot(FW_RESET_OTHER) && reboots == 0 && hello_flags() == F_STAGED);
+    boot(0, false);   // a watchdog reset with nothing tried yet: nothing either
+    CHECK(!at_boot(FW_RESET_WATCHDOG) && reboots == 0 && fw.stage == FW_STAGE_STAGED);
     boot(0, false);   // the power-on
-    CHECK(fw.stage == FW_STAGE_STAGED);
-    CHECK(fw_slot_power_on(&fw, true, pg) && reboots == 1 && reboot_off == FW_SLOT_B && reboot_ms == 1);
+    CHECK(at_boot(FW_RESET_POWER_ON) && reboots == 1 && reboot_off == FW_SLOT_B && reboot_ms == 1);
     boot(1, true);    // the trial (the boot ROM's flash-update boot)
-    CHECK(fw.trial && fw.stage == FW_STAGE_NONE && !fw_slot_power_on(&fw, true, pg));   // (a trial never switches)
+    CHECK(fw.trial && fw.stage == FW_STAGE_NONE && !at_boot(FW_RESET_POWER_ON));   // (a trial never switches)
     CHECK(call0(0x01) == 0);
     fw_slot_poll(&fw, 10, true);
     CHECK(!fw.trial && bootable() == SLOT_BOOTS(1));
     boot(1, false);   // every power-on from now: B, nothing staged
-    CHECK(fw.stage == FW_STAGE_NONE && !fw_slot_power_on(&fw, true, pg) && reboots == 0 && hello_flags() == 0);
+    CHECK(fw.stage == FW_STAGE_NONE && !at_boot(FW_RESET_POWER_ON) && reboots == 0 && hello_flags() == 0);
     CHECK(fw_info(&size, sha) == FW_STAGE_NONE);
 }
 
-// The switch taken, and the image never buys itself (the boot ROM reverts to A): A reports it reverted and never
-// switches again (no loop at every power-on); the next FW_BEGIN clears it. FW_BOOT takes a staged image the same way,
-// one staged in an earlier boot too (its RAM state gone).
+// A try that crashed (the old image boots by the watchdog: the trial's timeout, the boot ROM's revert): failed for
+// good, reported, never tried again (no loop at every power-on); the next FW_BEGIN clears it. FW_BOOT uses an attempt
+// the same way, of an image staged in an earlier boot too (its RAM state gone).
 static void t_staged_revert_no_loop(void) {
     setup();
     CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
-    uint8_t pg[FLASH_PAGE_SIZE], sha[32];
+    uint8_t sha[32];
     uint32_t size;
     boot(0, false);
-    CHECK(fw_slot_power_on(&fw, true, pg) && reboots == 1);
-    boot(0, false);   // the trial hung, the watchdog, the boot ROM back on A; and later power-ons
+    CHECK(at_boot(FW_RESET_POWER_ON) && reboots == 1);
+    boot(0, false);   // the trial hung: the watchdog, the boot ROM back on A
+    CHECK(!at_boot(FW_RESET_WATCHDOG) && fw.stage == FW_STAGE_REVERTED);
     for (int i = 0; i < 3; i++) {
         boot(0, false);
-        CHECK(fw.stage == FW_STAGE_REVERTED && !fw_slot_power_on(&fw, true, pg) && reboots == 0);
+        CHECK(fw.stage == FW_STAGE_REVERTED && !at_boot(FW_RESET_POWER_ON) && reboots == 0);
     }
     CHECK(hello_flags() == F_REVERTED && fw_info(&size, sha) == FW_STAGE_REVERTED && !memcmp(sha, new_sha, 32));
     CHECK(call0(0x16) == 5);   // FW_BOOT: nothing staged to take
     CHECK(fw_begin(NEW_SIZE, new_sha) == 0 && hello_flags() == 0 && fw_info(&size, sha) == FW_STAGE_NONE);
-    // FW_BOOT of an image staged in an earlier boot: accepted, taken first
+    // FW_BOOT of an image staged in an earlier boot: accepted, an attempt used first; a crash: failed
     CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
     boot(0, false);
     CHECK(!fw.ready && fw.stage == FW_STAGE_STAGED);
     CHECK(call0(0x16) == 0 && reboots == 1 && reboot_off == FW_SLOT_B && reboot_ms == 10);
-    boot(0, false);   // reverted again
-    CHECK(fw.stage == FW_STAGE_REVERTED && !fw_slot_power_on(&fw, true, pg));
+    boot(0, false);
+    CHECK(fw_info(&size, sha) == FW_STAGE_STAGED && s_info_tries == 1);
+    CHECK(!at_boot(FW_RESET_WATCHDOG) && fw.stage == FW_STAGE_REVERTED && !at_boot(FW_RESET_POWER_ON));
 }
 
-// A power cut while the taken word programs (every tear length): A boots untouched; the next power-on either switches
-// (the word still all ones: as if never taken) or doesn't (some bits cleared: taken, reported reverted): never a loop
-// over a half-written marker, never a switch to anything but the whole image.
-static void t_cut_take(void) {
-    for (size_t tear = 0; tear <= FLASH_PAGE_SIZE; tear++) {
-        setup();
-        CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
+// A power-off while the new image's trial waits (the start-up check, the banner or the menu holding the adapter's main
+// loop, a bouncing switch): the old image comes back by a POWER-ON, not the watchdog: tried again at this power-on, up
+// to FW_MARK_TRIES times in all; then failed. A RUN reset between tries changes nothing.
+static void t_power_cut_retries(void) {
+    setup();
+    CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
+    uint32_t size;
+    uint8_t sha[32];
+    for (uint32_t k = 1; k <= FW_MARK_TRIES; k++) {
         boot(0, false);
-        uint8_t pg[FLASH_PAGE_SIZE];
-        flash_host_cut_after(1, tear);
-        if (!setjmp(flash_host_cut_jmp)) {
-            fw_slot_power_on(&fw, true, pg);
-            CHECK(0);
-        }
-        flash_host_cut_after(0, 0);
-        CHECK(bootable() == SLOT_BOOTS(0) && slot_is(0, old_img, OLD_SIZE) && slot_is(1, new_img, NEW_SIZE));
-        boot(0, false);
-        CHECK(fw.stage == FW_STAGE_STAGED || fw.stage == FW_STAGE_REVERTED);
-        if (fw.stage == FW_STAGE_STAGED) CHECK(tear <= FW_MARK_TAKEN && fw_slot_power_on(&fw, true, pg));
-        else CHECK(!fw_slot_power_on(&fw, true, pg));
+        CHECK(fw.stage == FW_STAGE_STAGED);
+        CHECK(at_boot(FW_RESET_POWER_ON) && reboots == 1);
+        boot(0, false);   // the trial cut by a power-off (no buy): A again ...
+        CHECK(fw_info(&size, sha) == (k < FW_MARK_TRIES ? FW_STAGE_STAGED : FW_STAGE_REVERTED) && s_info_tries == (int)k);
+        CHECK(!at_boot(FW_RESET_OTHER) && reboots == 0);   // (a RUN reset: nothing)
     }
+    boot(0, false);   // every attempt used: failed, never again
+    CHECK(fw.stage == FW_STAGE_REVERTED && !at_boot(FW_RESET_POWER_ON) && reboots == 0 && hello_flags() == F_REVERTED);
+    // a cut try, then the next one that keeps itself
+    setup();
+    CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
+    boot(0, false);
+    CHECK(at_boot(FW_RESET_POWER_ON));
+    boot(0, false);
+    CHECK(at_boot(FW_RESET_POWER_ON) && reboots == 1);
+    boot(1, true);
+    CHECK(call0(0x01) == 0);
+    fw_slot_poll(&fw, 10, true);
+    CHECK(!fw.trial && bootable() == SLOT_BOOTS(1));
+}
+
+// The buy from romswitch's follow loop (the banner armed, the menu): only once a HELLO proved the trial.
+static void t_buy_early(void) {
+    setup();
+    put_slot(1, new_img, NEW_SIZE);
+    boot(1, true);
+    fw_slot_buy_early(&fw);
+    CHECK(fw.trial);   // no HELLO yet
+    CHECK(call0(0x01) == 0 && fw.trial && fw.hello);   // a HELLO answered from inside that loop: only the proof
+    fw_slot_buy_early(&fw);
+    CHECK(!fw.trial && bootable() == SLOT_BOOTS(1));
+    fw_slot_buy_early(&fw);   // (nothing more)
+    CHECK(!fw.trial);
+}
+
+// A power cut in each of the marker's programs (attempt 1, 2, 3, failed) at every tear length: A boots untouched, the
+// image in B stays whole; each power-on after it takes at most one more attempt, so in all at most FW_MARK_TRIES
+// switches: never a loop, never a switch to anything but the whole image.
+static void t_cut_marks(void) {
+    for (int c = 0; c <= (int)FW_MARK_TRIES; c++)   // c < TRIES: attempt c+1's program; c == TRIES: the failed word's
+        for (size_t tear = 0; tear <= FLASH_PAGE_SIZE; tear += tear < 64 ? 1 : 16) {
+            setup();
+            CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0);
+            int switches = 0, before = c < (int)FW_MARK_TRIES ? c : 1;   // attempts used before the cut one
+            for (int k = 0; k < before; k++) { boot(0, false); switches += at_boot(FW_RESET_POWER_ON); }
+            boot(0, false);
+            uint8_t kind = c < (int)FW_MARK_TRIES ? FW_RESET_POWER_ON : FW_RESET_WATCHDOG;
+            flash_host_cut_after(1, tear);
+            if (!setjmp(flash_host_cut_jmp)) {
+                fw.reset = kind;
+                uint8_t pg[FLASH_PAGE_SIZE];
+                fw_slot_at_boot(&fw, pg);
+                CHECK(0);   // (the cut always comes)
+            }
+            flash_host_cut_after(0, 0);
+            CHECK(bootable() == SLOT_BOOTS(0) && slot_is(0, old_img, OLD_SIZE) && slot_is(1, new_img, NEW_SIZE));
+            for (int k = 0; k < 10; k++) {
+                boot(0, false);
+                CHECK(fw.stage == FW_STAGE_STAGED || fw.stage == FW_STAGE_REVERTED);
+                bool sw_ = at_boot(FW_RESET_POWER_ON);
+                if (sw_) CHECK(slot_is(1, new_img, NEW_SIZE) && reboot_off == FW_SLOT_B);
+                switches += sw_;
+            }
+            CHECK(switches <= (int)FW_MARK_TRIES);
+        }
 }
 
 int main(void) {
@@ -595,8 +660,10 @@ int main(void) {
         {"fw: a cut at every flash op of the buy leaves a bootable slot, and only whole images bootable", t_cut_buy},
         {"fw: a cut in FW_BEGIN's erase of a plain idle image never leaves a startable half-image", t_cut_begin_over_plain},
         {"fw: staged by FW_END; a power-on switches to it before serving, a watchdog/RUN reset doesn't; the trial buys", t_staged_power_on},
-        {"fw: a staged image that reverts is reported and never taken again (no loop); FW_BOOT takes an earlier staging", t_staged_revert_no_loop},
-        {"fw: a cut in the taken word's program never loops and never switches to a half image", t_cut_take},
+        {"fw: a try that crashed (watchdog) fails for good, reported, never again; FW_BOOT uses an attempt", t_staged_revert_no_loop},
+        {"fw: a power-off during the trial is tried again at the next power-on, at most 3 times; then failed", t_power_cut_retries},
+        {"fw: the buy from the banner/menu loop, once a HELLO proved the trial", t_buy_early},
+        {"fw: a cut in any marker program (attempts, failed) never loops and never switches to a half image", t_cut_marks},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

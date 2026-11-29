@@ -325,9 +325,12 @@ static link_status_t send_once(void *ctx, const uint8_t *req, size_t n, uint8_t 
 
 static uint8_t s_upload_req[LINK_UPLOAD_FRAME];
 
-link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                           uint32_t busy_ms) {
     if (port < 0 || port >= LINK_PORTS || n == 0) return LINK_E_ARGS;
-    return send_waiting(&port, req, n, out, max, got);
+    uint32_t ready_ms, max_wait_ms;
+    link_upload_waits(req[0], &ready_ms, &max_wait_ms);
+    return call_busy_for(port, req, n, out, max, got, ready_ms, busy_ms < max_wait_ms ? busy_ms : max_wait_ms);
 }
 
 link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {

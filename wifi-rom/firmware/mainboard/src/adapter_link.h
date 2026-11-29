@@ -136,10 +136,12 @@ link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uin
 link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int *index,
                                 void (*progress)(uint32_t done, uint32_t total));
 
-// One frame of the adapter's own firmware update (FW_BEGIN 0x13, FW_DATA 0x14, FW_END 0x15, FW_BOOT 0x16: link_frames.h
-// builds them), with the BUSY wait and the READY waits of link_upload_waits (link_retry.h). The caller holds the lock
-// across an upload's frames (link_lock): the console's own upload would otherwise drop it on the adapter.
-link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+// One frame of the adapter's own firmware update (FW_BEGIN 0x13, FW_DATA 0x14, FW_END 0x15, FW_BOOT 0x16, FW_INFO 0x17:
+// link_frames.h builds them), with the READY waits of link_upload_waits (link_retry.h) and a BUSY wait for the banner or
+// menu of at most busy_ms (0: none, LINK_E_BUSY_MENU at once). The caller holds the lock across an upload's frames
+// (link_lock): the console's own upload would otherwise drop it on the adapter.
+link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                           uint32_t busy_ms);
 
 // The boot menu's settings (menu_config.h's blob, little-endian, <= LINK_MENU_BLOB_MAX bytes) to the adapter, in
 // pieces of LINK_MENU_PIECE; the adapter commits on the last piece when the blob checks (LINK_E_FLASH if it doesn't).

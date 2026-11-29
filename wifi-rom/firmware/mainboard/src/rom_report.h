@@ -30,8 +30,8 @@ typedef struct {
     bool fresh;                // the watch: hello is this round's answer (false: an earlier one standing in, or none)
 } rom_port_t;
 
-// Each port's adapter firmware update state (adapter_update.h au_state_text: "current", "waiting", "due",
-// "updating NN%", "failed: <why>", "needs SWD install"), "" when there is nothing to say.
+// Each port's adapter firmware update state (adapter_update.h au_state_text: "current", "due", "updating NN%",
+// "staged <version>", "failed: <why>", "needs SWD install"), "" when there is nothing to say.
 #define ROM_FW_STATE_MAX 56
 
 typedef struct {

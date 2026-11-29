@@ -986,7 +986,7 @@ bool link_stub_ncs = true, link_stub_ready;
 void fw_hw_watchdog_start(uint32_t ms) { (void)ms; }
 void fw_hw_watchdog_feed(void) {}
 void fw_hw_watchdog_stop(void) {}
-void fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { (void)off; (void)ms; }
+int fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { (void)off; (void)ms; return 0; }
 
 // One exchange as the main board makes it: the request, READY, the response read. Returns the status; the payload
 // is at lb.tx + 4, *plen bytes.

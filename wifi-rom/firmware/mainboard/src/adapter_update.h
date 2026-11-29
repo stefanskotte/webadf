@@ -9,18 +9,21 @@
  * `swd.sh install`), it has no FW_* commands: "needs SWD install", never tried (an FW_BEGIN or FW_BOOT answered
  * "unknown command" says the same, remembered for that adapter's version).
  *
- * The user's rule: an adapter restarts into new firmware only while the Amiga is off, or when the web's "Update now"
- * job (fwadapter) says the user accepts that the Amiga needs a reset afterwards. The adapter and this board both run
- * from the Amiga's 5 V, so "off" can't be waited for; instead (link proto 7):
+ * When (the user's rule: an adapter restarts into new firmware only while the Amiga is off, or on the web's "Update now"
+ * job, fwadapter, which the user confirms knowing the Amiga needs a reset afterwards). The adapter and this board both
+ * run from the Amiga's 5 V, so "off" is the adapter's next power-on (link proto 7):
  *
  *   STAGE, at any time: FW_BEGIN (size, sha256), FW_DATA in 1 KB pieces, FW_END, and no FW_BOOT. The adapter keeps
  *   serving from SRAM throughout and writes only its idle slot, as a ROM add does; FW_END checks the SHA-256 over its
- *   flash and marks the slot staged. State "staged <version>".
+ *   flash and marks the slot staged. State "staged <version>". Not while the adapter's HELLO shows the start-up check,
+ *   the banner or the boot menu (phase not 0), and no BUSY wait at any frame: met mid-way, the upload is given up (the
+ *   menu's fetch and ROM: pages need the link) and started over AU_MENU_RETRY_MS later.
  *   SWITCH at the adapter's next power-on, by the adapter itself, before it serves anything (adapter fw_slot.h
- *   fw_slot_power_on: the 68000 is still in the Amiga's power-on reset). Its trial buys at its first HELLO: this
- *   board asks every adapter HELLO as soon as it boots (net_main.c), and the watch does every few seconds.
- *   An image that reverts (taken, never kept: the adapter's HELLO bit 5, FW_INFO naming this board's image) fails for
- *   good: not staged again.
+ *   fw_slot_at_boot: the 68000 is still in the Amiga's power-on reset). Its trial buys at its first HELLO answered (from
+ *   the main loop, or the banner's and menu's loops): this board asks every adapter HELLO as soon as it boots
+ *   (net_main.c), and the watch does every few seconds. A trial cut by a power-off is tried again at the next power-on,
+ *   at most 3 times; one that crashes (the watchdog) is a real revert. A reverted image (HELLO bit 5, FW_INFO naming
+ *   this board's image) fails for good: not staged again.
  *
  * So nothing here needs the Amiga's state. A proto-6 adapter (no staging) is "due" and only the job updates it.
  *
@@ -51,6 +54,10 @@
 #define AU_TRIES        3         // failures that count, in a row, before the version fails for good
 #define AU_WHY_MAX      40
 #define AU_PROGRESS_STEP 25       // a status report every this many percent of an upload (net_main.c)
+#define AU_MENU_RETRY_MS 10000u   // staging met the banner or the menu: given up there, tried again after this (once
+                                  // the adapter's HELLO shows phase 0 again; not a failure, no backoff)
+#define AU_JOB_BUSY_MS  15000u    // the job waits at most this for the banner or menu at a frame (LINK_BUSY_WAIT_MS),
+                                  // then fails "busy: ..." (the menu's fetch and pages wait for the link meanwhile)
 
 typedef enum {
     AU_NONE,       // nothing to say: unpowered, never answered
@@ -68,6 +75,7 @@ typedef struct {
     char ver[FW_VERSION_MAX];   // as last seen ("" not known)
     char why[AU_WHY_MAX];       // AU_FAILED
     uint8_t proto;      // the adapter's link protocol, as last seen (staging needs LINK_PROTO_STAGE)
+    uint8_t phase;      // HELLO's phase, as last seen: not 0 (the check, the banner, the menu): no staging now
     bool no_fw;         // FW_* answered "unknown command" at this version (its HELLO couldn't tell): needs SWD install
     uint8_t tries;      // counted failures in a row
     uint8_t backoffs;   // failures of the moment in a row (the retry's doubling)
@@ -99,7 +107,7 @@ void au_init(au_t *u, const char *target, const au_rec_t *saved);
 // The watch's look (b: every port's last answers): each port's state.
 void au_observe(au_t *u, const rom_board_t *b, uint32_t now);
 
-// The ports to stage now (due, proto 7, not waiting out a retry), B first; marked updating (0%), so a status can go
+// The ports to stage now (due, proto 7, the last HELLO's phase 0, not waiting out a retry), B first; marked updating (0%), so a status can go
 // out before the run. 0: none.
 int au_begin(au_t *u, uint32_t now, int ports[LINK_PORTS]);
 
@@ -109,8 +117,9 @@ void au_state_text(const au_t *u, int port, char *out, size_t cap);
 
 typedef struct {
     link_status_t (*hello)(void *ctx, int port, link_hello_t *h);   // one HELLO (a quick one: LINK_WAIT_QUICK)
-    // one FW_* frame, BUSY and READY waits as link_fw_call
-    link_status_t (*call)(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+    // one FW_* frame, READY waits as link_fw_call, a BUSY wait for the banner or menu of at most busy_ms (0: none)
+    link_status_t (*call)(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                          uint32_t busy_ms);
     void (*lock)(void *ctx);     // the link, from FW_INFO / FW_BEGIN to FW_END / FW_BOOT
     void (*unlock)(void *ctx);
     void (*sleep)(void *ctx, uint32_t ms);

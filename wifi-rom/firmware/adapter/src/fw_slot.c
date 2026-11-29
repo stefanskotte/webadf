@@ -53,7 +53,13 @@ void fw_slot_init(fw_slot_t *f, int partition, bool buy_pending) {
 
 static uint32_t stage_of(uint32_t slot) { return slot + FW_SLOT_LEN - FW_STAGE_LEN; }
 
-int fw_slot_stage_state(uint32_t slot, uint32_t *size, uint8_t sha[32]) {
+static uint32_t attempts_used(uint32_t m) {
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < FW_MARK_TRIES; k++) n += raw32(m + FW_MARK_ATTEMPT + 4 * k) != 0xffffffffu;
+    return n;
+}
+
+int fw_slot_stage_state_n(uint32_t slot, uint32_t *size, uint8_t sha[32], uint32_t *tries) {
     uint32_t m = stage_of(slot), w[11];
     for (int i = 0; i < 11; i++) w[i] = raw32(m + 4u * (uint32_t)i);
     if (w[0] != FW_MARK_MAGIC || w[1] == 0 || w[1] > FW_IMAGE_MAX || crc32_update(0, w, 40) != w[10]) return FW_STAGE_NONE;
@@ -61,7 +67,9 @@ int fw_slot_stage_state(uint32_t slot, uint32_t *size, uint8_t sha[32]) {
     if (t < 0 || !(t & FW_TYPE_TBYB)) return FW_STAGE_NONE;   // erased (FW_BEGIN), bought, or never there
     if (size) *size = w[1];
     if (sha) memcpy(sha, &w[2], 32);
-    return raw32(m + FW_MARK_TAKEN) == 0xffffffffu ? FW_STAGE_STAGED : FW_STAGE_REVERTED;
+    uint32_t n = attempts_used(m);
+    if (tries) *tries = n;
+    return raw32(m + FW_MARK_FAILED) == 0xffffffffu && n < FW_MARK_TRIES ? FW_STAGE_STAGED : FW_STAGE_REVERTED;
 }
 
 bool fw_slot_stage_mark(uint32_t slot, uint32_t size, const uint8_t sha[32], uint8_t *page) {
@@ -74,28 +82,43 @@ bool fw_slot_stage_mark(uint32_t slot, uint32_t size, const uint8_t sha[32], uin
     flash_range_erase(m, FLASH_SECTOR_SIZE);
     restore_interrupts(irq);
     memset(page, 0xff, FLASH_PAGE_SIZE);
-    memcpy(page, w, sizeof w);   // the taken word (44) stays 0xff
+    memcpy(page, w, sizeof w);   // the attempt and failed words stay 0xff
     program_page(m, page);
     uint8_t got[32];
-    uint32_t n = 0;
+    uint32_t n = 0, tries = 1;
     uint8_t diff = 0;
-    bool ok = fw_slot_stage_state(slot, &n, got) == FW_STAGE_STAGED && n == size;
+    bool ok = fw_slot_stage_state_n(slot, &n, got, &tries) == FW_STAGE_STAGED && n == size && tries == 0;
     for (int i = 0; i < 32; i++) diff |= got[i] ^ sha[i];   // (no memcmp: libc's string calls are linked into RAM)
     return ok && !diff;
 }
 
-void fw_slot_stage_take(uint32_t slot, uint8_t *page) {
+// One word of the marker page programmed to 0 (everything else in the page 0xff: left as it is).
+static void mark_word(uint32_t slot, uint32_t at, uint8_t *page) {
     memset(page, 0xff, FLASH_PAGE_SIZE);
-    memset(page + FW_MARK_TAKEN, 0, 4);
+    memset(page + at, 0, 4);
     program_page(stage_of(slot), page);
 }
 
-bool fw_slot_power_on(fw_slot_t *f, bool power_on, uint8_t *page) {
-    uint32_t idle;
-    if (!power_on || f->trial || !fw_slot_idle(f, &idle) || f->stage != FW_STAGE_STAGED) return false;
-    fw_slot_stage_take(idle, page);   // first: a revert must not come back to this at the next power-on
-    f->stage = FW_STAGE_NONE;
+void fw_slot_stage_attempt(uint32_t slot, uint8_t *page) {
+    uint32_t n = attempts_used(stage_of(slot));
+    if (n < FW_MARK_TRIES) mark_word(slot, FW_MARK_ATTEMPT + 4 * n, page);
+}
+
+bool fw_slot_at_boot(fw_slot_t *f, uint8_t *page) {
+    uint32_t idle, tries = 0;
+    if (f->trial || !fw_slot_idle(f, &idle) || f->stage != FW_STAGE_STAGED) return false;
+    fw_slot_stage_state_n(idle, NULL, NULL, &tries);
+    uint8_t reset = f->reset & 0x7f;
+    if (reset == FW_RESET_WATCHDOG && tries) {   // a try that crashed, hung or didn't start: a real revert
+        mark_word(idle, FW_MARK_FAILED, page);
+        f->stage = FW_STAGE_REVERTED;
+        return false;
+    }
+    if (reset != FW_RESET_POWER_ON) return false;
+    fw_slot_stage_attempt(idle, page);   // first: whatever happens next, this try is counted
+    f->stage = (uint8_t)fw_slot_stage_state(idle, NULL, NULL);
     fw_hw_reboot_flash_update(idle, 1);
+    f->reset |= FW_RESET_REFUSED;   // (only reached on the adapter if the boot ROM refused: the attempt stays used)
     return true;
 }
 
@@ -213,6 +236,10 @@ void fw_slot_reboot(fw_slot_t *f) {
     f->boot_req = false;
     printf("fw        rebooting into slot %c on trial\n", "AB"[f->slot ^ 1]);
     fw_hw_reboot_flash_update(off, 10);
+}
+
+void fw_slot_buy_early(fw_slot_t *f) {
+    if (f && f->trial && !f->reverting && f->hello) fw_slot_buy(f);
 }
 
 void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving) {

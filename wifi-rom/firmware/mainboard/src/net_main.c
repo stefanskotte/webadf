@@ -391,8 +391,8 @@ static bool rom_rebuild(void) {
     return strcmp(s_rom_json, s_rom_sent) != 0;
 }
 
-// Scans the adapters (each look also tells the adapter update whether the Amiga is off) and rebuilds the `rom` object.
-// True if it differs from the last one sent.
+// Scans the adapters (each look also tells the adapter update each one's version, phase and staged state) and rebuilds
+// the `rom` object. True if it differs from the last one sent.
 static bool watch_ms(uint32_t lock_ms, bool force) {
     s_watch_at = now_ms();
     board_scan(lock_ms, force);
@@ -519,8 +519,9 @@ static void job_waiting(int port, uint32_t waited_ms) {
 // --- the adapters' own firmware (adapter_update.h) ---
 
 static link_status_t au_hello(void *ctx, int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_QUICK); }
-static link_status_t au_call(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
-    return link_fw_call(port, req, n, out, max, got);
+static link_status_t au_call(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                             uint32_t busy_ms) {
+    return link_fw_call(port, req, n, out, max, got, busy_ms);
 }
 // The upload holds the link a few seconds (110 KB at ~50 KB/s): the console waits. Core1 feeds the watchdog only on
 // this board's own trial, when no adapter update runs (the poll loop, and with it every job, starts after the trial).
@@ -889,7 +890,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
             run_fetch(c, token, want);
             owe_status = true;
         }
-        if (run_adapter_update(c, token)) owe_status = true;   // the Amiga off and an adapter due
+        if (run_adapter_update(c, token)) owe_status = true;   // an adapter behind: staged (taken at its next power-on)
         rom_page_want_t page;
         while (page_due(&page)) {   // the folder waits for it (one request at a time)
             net_reboot_service();
@@ -951,6 +952,7 @@ static void adapters_hello_early(void) {
     bool done[LINK_PORTS] = {false};
     for (uint32_t t0 = now_ms(); now_ms() - t0 < 5000;) {
         bool all = true;
+        link_lock(UINT32_MAX);   // (each call takes it too; held over the round so core1's console waits between)
         for (int p = 0; p < LINK_PORTS; p++) {
             if (done[p]) continue;
             if (!link_powered(p)) { done[p] = true; continue; }
@@ -961,6 +963,7 @@ static void adapters_hello_early(void) {
                 wf_logf(WF_INFO, "adapter %c: new firmware on trial: HELLO answered (it keeps itself)", 'A' + p);
             all &= done[p];
         }
+        link_unlock();
         if (all) return;
         sleep_ms(100);
     }

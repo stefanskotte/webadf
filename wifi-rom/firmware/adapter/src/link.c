@@ -100,16 +100,16 @@
  *        The socket goes quiet for the reboot (~tens of ms) and the image's load: an Amiga running then needs a reset.
  *        The new image answers HELLO with fw bit 2 (trial) set until it has bought itself (at that HELLO).
  *   0x17 FW_INFO     -> stage u8 (0 none, 1 staged, 2 reverted: fw_slot.h), size u32, sha256[32] of the image staged
- *        in the idle slot (zeros for none). Read-only, but BUSY under the banner and the menu (~1 K uncached flash
+ *        in the idle slot (zeros for none), attempts used u8 (power-ons cut short before the trial bought; FW_BOOT). Read-only, but BUSY under the banner and the menu (~1 K uncached flash
  *        reads: not beside the bus's follow loop). (proto 7)
  *   Proto 7: FW_END also stages the image (a marker in the slot's stage sector: the next power-on takes it before
- *   serving, fw_slot_power_on), 6 if that marker didn't program (the image is there; FW_BOOT still starts it); FW_BOOT
- *   takes an image staged in an earlier boot too, and marks it taken first; FW_BEGIN drops a ROM upload left open
+ *   serving, fw_slot_at_boot), 6 if that marker didn't program (the image is there; FW_BOOT still starts it); FW_BOOT
+ *   takes an image staged in an earlier boot too, and uses one of its attempts first; FW_BEGIN drops a ROM upload left open
  *   instead of answering BUSY (the menu's fetch, the one open upload that matters, is BUSY anyway: the menu is up).
  * HELLO's tail (proto 6): after the want, one byte, fw: bits 0-1 the slot running (0 A, 1 B, 3 none: unpartitioned),
  * bit 2 on trial (not bought yet), bit 3 the idle slot holds an image FW_END checked (FW_BOOT may start it); proto 7:
- * bit 4 an image staged in the idle slot (taken at the next power-on), bit 5 the image staged there was taken and the
- * adapter came back to this slot (it never bought itself: reverted). One byte,
+ * bit 4 an image staged in the idle slot (taken at the next power-on), bit 5 the image staged there failed (its trial
+ * crashed or never kept itself, or every attempt was cut short by a power-off: reverted). One byte,
  * so 2 (no want), 10 (kind 1) or 7 (kind 2) bytes follow the fw string's NUL: never 8 (a proto-4 main board's want),
  * nor 9 or 6 (a proto-5 one's): older main boards see no want (the boot menu's fetch and folder need a proto-6 main
  * board; nothing else changes for them).
@@ -767,21 +767,22 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         if (!F->ready && F->stage != FW_STAGE_STAGED) return ST_ORDER;   // (staged in an earlier boot: as good)
         {
             uint32_t idle;
-            if (fw_slot_idle(F, &idle)) fw_slot_stage_take(idle, L->page);   // taken: a revert doesn't loop
+            if (fw_slot_idle(F, &idle) && F->stage == FW_STAGE_STAGED) fw_slot_stage_attempt(idle, L->page);   // counted
             F->stage = FW_STAGE_NONE;
         }
         F->ready = true;   // HELLO's bit 3 until the reboot: "not gone yet" to the main board (an earlier staging too)
         F->boot_req = true;
         F->boot_req_ms = (uint32_t)(time_us_64() / 1000);   // the clock fw_slot_poll is given (to_ms_since_boot)
         break;
-    case 0x17: {   // FW_INFO -> stage u8, size u32, sha256[32]: the idle slot's marker (proto 7)
-        uint32_t idle, size = 0;
+    case 0x17: {   // FW_INFO -> stage u8, size u32, sha256[32], attempts used u8: the idle slot's marker (proto 7)
+        uint32_t idle, size = 0, tries = 0;
         if (!F || !fw_slot_idle(F, &idle)) return ST_UNKNOWN;
         uint8_t sha[32] = {0};
-        int st = fw_slot_stage_state(idle, &size, sha);
+        int st = fw_slot_stage_state_n(idle, &size, sha, &tries);
         *(volatile uint8_t *)p++ = (uint8_t)st;
         p = put32(p, st ? size : 0);
         for (int i = 0; i < 32; i++) *(volatile uint8_t *)p++ = st ? sha[i] : 0;
+        *(volatile uint8_t *)p++ = (uint8_t)(st ? tries : 0);
         break;
     }
 #endif

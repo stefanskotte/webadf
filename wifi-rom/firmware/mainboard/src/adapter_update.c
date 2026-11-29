@@ -135,6 +135,7 @@ void au_observe(au_t *u, const rom_board_t *b, uint32_t now) {
         if (!same) { q->tries = q->backoffs = 0; q->retry = q->no_fw = false; }   // another adapter, or updated
         copy(q->ver, sizeof q->ver, ver);
         q->proto = r->hello.proto;
+        q->phase = r->hello.phase;
         if (k == AU_CURRENT) { q->tries = q->backoffs = 0; q->retry = false; rec_clear(u, p); }
         if (k == AU_FAILED) copy(q->why, sizeof q->why, u->rec.why[p]);
         if (k == AU_DUE && same && q->kind == AU_STAGED) {
@@ -150,7 +151,9 @@ int au_begin(au_t *u, uint32_t now, int ports[LINK_PORTS]) {
     int n = 0;
     for (int p = LINK_PORTS - 1; p >= 0; p--) {   // B first
         au_port_t *q = &u->port[p];
-        if (q->kind != AU_DUE || q->proto < LINK_PROTO_STAGE || (q->retry && (int32_t)(now - q->retry_at) < 0)) continue;
+        if (q->kind != AU_DUE || q->proto < LINK_PROTO_STAGE || q->phase != 0 ||
+            (q->retry && (int32_t)(now - q->retry_at) < 0))
+            continue;
         q->kind = AU_UPDATING;
         q->pct = 0;
         ports[n++] = p;
@@ -202,6 +205,16 @@ static const char *fail_soft(au_t *u, const au_env_t *env, int p, link_status_t 
     return why;
 }
 
+// Staging met the banner, the start-up check or the menu (BUSY, not waited for): given up there, the link freed for the
+// menu's fetch and pages; tried again AU_MENU_RETRY_MS later (and only once HELLO's phase is 0). Not a failure.
+static const char *menu_retry(au_t *u, const au_env_t *env, int p) {
+    au_port_t *q = &u->port[p];
+    q->kind = AU_DUE;
+    q->retry = true;
+    q->retry_at = env->now(env->ctx) + AU_MENU_RETRY_MS;
+    return link_word(LINK_E_BUSY_MENU);
+}
+
 static void set_pct(au_port_t *q, const au_env_t *env, int p, uint8_t pct) {
     q->pct = pct;
     if (env->progress) env->progress(env->ctx, p, pct);
@@ -210,35 +223,38 @@ static void set_pct(au_port_t *q, const au_env_t *env, int p, uint8_t pct) {
 // FW_INFO (proto 7): is this board's image staged (or staged and reverted) in the idle slot? 1 staged, 2 reverted, 0
 // neither (another image, none); <0 the link's failure (-status).
 static int staged_ours(const au_env_t *env, int p) {
-    uint8_t a[37];
+    uint8_t a[38];   // (and the attempts used: not needed here)
     size_t got = 0;
     uint8_t req = 0x17;
-    link_status_t s = env->call(env->ctx, p, &req, 1, a, sizeof a, &got);
+    link_status_t s = env->call(env->ctx, p, &req, 1, a, sizeof a, &got, 0);
     if (s) return -(int)s;
-    if (got != 37 || (a[0] != 1 && a[0] != 2)) return 0;
+    if (got < 37 || (a[0] != 1 && a[0] != 2)) return 0;
     uint32_t size = a[1] | a[2] << 8 | a[3] << 16 | (uint32_t)a[4] << 24;
     if (size != env->len || memcmp(a + 5, env->sha256, 32)) return 0;
     return a[0];
 }
 
-// The upload: FW_BEGIN, FW_DATA, FW_END, under the lock (held by the caller). LINK_OK, or the status that ended it.
-static link_status_t upload(au_t *u, const au_env_t *env, int p) {
+// The upload: FW_BEGIN, FW_DATA, FW_END, under the lock (held by the caller), each frame waiting busy_ms at most for the
+// banner or menu. LINK_OK, or the status that ended it.
+static link_status_t upload(au_t *u, const au_env_t *env, int p, uint32_t busy_ms) {
     au_port_t *q = &u->port[p];
     static uint8_t req[LINK_UPLOAD_FRAME];
     uint8_t ans[8];
     size_t got;
     q->kind = AU_UPDATING;
     set_pct(q, env, p, 0);
-    link_status_t s = env->call(env->ctx, p, req, link_frame_fw_begin(req, env->len, env->sha256), ans, sizeof ans, &got);
+    link_status_t s = env->call(env->ctx, p, req, link_frame_fw_begin(req, env->len, env->sha256), ans, sizeof ans, &got,
+                                busy_ms);
     if (s) return s;
     for (uint32_t pos = 0; pos < env->len; pos += LINK_UPLOAD_BLOCK) {
         uint32_t n = env->len - pos < LINK_UPLOAD_BLOCK ? env->len - pos : LINK_UPLOAD_BLOCK;
-        if ((s = env->call(env->ctx, p, req, link_frame_fw_data(req, pos, env->img + pos, n), NULL, 0, NULL))) return s;
+        if ((s = env->call(env->ctx, p, req, link_frame_fw_data(req, pos, env->img + pos, n), NULL, 0, NULL, busy_ms)))
+            return s;
         uint8_t pct = (uint8_t)((uint64_t)(pos + n) * 100 / env->len);
         if (pct / 10 != q->pct / 10) set_pct(q, env, p, pct);
     }
     req[0] = 0x15;   // FW_END: the SHA-256 over the adapter's flash; proto 7: and staged
-    return env->call(env->ctx, p, req, 1, NULL, 0, NULL);
+    return env->call(env->ctx, p, req, 1, NULL, 0, NULL, busy_ms);
 }
 
 // One adapter, whole. Expects the lock not held.
@@ -260,14 +276,17 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
     int mine = 0;
     if (stage && (h.fw_staged || h.fw_reverted)) {
         mine = staged_ours(env, p);
+        if (mine == -(int)LINK_E_BUSY_MENU && !forced) { env->unlock(env->ctx); return menu_retry(u, env, p); }
         if (mine < 0) { env->unlock(env->ctx); return fail_soft(u, env, p, (link_status_t)-mine); }
         if (mine == 2 && !forced) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REVERTED); }
     }
     if (mine != 1) {
         note(env, "adapter %c: firmware %s: uploading the new one", p, ver[0] ? ver : "(unknown)");
-        s = upload(u, env, p);
+        s = upload(u, env, p, forced ? AU_JOB_BUSY_MS : 0);
+        if (s == LINK_E_FLASH && forced) s = LINK_OK;   // FW_END: the image verified, only its staged marker didn't program
         if (s == LINK_E_UNKNOWN) { env->unlock(env->ctx); q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
         if (s == LINK_E_SPACE || s == LINK_E_ARGS) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REFUSED); }
+        if (s == LINK_E_BUSY_MENU && !forced) { env->unlock(env->ctx); return menu_retry(u, env, p); }
         if (s) { env->unlock(env->ctx); return fail_soft(u, env, p, s); }
         set_pct(q, env, p, 100);
     }
@@ -282,7 +301,7 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
     uint8_t req = 0x16;   // FW_BOOT: answered, then the adapter restarts into the idle slot on trial
     q->kind = AU_UPDATING;
     q->pct = 100;
-    s = env->call(env->ctx, p, &req, 1, NULL, 0, NULL);
+    s = env->call(env->ctx, p, &req, 1, NULL, 0, NULL, AU_JOB_BUSY_MS);
     env->unlock(env->ctx);
     if (s == LINK_E_UNKNOWN) { q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
     // a lost answer (no READY, garbled) may still have restarted it: the HELLOs below tell
