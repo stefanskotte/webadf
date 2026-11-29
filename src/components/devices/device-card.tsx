@@ -203,7 +203,7 @@ export function DeviceCard(
                 <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Boot menu</dt>
                 <dd className="text-[13px]" style={{ color: 'var(--ink)' }} data-testid={`rom-startup-${device.id}`}>
                   {/* What opens the Amiga's boot menu at start-up (Board settings sets it). */}
-                  {startupSummary((device.romMenu ?? DEFAULT_MENU).startup)}
+                  {startupSummary((device.romMenu ?? DEFAULT_MENU).startup, device.romMenu?.resetHold)}
                 </dd>
               </div>
             )}

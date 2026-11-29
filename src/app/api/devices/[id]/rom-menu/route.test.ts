@@ -49,6 +49,7 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
   it('refuses bad items, start-up values, too many items and bad JSON', async () => {
     const { PUT } = await import('./route');
     expect((await PUT(put({ ...ok, startup: 32 }), ctx)).status).toBe(400);
+    for (const resetHold of [9, 101, 1.5]) expect((await PUT(put({ ...ok, resetHold }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, startup: 1.5 }), ctx)).status).toBe(400);
     for (const key of [11, -1, 2.5, '3']) expect((await PUT(put({ items: [{ crc: 'abcdef01', size: 524288, key }] }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, items: [{ crc: 'xyz', size: 524288 }] }), ctx)).status).toBe(400);
@@ -64,6 +65,8 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
       expect((await PUT(put({ startup }), ctx)).status).toBe(200);
       expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', expect.objectContaining({ startup }));
     }
+    expect((await PUT(put({ startup: 16, resetHold: 30 }), ctx)).status).toBe(200);
+    expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', expect.objectContaining({ resetHold: 30 }));
     for (const key of [0, 1, 10]) {
       expect((await PUT(put({ items: [{ crc: 'ABCDEF01', size: 524288, key }] }), ctx)).status).toBe(200);
       expect(saveRomMenu.mock.lastCall![3].items['abcdef01:524288'].key).toBe(key);

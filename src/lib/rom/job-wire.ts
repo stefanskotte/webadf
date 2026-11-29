@@ -26,6 +26,7 @@ export const romJobArgsSchemas = {
     t: z.string().max(32),
     c: z.number().int().refine((n) => n === 0 || (n >= 3 && n <= 60)),
     k: z.number().int().min(0).max(31),
+    r: z.number().int().min(10).max(100).optional(),   // the long reset's hold, tenths of a second (menu-config.ts)
     i: z.array(z.object({
       c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]), l: z.literal(1).optional(),
       f: z.number().int().min(0).max(10).optional(),

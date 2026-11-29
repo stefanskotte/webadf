@@ -2,10 +2,16 @@
 import type { DeviceListItem } from '@/lib/queries';
 import { HelpTip } from '@/components/help/help-tip';
 import {
-  MENU_COUNTDOWN_CHOICES, MENU_DEFAULT_TITLE, MENU_STARTUP_CHOICES, MENU_TITLE_MAX, type MenuStartup,
+  MENU_COUNTDOWN_CHOICES, MENU_DEFAULT_TITLE, MENU_RESET_HOLD_CHOICES, MENU_RESET_HOLD_DEFAULT, MENU_STARTUP_CHOICES,
+  MENU_TITLE_MAX, holdLabel, type MenuStartup,
 } from '@/lib/rom/menu-config';
 
-export type MenuDraft = { title: string; countdown: number; startup: MenuStartup };
+/** resetHold: the long reset's hold, tenths of a second (always set in a draft; the default when none is stored). */
+export type MenuDraft = { title: string; countdown: number; startup: MenuStartup; resetHold: number };
+
+/** The hold choices, plus a stored hold set some other way. */
+export const holdChoices = (v: number): number[] => (MENU_RESET_HOLD_CHOICES as readonly number[]).includes(v)
+  ? [...MENU_RESET_HOLD_CHOICES] : [...MENU_RESET_HOLD_CHOICES, v].sort((a, b) => a - b);
 
 /** The card's choices, plus a stored value set some other way (so the select never shows the wrong one). */
 const countdownChoices = (v: number): number[] => (MENU_COUNTDOWN_CHOICES as readonly number[]).includes(v)
@@ -57,10 +63,21 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
           {startupChoices(value.startup).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
         </select>
       </label>
+      {(value.startup & 16) !== 0 && (
+        <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--muted)' }}>
+          Long reset: hold Ctrl+Amiga+Amiga for at least
+          <select value={value.resetHold} disabled={busy} data-testid={`rom-menu-hold-${id}`}
+                  onChange={(e) => onChange({ ...value, resetHold: Number(e.target.value) })} className={FIELD} style={FIELD_STYLE}>
+            {holdChoices(value.resetHold).map((h) => (
+              <option key={h} value={h}>{holdLabel(h)}{h === MENU_RESET_HOLD_DEFAULT ? ' (default)' : ''}</option>
+            ))}
+          </select>
+        </label>
+      )}
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-menu-startup-note-${id}`}>
         Some expansion cards use the right button, Help or Del at start-up themselves: pick one yours doesn&apos;t. The left
-        button and Del need the board&apos;s latest firmware. A long reset needs a real Amiga keyboard (a PiKVM always
-        sends a short one) and the latest firmware too.
+        button and Del need the board&apos;s latest firmware. A long reset needs the latest firmware too, and a keyboard
+        whose reset lasts as long as the keys are held (a real Amiga keyboard does; a tap is about 0.5 s).
       </span>
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
         What the Amiga&apos;s boot menu shows. Names, hiding and start-up keys are set per ROM, from its ⋯ menu on the card.

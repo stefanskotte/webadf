@@ -13,6 +13,7 @@ static void make_max(menu_config_t *c) {
     memset(c, 0, sizeof *c);
     c->countdown = 60;
     c->trigger = MENU_TRIGGER_EITHER;
+    c->hold = MENU_HOLD_DEF;
     fill(c->title, MENU_TITLE_MAX, 'T');
     c->n = MENU_ITEMS_MAX;
     for (int i = 0; i < c->n; i++) {
@@ -28,6 +29,7 @@ static void make_small(menu_config_t *c, const char *title, uint8_t countdown) {
     memset(c, 0, sizeof *c);
     c->countdown = countdown;
     c->trigger = MENU_TRIGGER_DEF;
+    c->hold = MENU_HOLD_DEF;
     strcpy(c->title, title);
     c->n = 2;
     c->item[0] = (menu_item_t){.crc = 0x11111111u, .size = 262144u, .flags = 0, .name = "Workbench 1.3", .note = "A500"};
@@ -35,7 +37,7 @@ static void make_small(menu_config_t *c, const char *title, uint8_t countdown) {
 }
 
 static bool same(const menu_config_t *a, const menu_config_t *b) {
-    if (a->countdown != b->countdown || a->trigger != b->trigger || strcmp(a->title, b->title) || a->n != b->n) return false;
+    if (a->countdown != b->countdown || a->trigger != b->trigger || a->hold != b->hold || strcmp(a->title, b->title) || a->n != b->n) return false;
     for (int i = 0; i < a->n; i++) {
         const menu_item_t *x = &a->item[i], *y = &b->item[i];
         if (x->crc != y->crc || x->size != y->size || x->flags != y->flags || strcmp(x->name, y->name) ||
@@ -51,7 +53,7 @@ static menu_config_t cfg, got;
 static void test_roundtrip(void) {
     make_max(&cfg);
     uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX);
+    CHECK(n == MENU_BLOB_MAX - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
     CHECK(blob[0] == 'W' && blob[1] == 'M' && blob[2] == 'N' && blob[3] == '2');
     CHECK(blob[6] == 60 && blob[7] == MENU_TRIGGER_EITHER);   // countdown, then the start-up trigger
     CHECK((uint32_t)(blob[4] | blob[5] << 8) == n);
@@ -266,7 +268,7 @@ static void test_wmn1_still_parses(void) {
     // The largest WMN1 blob (one byte under WMN2's largest) parses too.
     make_max(&cfg);
     n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX);
+    CHECK(n == MENU_BLOB_MAX - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
     memcpy(blob2, blob, 7);
     memcpy(blob2 + 7, blob + 8, n - 8);   // the trigger byte out
     blob2[3] = '1'; blob2[4] = (uint8_t)(n - 1); blob2[5] = (uint8_t)((n - 1) >> 8);
@@ -494,7 +496,40 @@ static void test_library_items(void) {
     make_max(&cfg);   // 32 in all, the second half library items
     for (int i = 16; i < MENU_ITEMS_MAX; i++) cfg.item[i].flags = MENU_FLAG_LIBRARY;
     n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX && menu_config_parse(blob, n, &got) && same(&got, &cfg));
+    CHECK(n == MENU_BLOB_MAX - 1 && menu_config_parse(blob, n, &got) && same(&got, &cfg));
+}
+
+// WMN3: the long reset's hold. Written only for a hold other than the default (else WMN2, as older adapters read).
+static void test_hold(void) {
+    make_max(&cfg);
+    cfg.trigger = MENU_TRIGGER_LONG | MENU_TRIGGER_RMB;
+    uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n == MENU_BLOB_MAX - 1 && blob[3] == '2' && menu_config_blob_hold(blob, n) == MENU_HOLD_DEF);
+    for (uint8_t h = MENU_HOLD_MIN; h <= MENU_HOLD_MAX; h++) {
+        if (h == MENU_HOLD_DEF) continue;
+        cfg.hold = h;
+        n = menu_config_build(&cfg, blob, sizeof blob);
+        CHECK(n == MENU_BLOB_MAX && blob[3] == '3' && blob[8] == h);   // the largest blob of all
+        CHECK(menu_config_parse(blob, n, &got) && same(&got, &cfg) && got.hold == h);
+        CHECK(menu_config_blob_hold(blob, n) == h && menu_config_blob_trigger(blob, n) == cfg.trigger);
+        CHECK(menu_config_blob_hidden(blob, n, cfg.item[0].crc, cfg.item[0].size));   // the body past the hold byte
+    }
+    for (int bad = 0; bad < 4; bad++) {
+        static const uint8_t hb[] = {0, 9, 101, 255};
+        cfg.hold = hb[bad];
+        CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+        cfg.hold = 30;
+        n = menu_config_build(&cfg, blob, sizeof blob);
+        blob[8] = hb[bad]; recrc(blob, n);
+        CHECK(!menu_config_parse(blob, n, NULL) && menu_config_blob_hold(blob, n) == MENU_HOLD_DEF);
+    }
+    make_small(&cfg, "t", 10);
+    cfg.hold = 30;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    for (uint32_t k = 0; k < n; k++) CHECK(!menu_config_parse(blob, k, NULL));   // every truncation
+    CHECK(menu_config_blob_hold(NULL, 0) == MENU_HOLD_DEF);
+    menu_config_defaults(&got);
+    CHECK(got.hold == MENU_HOLD_DEF);
 }
 
 int main(void) {
@@ -504,6 +539,7 @@ int main(void) {
         {"a blob from tools/link.py parses and rebuilds byte for byte", test_python_vector},
         {"a WMN1 blob (older main boards, webadf) still parses: trigger = the right button", test_wmn1_still_parses},
         {"the start-up trigger read in place", test_blob_trigger},
+        {"WMN3: the long reset's hold (1-10 s), only when not the default", test_hold},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
         {"start-up keys (flags bits 4-7) build, parse and read in place; the first on the board counts", test_start_keys},

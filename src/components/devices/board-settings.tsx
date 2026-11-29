@@ -18,13 +18,13 @@ import { DisplayEditor } from './display-editor';
 import { WifiNetworksSetting } from './wifi-networks-setting';
 import { RomMenuSetting, type MenuDraft } from './rom-menu-setting';
 import { saveRomMenu } from './rom-board-actions';
-import { DEFAULT_MENU } from '@/lib/rom/menu-config';
+import { DEFAULT_MENU, MENU_RESET_HOLD_DEFAULT } from '@/lib/rom/menu-config';
 import { panelHeight } from '@/lib/display-editor-geometry';
 
 /** The boot menu settings the Board settings draft starts from (defaults for a board that has none saved). */
 function pickMenu(device: DeviceListItem): MenuDraft {
   const m = device.romMenu ?? DEFAULT_MENU;
-  return { title: m.title, countdown: m.countdown, startup: m.startup };
+  return { title: m.title, countdown: m.countdown, startup: m.startup, resetHold: m.resetHold ?? MENU_RESET_HOLD_DEFAULT };
 }
 
 /** The NFC line is known to be wrong: the attention dot's rule (spec §8.3). A board that sends no scan is unknown,
@@ -82,7 +82,8 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   const bootDirty = draft !== device.bootDisk;
   const baseDirty = base !== device.driveBase;
   const origDirty = device.origDriveCapable && orig !== device.origDrive;
-  const menuDirty = rom && (menu.title !== menuNow.title || menu.countdown !== menuNow.countdown || menu.startup !== menuNow.startup);
+  const menuDirty = rom && (menu.title !== menuNow.title || menu.countdown !== menuNow.countdown || menu.startup !== menuNow.startup ||
+    menu.resetHold !== menuNow.resetHold);
   const dirty = bootDirty || baseDirty || origDirty || menuDirty;
 
   function show() {

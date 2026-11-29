@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { requireOrg } from '@/lib/session';
 import { getRomMenu, saveRomMenu } from '@/lib/rom/menu';
-import { MENU_ITEMS_MAX, MENU_KEY_MAX, MENU_STARTUP_MAX, validCountdown, DEFAULT_MENU, type RomMenuItem } from '@/lib/rom/menu-config';
+import {
+  MENU_ITEMS_MAX, MENU_KEY_MAX, MENU_RESET_HOLD_MAX, MENU_RESET_HOLD_MIN, MENU_STARTUP_MAX, validCountdown, DEFAULT_MENU,
+  type RomMenuItem,
+} from '@/lib/rom/menu-config';
 
 // Same session-cookie CSRF stance as the rom-jobs route. Text is cut and made Latin-1 on the way in (menu-config.ts).
 // Every field is optional: a save sends only what it changes (a ROM's item from the card, or the board settings), and
@@ -11,6 +14,8 @@ const body = z.object({
   countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60').optional(),
   // A trigger bit set (menu-config.ts MenuStartup): right button 1, Help 2, left button 4, Del 8, a long reset 16.
   startup: z.number().int().min(0).max(MENU_STARTUP_MAX).optional(),
+  // The long reset's hold, tenths of a second (menu-config.ts MENU_RESET_HOLD_*).
+  resetHold: z.number().int().min(MENU_RESET_HOLD_MIN).max(MENU_RESET_HOLD_MAX).optional(),
   items: z.array(z.object({
     crc: z.string().regex(/^[0-9a-fA-F]{8}$/),
     size: z.union([z.literal(262144), z.literal(524288)]),
@@ -44,11 +49,11 @@ export async function PUT(request: Request, ctx: { params: Promise<{ id: string 
   if (!parsed.success) {
     return Response.json({ error: 'invalid_body', detail: z.flattenError(parsed.error) }, { status: 400 });
   }
-  const { title, countdown, startup, items } = parsed.data;
+  const { title, countdown, startup, resetHold, items } = parsed.data;
   const keyed: Record<string, RomMenuItem> = {};
   for (const it of items) keyed[`${it.crc.toLowerCase()}:${it.size}`] = { name: it.name, note: it.note, hidden: it.hidden, key: it.key };
 
-  const r = await saveRomMenu(orgId, userId ?? null, deviceId, { title, countdown, startup, items: keyed });
+  const r = await saveRomMenu(orgId, userId ?? null, deviceId, { title, countdown, startup, resetHold, items: keyed });
   if (r.ok) return Response.json({ ok: true, job: r.job, menu: r.config });
   if (r.reason === 'not_found') return Response.json({ error: 'not_found' }, { status: 404 });
   return Response.json({ reason: r.reason }, { status: 409 });

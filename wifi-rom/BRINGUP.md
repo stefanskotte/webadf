@@ -381,3 +381,14 @@ more than ~1.5 s is told apart from a tap (0.5-0.6 s) and from a STOP (<= 20 ms 
 the CPU-off-the-bus stretch that ends in the reset vector fetch. The only false case: a hung 68000 (STOP with all
 interrupts masked) that is then reset by a tap. Main board restored afterwards from
 /Users/sfs/Devel/wifirom/mainboard-0.2.1-installed-20261129.bin (0.2.1, partition 1).
+
+**Long reset through the PiKVM (2026-11-30, A500+; wifirom#25).** The owner changed the a500pico-usb converter so
+the Amiga's reset lasts as long as Ctrl+Amiga+Amiga is held (before: a fixed 500 ms pulse however long). Measured as
+before (main board as debugprobe, the adapter's GPIO_IN over SWD for 30 s, ~0.27 ms apart), keys sent from the PiKVM's
+HID API (`send_key` ControlLeft, MetaLeft, MetaRight down, wait, up): held 3.09 s -> /OE high for 3011 ms; tapped
+(0.15 s) -> 501 ms. D8-D15 read 0xFF in every sample of both stretches (11092 and 1499). So the PiKVM can now test the
+long reset; the converter keeps its 500 ms minimum for a tap. The main board's `rom rstwatch` reads /RST low
+throughout on this machine (not usable here). Main board restored from
+/Users/sfs/Devel/wifirom/mainboard-before-rstprobe-20261130.bin (0.2.1, partition 1, adapter A current).
+The long reset's hold is now a setting (Board settings, 1-10 s, 1.5 s default; config 'WMN3', written only when not
+the default). Not benched on the adapter yet: needs a release (0.2.1 refuses the trigger).

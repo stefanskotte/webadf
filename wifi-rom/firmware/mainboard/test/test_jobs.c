@@ -1240,6 +1240,12 @@ static void test_menu_keys_and_triggers(void) {
         snprintf(j, sizeof j, "{\"t\":\"x\",\"c\":10,\"k\":%d,\"i\":[]}", k);
         CHECK(rom_job_parse("menu", j, &a) && a.cfg.trigger == k);
     }
+    // r: the long reset's hold, tenths of a second 10-100 (absent: the default, 15)
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":16,\"i\":[]}", &a) && a.cfg.hold == MENU_HOLD_DEF);
+    for (int r = MENU_HOLD_MIN; r <= MENU_HOLD_MAX; r += 5) {
+        snprintf(j, sizeof j, "{\"t\":\"x\",\"c\":10,\"k\":17,\"r\":%d,\"i\":[]}", r);
+        CHECK(rom_job_parse("menu", j, &a) && a.cfg.hold == r && a.cfg.trigger == 17);
+    }
     CHECK(rom_job_parse("menu",
         "{\"t\":\"x\",\"c\":10,\"k\":5,\"i\":["
         "{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":1,\"f\":10},"
@@ -1295,6 +1301,9 @@ static void test_menu_job_rejects_bad_json(void) {
         "{\"t\":\"x\",\"c\":4294967306,\"k\":1,\"i\":[]}",                          // wraps to 10
         "{\"t\":\"x\",\"c\":10.5,\"k\":1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":10,\"k\":32,\"i\":[]}",                                 // trigger 32
+        "{\"t\":\"x\",\"c\":10,\"k\":16,\"r\":9,\"i\":[]}",                         // hold 0.9 s
+        "{\"t\":\"x\",\"c\":10,\"k\":16,\"r\":101,\"i\":[]}",                       // hold 10.1 s
+        "{\"t\":\"x\",\"c\":10,\"k\":16,\"r\":\"20\",\"i\":[]}",                    // hold a string
         "{\"t\":\"x\",\"c\":10,\"k\":-1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":{}}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[1]}",
@@ -1455,7 +1464,7 @@ static void test_menu_worst_case(void) {
     for (int i = 0; i < 32; i++) strcat(title, "\xc3\xa9");
     for (int i = 0; i < 32; i++) strcat(name, "\xc3\xbf");
     for (int i = 0; i < 24; i++) strcat(note, "\xc2\xa0");
-    o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":3,\"i\":[", title);
+    o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":31,\"r\":100,\"i\":[", title);   // (a hold: WMN3, the longest blob)
     for (int i = 0; i < 32; i++)
         o += snprintf(w + o, sizeof w - (size_t)o, "%s{\"c\":\"ffffff%02x\",\"s\":524288,\"n\":\"%s\",\"o\":\"%s\",\"h\":1,\"l\":1}",
                       i ? "," : "", i, name, note);

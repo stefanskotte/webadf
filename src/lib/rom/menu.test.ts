@@ -139,7 +139,7 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     expect(MENU_STARTUP_CHOICES.map((c) => c.value)).toEqual([0, 1, 4, 2, 8, 3, 16, 17]);
     expect(MENU_STARTUP_CHOICES.map((c) => c.label)).toEqual([
       'Off', 'Right mouse button (default)', 'Left mouse button', 'Help key', 'Del key', 'Right mouse button or Help',
-      'Long reset (hold Ctrl+Amiga+Amiga 2 s)', 'Right mouse button or long reset',
+      'Long reset (hold Ctrl+Amiga+Amiga)', 'Right mouse button or long reset',
     ]);
     expect(DEFAULT_MENU.startup).toBe(1);
     expect([0, 1, 2, 3, 4, 8, 15, 16, 17, 31].every(validStartup)).toBe(true);
@@ -181,8 +181,9 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     expect(startupSummary(4)).toBe('Hold the left mouse button at start-up');
     expect(startupSummary(8)).toBe('Hold Del at start-up');
     expect(startupSummary(0)).toBe('Not opened at start-up');
-    expect(startupSummary(16)).toBe('Hold Ctrl+Amiga+Amiga for 2 s');
-    expect(startupSummary(17)).toBe('Hold the right mouse button at start-up, or Ctrl+Amiga+Amiga for 2 s');
+    expect(startupSummary(16)).toBe('Hold Ctrl+Amiga+Amiga for 1.5 s');
+    expect(startupSummary(16, 30)).toBe('Hold Ctrl+Amiga+Amiga for 3 s');
+    expect(startupSummary(17)).toBe('Hold the right mouse button at start-up, or Ctrl+Amiga+Amiga for 1.5 s');
   });
   it('settleKeys: refuses a key another ROM on the board holds, moves one only an absent ROM holds, never checks a kept key', () => {
     const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';
@@ -196,6 +197,16 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     // Clearing a key and a board-only save are never refused.
     expect(settleKeys(st(), stored, { ...stored, items: { ...stored.items, [A]: {} } }, [A])).not.toBe('key_taken');
     expect(settleKeys(st(), stored, { ...stored, title: 'x' }, [])).not.toBe('key_taken');
+  });
+  it('the long reset\'s hold: kept only when valid and not the default, sent as r only with the long reset on (2026-11-30)', () => {
+    expect(normaliseMenu({ resetHold: 30 }).resetHold).toBe(30);
+    for (const h of [15, 9, 101, 2.5, undefined]) expect(normaliseMenu({ resetHold: h })).not.toHaveProperty('resetHold');
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, startup: 17, resetHold: 30 }).r).toBe(30);
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, startup: 1, resetHold: 30 })).not.toHaveProperty('r');
+    expect(buildMenuArgs(st(), lib, { ...DEFAULT_MENU, startup: 16 })).not.toHaveProperty('r');
+    const ok = { t: 'x', c: 10, k: 16, i: [] };
+    for (const r of [10, 15, 100]) expect(romJobArgsSchemas.menu.safeParse({ ...ok, r }).success).toBe(true);
+    for (const r of [9, 101, 1.5, '20']) expect(romJobArgsSchemas.menu.safeParse({ ...ok, r }).success).toBe(false);
   });
   it('the job schema takes k 0-31 and f 0-10, and nothing else', () => {
     const it0 = { c: 'abcdef01', s: 262144, n: 'n', o: '', h: 0 };

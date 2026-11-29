@@ -1732,6 +1732,47 @@ static void long_reset(unsigned seed, int trigger) {
     amiga_runs(200);
 }
 
+static void t_peek_long_reset_hold_adjustable(void) {
+    // A hold of 3 s: 2.5 s boots, 3.2 s opens the menu
+    for (int ms = 2500; ms <= 3200; ms += 700) {
+        setup(130 + (unsigned)ms, -1);
+        menu_config_t c;
+        menu_config_defaults(&c);
+        c.countdown = 0;
+        c.trigger = MENU_TRIGGER_LONG;
+        c.hold = 30;
+        uint8_t b[MENU_BUF_SIZE];
+        uint32_t len = menu_config_build(&c, b, sizeof b);
+        CHECK(len && b[3] == '3' && menu_config_save(b, len));
+        romswitch_menu_changed(&sw);
+        held = (hold_t){0};
+        amiga_runs(200);
+        held_in_reset_sampled(ms, 0);
+        auto_poll = true;
+        char r = cpu_reset();
+        if (ms < 3000) CHECK(r == 'I' && serving(0) && sw.phase == ROMSWITCH_IDLE);
+        else {
+            CHECK(r == 'M');
+            CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+        }
+    }
+    // A hold of 1 s: 1.2 s does
+    setup(134, -1);
+    menu_config_t c;
+    menu_config_defaults(&c);
+    c.countdown = 0; c.trigger = MENU_TRIGGER_LONG; c.hold = 10;
+    uint8_t b[MENU_BUF_SIZE];
+    uint32_t len = menu_config_build(&c, b, sizeof b);
+    CHECK(len && menu_config_save(b, len));
+    romswitch_menu_changed(&sw);
+    held = (hold_t){0};
+    amiga_runs(200);
+    held_in_reset_sampled(1200, 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+}
+
 static void t_peek_long_reset_opens_menu(void) {
     // Held 2 s (through the watch's recheck at 1 s: the timing carries on), every sample off the bus but one glitch
     long_reset(120, MENU_TRIGGER_LONG);
@@ -3045,6 +3086,7 @@ int main(void) {
         {"start-up: a long reset: a tap (0.6 s) or 1.4 s boots; not without the bit", t_peek_long_reset_tap_boots},
         {"start-up: a long reset: a quiet from RAM doesn't count; nor a power-on", t_peek_long_reset_not_from_ram_quiet},
         {"start-up: a long reset: the quick switch keeps its pair", t_peek_long_reset_keeps_the_quick_switch},
+        {"start-up: a long reset: the hold is the config's (3 s: 2.5 boots, 3.2 opens; 1 s: 1.2 opens)", t_peek_long_reset_hold_adjustable},
         {"start-up: any failure boots the image", t_peek_failures_boot_the_image},
         {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
         {"start-up: a park store that lands late: no check, a plain boot", t_peek_late_park_store},

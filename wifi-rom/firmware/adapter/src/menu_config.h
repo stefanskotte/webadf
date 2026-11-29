@@ -20,12 +20,14 @@
  * for the inline library rows of the boot menu's first fetch version). The menu ignores them now (menu_model.h: the
  * library comes through the ROM: folder, paged over the link), whatever they name; parse keeps the flag. Flags are not
  * checked: older adapters parse a library item as any other, and it names no entry, so they skip it.
- * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
- * writes 'WMN2'.
+ * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. 'WMN3' is
+ * 'WMN2' with one more byte after the trigger: the long reset's hold, in tenths of a second (MENU_HOLD_MIN..MAX; 'WMN1'
+ * and 'WMN2' parse as MENU_HOLD_DEF). build writes 'WMN3' only for a hold other than the default, else 'WMN2' (which
+ * adapters from before the hold read; they refuse 'WMN3', so a hold set is a config they don't take).
  * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger: a bit set
  * 0-31 (MENU_TRIGGER_*), any of its inputs held at start-up opens the menu: bit 0 the right mouse button, bit 1 Help,
- * bit 2 the left mouse button, bit 3 Del, bit 4 a long reset (Ctrl+Amiga+Amiga held 2 s: timed by the adapter, not
- * peek.S); 0 = off (0-3 keep their meaning from before the bit set; an adapter from before bit 4 refuses a blob with it). Text is
+ * bit 2 the left mouse button, bit 3 Del, bit 4 a long reset (Ctrl+Amiga+Amiga held at least the hold: timed by the
+ * adapter, not peek.S); 0 = off (0-3 keep their meaning from before the bit set; an adapter from before bit 4 refuses a blob with it). Text is
  * Latin-1, printable only: every byte 0x20-0x7E or 0xA0-0xFF (no controls, no NUL: the parsed strings are C
  * strings). An unknown or invalid blob is no config.
  *
@@ -35,6 +37,7 @@
  */
 #define MENU_MAGIC        0x324e4d57u   // 'WMN2'
 #define MENU_MAGIC_V1     0x314e4d57u   // 'WMN1': no trigger byte
+#define MENU_MAGIC_V3     0x334e4d57u   // 'WMN3': the hold byte after the trigger
 #define MENU_TITLE_MAX    32
 #define MENU_NAME_MAX     32
 #define MENU_NOTE_MAX     24
@@ -58,27 +61,30 @@
 #define MENU_TRIGGER_ALL    31          // the largest valid trigger: every bit
 #define MENU_TRIGGER_KEYS   (MENU_TRIGGER_HELP | MENU_TRIGGER_DEL)   // the bits that need the keyboard
 #define MENU_TRIGGER_DEF    MENU_TRIGGER_RMB
+#define MENU_HOLD_DEF       15          // the long reset: held at least 1.5 s (tenths of a second; a tap is ~0.5 s)
+#define MENU_HOLD_MIN       10          // 1 s
+#define MENU_HOLD_MAX       100         // 10 s
 
 // An item's start-up key from its flags: 1-10 (F1-F10), or 0 (none; 11-15 are none too).
 static inline int menu_item_key(uint8_t flags) {
     int k = flags >> MENU_FLAG_KEY_SHIFT;
     return k <= MENU_KEY_MAX ? k : 0;
 }
-// The largest valid blob: 4 + 2 + 1 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2190 bytes.
-#define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + 1 + MENU_TITLE_MAX + 1 + \
+// The largest valid blob ('WMN3'): 4 + 2 + 1 + 1 + 1 + (1 + 32) + 1 + 32 x (4 + 4 + 1 + 1 + 32 + 1 + 24) + 4 = 2191 bytes.
+#define MENU_BLOB_MAX     (4 + 2 + 1 + 1 + 1 + 1 + MENU_TITLE_MAX + 1 + \
                            MENU_ITEMS_MAX * (4 + 4 + 1 + 1 + MENU_NAME_MAX + 1 + MENU_NOTE_MAX) + 4)
 #define MENU_BUF_SIZE     2304          // the most a receiver takes (MENU_SET's total), a little over MENU_BLOB_MAX
 _Static_assert(MENU_BLOB_MAX <= MENU_BUF_SIZE, "the largest blob must fit in MENU_BUF_SIZE");
 
 typedef struct { uint32_t crc, size; uint8_t flags; char name[33], note[25]; } menu_item_t;
-typedef struct { uint8_t countdown, trigger; char title[33]; int n; menu_item_t item[32]; } menu_config_t;
+typedef struct { uint8_t countdown, trigger, hold; char title[33]; int n; menu_item_t item[32]; } menu_config_t;
 
 // True if blob[0..len) is a valid blob (exactly len bytes); fills *out if out isn't NULL (NULL: only check, which
 // needs no 2 KB menu_config_t on a small stack). Bytes are read one at a time (blob may be in device memory).
 bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out);
 // Encodes c into out[0..cap): the blob's length, or 0 if c breaks a limit or the blob doesn't fit in cap.
 uint32_t menu_config_build(const menu_config_t *c, uint8_t *out, uint32_t cap);
-// The defaults: countdown 10, trigger 1 (the right button), title "wifirom", no items.
+// The defaults: countdown 10, trigger 1 (the right button), hold 15 (1.5 s), title "wifirom", no items.
 void menu_config_defaults(menu_config_t *out);
 // The first item naming {crc, size}, or NULL.
 const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32_t size);
@@ -90,6 +96,9 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
 // The start-up trigger of a stored blob, read in place (romswitch.c, at every reset): MENU_TRIGGER_DEF if blob is
 // NULL or doesn't start like a blob (the body isn't walked or re-checked: menu_config_save did that).
 uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len);
+// The long reset's hold of a stored blob (tenths of a second), read in place as the trigger: MENU_HOLD_DEF if it has
+// none ('WMN1', 'WMN2') or doesn't start like a blob.
+uint8_t menu_config_blob_hold(const uint8_t *blob, uint32_t len);
 // The first item of a stored blob whose start-up key is key (1-10), not a library item, and (if on isn't NULL) whose
 // image on(ctx, crc, size) says is on the board, read in place: true and its {crc, size}, or false (none, or the body
 // isn't well formed: walked whole, its CRC not re-checked, as menu_config_blob_hidden).

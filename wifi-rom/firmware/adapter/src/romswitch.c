@@ -49,6 +49,7 @@ _Static_assert(PEEK_TRIG_RMB == MENU_TRIGGER_RMB && PEEK_TRIG_HELP == MENU_TRIGG
                "peek.S's trigger bits and keys are menu_config.h's");
 _Static_assert((MENU_TRIGGER_LONG & PEEK_TRIG_ALL) == 0 && MENU_TRIGGER_ALL == (PEEK_TRIG_ALL | MENU_TRIGGER_LONG),
                "the long reset is the adapter's bit, beside peek.S's");
+_Static_assert(MENU_HOLD_MAX <= 127, "the hold fits peek_trigger's 7 bits");
 
 static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static rom_info_t *info_for(romswitch_t *s, int i);
@@ -648,15 +649,15 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 // change: two samples in a row with D8-D15 other than the quiet's value start the stretch again from there (one alone
 // is a sample caught on an edge). A STOP between interrupts reads like a reset, but for <= 20 ms while interrupts run
 // (from ROM: those are reads). The false case left: a 68000 hung with interrupts masked, then reset by a tap. Not at a
-// power-on (no quiet before it to time). peek_said holds the watch's state meanwhile (LB_*), the result goes in
-// peek_trigger (PEEK_LONG, and the stretch in 100 ms units for the log).
-#define PEEK_LONG_MS    1500
+// power-on (no quiet before it to time). Long: at least the config's hold (menu_config_blob_hold, 1-10 s, 1.5 by
+// default). peek_said holds the watch's state meanwhile (LB_*); peek_trigger bits 8-14 the hold while it watches, then
+// the stretch, and PEEK_LONG the result.
 #define LB_REF          0xffu       // D8-D15 of the quiet
 #define LB_HAVE         0x100u      // ...taken
 #define LB_DIFF         0x200u      // the last sample's D8-D15 differed
 #define LB_TIMED        0x400u      // timed from the quiet's start (a reset seen running, not a power-on)
 #define PEEK_LONG       (1u << 15)  // peek_trigger: the reset was long, and the trigger has MENU_TRIGGER_LONG
-#define PEEK_HELD_SHIFT 8           // peek_trigger bits 8-14: the stretch, 100 ms units (127 = 12.7 s or more)
+#define PEEK_HELD_SHIFT 8           // peek_trigger bits 8-14, 100 ms units: the hold (WATCH), then the stretch (127 = 12.7 s+)
 
 // The entry start-up key `key` (1-10) boots: the first config item with that key whose image is on the board and
 // servable; else -1. Reads the blob in place (XIP): not for the follow loop's quick paths.
@@ -693,7 +694,7 @@ static void peek_watch(romswitch_t *s, bool timed) {
     uint32_t at = (pc - BANNER_ROM_BASE) / 2;
     if ((pc & 1) || pc < BANNER_ROM_BASE || at < 4 || at + PC_WORDS > BLOCK_IDX) return;
     s->peek_pc = at;
-    s->peek_trigger = trig | keys << 16;
+    s->peek_trigger = trig | keys << 16 | (uint32_t)menu_config_blob_hold(blob, len) << PEEK_HELD_SHIFT;
     if (again) {
         s->peek_t0 = t0;
         s->peek_said = said;
@@ -734,10 +735,12 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
     s->peek = PEEK_NONE;
     if (idx >= 4 || s->current < 0) return;
     rom_table_put(s->peek_pc, TRAP_LOOP);
+    uint32_t hold = s->peek_trigger >> PEEK_HELD_SHIFT & 127;
+    s->peek_trigger &= ~(127u << PEEK_HELD_SHIFT);
     if (s->peek_said & LB_TIMED) {   // how long the CPU was off the bus (the long reset): before peek_t0 is the fetch's
-        uint32_t held = (fine_us() - s->peek_t0) / 100000u;
+        uint32_t us = fine_us() - s->peek_t0, held = us / 100000u;
         s->peek_trigger |= (held > 127 ? 127 : held) << PEEK_HELD_SHIFT;
-        if ((s->peek_trigger & MENU_TRIGGER_LONG) && fine_us() - s->peek_t0 >= PEEK_LONG_MS * 1000u) s->peek_trigger |= PEEK_LONG;
+        if ((s->peek_trigger & MENU_TRIGGER_LONG) && us >= hold * 100000u) s->peek_trigger |= PEEK_LONG;
     }
     wifirom_sim_menu_event(2);
     s->peek = PEEK_PARKED;

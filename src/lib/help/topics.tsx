@@ -296,7 +296,7 @@ export const HELP_TOPICS = {
           <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts into it. On the
           Amiga, press Help or the right mouse button in the banner, or hold your start-up choice. Some cards use these
           too, so <em>Hotkey for boot menu</em> (Board settings) offers: right button (default), left
-          button, Help, Del, right button or Help, a long reset (Ctrl+Amiga+Amiga held 2 s), or off.
+          button, Help, Del, right button or Help, a long reset (Ctrl+Amiga+Amiga held), or off.
         </p>
         <p>
           <strong>Start-up keys.</strong> <em>Start-up key…</em> in a ROM&apos;s ⋯ menu gives it F1-F10, one ROM
@@ -318,7 +318,7 @@ export const HELP_TOPICS = {
           Kept on the board, they work without Wi-Fi and reach it only while the Amiga is on.
         </p>
         <GoodToKnow items={[
-          'The menu borrows 32 KB of chip RAM and puts it back: RAD: survives.',
+          'The menu borrows 32 KB of chip RAM and puts it back; RAD: survives.',
           'USB keyboard adapter: press the key again after the reset.',
           'Left button, Del, the long reset and start-up keys need the latest firmware: an older one refuses the left button and Del, and ignores start-up keys.',
         ]} />

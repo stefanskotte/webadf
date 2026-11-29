@@ -29,18 +29,32 @@ export const MENU_STARTUP_CHOICES: { value: MenuStartup; label: string }[] = [
   { value: 2, label: 'Help key' },
   { value: 8, label: 'Del key' },
   { value: 3, label: 'Right mouse button or Help' },
-  { value: 16, label: 'Long reset (hold Ctrl+Amiga+Amiga 2 s)' },
+  { value: 16, label: 'Long reset (hold Ctrl+Amiga+Amiga)' },
   { value: 17, label: 'Right mouse button or long reset' },
 ];
 
 /**
- * The card's "Boot menu" fact: what opens the menu at start-up (bit 0 right mouse, 1 Help, 2 left mouse, 3 Del, 4 a
- * long reset).
+ * The long reset's hold (wifirom#25): Ctrl+Amiga+Amiga held at least this long, in tenths of a second (the adapter's
+ * MENU_HOLD_*: 10-100). Stored only when not the default; sent as the job's `r` only with the long reset in the trigger
+ * (an adapter from before the hold refuses a config that carries one).
  */
-export function startupSummary(startup: MenuStartup): string {
+export const MENU_RESET_HOLD_DEFAULT = 15;
+export const MENU_RESET_HOLD_MIN = 10;
+export const MENU_RESET_HOLD_MAX = 100;
+export const MENU_RESET_HOLD_CHOICES = [10, 15, 20, 30, 50] as const;
+export const validResetHold = (n: unknown): n is number =>
+  Number.isInteger(n) && (n as number) >= MENU_RESET_HOLD_MIN && (n as number) <= MENU_RESET_HOLD_MAX;
+/** "1.5 s" for 15. */
+export const holdLabel = (tenths: number) => `${tenths / 10} s`;
+
+/**
+ * The card's "Boot menu" fact: what opens the menu at start-up (bit 0 right mouse, 1 Help, 2 left mouse, 3 Del, 4 a
+ * long reset, held at least `hold` tenths of a second).
+ */
+export function startupSummary(startup: MenuStartup, hold: number = MENU_RESET_HOLD_DEFAULT): string {
   const held = ([[1, 'the right mouse button'], [4, 'the left mouse button'], [2, 'Help'], [8, 'Del']] as const)
     .filter(([bit]) => startup & bit).map(([, w]) => w);
-  const long = startup & 16 ? 'Ctrl+Amiga+Amiga for 2 s' : null;
+  const long = startup & 16 ? `Ctrl+Amiga+Amiga for ${holdLabel(hold)}` : null;
   if (!held.length) return long ? `Hold ${long}` : 'Not opened at start-up';
   return `Hold ${held.join(' or ')} at start-up${long ? `, or ${long}` : ''}`;
 }
@@ -52,7 +66,12 @@ export const keyLabel = (k: number) => `F${k}`;
 
 export type RomMenuItem = { name?: string; note?: string; hidden?: boolean; key?: number };
 /** devices.rom_menu: items keyed "crc:size". */
-export type RomMenuConfig = { title: string; countdown: number; startup: MenuStartup; items: Record<string, RomMenuItem> };
+export type RomMenuConfig = {
+  title: string; countdown: number; startup: MenuStartup;
+  /** The long reset's hold, tenths of a second; absent: MENU_RESET_HOLD_DEFAULT. */
+  resetHold?: number;
+  items: Record<string, RomMenuItem>;
+};
 
 export const DEFAULT_MENU: RomMenuConfig = {
   title: '', countdown: MENU_DEFAULT_COUNTDOWN, startup: MENU_DEFAULT_STARTUP, items: {},
@@ -99,7 +118,7 @@ export function menuName(name: string): string {
 }
 
 /** What the web keeps of a draft: text transliterated and clamped, empty fields and false flags dropped. */
-export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; items?: Record<string, RomMenuItem> }): RomMenuConfig {
+export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; resetHold?: number; items?: Record<string, RomMenuItem> }): RomMenuConfig {
   const items: Record<string, RomMenuItem> = {};
   for (const [k, v] of Object.entries(c.items ?? {})) {
     const name = clampText((v.name ?? '').trim(), MENU_NAME_MAX);
@@ -113,13 +132,14 @@ export function normaliseMenu(c: { title?: string; countdown?: number; startup?:
     title: clampText((c.title ?? '').trim(), MENU_TITLE_MAX),
     countdown: c.countdown ?? MENU_DEFAULT_COUNTDOWN,
     startup: c.startup ?? MENU_DEFAULT_STARTUP,
+    ...(validResetHold(c.resetHold) && c.resetHold !== MENU_RESET_HOLD_DEFAULT ? { resetHold: c.resetHold } : {}),
     items,
   };
 }
 
 /** The wire form of the `menu` job (poll romJob.args), short keys. */
 export type MenuJobItem = { c: string; s: number; n: string; o: string; h: 0 | 1; f?: number };
-export type MenuJobArgs = { t: string; c: number; k: MenuStartup; i: MenuJobItem[] };
+export type MenuJobArgs = { t: string; c: number; k: MenuStartup; r?: number; i: MenuJobItem[] };
 
 /** Is this image the board's default (the one the Amiga boots with no choice; it cannot be hidden)? */
 export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { crc: string; size: number }) => {
@@ -191,6 +211,8 @@ export function buildMenuArgs(st: Pick<RomState, 'images' | 'default'>, library:
     t: clampText(c.title.trim(), MENU_TITLE_MAX) || MENU_DEFAULT_TITLE,
     c: c.countdown,
     k: c.startup,
+    // r only with the long reset on and a hold other than the default: the job stays as it was otherwise.
+    ...(c.startup & 16 && validResetHold(c.resetHold) && c.resetHold !== MENU_RESET_HOLD_DEFAULT ? { r: c.resetHold } : {}),
     i: board,
   };
 }

@@ -23,6 +23,7 @@ static void defaults(menu_config_t *c) {
     memset(c, 0, sizeof *c);
     c->countdown = MENU_COUNTDOWN_DEF;
     c->trigger = MENU_TRIGGER_DEF;
+    c->hold = MENU_HOLD_DEF;
     strcpy(c->title, MENU_TITLE_DEF);
 }
 
@@ -33,16 +34,17 @@ static bool char_ok(uint32_t c) { return c >= 0x20 && (c < 0x7f || c >= 0xa0) &&
 
 static bool countdown_ok(uint32_t v) { return v == 0 || (v >= MENU_COUNTDOWN_MIN && v <= MENU_COUNTDOWN_MAX); }
 static bool trigger_ok(uint32_t v) { return v <= MENU_TRIGGER_ALL; }
+static bool hold_ok(uint32_t v) { return v >= MENU_HOLD_MIN && v <= MENU_HOLD_MAX; }
 
-// The head every blob starts with: 'WMN2' (true in *v2) or 'WMN1', and a length field equal to len. The smallest blob
-// (no title, no items) is 4 + 2 + 1 (+ 1) + 1 + 1 + 4 bytes; the largest MENU_BLOB_MAX ('WMN1': one less).
-static bool head_ok(const volatile uint8_t *b, uint32_t len, bool *v2) {
+// The head every blob starts with: 'WMN1', 'WMN2' or 'WMN3' (*ver 1-3), and a length field equal to len. The head's
+// bytes after the length: the countdown, then the trigger (2+), then the hold (3). The smallest blob (no title, no
+// items) is 4 + 2 + ver + 1 + 1 + 4 bytes; the largest MENU_BLOB_MAX ('WMN3'; one less for each version before).
+static bool head_ok(const volatile uint8_t *b, uint32_t len, int *ver) {
     if (!b || len < 4 + 2 + 1 + 1 + 1 + 4 || len > MENU_BLOB_MAX) return false;
     uint32_t m = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
-    if (m != MENU_MAGIC && m != MENU_MAGIC_V1) return false;
-    *v2 = m == MENU_MAGIC;
-    if (*v2 && len < 4 + 2 + 1 + 1 + 1 + 1 + 4) return false;
-    if (!*v2 && len > MENU_BLOB_MAX - 1) return false;
+    *ver = m == MENU_MAGIC_V1 ? 1 : m == MENU_MAGIC ? 2 : m == MENU_MAGIC_V3 ? 3 : 0;
+    if (!*ver) return false;
+    if (len < 4 + 2 + (uint32_t)*ver + 1 + 1 + 4 || len > MENU_BLOB_MAX - (3 - (uint32_t)*ver)) return false;
     return (uint32_t)(b[4] | b[5] << 8) == len;
 }
 
@@ -72,16 +74,17 @@ static void rd_str(rd_t *r, char *out, uint32_t max) {
 }
 
 bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out) {
-    bool v2;
-    if (!head_ok(blob, len, &v2)) return false;
+    int ver;
+    if (!head_ok(blob, len, &ver)) return false;
     rd_t r = {blob, len - 4, 4 + 2, true};   // the CRC's 4 bytes are not part of the body
     uint32_t crc = 0;   // over the body, a byte at a time (blob may be in device memory)
     for (uint32_t i = 0; i < len - 4; i++) { uint8_t b = r.b[i]; crc = crc32_update(crc, &b, 1); }
     rd_t c = {blob, len, len - 4, true};
     if (rd32(&c) != crc) return false;
     if (out) memset(out, 0, sizeof *out);
-    uint32_t cd = rd8(&r), tr = v2 ? rd8(&r) : MENU_TRIGGER_RMB;   // WMN1: the right button, as before WMN2
-    if (!countdown_ok(cd) || !trigger_ok(tr)) return false;
+    uint32_t cd = rd8(&r), tr = ver >= 2 ? rd8(&r) : MENU_TRIGGER_RMB;   // WMN1: the right button, as before WMN2
+    uint32_t hd = ver >= 3 ? rd8(&r) : MENU_HOLD_DEF;
+    if (!countdown_ok(cd) || !trigger_ok(tr) || !hold_ok(hd)) return false;
     rd_str(&r, out ? out->title : NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (!r.ok || n > MENU_ITEMS_MAX) return false;
@@ -93,7 +96,7 @@ bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out) {
         rd_str(&r, it ? it->note : NULL, MENU_NOTE_MAX);
     }
     if (!r.ok || r.pos != r.len) return false;   // every byte accounted for
-    if (out) { out->countdown = (uint8_t)cd; out->trigger = (uint8_t)tr; out->n = (int)n; }
+    if (out) { out->countdown = (uint8_t)cd; out->trigger = (uint8_t)tr; out->hold = (uint8_t)hd; out->n = (int)n; }
     return true;
 }
 
@@ -116,12 +119,15 @@ static bool wr_str(wr_t *w, const char *s, size_t field, uint32_t max) {
 }
 
 uint32_t menu_config_build(const menu_config_t *c, uint8_t *out, uint32_t cap) {
-    if (!c || !countdown_ok(c->countdown) || !trigger_ok(c->trigger) || c->n < 0 || c->n > MENU_ITEMS_MAX) return 0;
+    if (!c || !countdown_ok(c->countdown) || !trigger_ok(c->trigger) || !hold_ok(c->hold) || c->n < 0 ||
+        c->n > MENU_ITEMS_MAX) return 0;
+    bool v3 = c->hold != MENU_HOLD_DEF;   // (the default: 'WMN2', which older adapters take)
     wr_t w = {out, cap, 0, true};
-    wr32(&w, MENU_MAGIC);
+    wr32(&w, v3 ? MENU_MAGIC_V3 : MENU_MAGIC);
     wr8(&w, 0); wr8(&w, 0);   // the length, filled in below
     wr8(&w, c->countdown);
     wr8(&w, c->trigger);
+    if (v3) wr8(&w, c->hold);
     if (!wr_str(&w, c->title, sizeof c->title, MENU_TITLE_MAX)) return 0;
     wr8(&w, (uint32_t)c->n);
     for (int i = 0; i < c->n; i++) {
@@ -147,9 +153,9 @@ const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32
 }
 
 bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, uint32_t size) {
-    bool v2;
-    if (!head_ok(blob, len, &v2)) return false;
-    rd_t r = {blob, len - 4, 4 + 2 + 1 + v2, true};   // past the magic, the length, the countdown (and the trigger)
+    int ver;
+    if (!head_ok(blob, len, &ver)) return false;
+    rd_t r = {blob, len - 4, 4 + 2 + (uint32_t)ver, true};   // past the magic, the length, the countdown (trigger, hold)
     rd_str(&r, NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (n > MENU_ITEMS_MAX) return false;
@@ -165,9 +171,9 @@ bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, ui
 
 bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, bool (*on)(void *ctx, uint32_t crc, uint32_t size),
                           void *ctx, uint32_t *crc, uint32_t *size) {
-    bool v2;
-    if (key < 1 || key > MENU_KEY_MAX || !head_ok(blob, len, &v2)) return false;
-    rd_t r = {blob, len - 4, 4 + 2 + 1 + v2, true};
+    int ver;
+    if (key < 1 || key > MENU_KEY_MAX || !head_ok(blob, len, &ver)) return false;
+    rd_t r = {blob, len - 4, 4 + 2 + (uint32_t)ver, true};
     rd_str(&r, NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (n > MENU_ITEMS_MAX) return false;
@@ -187,10 +193,17 @@ bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, bool (*on)
 }
 
 uint8_t menu_config_blob_trigger(const uint8_t *blob, uint32_t len) {
-    bool v2;
-    if (!head_ok(blob, len, &v2) || !v2) return MENU_TRIGGER_DEF;
+    int ver;
+    if (!head_ok(blob, len, &ver) || ver < 2) return MENU_TRIGGER_DEF;
     uint8_t t = ((const volatile uint8_t *)blob)[7];
     return trigger_ok(t) ? t : MENU_TRIGGER_DEF;
+}
+
+uint8_t menu_config_blob_hold(const uint8_t *blob, uint32_t len) {
+    int ver;
+    if (!head_ok(blob, len, &ver) || ver < 3) return MENU_HOLD_DEF;
+    uint8_t h = ((const volatile uint8_t *)blob)[8];
+    return hold_ok(h) ? h : MENU_HOLD_DEF;
 }
 
 #ifndef MENU_CONFIG_NO_FLASH

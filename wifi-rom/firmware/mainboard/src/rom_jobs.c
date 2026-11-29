@@ -240,6 +240,11 @@ static bool parse_menu(const char *args, menu_config_t *m) {
     m->countdown = (uint8_t)v;
     if (!(p = find_top(args, "k")) || !read_u32(p, &v) || v > MENU_TRIGGER_ALL) return false;
     m->trigger = (uint8_t)v;
+    // r (optional): the long reset's hold, tenths of a second (MENU_HOLD_MIN..MAX); absent: the default (1.5 s)
+    if ((p = find_top(args, "r"))) {
+        if (!read_u32(p, &v) || v < MENU_HOLD_MIN || v > MENU_HOLD_MAX) return false;
+        m->hold = (uint8_t)v;
+    }
     if (!(p = find_top(args, "i")) || *p != '[') return false;
     static char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
     p = skip_ws(p + 1);
