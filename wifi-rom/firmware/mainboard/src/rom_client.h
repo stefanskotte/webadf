@@ -38,12 +38,18 @@ typedef struct {
     const char *host_header;   // Host: (with the port when not the default)
     uint32_t http_status;      // the last answer's status, for the log
     uint32_t version;          // poll: the last answer's version (the next poll's since)
+    // poll: handed every 200 body after its romJob is lifted out and before the flat lookups (the version): the
+    // firmware update's `update` and `instructionVersion` (rom_fw_take), which must come out of the body first.
+    void (*on_body)(void *ctx, char *body);
+    void *on_body_ctx;
 } rom_client_t;
 
 void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, const char *host_header);
 
-// POST /api/device/register; on success the token is saved (token_store).
-rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac);
+// POST /api/device/register; on success the token is saved (token_store). tail: more members for the body (from
+// ",": rom_fw_register_tail's updateProtocol), "" or NULL for none.
+rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac,
+                        const char *tail);
 
 // GET /api/device/poll?since=<since>&romAck=<rom_ack>&romBoot=<boot> (rom_poll_path). On RC_OK, c->version holds the answer's version and
 // job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
@@ -68,6 +74,13 @@ rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uin
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
+
+// GET /api/device/firmware/<version>: this board's own firmware image (a release's .bin, the main board's), its body
+// handed to sink as it arrives (fw_stage_sink: PSRAM, with a running SHA-256); restart (may be NULL) before a retry on
+// a fresh connection. The HTTP status (200: the whole body went to sink), or -1 when the exchange broke. A 401 or a
+// 404 device_not_found means the token is gone, as anywhere (the next poll finds out).
+int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
+                    void (*sink)(void *ctx, const uint8_t *b, int n), void (*restart)(void *ctx), void *ctx);
 
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
 #define RC_STATUS_MAX 3072

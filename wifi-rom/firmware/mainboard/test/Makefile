@@ -31,6 +31,18 @@ test_patience: test_patience.c $(SRC)/join_patience.c $(SRC)/join_patience.h
 test_link_retry: test_link_retry.c $(SRC)/link_retry.c $(SRC)/link_retry.h $(SRC)/adapter_link.h $(SRC)/link_frames.c $(SRC)/link_frames.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c
 
+# test_fw: the main board's own update (rom_fw.c) on the floppy's updater, compiled in place (fw_offer, fw_verify,
+# fw_update, fw_stage, fw_apply; the vendored Monocypher for the signatures, built once without the warnings).
+MONO := $(FLOPPY)/vendor/monocypher
+FWSRC := $(SRC)/rom_fw.c $(FLOPPY)/fw_offer.c $(FLOPPY)/fw_verify.c $(FLOPPY)/fw_update.c $(FLOPPY)/fw_stage.c \
+         $(FLOPPY)/fw_apply.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
+mono.o: $(MONO)/monocypher.c
+	$(CC) -std=c11 -O1 -w -c -o $@ $<
+mono-ed25519.o: $(MONO)/monocypher-ed25519.c
+	$(CC) -std=c11 -O1 -w -I$(MONO) -c -o $@ $<
+test_fw: test_fw.c $(FWSRC) $(SRC)/rom_fw.h mono.o mono-ed25519.o
+	$(CC) $(CFLAGS) -I$(MONO) -o $@ $< $(FWSRC) mono.o mono-ed25519.o
+
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
 
@@ -38,6 +50,6 @@ test_%: test_%.c $(COMMON) $(DEPS)
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON)
 
 clean:
-	rm -rf $(TESTS) *.dSYM
+	rm -rf $(TESTS) *.dSYM *.o
 
 .PHONY: test clean

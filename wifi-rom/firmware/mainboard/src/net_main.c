@@ -28,6 +28,14 @@
  * menu the watch looks every WATCH_MENU_MS instead of WATCH_MS, so pages follow the scrolling.
  * Core1 drains the log and runs the USB console.
  *
+ * The board's own firmware (the floppy's update path, fw_*.c compiled in place; rom_fw.h has the wire): an `update`
+ * offer on the poll is checked (signature, anti-rollback) and run by the updater, one step per loop pass, without a
+ * poll while it moves: downloaded into PSRAM (s_fw_stage), written into the other A/B slot once its state report is in,
+ * then, after the last report, the Wi-Fi is left and the board reboots into it on trial (core1's fw_rom_service does
+ * the reboot). A trial boot proves itself first (trial_run: a status report heard, within 5 minutes), reboots to buy
+ * (fw_rom_boot_early buys, main.c), or gives up and the boot ROM goes back to the old slot. The adapters keep serving
+ * the Amiga throughout: nothing here touches them.
+ *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
  * load failed"; bench 2026-11-27, firmware/mainboard/src/radiotest.c), while from core0 it scans at once. The
  * floppy firmware runs it on core1; the cause is not known yet.
@@ -58,6 +66,13 @@
 #include "sntp_time.h"
 #include "token_store.h"
 #include "wf_log.h"
+#include "adapter_fw.h"
+#include "fw_pubkey.h"
+#include "fw_rom.h"
+#include "fw_state.h"
+#include "fw_trial.h"
+#include "fw_update.h"
+#include "rom_fw.h"
 
 // transport_tls.c's entry points (no header of their own: main.c declares them the same way)
 transport_t *tls_transport(void);
@@ -94,6 +109,16 @@ static bool s_have_res;
 static __uninitialized_psram("romimg") uint8_t s_img[ROM_WROM_MAX];
 static char s_rom_json[2560];         // the `rom` object as last built (worst case 2329 bytes with adapterFw, test_report.c: ~230 bytes of margin)
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
+
+// The board's own firmware update (net_fw_boot, then the poll loop): the image staged in PSRAM (the release cap,
+// FW_MAX_IMAGE_BYTES), the update record (fw_state: flash, the third sector from the top), the updater, its wire.
+static __uninitialized_psram("fwstage") uint8_t s_fw_stage[FW_MAX_IMAGE_BYTES];
+static fw_state_t s_fst;
+static fwu_t s_fwu;
+static rom_fw_t s_fw;
+static bool s_fw_reboot_owed;         // the update is written: reboot into it once its last report is in
+static uint32_t s_fw_reboot_off, s_fw_reboot_since;
+#define FW_REBOOT_WAIT_MS 60000       // ... or after this long without one (the server learns from the new version)
 
 static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
 static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
@@ -375,10 +400,12 @@ static bool watch_sleep(uint32_t ms) {
 
 static rc_result_t report_status(rom_client_t *c, const char *token) {
     static char json[RC_STATUS_MAX];
+    static char fw_tail[512];
     if (!s_scanned) watch();
+    if (rom_fw_status_tail(fw_tail, sizeof fw_tail, &s_fw, &s_fwu) < 0) fw_tail[0] = 0;
     int n = snprintf(json, sizeof json,
-                     "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s}",
-                     (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(),
+                     "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s%s}",
+                     (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(), fw_tail,
                      s_rom_json[0] ? ",\"rom\":" : "", s_rom_json);
     if (n < 0 || n >= (int)sizeof json) { wf_logf(WF_ERR, "status: too long (%d)", n); return RC_RETRY; }
     // Counted as sent even if it fails: the retry comes after the next poll, not from the watch ending each hold.
@@ -530,6 +557,164 @@ static bool run_page(rom_client_t *c, const char *token, rom_page_want_t want) {
     return watch();
 }
 
+// --- the board's own firmware update ---
+
+// Leaves the Wi-Fi before a reboot the firmware chooses (the router otherwise keeps the old keys: net_main.h).
+static void leave_network(const char *why, uint32_t wait_ms) {
+    release_kept_connection();
+    bool left = net_radio_sta_leave(wait_ms);
+    wf_logf(WF_INFO, "wifi: %s before rebooting (%s)", left ? "left the network" : "nothing to leave", why);
+}
+
+// Core1's fw_rom_service performs the reboot asked for (fw_rom.h); this core waits for it.
+static void __attribute__((noreturn)) park_for_reboot(void) {
+    for (;;) sleep_ms(100);
+}
+
+typedef struct {
+    rom_client_t *c;
+    const char *token;
+} fw_net_t;
+static fw_net_t s_fw_net;
+
+static void stage_restart(void *ctx) {
+    fw_stage_t *s = ctx;
+    fw_stage_begin(s, s->buf, s->cap);
+}
+
+// fwu_ops_t (fw_update.h), all on this core from fwu_step in the poll loop. fw_apply_image takes seconds: core1 feeds
+// the watchdog meanwhile (fw_rom_service) and is parked only for each 4 KB sector's own flash_safe_execute.
+static int fw_fetch(void *ctx, const char *version, fw_stage_t *stage) {
+    fw_net_t *n = ctx;
+    wf_logf(WF_INFO, "fw: downloading %s", version);
+    uint32_t t0 = now_ms();
+    int status = rc_get_firmware(n->c, n->token, version, fw_stage_sink, stage_restart, stage);
+    tls_release_if_unreusable();
+    wf_logf(status == 200 ? WF_INFO : WF_WARN, "fw: download %s: %d, %lu bytes in %lu ms", version, status,
+            (unsigned long)stage->got, (unsigned long)(now_ms() - t0));
+    return status;
+}
+
+static fw_apply_result_t fw_apply(void *ctx, const uint8_t *img, uint32_t len, const char *sha, uint32_t *slot_off) {
+    uint32_t off, slot_len;
+    if (!fw_rom_other_slot(&off, &slot_len)) return FWA_TOO_BIG;   // unpartitioned: no OTA (never offered one)
+    *slot_off = off;
+    wf_logf(WF_INFO, "fw: writing %lu bytes into the slot at 0x%lx", (unsigned long)len, (unsigned long)off);
+    uint32_t t0 = now_ms();
+    fw_apply_result_t r = fw_apply_image(&fw_rom_flash, off, slot_len, img, len, sha);
+    wf_logf(r == FWA_OK ? WF_INFO : WF_ERR, "fw: written: %s (%lu ms)", fw_apply_text(r),
+            (unsigned long)(now_ms() - t0));
+    return r;
+}
+
+static bool fw_save(void *ctx, const fw_state_t *st) { return fw_state_save(st); }
+
+// Held until the poll loop has sent the last report (fw_pass), then the Wi-Fi is left and the reboot asked for.
+static void fw_reboot(void *ctx, uint32_t off) {
+    s_fw_reboot_owed = true;
+    s_fw_reboot_off = off;
+    s_fw_reboot_since = now_ms();
+}
+
+static const fwu_ops_t s_fw_ops = {fw_fetch, fw_apply, fw_save, fw_reboot, &s_fw_net};
+
+static void fw_on_body(void *ctx, char *body) { rom_fw_take(&s_fw, body); }
+
+// The update instruction a poll brought, if any (rom_fw_handle). True when a report is owed (its ack).
+static bool fw_instruction(void) {
+    static char note[200];
+    if (!rom_fw_handle(&s_fw, &s_fwu, s_fst.installed_sequence, FW_PUBKEY_ID, FW_PUBKEY, note, sizeof note)) return false;
+    wf_logf(s_fwu.phase == FWU_FAILED ? WF_WARN : WF_INFO, "%s", note);
+    return true;
+}
+
+// One pass of the updater, right after the status report (owed: it didn't land, the gate stays shut: the ack and
+// the state must be in before a flash write). True when it moved: a report is owed, and the loop goes round again
+// at once instead of polling.
+static bool fw_pass(rom_client_t *c, const char *token, bool owed) {
+    if (s_fw_reboot_owed && (!owed || now_ms() - s_fw_reboot_since >= FW_REBOOT_WAIT_MS)) {
+        wf_logf(WF_INFO, "fw: rebooting into the new firmware %s on trial", s_fwu.offer.version);
+        leave_network("firmware update", 1000);
+        fw_rom_request_ota_reboot(s_fw_reboot_off);
+        park_for_reboot();
+    }
+    if (s_fw_reboot_owed) return false;
+    s_fw_net.c = c;
+    s_fw_net.token = token;
+    return fwu_step(&s_fwu, &s_fw_ops, &s_fst, !owed, now_ms());
+}
+
+// A trial boot (the boot ROM's buy pending: the new image, not yet kept): prove the network works -- a status
+// report heard, naming this version -- then reboot to buy (fw_rom_boot_early does it, before anything else runs), or
+// give up and let the boot ROM go back to the old image. No jobs meanwhile: the server sees "applying".
+static void __attribute__((noreturn)) trial_run(rom_client_t *c, const char *token) {
+    s_fw.trial = true;
+    wf_logf(WF_INFO, "trial: %s on trial (%s): proving the network", WIFIROM_FW_VERSION,
+            s_fst.pending ? "an update" : "no update record");
+    for (;;) {
+        net_reboot_service();
+        rc_result_t r = report_status(c, token);
+        tls_release_if_unreusable();
+        fw_trial_in_t tin = {true, &s_fst, WIFIROM_FW_VERSION, r == RC_OK, now_ms()};
+        const char *why = NULL;
+        fw_trial_action_t a = fw_trial_decide(&tin, &why);
+        if (a == FW_TRIAL_BUY) {
+            wf_logf(WF_INFO, "trial: status heard: rebooting to keep %s", WIFIROM_FW_VERSION);
+            leave_network("trial proven, buying", fw_trial_leave_budget_ms(now_ms()));   // never past the deadline
+            fw_rom_request_proven_reboot(WIFIROM_FW_VERSION);
+            park_for_reboot();
+        }
+        if (a == FW_TRIAL_GIVE_UP) {
+            wf_logf(WF_WARN, "trial: giving up (%s): rebooting to revert", why);
+            snprintf(s_fst.failure, sizeof s_fst.failure, "%s", why);
+            fw_state_save(&s_fst);
+            leave_network("trial reverting", 1000);
+            fw_rom_request_ota_reboot(0);
+            park_for_reboot();
+        }
+        if (r != RC_OK) wf_logf(WF_WARN, "trial: status not heard (%d, HTTP %lu)", (int)r, (unsigned long)c->http_status);
+        watch_sleep(5000);
+    }
+}
+
+void net_fw_boot(void) {
+    fw_state_load(&s_fst);   // zeroed if no record
+    // A trial with an update record has an image of ours to go back to: core1's fw_rom_service enforces the 5-minute
+    // deadline for it (fw_rom_set_trial_revertible). Set before core1 starts.
+    fw_rom_set_trial_revertible(s_fst.pending);
+    bool stage_ok = psram_is_available() && psram_check_address(&s_fw_stage[sizeof s_fw_stage - 1]);
+    fwu_init(&s_fwu, s_fw_stage, sizeof s_fw_stage);
+    // updateProtocol only from a build that can update itself: a partitioned board (the first-install UF2) with the
+    // PSRAM stage. An old, unpartitioned install says nothing, and the server never offers it an update.
+    rom_fw_init(&s_fw, stage_ok && fw_rom_booted_partition() >= 0 ? 1 : 0);
+    if (!fw_rom_trial_boot()) {
+        // The one place an update's pending record is settled: a bought image comes back here as a plain boot
+        // (CONFIRMED_LATE); the old image running again means the new one never proved itself (REVERTED: reported).
+        static char why[FWU_ERROR_MAX + 1];
+        why[0] = 0;
+        fw_boot_t b = fw_boot_reconcile(&s_fst, WIFIROM_FW_VERSION, why, (int)sizeof why);
+        if (b != FW_BOOT_CLEAN && !fw_state_save(&s_fst)) wf_logf(WF_ERR, "fw: could not save the update record");
+        if (b == FW_BOOT_CONFIRMED_LATE)
+            wf_logf(WF_INFO, "fw: update to %s confirmed (sequence %lu)", WIFIROM_FW_VERSION,
+                    (unsigned long)s_fst.installed_sequence);
+        if (b == FW_BOOT_REVERTED) { fwu_fail(&s_fwu, why); wf_logf(WF_WARN, "fw: %s", why); }
+    }
+    wf_logf(WF_INFO, "fw: %s, partition %d%s, updateProtocol %d (stage %s), installed sequence %lu",
+            WIFIROM_FW_VERSION, fw_rom_booted_partition(), fw_rom_trial_boot() ? " (TRIAL)" : "",
+            s_fw.update_protocol, stage_ok ? "ok" : "MISSING", (unsigned long)s_fst.installed_sequence);
+    wf_logf(WF_INFO, "fw: adapter image %s, %lu bytes, sha256 %02x%02x%02x%02x...", adapter_fw_version,
+            (unsigned long)adapter_fw_len, adapter_fw_sha256[0], adapter_fw_sha256[1], adapter_fw_sha256[2],
+            adapter_fw_sha256[3]);
+}
+
+void net_fw_line(char *out, int cap) {
+    const char *st = s_fw.trial ? "on trial" : fwu_state_text(&s_fwu);
+    const char *er = fwu_error_text(&s_fwu);
+    snprintf(out, (size_t)cap, "%s, partition %d, updateProtocol %d, update %s%s%s; adapter image %s",
+             WIFIROM_FW_VERSION, fw_rom_booted_partition(), s_fw.update_protocol, st ? st : "none",
+             er ? ": " : "", er ? er : "", adapter_fw_version);
+}
+
 // The poll loop. Returns when the board must pair again (its token was refused).
 static void poll_loop(rom_client_t *c, const char *token) {
     g_net_state = NET_ONLINE;
@@ -557,6 +742,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
             owe_status = sr != RC_OK;
             last_status = now;
         }
+        if (fw_pass(c, token, owe_status)) { owe_status = true; continue; }   // the updater moved: report it, no poll
         t->interrupted = watch_hook;
         t->interrupt_ctx = NULL;
         s_hold_end = false;
@@ -564,6 +750,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
         rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, &job);
         t->interrupted = reboot_hook;
         owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
+        owe_status |= fw_instruction();   // an update instruction came: its ack (and the updater's state) next
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
         // the adapters changed: report it now (not when only a page want ended the hold: the loop's top answers it)
@@ -667,6 +854,14 @@ void net_run(void) {
                     wf_logf(WF_WARN, "join: still no address after %lu s: the setup page",
                             (unsigned long)JP_WINDOW_MS / 1000);
             }
+            if (prov.state == PROV_PORTAL &&
+                fw_trial_keeps_joining(fw_rom_trial_boot(), fw_rom_trial_revertible(), now_ms())) {
+                // An update on trial that lost its network for a while (a router refusing the MAC after the reboot):
+                // the setup page would wait out the revert deadline. Keep joining until the deadline instead.
+                prov_on_portal_idle_timeout(&prov);
+                wf_logf(WF_WARN, "join: on trial: not the setup page, joining again");
+                continue;
+            }
             if (prov.state == PROV_PORTAL) { memset(&s_note, 0, sizeof s_note); s_note.err = PORTAL_ERR_ROUND; }
             continue;
         }
@@ -681,11 +876,14 @@ void net_run(void) {
 
         mac_string(mac, sizeof mac);
         rc_init(&client, tls_transport(), server.host, server.port, host_header);
+        client.on_body = fw_on_body;   // the update offer out of every poll body (rom_fw_take)
         if (!token_store_load(token, sizeof token)) {
             g_net_state = NET_PAIRING;
             uint32_t backoff = 2000;
             rc_result_t r;
-            while ((r = rc_register(&client, prov.cfg.code, WIFIROM_FW_VERSION, mac)) == RC_RETRY) {
+            static char reg_tail[32];
+            if (rom_fw_register_tail(reg_tail, sizeof reg_tail, &s_fw) < 0) reg_tail[0] = 0;
+            while ((r = rc_register(&client, prov.cfg.code, WIFIROM_FW_VERSION, mac, reg_tail)) == RC_RETRY) {
                 wf_logf(WF_WARN, "register: failed (HTTP %lu), retry in %lu s", (unsigned long)client.http_status,
                         (unsigned long)backoff / 1000);
                 nap(backoff);
@@ -700,8 +898,11 @@ void net_run(void) {
             if (!token_store_load(token, sizeof token)) continue;
             wf_logf(WF_INFO, "register: paired");
         }
+        if (fw_rom_trial_boot()) trial_run(&client, token);   // never returns: reboots to buy, or to revert
         poll_loop(&client, token);
-        // Token refused: forget it and pair again with a new code from the setup page.
+        // Token refused: forget it and pair again with a new code from the setup page. A new device row: an update
+        // instruction the old one sent no longer applies, and the new row's cursor starts over.
+        rom_fw_repaired(&s_fw, &s_fwu);
         token_store_erase();
         secure_zero(token, sizeof token);
         prov_on_pairing_code_rejected(&prov);

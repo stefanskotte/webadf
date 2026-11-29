@@ -139,34 +139,55 @@ def partition_table_pages(pt_uf2_bytes):
     return pages
 
 
+def parse_block(image, pos):
+    """The picobin block starting at pos: (IMAGE_TYPE flags, link) or None if it is not a whole block."""
+    if pos < 0 or pos % 4 or pos + 4 > len(image):
+        return None
+    if struct.unpack_from("<I", image, pos)[0] != PICOBIN_BLOCK_MARKER_START:
+        return None
+    p = pos + 4
+    items = []
+    while p + 4 <= len(image):
+        (w,) = struct.unpack_from("<I", image, p)
+        t = w & 0xFF
+        size = (w >> 8) & (0xFFFF if t & 0x80 else 0xFF)
+        if t == PICOBIN_ITEM_LAST:
+            # LAST item, then the link word, then the end marker.
+            q = p + 4 + 4
+            if q + 4 <= len(image) and struct.unpack_from("<I", image, q)[0] == PICOBIN_BLOCK_MARKER_END:
+                (link,) = struct.unpack_from("<i", image, p + 4)
+                return items, link
+            return None
+        if size == 0:
+            return None
+        if t == PICOBIN_ITEM_IMAGE_TYPE:
+            items.append(w >> 16)
+        p += size * 4
+    return None
+
+
 def image_type_flags(image):
-    """Every IMAGE_TYPE item's flags found in the image's picobin blocks."""
-    found = []
+    """Every IMAGE_TYPE item's flags in the image's own block loop, as the boot ROM finds it: the first whole block
+    in the first 4 KB, then each block's link (relative, in bytes; back to the first ends the loop). Blocks outside
+    the loop are data, not this image's (the wifirom main board carries its adapter's TBYB image inside its own)."""
     start = struct.pack("<I", PICOBIN_BLOCK_MARKER_START)
-    pos = image.find(start)
-    while pos != -1:
-        if pos % 4 == 0:
-            p = pos + 4
-            items = []
-            ok = False
-            while p + 4 <= len(image):
-                (w,) = struct.unpack_from("<I", image, p)
-                t = w & 0xFF
-                size = (w >> 8) & (0xFFFF if t & 0x80 else 0xFF)
-                if t == PICOBIN_ITEM_LAST:
-                    # LAST item, then the link word, then the end marker.
-                    q = p + 4 + 4
-                    if q + 4 <= len(image) and struct.unpack_from("<I", image, q)[0] == PICOBIN_BLOCK_MARKER_END:
-                        ok = True
-                    break
-                if size == 0:
-                    break
-                if t == PICOBIN_ITEM_IMAGE_TYPE:
-                    items.append(w >> 16)
-                p += size * 4
-            if ok:
-                found.extend(items)
-        pos = image.find(start, pos + 1)
+    first = image.find(start, 0, SECTOR)
+    while first != -1 and parse_block(image, first) is None:
+        first = image.find(start, first + 1, SECTOR)
+    if first == -1:
+        return []
+    found = []
+    pos, seen = first, set()
+    while pos not in seen:
+        seen.add(pos)
+        block = parse_block(image, pos)
+        if block is None:
+            break
+        items, link = block
+        found.extend(items)
+        pos += link
+        if pos == first:
+            break
     return found
 
 
@@ -185,7 +206,8 @@ def build(partitions_path, pt_uf2_bytes, image):
     if not flags:
         raise Refused("the image carries no IMAGE_DEF (no picobin IMAGE_TYPE item found)")
     if any(f & PICOBIN_IMAGE_TYPE_EXE_TBYB for f in flags):
-        raise Refused("the image is TBYB: build wifi_floppy_install (PICO_CRT0_IMAGE_TYPE_TBYB off); "
+        raise Refused("the image is TBYB: build the install target (wifi_floppy_install, wifirom_main_install: "
+                      "PICO_CRT0_IMAGE_TYPE_TBYB off); "
                       "an absolute UF2's reboot never starts a TBYB image")
 
     pages = dict(partition_table_pages(pt_uf2_bytes))

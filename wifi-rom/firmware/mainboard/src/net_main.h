@@ -16,6 +16,12 @@ extern volatile int g_net_job;            // the last ROM job delivered (0: none
 void net_run(void);
 const char *net_state_name(net_state_t s);
 void net_ports_line(char *out, int cap);
+// The board's own firmware update at boot (net_main.c): the update record loaded (the trial's deadline armed when there
+// is an image to go back to), a plain boot's record settled, updateProtocol decided. main(), core0, after PSRAM is up
+// and the log runs, before core1 starts.
+void net_fw_boot(void);
+// The console's (core1) line about it: version, partition, updateProtocol, the update's state, the adapter image.
+void net_fw_line(char *out, int cap);
 
 // Reboots the firmware asks for itself (the console's "wf reboot", "wf server ...", "bootsel", the 1200-baud touch)
 // leave the Wi-Fi first, so the router drops this board's association and keys now (the floppy's leave_before_reboot:

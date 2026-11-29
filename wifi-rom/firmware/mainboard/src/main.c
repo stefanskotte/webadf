@@ -4,6 +4,11 @@
  *   core1: the USB-serial console ("rom ..." for the adapters, "net" for the network side, "wf server ..." for
  *          the server override, as on the floppy) and the log drain.
  * The adapters serve the Amiga by themselves; nothing here is in their timing path.
+ *
+ * Firmware updates (the floppy's A/B path, fw_rom.c compiled in place): main() first buys a trial that proved itself
+ * last boot (fw_rom_boot_early, single-core, PSRAM still down: the boot ROM's buy hangs with PSRAM configured), then
+ * brings PSRAM up itself (PICO_RUNTIME_SKIP_INIT_PSRAM, CMakeLists.txt). Core1's loop runs fw_rom_service: the one
+ * place an update's reboot happens, the trial's 5-minute deadline, and the watchdog's feed while on trial.
  */
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +26,9 @@
 #include "serial_cmd.h"
 #include "tusb.h"
 #include "wf_log.h"
+#include "fw_rom.h"
+#include "hardware/sync.h"
+#include "hardware/watchdog.h"
 
 static void net_line(void) {
     uint8_t m[6];
@@ -30,6 +38,9 @@ static void net_line(void) {
     static char ports[160];
     net_ports_line(ports, sizeof ports);
     printf("net: adapters %s\n", ports);
+    static char fw[200];
+    net_fw_line(fw, sizeof fw);
+    printf("net: firmware %s\n", fw);
 }
 
 // The 1200-baud touch (tools/mb.py --bootsel): the SDK's own handler is off (PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0,
@@ -87,11 +98,17 @@ static void wf_action(const sc_cmd_t *c) {
 
 static void console_main(void) {
     flash_safe_execute_core_init();   // core0 writes settings to flash: this core must be parkable
+    // The watchdog fw_rom_boot_early armed for the boot path: on a trial, the trial's own (8 s, fed below: the boot ROM
+    // reverts an image that hangs before it is kept); otherwise off, as this board always ran (core1 waits on the
+    // link for as long as an upload holds it, and core0 on the network: neither feeds on a fixed beat).
+    if (fw_rom_trial_boot()) fw_rom_watchdog_start();
+    else watchdog_disable();
     static sc_state_t sc;
     sc_init(&sc);
     static char line[LINE_MAX + 1];
     int len = 0;
     while (true) {
+        fw_rom_service();   // an update's reboot, the trial's deadline, the trial's watchdog
         wf_log_drain(4);
         // A reboot asked for: core0 leaves the network and reboots (net_main.h). If it hasn't by now, this core does.
         if (net_reboot_overdue()) {
@@ -121,11 +138,25 @@ static void console_main(void) {
 
 static __attribute__((aligned(32))) uint32_t console_stack[8 * 1024 / 4];
 
+// The SDK's (hardware_psram/psram.c), run here instead of before main (PICO_RUNTIME_SKIP_INIT_PSRAM).
+extern void runtime_init_setup_psram(void);
+
 int main(void) {
+    // FIRST: a trial that proved itself last boot is bought here, single-core, before PSRAM (fw_rom.c).
+    fw_rom_boot_early(WIFIROM_FW_VERSION);
+    // THEN PSRAM, on every boot, before anything that touches it. IRQs off: it runs flash_start_xip (XIP briefly
+    // down), which the pre-main init ran with no IRQ sources live; the default alarm pool's timer IRQ already is.
+    {
+        uint32_t irq = save_and_disable_interrupts();
+        runtime_init_setup_psram();
+        restore_interrupts(irq);
+    }
     stdio_init_all();
     wf_log_init();
+    fw_rom_boot_init();
     link_init();
     flash_safe_execute_core_init();
+    net_fw_boot();
     printf("wifirom main board %s (" __DATE__ " " __TIME__ "): \"rom help\", \"net\", \"bootsel\", \"wf reboot\"\n",
            WIFIROM_FW_VERSION);
     multicore_launch_core1_with_stack(console_main, console_stack, sizeof console_stack);

@@ -170,6 +170,25 @@ class SyntheticTests(unittest.TestCase, StructuralChecks):
         self.assertIn("TBYB", r.stderr)
         self.assertIsNone(data)
 
+    def test_follows_the_block_loop_only(self):
+        # The image's own block (at 0x10, linked to a second one at 0x400) is not TBYB; a TBYB block carried as data
+        # (the wifirom main board embeds its adapter's image) is outside the loop: accepted.
+        def block(flags, link):
+            return struct.pack("<5I", 0xFFFFDED3, (flags << 16) | (1 << 8) | 0x42, (1 << 8) | 0xFF,
+                               link & 0xFFFFFFFF, 0xAB123579)
+        img = bytearray(picobin_image(tbyb=False, length=8000))
+        img[0x10:0x10 + 20] = block(0x1021, 0x400 - 0x10)
+        img[0x400:0x400 + 20] = block(0x1021, 0x10 - 0x400)
+        img[0x1800:0x1800 + 20] = block(0x1021 | 0x8000, 0)   # data: not linked from the loop
+        pt, _ = pt_uf2()
+        r, _ = self.r.tool(self.r.write("pt.uf2", pt), self.r.write("img.bin", bytes(img)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # ... but a TBYB block IN the loop is the image's own: refused.
+        img[0x400:0x400 + 20] = block(0x1021 | 0x8000, 0x10 - 0x400)
+        r, _ = self.r.tool(self.r.write("pt.uf2", pt), self.r.write("img2.bin", bytes(img)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("TBYB", r.stderr)
+
     def test_refuses_image_without_image_def(self):
         pt, _ = pt_uf2()
         r, _ = self.r.tool(self.r.write("pt.uf2", pt), self.r.write("img.bin", b"\x00" * 1024))

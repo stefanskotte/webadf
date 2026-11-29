@@ -34,36 +34,116 @@ set(SHARED_NET
   ${PICO_MBEDTLS_PATH}/library/psa_crypto_random.c   # pico-sdk 2.3.0 leaves it out (floppy CMakeLists.txt)
 )
 
-add_executable(wifirom_main
-  src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c
-  src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
-  ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
-  ${SHARED_NET}
+# The adapter's firmware, built first (its own project, ../adapter, in build/adapter: the TBYB update image romserve)
+# and carried in this one as data (src/adapter_fw.h; cmake/gen_adapter_fw.cmake writes the C file, with its SHA-256,
+# and refuses an adapter version other than this board's). Built on every build (BUILD_ALWAYS: the adapter's own
+# build decides what is out of date), so the image here is always the adapter source's of this commit.
+include(ExternalProject)
+set(ADAPTER_BUILD ${CMAKE_CURRENT_BINARY_DIR}/adapter)
+set(ADAPTER_BIN ${ADAPTER_BUILD}/romserve.bin)
+set(ADAPTER_VERSION_HEADER ${ADAPTER_BUILD}/generated/romserve_version.h)
+set(ADAPTER_CMAKE_ARGS -DPICO_SDK_PATH=${PICO_SDK_PATH})
+if (picotool_DIR)
+  list(APPEND ADAPTER_CMAKE_ARGS -Dpicotool_DIR=${picotool_DIR})
+endif ()
+if (PICO_TOOLCHAIN_PATH)
+  list(APPEND ADAPTER_CMAKE_ARGS -DPICO_TOOLCHAIN_PATH=${PICO_TOOLCHAIN_PATH})
+endif ()
+ExternalProject_Add(adapter_build
+  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../adapter
+  BINARY_DIR ${ADAPTER_BUILD}
+  CMAKE_GENERATOR ${CMAKE_GENERATOR}
+  CMAKE_ARGS ${ADAPTER_CMAKE_ARGS}
+  BUILD_COMMAND ${CMAKE_COMMAND} --build ${ADAPTER_BUILD} --target romserve
+  BUILD_ALWAYS ON
+  INSTALL_COMMAND ""
+  BUILD_BYPRODUCTS ${ADAPTER_BIN} ${ADAPTER_VERSION_HEADER})
+set(ADAPTER_FW_C ${CMAKE_CURRENT_BINARY_DIR}/generated/adapter_fw.c)
+add_custom_command(
+  OUTPUT ${ADAPTER_FW_C}
+  COMMAND ${CMAKE_COMMAND} -DBIN=${ADAPTER_BIN} -DVERSION_HEADER=${ADAPTER_VERSION_HEADER}
+          -DMAIN_VERSION_HEADER=${WIFIROM_VERSION_HEADER} -DOUT=${ADAPTER_FW_C}
+          -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/gen_adapter_fw.cmake
+  DEPENDS ${ADAPTER_BIN} ${ADAPTER_VERSION_HEADER} ${WIFIROM_VERSION_HEADER}
+          ${CMAKE_CURRENT_LIST_DIR}/../cmake/gen_adapter_fw.cmake
+  COMMENT "adapter image (romserve.bin) -> adapter_fw.c"
+  VERBATIM)
+add_custom_target(adapter_fw DEPENDS ${ADAPTER_FW_C})
+add_dependencies(adapter_fw adapter_build wifirom_version)
+
+# The floppy's firmware-update modules (its A/B slots, the signed offer, try-before-you-buy), compiled in place: the
+# decisions in host-tested units (test/test_fw.c here, the floppy's test/run.sh there), fw_rom.c the boot ROM, flash and
+# watchdog layer. Monocypher (vendored there) checks the release signature.
+set(FLOPPY_FW_UPDATE
+  ${FLOPPY_SRC}/fw_offer.c ${FLOPPY_SRC}/fw_verify.c ${FLOPPY_SRC}/fw_stage.c ${FLOPPY_SRC}/fw_apply.c
+  ${FLOPPY_SRC}/fw_trial.c ${FLOPPY_SRC}/fw_update.c ${FLOPPY_SRC}/fw_state.c ${FLOPPY_SRC}/fw_rom.c
+  ${FLOPPY_SRC}/vendor/monocypher/monocypher.c ${FLOPPY_SRC}/vendor/monocypher/monocypher-ed25519.c
 )
-add_dependencies(wifirom_main wifirom_version)
-# src first: the floppy's directory is searched after this board's own headers.
-target_include_directories(wifirom_main PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated ${ADAPTER_SRC} ${FLOPPY_SRC} ${FLOPPY_FW})
-target_compile_definitions(wifirom_main PRIVATE
-  MENU_CONFIG_NO_FLASH   # the adapter's menu_config.c without its flash: the one encoder of the boot menu's blob
-  WEBADF_HOST=\"webadf.vercel.app\"
-  PORTAL_TITLE=\"wifirom\ Setup\"
-  PORTAL_AP_PREFIX=\"wifirom-\"
-  PORTAL_AP_PASSWORD=\"wifirom-setup\"
-  ALTCP_MBEDTLS_AUTHMODE=MBEDTLS_SSL_VERIFY_REQUIRED   # tls_guard.h refuses a build without it
-  WF_PNET_L2=0 WF_PNET_LOOP=0
-  WF_JOIN_TRACE=1   # every change of the station's state during a join, in the log (net_radio_cyw43.c; issue #20)
-  PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0   # main.c handles the 1200-baud touch: the Wi-Fi is left before BOOTSEL
-  PICO_USE_STACK_GUARDS=1
-  PICO_CORE1_STACK_SIZE=0x100   # core1 runs on its own stack (main.c console_stack)
-  PICO_STACK_SIZE=0x4000   # core0 runs the network (TLS worst case ~5.5 KB, floppy main.c): 16 KB, see below
-  PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000
-)
-pico_configure_ip4_address(wifirom_main PRIVATE CYW43_DEFAULT_IP_AP_ADDRESS 192.168.4.1)   # the portal (dns_server.h)
-target_compile_options(wifirom_main PRIVATE -Wall -Wno-unused-parameter)
-target_link_libraries(wifirom_main
-  pico_stdlib pico_multicore pico_flash hardware_flash hardware_spi hardware_adc hardware_watchdog hardware_sync
-  hardware_psram   # PSRAM up at boot (runtime_init_setup_psram): the image buffer of an add or a fetch (net_main.c)
-  pico_cyw43_arch_lwip_threadsafe_background pico_lwip_mbedtls pico_mbedtls pico_lwip_sntp pico_rand)
+set_source_files_properties(${FLOPPY_SRC}/vendor/monocypher/monocypher.c
+  ${FLOPPY_SRC}/vendor/monocypher/monocypher-ed25519.c PROPERTIES COMPILE_OPTIONS "-w")   # not our code
+
+# The firmware, in two builds that differ only in the IMAGE_DEF's TBYB flag (the floppy's, CMakeLists.txt there):
+#   wifirom_main          every over-the-air image: TBYB, with a hash the boot ROM checks. It boots only through a
+#                         flash-update reboot into its slot and is reverted unless it buys itself (fw_rom.c).
+#   wifirom_main_install  the first install (wifirom-main-install.uf2): not TBYB, so it boots on every power-up from
+#                         partition A, as a bought image does. A TBYB image dragged in would leave the board in BOOTSEL:
+#                         the boot ROM launches one only through a flash update of its own partition. Its binary-info
+#                         name is pinned to "wifirom_main", so the two .bin files differ only in the TBYB bit and hash.
+function(wifirom_main_target TGT)
+  add_executable(${TGT}
+    src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c src/rom_fw.c
+    src/adapter_link.c src/link_frames.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
+    ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
+    ${SHARED_NET} ${FLOPPY_FW_UPDATE} ${ADAPTER_FW_C}
+  )
+  add_dependencies(${TGT} wifirom_version adapter_fw)
+  # src first: the floppy's directory is searched after this board's own headers.
+  target_include_directories(${TGT} PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated ${ADAPTER_SRC} ${FLOPPY_SRC} ${FLOPPY_FW}
+                             ${FLOPPY_SRC}/vendor/monocypher)
+  target_compile_definitions(${TGT} PRIVATE
+    MENU_CONFIG_NO_FLASH   # the adapter's menu_config.c without its flash: the one encoder of the boot menu's blob
+    WEBADF_HOST=\"webadf.vercel.app\"
+    PORTAL_TITLE=\"wifirom\ Setup\"
+    PORTAL_AP_PREFIX=\"wifirom-\"
+    PORTAL_AP_PASSWORD=\"wifirom-setup\"
+    ALTCP_MBEDTLS_AUTHMODE=MBEDTLS_SSL_VERIFY_REQUIRED   # tls_guard.h refuses a build without it
+    WF_PNET_L2=0 WF_PNET_LOOP=0
+    WF_JOIN_TRACE=1   # every change of the station's state during a join, in the log (net_radio_cyw43.c; issue #20)
+    PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0   # main.c handles the 1200-baud touch: the Wi-Fi is left before BOOTSEL
+    PICO_USE_STACK_GUARDS=1
+    PICO_CORE1_STACK_SIZE=0x100   # core1 runs on its own stack (main.c console_stack)
+    PICO_STACK_SIZE=0x4000   # core0 runs the network (TLS worst case ~5.5 KB, floppy main.c): 16 KB, see below
+    PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000
+    # The boot ROM's explicit buy hangs whenever PSRAM (QMI CS1) is configured (measured on the floppy, same board):
+    # main() buys a proven trial first (fw_rom_boot_early), then brings PSRAM up itself. Nothing initialised may live
+    # in PSRAM (crt0 can't copy into it before main): __uninitialized_psram only.
+    PICO_RUNTIME_SKIP_INIT_PSRAM=1
+  )
+  pico_configure_ip4_address(${TGT} PRIVATE CYW43_DEFAULT_IP_AP_ADDRESS 192.168.4.1)   # the portal (dns_server.h)
+  target_compile_options(${TGT} PRIVATE -Wall -Wno-unused-parameter)
+  target_link_libraries(${TGT}
+    pico_stdlib pico_multicore pico_flash hardware_flash hardware_spi hardware_adc hardware_watchdog hardware_sync
+    hardware_psram   # PSRAM (main() brings it up): the image buffer of an add or a fetch, the firmware stage (net_main.c)
+    pico_bootrom
+    pico_cyw43_arch_lwip_threadsafe_background pico_lwip_mbedtls pico_mbedtls pico_lwip_sntp pico_rand)
+  # Core0's stack is the network's (net_main.c: the radio only comes up from core0 on this board). The SDK puts it
+  # in SCRATCH_Y, 4 KB; this moves both scratch regions down into main SRAM so SCRATCH_Y can hold 16 KB (+ room).
+  pico_set_linker_script_var(${TGT} RAM_LENGTH 0x7A000)
+  pico_set_linker_script_var(${TGT} SCRATCH_X_ORIGIN 0x2007A000)
+  pico_set_linker_script_var(${TGT} SCRATCH_X_LENGTH 0x2000)
+  pico_set_linker_script_var(${TGT} SCRATCH_Y_ORIGIN 0x2007C000)
+  pico_set_linker_script_var(${TGT} SCRATCH_Y_LENGTH 0x6000)
+  pico_enable_stdio_usb(${TGT} 1)
+  pico_enable_stdio_uart(${TGT} 0)
+  # The adapter image is read by nothing at boot but its version: kept whole for the adapter update (adapter_fw.h).
+  target_link_options(${TGT} PRIVATE -Wl,-u,adapter_fw)
+  pico_hash_binary(${TGT})   # both images carry a hash (the publish step refuses an OTA image without TBYB and hash)
+endfunction()
+
+wifirom_main_target(wifirom_main)
+target_compile_definitions(wifirom_main PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)   # the ONE difference
+wifirom_main_target(wifirom_main_install)
+target_compile_definitions(wifirom_main_install PRIVATE PICO_TARGET_NAME="wifirom_main")
 
 # The SDK's altcp_tls_mbedtls.c needs these (floppy CMakeLists.txt explains); source properties are per directory.
 if (MBEDTLS_VERSION_MAJOR AND MBEDTLS_VERSION_MAJOR GREATER_EQUAL 3)
@@ -74,16 +154,54 @@ endif ()
 set_source_files_properties(${ALTCP_TLS_SRC} PROPERTIES
   COMPILE_OPTIONS "-Wno-unused-result" COMPILE_DEFINITIONS "MBEDTLS_ALLOW_PRIVATE_ACCESS")
 
-# Core0's stack is the network's (net_main.c: the radio only comes up from core0 on this board). The SDK puts it
-# in SCRATCH_Y, 4 KB; this moves both scratch regions down into main SRAM so SCRATCH_Y can hold 16 KB (+ room).
-pico_set_linker_script_var(wifirom_main RAM_LENGTH 0x7A000)
-pico_set_linker_script_var(wifirom_main SCRATCH_X_ORIGIN 0x2007A000)
-pico_set_linker_script_var(wifirom_main SCRATCH_X_LENGTH 0x2000)
-pico_set_linker_script_var(wifirom_main SCRATCH_Y_ORIGIN 0x2007C000)
-pico_set_linker_script_var(wifirom_main SCRATCH_Y_LENGTH 0x6000)
-pico_enable_stdio_usb(wifirom_main 1)
-pico_enable_stdio_uart(wifirom_main 0)
-pico_add_extra_outputs(wifirom_main)
+pico_add_extra_outputs(wifirom_main)   # wifirom_main.bin: the release's OTA image (the signed one)
+# wifirom_main_install's outputs: pico_add_extra_outputs minus the .uf2 (and its PICO_TARGET_NAME).
+picotool_postprocess_binary(wifirom_main_install)
+pico_add_bin_output(wifirom_main_install)
+pico_add_map_output(wifirom_main_install)
+
+# The partition table (partitions.json: the floppy's, A at 32K and B at 4128K, 4096K each; the settings sectors at the
+# top of flash unpartitioned) as a UF2, with the SDK's picotool (found, or fetched and built: the floppy's reasoning).
+pico_init_picotool()
+if (TARGET picotool)
+  set(MB_PICOTOOL_CMD $<TARGET_FILE:picotool>)
+  set(MB_PICOTOOL_DEPENDS picotool)
+else ()
+  find_program(MB_PICOTOOL picotool REQUIRED)
+  set(MB_PICOTOOL_CMD ${MB_PICOTOOL})
+  set(MB_PICOTOOL_DEPENDS)
+endif ()
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_pt.uf2
+  COMMAND ${MB_PICOTOOL_CMD} partition create ${CMAKE_CURRENT_LIST_DIR}/partitions.json
+          ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_pt.uf2
+  DEPENDS ${CMAKE_CURRENT_LIST_DIR}/partitions.json
+  COMMENT "partition table -> wifirom_main_pt.uf2")
+add_custom_target(wifirom_main_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_pt.uf2)
+if (MB_PICOTOOL_DEPENDS)
+  add_dependencies(wifirom_main_pt ${MB_PICOTOOL_DEPENDS})
+endif ()
+
+# The ONE drag-and-drop first-install UF2, made exactly as the floppy's (its tools/make_install_uf2.py, in place): the
+# partition table at flash 0, a blank page over the table's second slot, the non-TBYB image at partition A, a blank
+# page at B -- every block in the absolute family, nothing in the top-of-flash settings sectors (the script refuses
+# them: this board's token -1, config -2, fw_state -3 and server override -6 sectors survive a re-install).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(MB_INSTALL_UF2 ${CMAKE_CURRENT_BINARY_DIR}/wifirom-main-install.uf2)
+add_custom_command(
+  OUTPUT ${MB_INSTALL_UF2}
+  COMMAND ${Python3_EXECUTABLE} ${FLOPPY_FW}/tools/make_install_uf2.py
+          --partitions ${CMAKE_CURRENT_LIST_DIR}/partitions.json
+          --pt-uf2 ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_pt.uf2
+          --image ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_install.bin
+          --out ${MB_INSTALL_UF2}
+  DEPENDS wifirom_main_install wifirom_main_pt
+          ${CMAKE_CURRENT_BINARY_DIR}/wifirom_main_pt.uf2
+          ${FLOPPY_FW}/tools/make_install_uf2.py
+          ${CMAKE_CURRENT_LIST_DIR}/partitions.json
+  COMMENT "first-install UF2 -> wifirom-main-install.uf2"
+  VERBATIM)
+add_custom_target(wifirom_main_install_uf2 ALL DEPENDS ${MB_INSTALL_UF2})
 
 # Bench: the radio alone (no link, no networking stack of ours).
 add_executable(radiotest src/radiotest.c)

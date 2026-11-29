@@ -108,14 +108,17 @@ static void json_escape(char *out, size_t cap, const char *s) {
     out[o] = 0;
 }
 
-rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac) {
+rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *fw_version, const char *mac,
+                        const char *tail) {
     if (!pairing_code || !pairing_code[0]) return RC_BAD_CODE;
-    static char code[80], ver[40], mac_e[32], body[256];
+    static char code[80], ver[40], mac_e[32], body[288];
     json_escape(code, sizeof code, pairing_code);
     json_escape(ver, sizeof ver, fw_version);
     json_escape(mac_e, sizeof mac_e, mac);
-    snprintf(body, sizeof body, "{\"pairingCode\":\"%s\",\"firmwareVersion\":\"%s\",\"macAddress\":\"%s\",\"kind\":\"rom\"}",
-             code, ver, mac_e);
+    int bn = snprintf(body, sizeof body,
+                      "{\"pairingCode\":\"%s\",\"firmwareVersion\":\"%s\",\"macAddress\":\"%s\",\"kind\":\"rom\"%s}", code,
+                      ver, mac_e, tail ? tail : "");
+    if (bn < 0 || bn >= (int)sizeof body) return RC_RETRY;
     int n = http_build_request(s_req, sizeof s_req, "POST", "/api/device/register", c->host_header, NULL, body);
     if (n < 0 || !exchange(c, n, READ_TIMEOUT_MS) || s_body.truncated) return RC_RETRY;
     if (s_resp.status != 200) {
@@ -172,6 +175,7 @@ rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t
             job->seq = (int)seq;
         }
     }
+    if (c->on_body) c->on_body(c->on_body_ctx, s_body.buf);   // the update offer out, before the flat lookups
     if (!json_u32(s_body.buf, "version", &c->version)) return RC_RETRY;
     return RC_OK;
 }
@@ -224,6 +228,45 @@ static rc_result_t get_wrom(rom_client_t *c, const char *token, const char *path
     if (o.over) { wf_logf(WF_WARN, "rom %s: over %lu bytes", label, (unsigned long)cap); return RC_RETRY; }
     *len = o.len;
     return RC_OK;
+}
+
+// --- this board's own firmware ---
+
+typedef struct {
+    void (*sink)(void *ctx, const uint8_t *b, int n);
+    void (*restart)(void *ctx);
+    void *ctx;
+} fw_sink_t;
+
+// Only a 200's body goes to the stage (an error's JSON to s_body, for the log).
+static void fw_sink(void *ctx, const uint8_t *b, int n) {
+    fw_sink_t *o = ctx;
+    if (s_resp.status != 200) { body_sink(&s_body, b, n); return; }
+    o->sink(o->ctx, b, n);
+}
+
+static void fw_restart(void *ctx) {
+    fw_sink_t *o = ctx;
+    if (o->restart) o->restart(o->ctx);
+}
+
+int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
+                    void (*sink)(void *ctx, const uint8_t *b, int n), void (*restart)(void *ctx), void *ctx) {
+    char path[96];
+    int pn = snprintf(path, sizeof path, "/api/device/firmware/%s", version);
+    if (pn < 0 || pn >= (int)sizeof path) return -1;
+    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
+    if (n < 0) return -1;
+    static fw_sink_t o;
+    o.sink = sink;
+    o.restart = restart;
+    o.ctx = ctx;
+    if (!exchange_to(c, n, NULL, 0, READ_TIMEOUT_MS, fw_sink, &o, fw_restart) || !s_resp.body_complete) {
+        wf_logf(WF_WARN, "fw: download %s broke off (HTTP %d)", version, s_resp.status);
+        return -1;
+    }
+    if (s_resp.status != 200) wf_logf(WF_WARN, "fw: download %s: HTTP %d %.80s", version, s_resp.status, s_body.buf);
+    return s_resp.status;
 }
 
 rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, uint8_t *buf, uint32_t cap,
