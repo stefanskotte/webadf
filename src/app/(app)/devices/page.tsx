@@ -12,6 +12,7 @@ import { listReleases } from '@/lib/firmware-releases';
 import { firmwareState, countBehind, buildRegistry } from '@/lib/firmware-state';
 import { refuseTarget } from '@/lib/firmware-update-rules';
 import { isTestBuild } from '@/lib/firmware-github-release';
+import { decideRomOffer, type RomOffer } from '@/lib/rom/fw-offer-rules';
 import { isOnline } from '@/lib/device-state';
 import { readNextForDevices, nextInfo } from '@/lib/next-disk';
 import { listNextCardWriters } from '@/lib/nfc/store';
@@ -85,6 +86,9 @@ export default async function DevicesPage() {
   // A ROM board is offered the newest real wifirom release by itself, so it has no Update button -- except for a TEST
   // build, which only a bench org sees and only a request sends: then its card offers "Update to <test>".
   const romTarget = romRegistry.latest && isTestBuild(romRegistry.latest.notes) ? romRegistry.latest : null;
+  // What the server's automatic offer will do for each ROM board (the same rule, fw-offer-rules.ts): the card says it.
+  const romOfferById: Record<string, RomOffer> = Object.fromEntries(devices.filter((d) => d.kind === 'rom')
+    .map((d) => [d.id, decideRomOffer(d, romRegistry, now)]));
 
   // Computed HERE, with the same refuseTarget the batch route rejects with, so
   // the UI can never offer a checkbox for something the server would refuse.
@@ -120,7 +124,7 @@ export default async function DevicesPage() {
       <div className="flex flex-col gap-6 px-4 pb-10 sm:px-7">
         <PairingPanel />
         <DeviceList devices={devices} now={now} states={states}
-                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} behind={behind} security={securityPending}
+                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} romOfferById={romOfferById} behind={behind} security={securityPending}
                     nextById={nextById} sendLineById={sendLineById} transferById={transferById} uploadLineById={uploadLineById}
                     skipPassword={prefs.firmware.skipPassword} />
       </div>

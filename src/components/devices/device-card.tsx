@@ -21,6 +21,7 @@ import { AttentionStrip } from './attention-strip';
 import { RomAdapterFirmware, RomBoardCard, RomChipTile } from './rom-board-card';
 import { romHeaderLine } from '@/lib/rom/card-look';
 import { romMainFirmwareText } from '@/lib/rom/fw-look';
+import type { RomOffer } from '@/lib/rom/fw-offer-rules';
 import type { ReleaseRef } from '@/lib/firmware-state';
 import { DEFAULT_MENU, startupSummary } from '@/lib/rom/menu-config';
 
@@ -33,10 +34,12 @@ import { DEFAULT_MENU, startupSummary } from '@/lib/rom/menu-config';
  * box; the glass is a canvas.
  */
 export function DeviceCard(
-  { device, now, firmware, selection, onUpdate, updateTarget, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings }: {
+  { device, now, firmware, selection, onUpdate, updateTarget, romOffer = null, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings }: {
     device: DeviceListItem; now: number; firmware: FirmwareState;
     /** What "Update to" asks for: the board's line's release (DeviceList targetOf); the floppy's latest when absent. */
     updateTarget?: ReleaseRef | null;
+    /** A ROM board's automatic offer decision (fw-offer-rules.ts): its firmware words say what will happen. */
+    romOffer?: RomOffer | null;
     /** Only when two or more boards can be updated (page-level multi-select); absent otherwise -- no checkbox. */
     selection?: { selected: boolean; onToggle: (id: string) => void };
     /** Absent when this board cannot be updated: "Update to <version>" opens the confirm dialog for this board alone. */
@@ -84,7 +87,7 @@ export function DeviceCard(
   // the alias, Board settings, the online pill and the facts are shared. Its main board updates itself (wifirom OTA):
   // its own firmware words, no Update button but for a bench org's TEST build.
   const rom = device.kind === 'rom';
-  const romFw = rom ? romMainFirmwareText(device, firmware) : null;
+  const romFw = rom ? romMainFirmwareText(device, firmware, romOffer) : null;
   const behind = romFw ? romFw.warn : update !== null || firmware.kind === 'behind';
   const target = updateTarget ?? (firmware.kind === 'behind' ? firmware.latest : null);
   const offerUpdate = onUpdate && target && (romFw ? !romFw.busy : !update && firmware.kind === 'behind');

@@ -386,7 +386,7 @@ export async function recordStatus(
     /** Original drive (rev C, 2026-11-19): sent only by a board with the expander -- its presence means capable. */
     origDrive?: { mode: OrigDriveMode; version: number; present: boolean; active: boolean };
   },
-): Promise<void> {
+): Promise<{ kind: string } | null> {
   const db = getDb();
 
   // SQL is allowed alongside plain values: the firmware-completion clear and
@@ -659,7 +659,10 @@ export async function recordStatus(
     }
   }
 
-  await db.update(devices).set(patch).where(eq(devices.id, deviceId));
+  // The device's kind comes back with the write (no second query): the status route sends a ROM board's report on
+  // to its ROM follow-ups and a floppy's nowhere. Null when the row is gone.
+  const [row] = await db.update(devices).set(patch).where(eq(devices.id, deviceId)).returning({ kind: devices.kind });
+  return row ?? null;
 }
 
 /**

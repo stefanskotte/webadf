@@ -21,16 +21,18 @@ export async function offerRomFirmware(deviceId: string, now: Date = new Date())
   const [d] = await db.select({
     orgId: devices.orgId, kind: devices.kind,
     updateProtocol: devices.updateProtocol, firmwareVersion: devices.firmwareVersion,
-    desiredFirmwareVersion: devices.desiredFirmwareVersion,
+    desiredFirmwareVersion: devices.desiredFirmwareVersion, desiredFirmwareSetAt: devices.desiredFirmwareSetAt,
     firmwareUpdateState: devices.firmwareUpdateState, firmwareUpdateError: devices.firmwareUpdateError,
   }).from(devices).where(eq(devices.id, deviceId)).limit(1);
   if (!d || d.kind !== 'rom') return null;
   // A board that cannot update needs no registry read (the common case for a board before OTA).
-  if (!d.updateProtocol || d.updateProtocol < 1) return { offer: null, why: 'cannot_update' };
+  if (!d.updateProtocol || d.updateProtocol < 1) return { offer: null, why: 'cannot_update', latest: null };
 
-  const decision = decideRomOffer(d, buildRegistry(await listReleases(d.orgId, 'rom')));
+  const decision = decideRomOffer(d, buildRegistry(await listReleases(d.orgId, 'rom')), now.getTime());
   if (!decision.offer) return decision;
 
+  // A retry (the same release after a transient failure) is the same write: a new set time, a new cursor (the board's
+  // wake), the failure cleared.
   const sameTarget = d.desiredFirmwareVersion === null
     ? sql`${devices.desiredFirmwareVersion} is null`
     : eq(devices.desiredFirmwareVersion, d.desiredFirmwareVersion);

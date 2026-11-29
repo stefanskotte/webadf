@@ -230,11 +230,28 @@ describe('the automatic main board offer', () => {
     await report('a2', { firmwareVersion: '0.2.0+gr1', firmwareUpdateState: 'failed', firmwareUpdateError: 'reverted: the new firmware did not confirm itself', firmwareInstructionAck: 1 });
     // A clean boot reports null: the failure stands while the target does (recordStatus failedStands).
     await report('a2', { firmwareVersion: '0.2.0+gr1', firmwareUpdateState: null, firmwareUpdateError: null });
-    for (let i = 0; i < 3; i++) expect((await offerRomFirmware('a2'))?.why).toBe('offered');
+    // ...never again, however long ago it was offered.
+    await db().update(devices).set({ desiredFirmwareSetAt: new Date(Date.now() - 30 * 86_400_000) }).where(eq(devices.id, 'a2'));
+    for (let i = 0; i < 3; i++) expect((await offerRomFirmware('a2'))?.why).toBe('failed_here');
     expect(await dev('a2')).toMatchObject({ firmwareUpdateState: 'failed', firmwareInstructionVersion: 1 });
     await release('rom', '0.2.2+gr3', 3);
     expect((await offerRomFirmware('a2'))?.offer?.version).toBe('0.2.2+gr3');
     expect(await dev('a2')).toMatchObject({ desiredFirmwareVersion: '0.2.2+gr3', firmwareUpdateState: null, firmwareInstructionVersion: 2 });
+  });
+
+  it('a download failure is offered again after an hour (a blob or network problem heals by itself)', async () => {
+    await device('a8', 'rom', { firmwareVersion: '0.2.1+gr2', updateProtocol: 1 });
+    expect((await offerRomFirmware('a8'))?.offer?.version).toBe('0.2.2+gr3');
+    await report('a8', { firmwareVersion: '0.2.1+gr2', firmwareUpdateState: 'failed', firmwareUpdateError: 'download failed: HTTP 404', firmwareInstructionAck: 1 });
+    expect((await offerRomFirmware('a8'))?.why).toBe('retry_later');
+    expect((await dev('a8')).firmwareInstructionVersion).toBe(1);
+    const t0 = (await dev('a8')).desiredFirmwareSetAt!;
+    // An hour later the same release goes out again: a new cursor, the failure cleared.
+    expect((await offerRomFirmware('a8', new Date(t0.getTime() + 60 * 60_000)))?.why).toBe('retry');
+    expect(await dev('a8')).toMatchObject({
+      desiredFirmwareVersion: '0.2.2+gr3', firmwareInstructionVersion: 2, firmwareUpdateState: null, firmwareUpdateError: null,
+    });
+    expect(await readFirmwareInstruction('a8')).toMatchObject({ version: '0.2.2+gr3' });
   });
 
   it("the board's own refusal of a release that failed on it holds it back even after a cancel", async () => {

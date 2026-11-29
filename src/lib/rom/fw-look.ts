@@ -3,6 +3,7 @@
 // "Update adapters now" is offered. Pure and client-safe (no @/db): the card, the jobs route and the tests read it.
 import { firmwareLabel, type FirmwareState } from '@/lib/firmware-state';
 import { isTestBuild } from '@/lib/firmware-github-release';
+import { isPermanentFailure, type RomOffer } from './fw-offer-rules';
 import type { RomState } from './state';
 import type { RomJobView } from './types';
 import { jobState, SETTLED_NEWS_MS } from './card-look';
@@ -30,13 +31,24 @@ export interface RomMainFirmware {
 }
 
 /**
- * The main board's firmware line. An update is automatic (fw-offer-rules.ts), so there is no button: while it runs,
- * "Updating to 0.2.1…"; a failure says why; otherwise the version against wifirom's line.
+ * The main board's firmware line. An update is automatic (fw-offer-rules.ts), so there is no button: the words follow
+ * the SAME decision the server acts on (`offer`: decideRomOffer for this board), so the card says what will actually
+ * happen -- "will update to 0.2.1", "0.2.1 failed on this board", "an unpublished build", and so on. While an update
+ * runs: "Updating to 0.2.1…"; a failure says why and whether it is tried again. `offer` null: the version alone.
  */
-export function romMainFirmwareText(d: RomMainFirmware, state: FirmwareState): { text: string; busy: boolean; warn: boolean } {
+export function romMainFirmwareText(
+  d: RomMainFirmware, state: FirmwareState, offer: RomOffer | null,
+): { text: string; busy: boolean; warn: boolean } {
   const to = d.desiredFirmwareVersion;
+  const v = state.kind === 'unknown' ? null : short(state.version);
+  const fw = (rest: string) => (v ? `fw ${v} · ${rest}` : `fw unknown · ${rest}`);
   if (d.firmwareUpdateState === 'failed') {
-    return { text: `${to ? `Update to ${short(to)}` : 'Update'} failed: ${romUpdateErrorWords(d.firmwareUpdateError)}`, busy: false, warn: true };
+    const head = `${to ? `Update to ${short(to)}` : 'Update'} failed: ${romUpdateErrorWords(d.firmwareUpdateError)}`;
+    // Said once: the refusal's own words already say it is not tried again.
+    const next = offer?.why === 'retry_later' || offer?.why === 'retry' ? '; it is tried again within the hour'
+      : isPermanentFailure(d.firmwareUpdateError) && !/^refused: /.test(d.firmwareUpdateError ?? '')
+        ? '; it is not tried again: the next release will be' : '';
+    return { text: head + next, busy: false, warn: true };
   }
   if (to && d.firmwareVersion !== to) {
     const how = d.firmwareUpdateState === 'downloading' ? ' (downloading)'
@@ -45,15 +57,29 @@ export function romMainFirmwareText(d: RomMainFirmware, state: FirmwareState): {
   }
   // The new version runs on trial until it keeps itself (it reports "applying" until then).
   if (to && d.firmwareUpdateState === 'applying') return { text: `Updating to ${short(to)}… (trying it out)`, busy: true, warn: false };
-  if (state.kind === 'behind') {
-    const next = short(state.latest.version);
-    // Only a bench org sees a TEST build, and only a request sends one (the card's "Update to" button).
-    if (isTestBuild(state.latest.notes)) return { text: `fw ${short(state.version)} · test build ${next} available`, busy: false, warn: false };
-    return d.updateProtocol && d.updateProtocol >= 1
-      ? { text: `fw ${short(state.version)} · updating to ${next} by itself`, busy: true, warn: false }
-      : { text: `fw ${short(state.version)} · ${next} is out: this board needs one USB install (wifirom-main-install.uf2)`, busy: false, warn: true };
+  // Only a bench org sees a TEST build, and only a request sends one (the card's "Update to" button).
+  const testAvailable = state.kind === 'behind' && isTestBuild(state.latest.notes);
+  const latest = offer?.latest ? short(offer.latest.version) : null;
+  switch (offer?.why) {
+    case 'behind': case 'retry':
+      return { text: fw(`will update to ${latest} by itself`), busy: true, warn: false };
+    case 'failed_here':
+      return { text: fw(`${latest} failed on this board: it waits for the next release`), busy: false, warn: true };
+    case 'unknown_version':
+      return v
+        ? { text: fw('an unpublished build: it updates from the next release'), busy: false, warn: false }
+        : { text: 'fw unknown', busy: false, warn: false };
+    case 'cannot_update':
+      return state.kind === 'behind' && !testAvailable
+        ? { text: fw(`${short(state.latest.version)} is out: this board needs one USB install (wifirom-main-install.uf2)`), busy: false, warn: true }
+        : { text: firmwareLabel(state), busy: false, warn: false };
+    case 'unverifiable':
+      return { text: fw(`${latest} cannot be verified by this board, so it is not offered`), busy: false, warn: true };
+    default:
+      if (testAvailable) return { text: fw(`test build ${short(state.latest.version)} available`), busy: false, warn: false };
+      // current, ahead, asked for a newer one, nothing released, or no decision given: the version as it stands.
+      return { text: firmwareLabel(state), busy: false, warn: false };
   }
-  return { text: firmwareLabel(state), busy: false, warn: false };
 }
 
 export type AdapterFwTone = 'ok' | 'busy' | 'warn' | 'plain';

@@ -14,7 +14,8 @@ const fakeDb = {
   update: () => ({
     set: (patch: Record<string, unknown>) => {
       patches.push(patch);
-      return { where: async () => undefined };
+      // recordStatus reads the kind back from its write (.returning); other writes just await it.
+      return { where: () => Object.assign(Promise.resolve(undefined), { returning: async () => [{ kind: 'floppy' }] }) };
     },
   }),
   select: () => { throw new Error('recordStatus must not read in these cases'); },

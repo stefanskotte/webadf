@@ -4,6 +4,7 @@ import {
   UPDATE_ADAPTERS_TITLE, UPDATE_ADAPTERS_WORDS, type RomMainFirmware,
 } from './fw-look';
 import { buildRegistry, firmwareState, type ReleaseRef } from '@/lib/firmware-state';
+import { decideRomOffer } from './fw-offer-rules';
 import type { RomState } from './state';
 import type { RomJobView } from './types';
 
@@ -13,38 +14,72 @@ const rel = (version: string, sequence: number, notes: string | null = null): Re
 const R1 = rel('0.2.0+gaaa1111', 1);
 const R2 = rel('0.2.1+gbbb2222', 2);
 const reg = buildRegistry([R1, R2]);
-const main = (over: Partial<RomMainFirmware> = {}): RomMainFirmware => ({
-  updateProtocol: 1, firmwareVersion: R1.version, desiredFirmwareVersion: null, firmwareUpdateState: null,
-  firmwareUpdateError: null, ...over,
+const NOW = Date.parse('2026-11-29T12:00:00Z');
+type Board = RomMainFirmware & { desiredFirmwareSetAt: Date | null };
+const main = (over: Partial<Board> = {}): Board => ({
+  updateProtocol: 1, firmwareVersion: R1.version, desiredFirmwareVersion: null, desiredFirmwareSetAt: null,
+  firmwareUpdateState: null, firmwareUpdateError: null, ...over,
 });
-const text = (d: RomMainFirmware, r = reg) => romMainFirmwareText(d, firmwareState(d.firmwareVersion, r));
+// The card's words from the same decision the server acts on (decideRomOffer), as the devices page computes them.
+const text = (d: Board, r = reg) => romMainFirmwareText(d, firmwareState(d.firmwareVersion, r), decideRomOffer(d, r, NOW));
 
-describe('the main board firmware line (no button: it updates itself)', () => {
+describe('the main board firmware line: it says what the automatic offer will do', () => {
   it('up to date', () => {
     expect(text(main({ firmwareVersion: R2.version }))).toEqual({ text: `fw ${R2.version} · up to date`, busy: false, warn: false });
   });
-  it('behind, before the offer reaches it: it updates by itself', () => {
-    expect(text(main())).toEqual({ text: 'fw 0.2.0 · updating to 0.2.1 by itself', busy: true, warn: false });
+  it('behind, before the offer reaches it: it will update by itself', () => {
+    expect(text(main())).toEqual({ text: 'fw 0.2.0 · will update to 0.2.1 by itself', busy: true, warn: false });
+    // An older pre-release build the registry never saw is behind too.
+    expect(text(main({ firmwareVersion: '0.1.0+g1234567' })).text).toBe('fw 0.1.0 · will update to 0.2.1 by itself');
+  });
+  it('the release failed on this board (its refusal outlived a cancel): it waits for the next one', () => {
+    const t = text(main({ firmwareUpdateState: 'failed', firmwareUpdateError: `refused: release ${R2.version} failed on this board` }));
+    expect(t.text).toBe('Update failed: 0.2.1 failed on this board before, so it is not tried again; the next release will be');
+    expect(t.warn).toBe(true);
+    // The same once the failure itself is gone from the row but the decision still says failed_here.
+    expect(romMainFirmwareText(main(), firmwareState(R1.version, reg), { offer: null, why: 'failed_here', latest: R2 }).text)
+      .toBe('fw 0.2.0 · 0.2.1 failed on this board: it waits for the next release');
+  });
+  it('an unpublished build of the same or a newer semver: it updates from the next release', () => {
+    expect(text(main({ firmwareVersion: '0.2.1+g9999999-dirty' }))).toEqual({
+      text: 'fw 0.2.1 · an unpublished build: it updates from the next release', busy: false, warn: false,
+    });
+    expect(text(main({ firmwareVersion: '0.3.0+gnew' })).text).toBe('fw 0.3.0 · an unpublished build: it updates from the next release');
+    expect(text(main({ firmwareVersion: null })).text).toBe('fw unknown');
   });
   it('behind without OTA: one USB install', () => {
     const t = text(main({ updateProtocol: null }));
     expect(t.text).toMatch(/0\.2\.1 is out: this board needs one USB install \(wifirom-main-install\.uf2\)/);
     expect(t.warn).toBe(true);
+    expect(text(main({ updateProtocol: null, firmwareVersion: R2.version })).text).toBe(`fw ${R2.version} · up to date`);
+  });
+  it('a release this board cannot verify is said so, not promised', () => {
+    const r = buildRegistry([R1, { ...R2, signatureFormat: 1 }]);
+    expect(text(main(), r).text).toBe('fw 0.2.0 · 0.2.1 cannot be verified by this board, so it is not offered');
   });
   it('"Updating to X…" while it runs, with the board\'s stage', () => {
-    expect(text(main({ desiredFirmwareVersion: R2.version })).text).toBe('Updating to 0.2.1…');
-    expect(text(main({ desiredFirmwareVersion: R2.version, firmwareUpdateState: 'queued' })).text).toBe('Updating to 0.2.1…');
-    expect(text(main({ desiredFirmwareVersion: R2.version, firmwareUpdateState: 'downloading' })).text).toBe('Updating to 0.2.1… (downloading)');
-    expect(text(main({ desiredFirmwareVersion: R2.version, firmwareUpdateState: 'applying' })).text)
+    const at = new Date(NOW - 60_000);
+    expect(text(main({ desiredFirmwareVersion: R2.version, desiredFirmwareSetAt: at })).text).toBe('Updating to 0.2.1…');
+    expect(text(main({ desiredFirmwareVersion: R2.version, desiredFirmwareSetAt: at, firmwareUpdateState: 'queued' })).text).toBe('Updating to 0.2.1…');
+    expect(text(main({ desiredFirmwareVersion: R2.version, desiredFirmwareSetAt: at, firmwareUpdateState: 'downloading' })).text)
+      .toBe('Updating to 0.2.1… (downloading)');
+    expect(text(main({ desiredFirmwareVersion: R2.version, desiredFirmwareSetAt: at, firmwareUpdateState: 'applying' })).text)
       .toBe('Updating to 0.2.1… (restarting into it: leave the power on)');
     // The trial: the new version runs, not kept yet.
     expect(text(main({ firmwareVersion: R2.version, desiredFirmwareVersion: R2.version, firmwareUpdateState: 'applying' })))
       .toEqual({ text: 'Updating to 0.2.1… (trying it out)', busy: true, warn: false });
   });
-  it('a failure says why, in words', () => {
+  it('a revert: why, and that it is not tried again', () => {
     const t = text(main({ desiredFirmwareVersion: R2.version, firmwareUpdateState: 'failed', firmwareUpdateError: 'reverted: no heartbeat' }));
-    expect(t.text).toBe('Update to 0.2.1 failed: the new firmware did not keep running (no heartbeat), so the board went back to its old firmware');
+    expect(t.text).toBe('Update to 0.2.1 failed: the new firmware did not keep running (no heartbeat), so the board went back to its old firmware; '
+      + 'it is not tried again: the next release will be');
     expect(t.warn).toBe(true);
+  });
+  it('a download failure: why, and that it is tried again within the hour', () => {
+    const d = main({ desiredFirmwareVersion: R2.version, desiredFirmwareSetAt: new Date(NOW - 60_000), firmwareUpdateState: 'failed', firmwareUpdateError: 'download failed: 503' });
+    expect(text(d).text).toBe('Update to 0.2.1 failed: download failed: 503; it is tried again within the hour');
+  });
+  it('error words', () => {
     expect(romUpdateErrorWords(`refused: release ${R2.version} failed on this board`))
       .toBe('0.2.1 failed on this board before, so it is not tried again; the next release will be');
     expect(romUpdateErrorWords('download failed: 503')).toBe('download failed: 503');
@@ -54,8 +89,8 @@ describe('the main board firmware line (no button: it updates itself)', () => {
     const t = text(main({ firmwareVersion: R2.version }), buildRegistry([R1, R2, rel('0.2.2+gccc', 3, 'TEST build: x')]));
     expect(t).toEqual({ text: 'fw 0.2.1 · test build 0.2.2 available', busy: false, warn: false });
   });
-  it('a build the wifirom line never saw is unrecognised there, never looked up in the floppy\'s', () => {
-    expect(text(main({ firmwareVersion: '0.1.0' })).text).toBe('fw 0.1.0 · unrecognised build');
+  it("a build the wifirom line never saw is never looked up in the floppy's; no decision: the plain version", () => {
+    expect(romMainFirmwareText(main({ firmwareVersion: '0.1.0' }), firmwareState('0.1.0', reg), null).text).toBe('fw 0.1.0 · unrecognised build');
   });
 });
 

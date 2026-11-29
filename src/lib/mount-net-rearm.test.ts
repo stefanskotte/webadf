@@ -26,7 +26,8 @@ const fakeDb = {
         row.netNextSentVersion = isSql(patch.netNextSentVersion) ? null : (patch.netNextSentVersion as number);
       }
       if (isSql(patch.netNextRearmedAt)) row.netNextRearmedAt = clock;
-      return { where: async () => undefined };
+      // recordStatus reads the kind back from its write (.returning); other writes just await it.
+      return { where: () => Object.assign(Promise.resolve(undefined), { returning: async () => [{ kind: 'floppy' }] }) };
     },
   }),
   select: () => ({

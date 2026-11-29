@@ -7,6 +7,7 @@ import type { DeviceListItem } from '@/lib/queries';
 import type { FirmwareState, ReleaseRef } from '@/lib/firmware-state';
 import type { NextInfo } from '@/lib/next-disk';
 import { MAX_UPDATE_BATCH, overBatchCap } from '@/lib/firmware-update-rules';
+import type { RomOffer } from '@/lib/rom/fw-offer-rules';
 import { DeviceCard } from './device-card';
 import { DevicesEmpty } from './devices-empty';
 import { FirmwareNotice } from './firmware-notice';
@@ -22,7 +23,7 @@ import { PairAnotherButton } from './pairing';
  * the server would refuse.
  */
 export function DeviceList({
-  devices, now, states, selectableIds, latest, romTarget = null, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
+  devices, now, states, selectableIds, latest, romTarget = null, romOfferById = {}, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
 }: {
   devices: DeviceListItem[];
   now: number;
@@ -35,6 +36,8 @@ export function DeviceList({
    * fw-offer-rules.ts). Such a card has its own "Update to"; a ROM board is never in the multi-select.
    */
   romTarget?: ReleaseRef | null;
+  /** Each ROM board's automatic offer decision (fw-offer-rules.ts), for its firmware words. */
+  romOfferById?: Record<string, RomOffer>;
   /** How many boards are behind `latest`, and whether a security release is pending (the banner's words). */
   behind: number;
   security: boolean;
@@ -286,6 +289,7 @@ export function DeviceList({
                 : undefined}
               onUpdate={targetOf(d) && selectable.has(d.id) ? updateOne : undefined}
               updateTarget={targetOf(d)}
+              romOffer={romOfferById[d.id] ?? null}
               onCancelUpdate={d.desiredFirmwareVersion ? cancel : undefined}
               next={nextById[d.id] ?? null}
               sendLine={sendLineById[d.id] ?? null}

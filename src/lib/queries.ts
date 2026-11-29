@@ -416,6 +416,8 @@ export interface DeviceListItem {
   // board cannot be updated, so no control is offered for it at all.
   updateProtocol: number | null;
   desiredFirmwareVersion: string | null;
+  /** When the target was set: a ROM board's transient update failure is offered again an hour after it. */
+  desiredFirmwareSetAt: Date | null;
   firmwareUpdateState: string | null;
   firmwareUpdateError: string | null;
   rssi: number | null; psramFree: number | null;
@@ -591,6 +593,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       firmwareVersion: devices.firmwareVersion, macAddress: devices.macAddress,
       updateProtocol: devices.updateProtocol,
       desiredFirmwareVersion: devices.desiredFirmwareVersion,
+      desiredFirmwareSetAt: devices.desiredFirmwareSetAt,
       firmwareUpdateState: devices.firmwareUpdateState,
       firmwareUpdateError: devices.firmwareUpdateError,
       rssi: devices.rssi, psramFree: devices.psramFree,

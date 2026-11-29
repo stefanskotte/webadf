@@ -19,8 +19,9 @@ type RecordStatusArg = {
   wifi?: { nets: string[]; cur: number; ack: number; res: string | null; setup: number };
   origDrive?: { mode: string; version: number; present: boolean; active: boolean };
 };
-const recordStatus = vi.fn<(deviceId: string, s: RecordStatusArg) => Promise<void>>(
-  async () => undefined,
+// recordStatus returns the device's kind from its own write (a floppy's report needs no further query).
+const recordStatus = vi.fn<(deviceId: string, s: RecordStatusArg) => Promise<{ kind: string } | null>>(
+  async () => ({ kind: 'rom' }),
 );
 vi.mock('@/lib/mount', () => ({
   recordStatus: (deviceId: string, s: RecordStatusArg) => recordStatus(deviceId, s),
@@ -33,9 +34,9 @@ vi.mock('@/lib/rom/menu', () => ({ sendMenuAfterAdd: async () => undefined }));
 // The automatic main board offer (fw-offer.ts): called after every ROM board report, best effort.
 const offerRomFirmware = vi.fn<(deviceId: string) => Promise<unknown>>(async () => null);
 vi.mock('@/lib/rom/fw-offer', () => ({ offerRomFirmware: (id: string) => offerRomFirmware(id) }));
-vi.mock('@/db', () => ({
-  getDb: () => ({ select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ kind: 'rom' }] }) }) }) }),
-}));
+// The route reads nothing of its own: any database call from it is a test failure.
+const getDbCalls = vi.fn();
+vi.mock('@/db', () => ({ getDb: () => { getDbCalls(); throw new Error('the status route must not query by itself'); } }));
 
 const SHA = 'a'.repeat(64);
 const post = (body: unknown) => new Request('http://test/api/device/status', {
@@ -341,7 +342,7 @@ describe('POST /api/device/status -- the automatic main board offer', () => {
     expect(offerRomFirmware).toHaveBeenCalledWith('dev-1');
     expect(recordStatus.mock.invocationCallOrder[0]).toBeLessThan(offerRomFirmware.mock.invocationCallOrder[0]);
   });
-  it('a report with updateProtocol but no rom object is offered too (the kind decides)', async () => {
+  it('a ROM board report without a rom object is offered too (the kind decides)', async () => {
     const { POST } = await import('./route');
     expect((await POST(post({ mountedSha256: null, updateProtocol: 1 }))).status).toBe(204);
     expect(offerRomFirmware).toHaveBeenCalledTimes(1);
@@ -351,9 +352,25 @@ describe('POST /api/device/status -- the automatic main board offer', () => {
     const { POST } = await import('./route');
     expect((await POST(post({ mountedSha256: null, updateProtocol: 1, rom }))).status).toBe(204);
   });
-  it('a report with neither rom nor updateProtocol reads nothing more', async () => {
+  it('a floppy report (updateProtocol and all) does no further query and no ROM follow-up', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'floppy' });
     const { POST } = await import('./route');
-    expect((await POST(post({ mountedSha256: null }))).status).toBe(204);
+    expect((await POST(post({ mountedSha256: null, firmwareVersion: '1.2.0+g1', updateProtocol: 1 }))).status).toBe(204);
+    expect(getDbCalls).not.toHaveBeenCalled();
+    expect(offerRomFirmware).not.toHaveBeenCalled();
+    expect(recordRomState).not.toHaveBeenCalled();
+  });
+  it('a floppy report carrying a rom object is still not a ROM board', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'floppy' });
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, rom }))).status).toBe(204);
+    expect(recordRomState).not.toHaveBeenCalled();
+    expect(offerRomFirmware).not.toHaveBeenCalled();
+  });
+  it('a row gone mid-report: nothing more', async () => {
+    recordStatus.mockResolvedValueOnce(null);
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, rom }))).status).toBe(204);
     expect(offerRomFirmware).not.toHaveBeenCalled();
   });
 });
