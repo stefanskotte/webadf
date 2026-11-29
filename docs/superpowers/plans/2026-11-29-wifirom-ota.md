@@ -22,6 +22,10 @@ then updates each adapter over the link into the adapter's own A/B slots.
   safe at any time, the adapters keep serving the Amiga meanwhile. The adapters follow by themselves: at once while the
   Amiga is off, otherwise the moment it is switched off (the board watches the adapters' state); the card shows
   "adapter update waiting for the Amiga to be off" and offers "Update now" (with the reset warning) for the impatient.
+  (Revised 2026-11-29 during Task 4: the boards are powered by the Amiga, so "while the Amiga is off" never happens.
+  Instead the main board stages the new adapter firmware in the adapter's idle slot at any time (as harmless as a ROM
+  add), and the adapter switches to it by itself at the next power-on, before the 68000's first ROM read; "Update now"
+  switches at once.)
   The only manual steps: the main board's first-install UF2, and once per existing adapter an SWD install (adapters
   made from now on carry the A/B firmware from the factory).
 
