@@ -80,23 +80,42 @@ static void program_page(uint32_t addr, const uint8_t *page) {
     restore_interrupts(irq);
 }
 
+// Where the block whose start marker is at off + p ends (just past its end marker), within the n bytes at off; p + 4
+// (the marker word alone) if it isn't a well-formed block.
+static uint32_t block_end(uint32_t off, uint32_t p, uint32_t n) {
+    for (uint32_t q = p + 4; q + 4 <= n;) {
+        uint32_t w = raw32(off + q), t = w & 0xff, size = (w >> 8) & (t & 0x80 ? 0xffff : 0xff);
+        if (t == FW_ITEM_LAST) return q + 12 <= n && raw32(off + q + 8) == FW_BLOCK_END ? q + 12 : p + 4;
+        if (size == 0) break;
+        q += size * 4;
+    }
+    return p + 4;
+}
+
 void fw_slot_erase_first(uint32_t slot, uint8_t *page) {
-    // 1. Invalidate: every page of the first sector that holds a block start marker is programmed to all zeros. The boot
-    //    ROM finds an IMAGE_DEF only by searching the first 4 KB for that marker word (0xffffded3, PICOBIN_BLOCK_MARKER_
-    //    START), then the items and the end marker after it; with the marker 0 there is no block at all, so the slot
-    //    holds no image whatever the rest of it says. A program only clears bits: a cut in it leaves the marker either
-    //    as it was (the image whole) or with some bits cleared (no longer the marker). Zeroing the whole page, not just
-    //    the word, means a torn erase after it would have to bring back every byte of the page (marker, items, end
-    //    marker) to make a block appear again.
+    // 1. Invalidate: each IMAGE_DEF block in the first sector (its own words only: from the start marker 0xffffded3,
+    //    PICOBIN_BLOCK_MARKER_START, through the end marker 0xab123579) is programmed to zeros, with 0xff everywhere
+    //    else in the page, so nothing around it (the vectors, the binary info header, the reset handler after it in
+    //    crt0) can change. The boot ROM finds an IMAGE_DEF only by searching the first 4 KB for the start marker word,
+    //    then walking the items (each with its size) to a LAST item and checking the end marker after the link word;
+    //    a block with any of those broken is ignored, and with no block the slot holds no image.
+    //    A page program writes the page's bytes in address order, and the block starts with its marker: a cut in it
+    //    leaves either the block (and the image) whole, having stopped before the marker's first byte, or the marker
+    //    with some bits cleared (no longer the marker: no block). A cut further in leaves the marker zero as well.
+    //    A block crossing into the next page: its first page (the marker) goes first.
     // 2. Erase the sector. Without step 1 a cut in the middle of the erase could leave the block whole over a
     //    half-erased vector table: an image the boot ROM would start (there is no hash to reject it), faulting at every
-    //    power-on with no watchdog to revert it.
-    for (uint32_t p = 0; p < FLASH_SECTOR_SIZE; p += 4) {
+    //    power-on with no watchdog to revert it. After step 1 the block reads zero (or, where the erase has reached,
+    //    0xff): never the marker again.
+    for (uint32_t p = 0; p + 4 <= FLASH_SECTOR_SIZE; p += 4) {
         if (raw32(slot + p) != FW_BLOCK_START) continue;
-        uint32_t pg = p & ~(FLASH_PAGE_SIZE - 1);
-        memset(page, 0, FLASH_PAGE_SIZE);
-        program_page(slot + pg, page);
-        p = pg + FLASH_PAGE_SIZE - 4;   // (that page is done)
+        uint32_t e = block_end(slot, p, FLASH_SECTOR_SIZE);
+        for (uint32_t pg = p & ~(FLASH_PAGE_SIZE - 1); pg < e; pg += FLASH_PAGE_SIZE) {
+            memset(page, 0xff, FLASH_PAGE_SIZE);
+            for (uint32_t i = pg < p ? p : pg; i < e && i < pg + FLASH_PAGE_SIZE; i++) page[i - pg] = 0;
+            program_page(slot + pg, page);
+        }
+        p = e - 4;   // (the next block, if any, after this one)
     }
     uint32_t irq = save_and_disable_interrupts();
     flash_range_erase(slot, FLASH_SECTOR_SIZE);

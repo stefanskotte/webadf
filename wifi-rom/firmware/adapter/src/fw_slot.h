@@ -34,7 +34,7 @@
  * the IMAGE_DEF's TBYB flag (one page programmed over the slot's first sector: programming only clears bits, so no
  * erase and no buffer but a page), then erases the other slot's first sector, so the old image can't be picked again.
  * In that order: a power cut between them leaves two ordinary images, either of which boots. Every erase of a slot's
- * first sector (the buy's, FW_BEGIN's) zeroes the IMAGE_DEF's page first (fw_slot_erase_first): a cut inside the erase
+ * first sector (the buy's, FW_BEGIN's) zeroes the IMAGE_DEF block first (fw_slot_erase_first): a cut inside the erase
  * then leaves no image there, never a startable half-erased one.
  */
 #define FW_SLOT_A       0x00008000u
@@ -95,8 +95,8 @@ void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving);
 void fw_slot_feed(fw_slot_t *f);
 // The buy itself (fw_slot_poll calls it): true if this boot's image is bought now. Its page buffer is its own.
 bool fw_slot_buy(fw_slot_t *f);
-// Erases a slot's first sector power-safe: its IMAGE_DEF's page is zeroed first, so a cut in the erase never leaves a
-// startable half-image (see fw_slot.c). page: a 256-byte buffer to use.
+// Erases a slot's first sector power-safe: its IMAGE_DEF block's own words are zeroed first, so a cut in either step
+// never leaves a startable half-image (see fw_slot.c). page: a 256-byte buffer to use.
 void fw_slot_erase_first(uint32_t slot, uint8_t *page);
 // FW_BOOT's answer was read: reboot into the idle slot on trial (does not return on the adapter).
 void fw_slot_reboot(fw_slot_t *f);

@@ -415,6 +415,10 @@ static void t_cut_upload(void) {
         }
 }
 
+// Tear lengths for the cut sweeps: every byte up to past the IMAGE_DEF block (0x138-0x14b: for a page program the tear
+// counts from the page's start, 0x100, for an erase from the sector's), then whole pages up to the sector.
+static size_t next_tear(size_t t) { return t < 0x200 ? t + 1 : t + FLASH_PAGE_SIZE; }
+
 // Every slot an ordinary power-on could boot holds a whole image (a or b as given, NULL: none may boot from it): never a
 // half-erased one whose IMAGE_DEF survived (no hash: the boot ROM would start it and fault at every power-on).
 static bool boots_only_whole(const uint8_t *a, uint32_t na, const uint8_t *b, uint32_t nb) {
@@ -425,13 +429,13 @@ static bool boots_only_whole(const uint8_t *a, uint32_t na, const uint8_t *b, ui
 }
 
 // A power cut at every flash operation of the buy (the flag's program; the old slot's invalidating program; its erase),
-// torn at many lengths (an erase: its first `tear` bytes; the IMAGE_DEF is at 0x138): some slot always boots by
+// torn at every length up to past the IMAGE_DEF (next_tear; it is at 0x138): some slot always boots by
 // itself, and only a whole image: the old one until the flag is cleared, then the new one, the old one as well only
 // while it is untouched.
 static void t_cut_buy(void) {
     uint8_t bought[NEW_SIZE];
     for (int k = 1; k <= 3; k++)
-        for (size_t tear = 0; tear <= 4096; tear += 0x138 / 4) {
+        for (size_t tear = 0; tear <= 4096; tear = next_tear(tear)) {
             setup();
             put_slot(1, new_img, NEW_SIZE);
             boot(1, true);
@@ -454,13 +458,13 @@ static void t_cut_buy(void) {
 }
 
 // FW_BEGIN over an idle slot holding a PLAIN image (a cut between the buy's two steps left both slots plain, and the
-// board came up on B): a cut at each of its flash operations, at many tear lengths, leaves B booting and A either
+// board came up on B): a cut at each of its flash operations, at every tear length (next_tear), leaves B booting and A either
 // whole or no image at all.
 static void t_cut_begin_over_plain(void) {
     uint8_t plain[NEW_SIZE];
     make_image(plain, NEW_SIZE, false, 10);
     for (int k = 1; k <= 3; k++)   // the invalidating program, the first sector's erase, the stage's erase
-        for (size_t tear = 0; tear <= 4096; tear += 0x138 / 4) {
+        for (size_t tear = 0; tear <= 4096; tear = next_tear(tear)) {
             setup();
             put_slot(1, plain, NEW_SIZE);
             boot(1, false);
