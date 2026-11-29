@@ -19,6 +19,11 @@ export const romStateSchema = z.object({
   // Each adapter's firmware version, in the order of `adapters`; null where the board doesn't know it (the Amiga off, an
   // adapter from before its HELLO carried one). Absent from a board before the one-version scheme.
   adapterFw: z.array(z.string().regex(/^\d+\.\d+\.\d+[0-9A-Za-z.+-]*$/).max(32).nullable()).max(2).optional(),
+  // Each adapter's firmware update, in the order of `adapters` (the main board's adapter_update.h): "current",
+  // "waiting" (the Amiga on: it waits for it to be off, or Update now), "due", "updating NN%", "failed: <why>",
+  // "needs SWD install"; null where there is nothing to say. Absent when no adapter has a word, and from older boards.
+  // Any short string is taken (a word added later must not cost the whole report); the card reads the ones it knows.
+  adapterFwState: z.array(z.string().max(64).nullable()).max(2).optional(),
   free: z.number().int().nonnegative(),
   // -1: running not known (no adapter answered), no default (an empty board). An index past the list reads as none.
   running: z.number().int().min(-1),

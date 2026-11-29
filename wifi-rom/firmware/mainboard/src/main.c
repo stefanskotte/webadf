@@ -38,7 +38,7 @@ static void net_line(void) {
     static char ports[160];
     net_ports_line(ports, sizeof ports);
     printf("net: adapters %s\n", ports);
-    static char fw[200];
+    static char fw[384];
     net_fw_line(fw, sizeof fw);
     printf("net: firmware %s\n", fw);
 }

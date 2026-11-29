@@ -16,6 +16,10 @@
  *                                RESTART into it. With crc (8 lower-case hex) an image already there is restarted into
  *                                without the download. index: where it is in the next reported list.
  *   fetch   {crc, size}          READ the image from the first adapter, POST it as a WROM container (rom-upload).
+ *   fwadapter {port?: "a"|"b"}   the adapters' own firmware to this board's version now (adapter_update.h au_job): the
+ *                                web's "Update now", which the user confirms knowing the Amiga needs a reset after it
+ *                                (the adapter's ROM goes dark while it restarts). Without port, every adapter (a pair: B,
+ *                                then A); one current already is left alone. Error words: adapter_update.h AU_ERR_*.
  *   menu    {t, c, k, i:[{c,s,n,o,h,l?}]}  the boot menu's settings (title, countdown, start-up trigger, per image
  *                                crc, size, name, note, hidden, and l: 1 for a ROM: library item, not on the board,
  *                                fetched over Wi-Fi when chosen): encoded into menu_config.h's blob (the adapter's own
@@ -63,10 +67,13 @@ typedef struct {
     // into a NUL-terminated body (the client's own buffer, valid until its next request): NULL unless a whole 200
     // answer that fits.
     const char *(*library)(void *ctx, uint32_t offset, uint8_t limit);
+    // The fwadapter job (may be NULL: refused as a bad job): update the adapters' firmware now (adapter_update.h
+    // au_job): port 0 (A), 1 (B), -1 every powered one. NULL when done, else the error word.
+    const char *(*fw_adapter)(void *ctx, int port);
 } rom_job_env_t;
 
 // --- the parsed arguments (exposed for the host tests) ---
-typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT } rom_job_kind_t;
+typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT, RJ_FWADAPTER } rom_job_kind_t;
 typedef struct {
     rom_job_kind_t kind;
     char sha256[65];             // add, boot
@@ -80,6 +87,7 @@ typedef struct {
     bool has_default;
     link_ref_t def;
     menu_config_t cfg;           // menu (~2.3 KB)
+    int port;                    // fwadapter: 0 (A), 1 (B), -1 (no port given: every adapter)
 } rom_job_args_t;
 
 // Parses kind + args (the raw JSON object). False if either doesn't fit the wire contract.

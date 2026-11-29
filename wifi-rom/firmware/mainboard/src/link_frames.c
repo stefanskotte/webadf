@@ -66,6 +66,18 @@ bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
     if (h->proto < LINK_PROTO_WANT || nul >= n) return true;   // no want (or no NUL: none readable)
     const uint8_t *w = b + nul + 1;
     size_t rest = n - nul - 1;
+    if (h->proto >= LINK_PROTO_FW) {
+        // proto 6: the fw byte after the want, so 2 (kind 0), 10 (kind 1) or 7 (kind 2) bytes; any other length
+        // carries neither (a clipped or garbled answer)
+        size_t want = w[0] == 0 ? 1 : w[0] == 1 ? 9 : w[0] == 2 ? 6 : 0;
+        if (!want || rest != want + 1) return true;
+        uint8_t f = w[want];
+        h->fw_known = true;
+        h->fw_slot = f & 3;
+        h->fw_trial = (f & 4) != 0;
+        h->fw_ready = (f & 8) != 0;
+        rest = want;   // the want as proto 5 reads it
+    }
     if (h->proto == LINK_PROTO_WANT) {   // proto 4: the fetch's crc and size, nothing else
         if (rest == 8) { h->want_crc = le32(w); h->want_size = le32(w + 4); }
     } else if (w[0] == 1 && rest == 9) {   // proto 5, kind 1: a fetch
@@ -123,4 +135,19 @@ link_status_t link_upload_frames(link_send_t send, void *ctx, uint8_t req[LINK_U
     if (n < 1) return LINK_E_PROTOCOL;
     if (index) *index = (int8_t)b[0];
     return LINK_OK;
+}
+
+size_t link_frame_fw_begin(uint8_t out[LINK_FW_BEGIN_FRAME], uint32_t size, const uint8_t sha256[32]) {
+    out[0] = 0x13;
+    put32(out + 1, size);
+    memcpy(out + 5, sha256, 32);
+    return LINK_FW_BEGIN_FRAME;
+}
+
+size_t link_frame_fw_data(uint8_t out[LINK_UPLOAD_FRAME], uint32_t pos, const uint8_t *data, size_t len) {
+    if (len == 0 || len > LINK_UPLOAD_BLOCK) return 0;
+    out[0] = 0x14;
+    put32(out + 1, pos);
+    memcpy(out + 5, data, len);
+    return 5 + len;
 }

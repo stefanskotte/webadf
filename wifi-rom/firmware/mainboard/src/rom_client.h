@@ -17,7 +17,7 @@
 // item when all are ROM: library ones (5403), plus `,"f":10` on every item (7 x 32 = 224, and a two-digit trigger: 5628), hence 6656 (1 KB of margin). The poll's body (BODY_MAX 8192, rom_client.c) holds it with the rest and an `update` offer (rom_fw.h, up to 512).
 typedef struct {
     int seq;              // > 0 when a job came; -1: one came without a readable seq; 0: none
-    char kind[8];         // add | remove | arrange | restart | fetch | menu; "" when kind or args didn't parse
+    char kind[16];        // add | remove | arrange | restart | fetch | menu | boot | fwadapter; "" when kind or args didn't parse
     char args[6656];
     bool args_too_big;    // a menu job whose args didn't fit args[]: refused as "the menu settings don't fit"
 } rc_job_t;
@@ -83,5 +83,5 @@ int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
                     void (*sink)(void *ctx, const uint8_t *b, int n), void (*restart)(void *ctx), void *ctx);
 
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
-#define RC_STATUS_MAX 3072
+#define RC_STATUS_MAX 3584   // the rom object (s_rom_json, net_main.c) + the update tail (512) + the rest, with room
 rc_result_t rc_status(rom_client_t *c, const char *token, const char *json);

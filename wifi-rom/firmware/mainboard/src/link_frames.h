@@ -27,7 +27,8 @@ size_t link_frame_menu_set(uint8_t out[LINK_MENU_SET_FRAME], uint16_t offset, ui
 #define LINK_MENU_GET_FRAME  3
 size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);
 
-// HELLO's answer (payload after cmd and status, n bytes) into h: the fixed 26 bytes, the fw string, and from proto 4 a
+// HELLO's answer (payload after cmd and status, n bytes) into h (proto 6: then the fw byte, after the want: fw_known,
+// and the want read only when the whole tail has one of its three lengths): the fixed 26 bytes, the fw string, and from proto 4 a
 // NUL then the want. Proto 4: want_crc u32, want_size u32, taken only when exactly 8 bytes follow the NUL that ends the
 // fw string. Proto 5: want_kind u8, then kind 1 (a fetch) crc u32, size u32; kind 2 (a library page) offset u32,
 // limit u8; kind 0 nothing: taken only when exactly the bytes of its kind follow the NUL (1, 9 or 6). Anything else:
@@ -54,3 +55,9 @@ typedef link_status_t (*link_send_t)(void *ctx, const uint8_t *req, size_t n, ui
 link_status_t link_upload_frames(link_send_t send, void *ctx, uint8_t req[LINK_UPLOAD_FRAME], const uint8_t *img,
                                  uint32_t size, uint8_t flags, int *index,
                                  void (*progress)(uint32_t done, uint32_t total));
+
+// The adapter's own firmware (proto 6): FW_BEGIN 0x13 size u32, sha256[32]; FW_DATA 0x14 pos u32 + 1..LINK_UPLOAD_BLOCK
+// bytes (0 if len is out of range); FW_END (0x15) and FW_BOOT (0x16) are the command byte alone.
+#define LINK_FW_BEGIN_FRAME 37
+size_t link_frame_fw_begin(uint8_t out[LINK_FW_BEGIN_FRAME], uint32_t size, const uint8_t sha256[32]);
+size_t link_frame_fw_data(uint8_t out[LINK_UPLOAD_FRAME], uint32_t pos, const uint8_t *data, size_t len);

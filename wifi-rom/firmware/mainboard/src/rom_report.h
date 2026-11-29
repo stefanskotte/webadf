@@ -10,6 +10,9 @@
  * "unpowered" when the Amiga is off); a 32-bit board (an adapter with a hi/lo role answered, or did last time)
  * reports both ports. On a pair both adapters hold the same images: one list is reported, `free` is the smaller.
  *
+ * adapterFw (each slot's firmware version) and adapterFwState (its update: rom_board_t.fw_state) run parallel to
+ * adapters, null where there is nothing to say; each key is left out when no slot has anything.
+ *
  * Images the web can't name (sizes other than 256/512 KB: state.ts would refuse the whole object) are left out,
  * and the indices follow. An image the adapter will delete at the next reset (a once image: Boot once) carries "o":1;
  * a kept one carries nothing more.
@@ -24,11 +27,17 @@ typedef struct {
     link_hello_t hello;
     link_status_t list_st;     // LINK_OK: list holds the answer
     link_list_t list;
+    bool fresh;                // the watch: hello is this round's answer (false: an earlier one standing in, or none)
 } rom_port_t;
+
+// Each port's adapter firmware update state (adapter_update.h au_state_text: "current", "waiting", "due",
+// "updating NN%", "failed: <why>", "needs SWD install"), "" when there is nothing to say.
+#define ROM_FW_STATE_MAX 56
 
 typedef struct {
     rom_port_t port[LINK_PORTS];
     int last_bus;   // 16 or 32 as last seen from the adapters' roles, 0 unknown: the bus while none answers
+    char fw_state[LINK_PORTS][ROM_FW_STATE_MAX];   // reported as adapterFwState (rom_report_json), per slot
 } rom_board_t;
 
 // A finished job's result (the status's `job`). index < 0 reports null.

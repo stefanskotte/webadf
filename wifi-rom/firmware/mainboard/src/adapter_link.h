@@ -19,6 +19,7 @@
 #define LINK_PROTO_ONCE 3   // ... and once images (WRITE_BEGIN's flags, LIST's flag bit 2): Boot once needs it
 #define LINK_PROTO_WANT 4   // ... and HELLO's want: the image the boot menu is fetching (the menu's library rows)
 #define LINK_PROTO_PAGE 5   // ... the want's kind (a fetch, or a page of the ROM: library for the menu's folder: LIB_PAGE)
+#define LINK_PROTO_FW   6   // ... and FW_BEGIN/DATA/END/BOOT (the adapter's own firmware, A/B slots), HELLO's fw byte
 #define LINK_PHASE_MENU 6   // HELLO's phase while the boot menu runs (romswitch.h ROMSWITCH_*)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
@@ -51,6 +52,12 @@ typedef struct {
     bool want_page;
     uint32_t want_offset;
     uint8_t want_limit;
+    // proto 6: HELLO's fw byte (after the want): the slot running (0 A, 1 B, 3 none: unpartitioned, needs one SWD
+    // install), on trial (not bought yet), an image FW_END checked waits in the idle slot. fw_known false when the
+    // answer carries none (before proto 6, or a tail of a length this end doesn't know).
+    bool fw_known;
+    uint8_t fw_slot;
+    bool fw_trial, fw_ready;
 } link_hello_t;
 
 typedef struct {
@@ -126,6 +133,11 @@ link_status_t link_upload_flags(int port, const uint8_t *img, uint32_t size, uin
 // after it: on WRITE_END the adapter boots the image itself.
 link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int *index,
                                 void (*progress)(uint32_t done, uint32_t total));
+
+// One frame of the adapter's own firmware update (FW_BEGIN 0x13, FW_DATA 0x14, FW_END 0x15, FW_BOOT 0x16: link_frames.h
+// builds them), with the BUSY wait and the READY waits of link_upload_waits (link_retry.h). The caller holds the lock
+// across an upload's frames (link_lock): the console's own upload would otherwise drop it on the adapter.
+link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
 
 // The boot menu's settings (menu_config.h's blob, little-endian, <= LINK_MENU_BLOB_MAX bytes) to the adapter, in
 // pieces of LINK_MENU_PIECE; the adapter commits on the last piece when the blob checks (LINK_E_FLASH if it doesn't).

@@ -367,7 +367,7 @@ static const char *fake_library(void *ctx, uint32_t offset, uint8_t limit) {
 }
 
 static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref,
-                            fake_library};
+                            fake_library, NULL};
 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -1580,6 +1580,88 @@ static void test_hello_parse(void) {
     CHECK(!link_parse_hello(b, 26 + 8, &h));   // proto 4 needs the NUL and the 8 bytes
 }
 
+// Proto 6 (adapter link.c): one fw byte after the want (slot, on trial, an image waiting), so 2, 10 or 7 bytes follow
+// the fw string's NUL; the want is read as proto 5's from the bytes before it; any other length carries neither.
+static void test_hello_parse_proto6(void) {
+    uint8_t b[96];
+    memset(b, 0, sizeof b);
+    b[0] = 6; b[2] = 2;
+    const char *fw = "romserve 0.2.0+g1a2b3c4 Nov 29 2026";
+    size_t base = 26;
+    memcpy(b + base, fw, strlen(fw)); base += strlen(fw);
+    b[base++] = 0;
+    link_hello_t h;
+    // kind 0, fw byte: slot B, on trial, nothing waiting
+    size_t n = base;
+    b[n++] = 0;
+    b[n++] = 1 | 4;
+    CHECK(link_parse_hello(b, n, &h) && h.fw_known && h.fw_slot == 1 && h.fw_trial && !h.fw_ready);
+    CHECK(!h.want_size && !h.want_page);
+    CHECK_STR(h.fw, fw);
+    // kind 1 (a fetch) + fw byte: unpartitioned (3), an image waiting
+    n = base;
+    b[n++] = 1;
+    put_le32(b + n, 0xdeadbeef); n += 4;
+    put_le32(b + n, K512); n += 4;
+    b[n++] = 3 | 8;
+    CHECK(link_parse_hello(b, n, &h) && h.want_crc == 0xdeadbeef && h.want_size == K512);
+    CHECK(h.fw_known && h.fw_slot == 3 && !h.fw_trial && h.fw_ready);
+    // ... clipped by one (the fw byte lost): neither the want nor the byte
+    CHECK(link_parse_hello(b, n - 1, &h) && !h.fw_known && !h.want_size);
+    // kind 2 (a page) + fw byte: slot A
+    n = base;
+    b[n++] = 2;
+    put_le32(b + n, 40); n += 4;
+    b[n++] = 20;
+    b[n++] = 0;
+    CHECK(link_parse_hello(b, n, &h) && h.want_page && h.want_offset == 40 && h.want_limit == 20);
+    CHECK(h.fw_known && h.fw_slot == 0 && !h.fw_trial && !h.fw_ready);
+    // an unknown kind: nothing read
+    b[base] = 9;
+    CHECK(link_parse_hello(b, base + 2, &h) && !h.fw_known && !h.want_page && !h.want_size);
+    // proto 5 never reads a fw byte (its kind 0 is one byte)
+    b[0] = 5;
+    b[base] = 0;
+    CHECK(link_parse_hello(b, base + 1, &h) && !h.fw_known);
+    CHECK(link_parse_hello(b, base + 2, &h) && !h.fw_known);
+}
+
+// The fwadapter job ("Update now"): {} or {port: "a"|"b"}, handed to the board's adapter update (env->fw_adapter).
+static int s_fwa_calls, s_fwa_port;
+static const char *s_fwa_answer;
+static const char *fake_fw_adapter(void *ctx, int port) {
+    s_fwa_calls++;
+    s_fwa_port = port;
+    return s_fwa_answer;
+}
+static void test_fwadapter_job(void) {
+    rom_job_args_t a;
+    CHECK(rom_job_parse("fwadapter", "{}", &a) && a.kind == RJ_FWADAPTER && a.port == -1);
+    CHECK(rom_job_parse("fwadapter", "{\"port\":\"a\"}", &a) && a.port == LINK_PORT_A);
+    CHECK(rom_job_parse("fwadapter", "{\"port\":\"b\"}", &a) && a.port == LINK_PORT_B);
+    CHECK(!rom_job_parse("fwadapter", "{\"port\":\"c\"}", &a));
+    CHECK(!rom_job_parse("fwadapter", "{\"port\":1}", &a));
+    reset_all();
+    rom_job_env_t saved = env;
+    // a runner without the hook (never on the board): refused
+    rc_job_result_t r = run(70, "fwadapter", "{}");
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "bad job");
+    env.fw_adapter = fake_fw_adapter;
+    s_fwa_calls = 0;
+    s_fwa_answer = NULL;
+    r = run(71, "fwadapter", "{\"port\":\"b\"}");
+    CHECK(r.ok && r.seq == 71 && r.index == -1 && s_fwa_calls == 1 && s_fwa_port == LINK_PORT_B);
+    s_fwa_answer = "needs SWD install";
+    r = run(72, "fwadapter", "{}");
+    CHECK(!r.ok && s_fwa_calls == 2 && s_fwa_port == -1);
+    CHECK_STR(r.error, "needs SWD install");
+    CHECK(F[0].uploads == 0 && F[0].deletes == 0);   // nothing else on the link
+    // the kind fits the poll's job (rom_client.h rc_job_t.kind)
+    CHECK(sizeof ((rc_job_t *)0)->kind > strlen("fwadapter"));
+    env = saved;
+}
+
 // A 16-bit board, its one adapter of proto 4 on port A, wanting the image served (512 KB).
 static uint32_t fetch_board(char sha[65]) {
     reset_all();
@@ -2187,6 +2269,8 @@ int main(void) {
     test_menu_worst_case();
     test_menu_library_flag();
     test_hello_parse();
+    test_hello_parse_proto6();
+    test_fwadapter_job();
     test_fetch_wanted();
     test_fetch_run();
     test_fetch_want_gone();

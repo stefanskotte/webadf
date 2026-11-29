@@ -36,6 +36,12 @@
  * (fw_rom_boot_early buys, main.c), or gives up and the boot ROM goes back to the old slot. The adapters keep serving
  * the Amiga throughout: nothing here touches them.
  *
+ * The adapters' own firmware (adapter_update.h): each watch tells it every adapter's version and whether the Amiga is
+ * off (ROM reads standing still); an adapter whose version isn't this board's (adapter_fw.h, the image it carries) is
+ * updated over the link, before the next poll, while the Amiga is off, else "waiting" until it is, or at once on the
+ * web's fwadapter job ("Update now"). Its state goes out as the `rom` object's adapterFwState. A failure for good is
+ * saved (the fourth sector from the top) and not tried again by itself.
+ *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
  * load failed"; bench 2026-11-27, firmware/mainboard/src/radiotest.c), while from core0 it scans at once. The
  * floppy firmware runs it on core1; the cause is not known yet.
@@ -67,6 +73,7 @@
 #include "token_store.h"
 #include "wf_log.h"
 #include "adapter_fw.h"
+#include "adapter_update.h"
 #include "fw_pubkey.h"
 #include "fw_rom.h"
 #include "fw_state.h"
@@ -107,7 +114,7 @@ static rc_job_result_t s_job_res;     // its result, reported with every status 
 static bool s_have_res;
 // The image an add downloads (the WROM container) or a fetch reads back: PSRAM, which the SDK brings up at boot.
 static __uninitialized_psram("romimg") uint8_t s_img[ROM_WROM_MAX];
-static char s_rom_json[2560];         // the `rom` object as last built (worst case 2329 bytes with adapterFw, test_report.c: ~230 bytes of margin)
+static char s_rom_json[2816];         // the `rom` object as last built (worst case ~2440 bytes with adapterFw and adapterFwState, test_report.c)
 static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 
 // The board's own firmware update (net_fw_boot, then the poll loop): the image staged in PSRAM (the release cap,
@@ -135,6 +142,26 @@ static rom_fw_t s_fw;
 static bool s_fw_reboot_owed;         // the update is written: reboot into it once its last report is in
 static uint32_t s_fw_reboot_off, s_fw_reboot_since;
 #define FW_REBOOT_WAIT_MS 60000       // ... or after this long without one (the server learns from the new version)
+
+// The adapters' own firmware (adapter_update.h): their states, and the failures that stand, saved in a sector of their
+// own, the fourth from the top (the floppy's display store there, unused on this board; inside the top sectors the
+// install UF2 never writes, outside both partitions).
+static au_t s_au;
+#define AU_REC_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - 4 * FLASH_SECTOR_SIZE)
+static void au_rec_program(void *page) {
+    flash_range_erase(AU_REC_FLASH_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(AU_REC_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
+}
+// Writes the record when it changed (a failure for good, or one cleared): rarely, never in a loop.
+static void au_rec_save(void) {
+    if (!s_au.rec_dirty) return;
+    s_au.rec_dirty = false;
+    static uint8_t page[FLASH_PAGE_SIZE];
+    _Static_assert(AU_REC_BYTES <= FLASH_PAGE_SIZE, "the record is one page");
+    memset(page, 0xFF, sizeof page);
+    au_rec_encode(&s_au.rec, page);
+    if (flash_safe_execute(au_rec_program, page, 1000) != PICO_OK) wf_logf(WF_ERR, "adapter fw: record NOT saved");
+}
 
 static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
 static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
@@ -324,7 +351,7 @@ static void board_scan(uint32_t lock_ms, bool force) {
             s_port_miss[p] = 0;
             continue;
         }
-        if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) continue;
+        if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) { q->fresh = false; continue; }
         static rom_port_t n;
         memset(&n, 0, sizeof n);
         n.powered = true;
@@ -342,7 +369,8 @@ static void board_scan(uint32_t lock_ms, bool force) {
         bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
         s_port_wait[p] = s_port_miss[p] >= PORT_MISSES;
         if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
-        if (missed && had && s_port_miss[p] < PORT_MISSES) continue;   // a busy moment: the last answer stands
+        if (missed && had && s_port_miss[p] < PORT_MISSES) { q->fresh = false; continue; }   // a busy moment: the last answer stands
+        n.fresh = n.hello_st == LINK_OK;
         *q = n;
     }
     link_unlock();
@@ -353,13 +381,23 @@ static void board_scan(uint32_t lock_ms, bool force) {
     s_scanned = true;
 }
 
-// Scans the adapters and rebuilds the `rom` object. True if it differs from the last one sent.
-static bool watch_ms(uint32_t lock_ms, bool force) {
-    s_watch_at = now_ms();
-    board_scan(lock_ms, force);
+// Rebuilds the `rom` object from the last look and the adapters' update states. True if it differs from the last one
+// sent.
+static bool rom_rebuild(void) {
+    for (int p = 0; p < LINK_PORTS; p++) au_state_text(&s_au, p, s_board.fw_state[p], sizeof s_board.fw_state[p]);
     if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
         s_rom_json[0] = 0;
     return strcmp(s_rom_json, s_rom_sent) != 0;
+}
+
+// Scans the adapters (each look also tells the adapter update whether the Amiga is off) and rebuilds the `rom` object.
+// True if it differs from the last one sent.
+static bool watch_ms(uint32_t lock_ms, bool force) {
+    s_watch_at = now_ms();
+    board_scan(lock_ms, force);
+    au_observe(&s_au, &s_board, now_ms());
+    au_rec_save();   // an adapter seen current again clears what failed on it
+    return rom_rebuild();
 }
 
 static bool watch(void) { return watch_ms(0, false); }
@@ -477,6 +515,42 @@ static void job_waiting(int port, uint32_t waited_ms) {
                 (unsigned long)(waited_ms / 1000));
 }
 
+// --- the adapters' own firmware (adapter_update.h) ---
+
+static link_status_t au_hello(void *ctx, int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_QUICK); }
+static link_status_t au_call(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    return link_fw_call(port, req, n, out, max, got);
+}
+// The upload holds the link a few seconds (110 KB at ~50 KB/s): the console waits. Core1 feeds the watchdog only on
+// this board's own trial, when no adapter update runs (the poll loop, and with it every job, starts after the trial).
+static void au_lock(void *ctx) { link_lock(UINT32_MAX); }
+static void au_unlock(void *ctx) { link_unlock(); }
+static void au_sleep(void *ctx, uint32_t ms) { nap(ms); }   // the restart's wait: a reboot asked for is served
+static uint32_t au_now(void *ctx) { return now_ms(); }
+static void au_progress(void *ctx, int port, uint8_t pct) {
+    wf_logf(WF_INFO, "adapter %c: firmware %s: %u%%", 'A' + port, adapter_fw_version, pct);
+}
+static void au_note(void *ctx, const char *msg) { wf_logf(WF_INFO, "%s", msg); }
+static const au_env_t s_au_env = {au_hello, au_call, au_lock, au_unlock, au_sleep, au_now, au_progress, au_note, NULL,
+                                  adapter_fw, 0, adapter_fw_sha256};
+static au_env_t au_env(void) {
+    au_env_t e = s_au_env;
+    e.len = adapter_fw_len;   // (a const from another unit: not a constant expression for the initializer)
+    return e;
+}
+
+// The fwadapter job ("Update now": the user accepts the Amiga needs a reset).
+static const char *job_fw_adapter(void *ctx, int port) {
+    au_env_t e = au_env();
+    const char *err = au_job(&s_au, &e, port);
+    au_rec_save();
+    return err;
+}
+
+// The adapters by themselves: due ones while the Amiga is off (au_begin), the states reported first ("updating"),
+// then the update, then the adapters as they are now. True when a status is owed.
+static bool run_adapter_update(rom_client_t *c, const char *token);
+
 // The image buffer, if PSRAM is there (NULL: add and fetch answer "no memory").
 static uint8_t *image_buffer(void) {
     static int ok = -1;
@@ -494,7 +568,8 @@ static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
     static job_net_t net;
     net.c = c;
     net.token = token;
-    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img, job_download_ref};
+    rom_job_env_t env = {job_download, job_upload, job_note, &net, image_buffer(), sizeof s_img, job_download_ref, NULL,
+                         job_fw_adapter};
     link_set_wait_note(job_waiting);
     uint32_t t0 = now_ms();
     s_job_res = rom_job_run(job, &env);
@@ -574,6 +649,28 @@ static bool run_page(rom_client_t *c, const char *token, rom_page_want_t want) {
     else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)want.offset,
                  (unsigned long)(now_ms() - t0));
     return watch();
+}
+
+static bool run_adapter_update(rom_client_t *c, const char *token) {
+    int ports[LINK_PORTS];
+    int n = au_begin(&s_au, now_ms(), ports);
+    if (!n) return false;
+    wf_logf(WF_INFO, "adapter fw: the Amiga is off (no ROM reads for %lu s): updating %d adapter%s to %s",
+            (unsigned long)(AU_QUIET_MS / 1000), n, n == 1 ? "" : "s", adapter_fw_version);
+    rom_rebuild();
+    report_status(c, token);   // "updating 0%" (if it doesn't go, the next one says how it went)
+    tls_release_if_unreusable();
+    au_env_t e = au_env();
+    uint32_t t0 = now_ms();
+    const char *why = au_run(&s_au, &e, ports, n, false);
+    au_rec_save();
+    wf_logf(why && why != AU_AMIGA_ON ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)",
+            !why ? "done" : why == AU_AMIGA_ON ? "the Amiga is running again: waiting" : why,
+            (unsigned long)(now_ms() - t0));
+    memset(s_port_wait, 0, sizeof s_port_wait);
+    memset(s_port_miss, 0, sizeof s_port_miss);
+    watch_ms(5000, true);
+    return true;
 }
 
 // --- the board's own firmware update ---
@@ -697,6 +794,13 @@ static void __attribute__((noreturn)) trial_run(rom_client_t *c, const char *tok
 }
 
 void net_fw_boot(void) {
+    static au_rec_t rec;
+    bool have_rec = au_rec_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + AU_REC_FLASH_OFFSET), &rec);
+    au_init(&s_au, adapter_fw_version, have_rec ? &rec : NULL);
+    for (int p = 0; p < LINK_PORTS; p++)
+        if (s_au.rec.from[p][0])
+            wf_logf(WF_INFO, "adapter fw: %s failed on adapter %c (from %s): %s; not tried again by itself",
+                    s_au.rec.target, 'A' + p, s_au.rec.from[p], s_au.rec.why[p]);
     fw_state_load(&s_fst);   // zeroed if no record
     // A trial with an update record has an image of ours to go back to: core1's fw_rom_service enforces the 5-minute
     // deadline for it (fw_rom_set_trial_revertible). Set before core1 starts.
@@ -740,9 +844,13 @@ void net_fw_boot(void) {
 void net_fw_line(char *out, int cap) {
     const char *st = s_fw.trial ? "on trial" : fwu_state_text(&s_fwu);
     const char *er = fwu_error_text(&s_fwu);
-    snprintf(out, (size_t)cap, "%s, partition %d, updateProtocol %d, update %s%s%s; adapter image %s",
+    char a[ROM_FW_STATE_MAX], b[ROM_FW_STATE_MAX];
+    au_state_text(&s_au, LINK_PORT_A, a, sizeof a);
+    au_state_text(&s_au, LINK_PORT_B, b, sizeof b);
+    snprintf(out, (size_t)cap, "%s, partition %d, updateProtocol %d, update %s%s%s; adapter image %s (A %s, B %s%s)",
              WIFIROM_FW_VERSION, fw_rom_booted_partition(), s_fw.update_protocol, st ? st : "none",
-             er ? ": " : "", er ? er : "", adapter_fw_version);
+             er ? ": " : "", er ? er : "", adapter_fw_version, a[0] ? a : "-", b[0] ? b : "-",
+             s_au.quiet ? ", the Amiga off" : "");
 }
 
 // The poll loop. Returns when the board must pair again (its token was refused).
@@ -760,6 +868,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
             run_fetch(c, token, want);
             owe_status = true;
         }
+        if (run_adapter_update(c, token)) owe_status = true;   // the Amiga off and an adapter due
         rom_page_want_t page;
         while (page_due(&page)) {   // the folder waits for it (one request at a time)
             net_reboot_service();

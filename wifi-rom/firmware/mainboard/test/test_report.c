@@ -240,12 +240,16 @@ static void test_full_board_fits_and_overflow(void) {
         img(&b.port[1].list, K512, 0xf0000000u + (uint32_t)i, 65535, 65535);
         b.port[0].list.img[i].once = true;   // more than an adapter ever holds (one, or two while one runs)
     }
+    // the longest update states (adapter_update.h: "failed: " and a why of AU_WHY_MAX - 1), and the field filled up
+    for (int p = 0; p < LINK_PORTS; p++) memset(b.fw_state[p], '"', ROM_FW_STATE_MAX - 1);   // each escaped: 2 bytes
     rc_job_result_t f = {.seq = 4000000000u, .ok = false, .index = -1};
     memset(f.error, 'x', sizeof f.error - 1);
     f.error[sizeof f.error - 1] = 0;
     int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
     CHECK(strstr(out, "\"adapterFw\":[\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\",\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\"]") != NULL);
-    CHECK(n > 0 && n < 2560);   // net_main's s_rom_json has room for the worst case
+    CHECK(strstr(out, "\"adapterFwState\":[\"\\\"\\\"") != NULL);
+    CHECK(n > 0 && n < 2816);   // net_main's s_rom_json has room for the worst case
+    CHECK(n + 512 + 200 < 3584);   // ... and the status around it (rom_client.h RC_STATUS_MAX: the update tail, the rest)
     printf("  worst case: %d bytes\n", n);
     CHECK(rom_report_json(out, n, &b, 4000000000u, &f) == -1);   // one byte short (the NUL)
     CHECK(rom_report_json(out, n + 1, &b, 4000000000u, &f) == n);

@@ -142,6 +142,21 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
         }
         put(&o, "]");
     }
+    // adapterFwState: each slot's firmware update (adapter_update.h), null where there is nothing to say; left out when
+    // no slot has a word. Printable ASCII only (au_state_text), escaped anyway.
+    bool any_st = false;
+    for (int i = 0; i < n; i++) any_st |= b->fw_state[pi[i]][0] != 0;
+    if (any_st) {
+        put(&o, ",\"adapterFwState\":[");
+        for (int i = 0; i < n; i++) {
+            if (i) put(&o, ",");
+            char w[ROM_FW_STATE_MAX];
+            snprintf(w, sizeof w, "%s", b->fw_state[pi[i]]);   // NUL-terminated whatever the caller left
+            if (w[0]) put_string(&o, w);
+            else put(&o, "null");
+        }
+        put(&o, "]");
+    }
     put(&o, ",\"free\":%lu,\"running\":%d,\"default\":%d,\"images\":[", (unsigned long)free,
         src ? rom_reported_index(&src->list, src->list.current) : -1,
         src ? rom_reported_index(&src->list, src->list.selected) : -1);

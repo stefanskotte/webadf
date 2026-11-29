@@ -43,6 +43,12 @@ mono-ed25519.o: $(MONO)/monocypher-ed25519.c
 test_fw: test_fw.c $(FWSRC) $(SRC)/rom_fw.h mono.o mono-ed25519.o
 	$(CC) $(CFLAGS) -I$(MONO) -o $@ $< $(FWSRC) mono.o mono-ed25519.o
 
+# test_adapter_update: the adapters' own firmware update against a fake adapter (the test's), with the link frames, the
+# version parse, the report (its adapterFwState) and the floppy's sha256 (the fake adapter's FW_END check).
+AU := $(SRC)/adapter_update.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(FLOPPY)/sha256.c
+test_adapter_update: test_adapter_update.c $(AU) $(SRC)/adapter_update.h $(DEPS) $(SRC)/link_frames.h
+	$(CC) $(CFLAGS) -o $@ $< $(AU)
+
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
 
