@@ -33,6 +33,7 @@ permissions:
 
 env:
   PICO_SDK_TAG: '2.3.0'                   # both CMakeLists refuse anything older
+  ARM_GCC: '15.3.rel1'                    # the Arm GNU Toolchain releases are built with (arm-none-eabi-gcc --version)
 
 jobs:
   # No toolchain and no SDK: plain C with the sanitizers, and Python. A wrong rule is worth knowing about before
@@ -63,11 +64,25 @@ jobs:
         with:
           fetch-depth: 0                  # the version's +g<hash> is the last commit touching the firmware
 
+      # The Arm GNU Toolchain the releases are built with, not Ubuntu's gcc-arm-none-eabi: the adapter's RAM is laid
+      # out to the byte (the ROM table fills main SRAM), and another toolchain's C library doesn't fit it.
+      - name: Cache the Arm GNU Toolchain
+        id: armgcc-cache
+        uses: actions/cache@v6
+        with:
+          path: arm-gnu-toolchain
+          key: arm-gnu-toolchain-${{ env.ARM_GCC }}-x86_64
+
       - name: Install the ARM toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi ninja-build cmake
-          arm-none-eabi-gcc --version | head -1
+          sudo apt-get install -y ninja-build cmake
+          if [ ! -x arm-gnu-toolchain/bin/arm-none-eabi-gcc ]; then
+            curl -fsSL -o armgcc.tar.xz "https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GCC}/binrel/arm-gnu-toolchain-${ARM_GCC}-x86_64-arm-none-eabi.tar.xz"
+            mkdir -p arm-gnu-toolchain && tar -xJf armgcc.tar.xz -C arm-gnu-toolchain --strip-components=1 && rm armgcc.tar.xz
+          fi
+          echo "$PWD/arm-gnu-toolchain/bin" >> "$GITHUB_PATH"
+          arm-gnu-toolchain/bin/arm-none-eabi-gcc --version | head -1
 
       # Shared with the floppy's workflow by key: the SDK plus its submodules is most of the wall-clock time.
       - name: Cache pico-sdk
