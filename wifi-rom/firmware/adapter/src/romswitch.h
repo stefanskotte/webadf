@@ -9,7 +9,8 @@
  *
  *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS: serve the banner (menu_layout.h, banner mode: the boot menu's
  *     program, drawing a hires strip in 6 KB of chip RAM it backs up first and puts back, checked, on every way out)
- *     for one boot, showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.)
+ *     for one boot, showing the next image. (Holding the keys doesn't switch ROMs: a crashed machine is just as quiet;
+ *     it can open the boot menu, the start-up check's long reset, below.)
  *     On the banner: left/right (up/down) step, 1-9 pick, Return/Enter boot it now, Esc keeps the current. Each further reset while it shows
  *     steps to the next image (round to the current one, which cancels). Images the boot menu's config hides
  *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default and the running one. Left alone for 8 s, the
@@ -21,7 +22,8 @@
  *   - The start-up check (banner_layout.h, banner/peek.S): at every power-on and ordinary reset, unless the boot menu's
  *     config turns it off (its trigger and no ROM keys, menu_config.h), the adapter watches for the reset's vector fetch
  *     and sends the CPU through a short check of the mouse buttons and/or keys first: a trigger held (the right or left
- *     button, Help, Del), the boot menu opens with the default highlighted; a ROM's start-up key (F1-F10), that image
+ *     button, Help, Del; or the reset itself held 2 s, timed by the adapter: MENU_TRIGGER_LONG), the boot menu opens
+ *     with the default highlighted; a ROM's start-up key (F1-F10), that image
  *     boots once (the default stays; the menu wins if both are held); nothing, the image boots as it would have, about
  *     a millisecond later (with a key watched: once the keyboard's power-up stream and its grace have ended). Never in
  *     place of the banner (a second reset of a pair), and the table is only touched once the vector fetch is seen; any
@@ -70,7 +72,7 @@ typedef struct {
         // peek_pc: word index of the image's reset PC; peek_idx: the bus's last word when the watch began (on the
         // adapter, sampling: the first read after the quiet is the first index that differs), then while PARKED the
         // last read seen (with peek_said counting the turns of the loop seen: see romswitch.c); peek_t0: fine us at the
-        // vector fetch; peek_trigger: MENU_TRIGGER_* (bits 0-7) and the ROM keys with a ROM on the board, other than
+        // vector fetch; peek_trigger: MENU_TRIGGER_* (bits 0-7; from the vector fetch, the long reset's result in 8-15) and the ROM keys with a ROM on the board, other than
         // the running one (bits 16-25: F1-F10, PK_KEYS); peek_said: PEEK_SAY_* codes already logged (bit n); peek_reads: rom_bus_reads() at the
         // vector fetch (the log: how many reads the check took)
         struct { uint32_t peek_pc, peek_idx, peek_t0, peek_trigger, peek_said, peek_reads; };
@@ -102,6 +104,11 @@ void romswitch_power_on(romswitch_t *s);
 // Call often (every ms or so) once the bus is serving. May block for a few seconds while the banner
 // runs (the bus keeps serving: it doesn't need the CPU).
 void romswitch_poll(romswitch_t *s);
+
+// One sample of the socket's pins (GPIO 0-31: D0-D15, /OE at ROMSWITCH_NOE_BIT, A0-A14) while the start-up check
+// watches a quiet bus: times the long reset (romswitch.c). The adapter's follow loop calls it between reads.
+#define ROMSWITCH_NOE_BIT 16
+void romswitch_bus_sample(romswitch_t *s, uint32_t pins);
 
 // One ROM read seen at word index idx (A0-A17). The emulator calls this for every read; the adapter
 // calls it from romswitch_poll's tight loop while the banner runs.

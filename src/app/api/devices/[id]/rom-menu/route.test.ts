@@ -48,7 +48,7 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
   });
   it('refuses bad items, start-up values, too many items and bad JSON', async () => {
     const { PUT } = await import('./route');
-    expect((await PUT(put({ ...ok, startup: 16 }), ctx)).status).toBe(400);
+    expect((await PUT(put({ ...ok, startup: 32 }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, startup: 1.5 }), ctx)).status).toBe(400);
     for (const key of [11, -1, 2.5, '3']) expect((await PUT(put({ items: [{ crc: 'abcdef01', size: 524288, key }] }), ctx)).status).toBe(400);
     expect((await PUT(put({ ...ok, items: [{ crc: 'xyz', size: 524288 }] }), ctx)).status).toBe(400);
@@ -57,10 +57,10 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
     expect((await PUT(new Request('http://test/x', { method: 'PUT', body: '{' }), ctx)).status).toBe(400);
     expect(saveRomMenu).not.toHaveBeenCalled();
   });
-  it('takes the trigger bit sets 0-15 and a ROM\'s start-up key 0-10 (2026-11-28)', async () => {
+  it('takes the trigger bit sets 0-31 (16: the long reset) and a ROM\'s start-up key 0-10 (2026-11-28)', async () => {
     const { PUT } = await import('./route');
     saveRomMenu.mockResolvedValue({ ok: true, job: {}, config: {} });
-    for (const startup of [0, 1, 2, 3, 4, 8, 15]) {
+    for (const startup of [0, 1, 2, 3, 4, 8, 15, 16, 17, 31]) {
       expect((await PUT(put({ startup }), ctx)).status).toBe(200);
       expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', expect.objectContaining({ startup }));
     }

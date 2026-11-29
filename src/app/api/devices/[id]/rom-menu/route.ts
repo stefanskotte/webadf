@@ -9,7 +9,7 @@ import { MENU_ITEMS_MAX, MENU_KEY_MAX, MENU_STARTUP_MAX, validCountdown, DEFAULT
 const body = z.object({
   title: z.string().max(200).optional(),
   countdown: z.number().refine(validCountdown, 'countdown must be 0 or 3 to 60').optional(),
-  // A trigger bit set (menu-config.ts MenuStartup): right button 1, Help 2, left button 4, Del 8.
+  // A trigger bit set (menu-config.ts MenuStartup): right button 1, Help 2, left button 4, Del 8, a long reset 16.
   startup: z.number().int().min(0).max(MENU_STARTUP_MAX).optional(),
   items: z.array(z.object({
     crc: z.string().regex(/^[0-9a-fA-F]{8}$/),

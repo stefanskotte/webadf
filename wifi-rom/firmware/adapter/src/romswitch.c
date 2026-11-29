@@ -4,6 +4,9 @@
 #include <string.h>
 #include "banner_layout.h"
 #include "hardware/sync.h"
+#ifndef WIFIROM_SIM
+#include "hardware/structs/sio.h"
+#endif
 #include "pico/time.h"
 #include "rom_bus.h"
 #include "rom_listed.h"
@@ -44,6 +47,8 @@ enum { PROG_NONE, PROG_MENU = 2, PROG_BANNER = 3, PROG_BANNER_RUN = 4 };
 _Static_assert(PEEK_TRIG_RMB == MENU_TRIGGER_RMB && PEEK_TRIG_HELP == MENU_TRIGGER_HELP && PEEK_TRIG_LMB == MENU_TRIGGER_LMB &&
                PEEK_TRIG_DEL == MENU_TRIGGER_DEL && PEEK_TRIG_KEYS == MENU_TRIGGER_KEYS && PEEK_KEY_COUNT == MENU_KEY_MAX,
                "peek.S's trigger bits and keys are menu_config.h's");
+_Static_assert((MENU_TRIGGER_LONG & PEEK_TRIG_ALL) == 0 && MENU_TRIGGER_ALL == (PEEK_TRIG_ALL | MENU_TRIGGER_LONG),
+               "the long reset is the adapter's bit, beside peek.S's");
 
 static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static rom_info_t *info_for(romswitch_t *s, int i);
@@ -636,6 +641,23 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
 #define PEEK_TURNS      3   // turns of the loop to see (pc again after pc+1) before the CPU counts as parked
 #define PC_WORDS        5   // at the reset PC: the loop / bra.s, its prefetched word, the jmp (3 words)
 
+// A long reset (MENU_TRIGGER_LONG, wifirom#25): on a real keyboard the reset lasts as long as Ctrl+Amiga+Amiga is held
+// (a tap is ~0.5 s, the PiKVM's always 500 ms). Timed while WATCH follows the quiet bus, from the quiet's start: the CPU
+// held in reset is off the bus, so no ROM reads and the data lines float (D8-D15 read one steady value, 0xFF on the
+// A500+; D0-D7 flicker). A 68000 running from RAM with the OS off is just as free of ROM reads, but its data lines
+// change: two samples in a row with D8-D15 other than the quiet's value start the stretch again from there (one alone
+// is a sample caught on an edge). A STOP between interrupts reads like a reset, but for <= 20 ms while interrupts run
+// (from ROM: those are reads). The false case left: a 68000 hung with interrupts masked, then reset by a tap. Not at a
+// power-on (no quiet before it to time). peek_said holds the watch's state meanwhile (LB_*), the result goes in
+// peek_trigger (PEEK_LONG, and the stretch in 100 ms units for the log).
+#define PEEK_LONG_MS    1500
+#define LB_REF          0xffu       // D8-D15 of the quiet
+#define LB_HAVE         0x100u      // ...taken
+#define LB_DIFF         0x200u      // the last sample's D8-D15 differed
+#define LB_TIMED        0x400u      // timed from the quiet's start (a reset seen running, not a power-on)
+#define PEEK_LONG       (1u << 15)  // peek_trigger: the reset was long, and the trigger has MENU_TRIGGER_LONG
+#define PEEK_HELD_SHIFT 8           // peek_trigger bits 8-14: the stretch, 100 ms units (127 = 12.7 s or more)
+
 // The entry start-up key `key` (1-10) boots: the first config item with that key whose image is on the board and
 // servable; else -1. Reads the blob in place (XIP): not for the follow loop's quick paths.
 static int key_find(const romswitch_t *s, uint32_t crc, uint32_t size) {
@@ -652,8 +674,11 @@ static int key_entry(const romswitch_t *s, int key) {
 
 // While the machine is quiet (after at_reset, or at power-on): watch for the reset's vector fetch, if the config asks
 // for the check (a trigger, or a ROM key whose ROM is on the board) and it can run here (a 16-bit role; a reset PC in
-// the ROM, clear of words 0-3 and of the block).
-static void peek_watch(romswitch_t *s) {
+// the ROM, clear of words 0-3 and of the block). timed: the long reset is timed from the quiet's start (quiet_since);
+// called again in the same quiet (the recheck every second), the timing carries on.
+static void peek_watch(romswitch_t *s, bool timed) {
+    bool again = s->peek == PEEK_WATCH;
+    uint32_t t0 = s->peek_t0, said = s->peek_said;
     s->peek = PEEK_NONE;
     if (s->peek_off || s->current < 0 || rom_role_is_32(rom_role())) return;
     uint32_t len;
@@ -669,12 +694,29 @@ static void peek_watch(romswitch_t *s) {
     if ((pc & 1) || pc < BANNER_ROM_BASE || at < 4 || at + PC_WORDS > BLOCK_IDX) return;
     s->peek_pc = at;
     s->peek_trigger = trig | keys << 16;
-    s->peek_said = 0;
+    if (again) {
+        s->peek_t0 = t0;
+        s->peek_said = said;
+    } else {
+        s->peek_t0 = fine_us() - (timed ? (now_ms() - s->quiet_since) * 1000u : 0);
+        s->peek_said = timed ? LB_TIMED : 0;
+    }
     s->peek_idx = rom_bus_last_word_index();
     s->peek = PEEK_WATCH;
 }
 
-void romswitch_power_on(romswitch_t *s) { peek_watch(s); }
+void romswitch_power_on(romswitch_t *s) { peek_watch(s, false); }
+
+void romswitch_bus_sample(romswitch_t *s, uint32_t pins) {
+    // (/OE low: a read, which ends the watch anyway)
+    if (s->peek != PEEK_WATCH || !(s->peek_said & LB_TIMED) || !(pins & 1u << ROMSWITCH_NOE_BIT)) return;
+    uint32_t hi = pins >> 8 & 0xffu;
+    if (!(s->peek_said & LB_HAVE)) { s->peek_said |= LB_HAVE | hi; return; }
+    if (hi == (s->peek_said & LB_REF)) { s->peek_said &= ~LB_DIFF; return; }
+    if (!(s->peek_said & LB_DIFF)) { s->peek_said |= LB_DIFF; return; }
+    s->peek_t0 = fine_us();   // the CPU is on the bus (running from RAM): the stretch starts again here
+    s->peek_said = (s->peek_said & ~(LB_REF | LB_DIFF)) | hi;
+}
 
 // The image's words back over what the check changed: those at the reset PC, and (block) the block, but FINAL and
 // MAGIC if keep_hold (the CPU sits in that loop).
@@ -692,6 +734,11 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
     s->peek = PEEK_NONE;
     if (idx >= 4 || s->current < 0) return;
     rom_table_put(s->peek_pc, TRAP_LOOP);
+    if (s->peek_said & LB_TIMED) {   // how long the CPU was off the bus (the long reset): before peek_t0 is the fetch's
+        uint32_t held = (fine_us() - s->peek_t0) / 100000u;
+        s->peek_trigger |= (held > 127 ? 127 : held) << PEEK_HELD_SHIFT;
+        if ((s->peek_trigger & MENU_TRIGGER_LONG) && fine_us() - s->peek_t0 >= PEEK_LONG_MS * 1000u) s->peek_trigger |= PEEK_LONG;
+    }
     wifirom_sim_menu_event(2);
     s->peek = PEEK_PARKED;
     s->peek_idx = idx;
@@ -708,7 +755,7 @@ static void peek_first(romswitch_t *s, uint32_t idx) {
 // that jmp (going round, the 68000 fetches only the loop's word and the one after it).
 static void peek_start(romswitch_t *s) {
     for (uint32_t i = 0; i < BLOCK_WORDS; i++) rom_table_put(BLOCK_IDX + i, peek_block[i]);
-    rom_table_put(PK_IDX + PK_TRIGGER / 2, (uint16_t)(s->peek_trigger & 0xff));
+    rom_table_put(PK_IDX + PK_TRIGGER / 2, (uint16_t)(s->peek_trigger & PEEK_TRIG_ALL));   // (not the long reset's bit)
     rom_table_put(PK_IDX + PK_KEYS / 2, (uint16_t)(s->peek_trigger >> 16));
     rom_table_put(PK_IDX + PK_LINES / 2, (PEEK_KEY_WAIT_MS * 1000u + 63) / 64);
     rom_table_put(PK_IDX + PK_ACK / 2, 0);
@@ -718,6 +765,13 @@ static void peek_start(romswitch_t *s) {
     rom_table_put(s->peek_pc, 0x6002);       // bra.s *+4: to the jmp
     s->peek = PEEK_RUNNING;
     s->peek_said = 0;
+    if (s->peek_trigger & PEEK_LONG) {
+        // The check still runs to its FINAL (what it says is acked and dropped: the menu wins), and the menu goes in at
+        // its MAGIC read as for a button.
+        s->peek = PEEK_MENU;
+        printf("switch    start-up check: a long reset (%lu.%lu s off the bus): the boot menu\n",
+               (unsigned long)(s->peek_trigger >> PEEK_HELD_SHIFT & 127) / 10, (unsigned long)(s->peek_trigger >> PEEK_HELD_SHIFT & 127) % 10);
+    }
 }
 
 // The check sits in its FINAL loop: the image back around it, MAGIC released. It does RESET + JMP $F80002: the image
@@ -1071,17 +1125,18 @@ static void poll_core(romswitch_t *s) {
             s->reset_seen = true;
             s->recheck_at = t;
             at_reset(s);
-            peek_watch(s);   // the start-up check, at the reset's end (unless the banner goes in, below)
+            peek_watch(s, true);   // the start-up check, at the reset's end (unless the banner goes in, below)
         } else if (!armed && s->reset_seen && t - s->recheck_at >= 1000) {
             // Still quiet (a crashed machine, or held in reset): check again, so a change made meanwhile
             // (swd.sh role/select) is in place before the CPU starts. A reset inside a silence is invisible.
             s->recheck_at = t;
             at_reset(s);
-            peek_watch(s);
+            peek_watch(s, true);
         }
         // The banner is a 16-bit ROM for now: a 32-bit pair switches only by selection (swd.sh select).
-        // Only a second reset opens it. A long hold isn't used: a crashed machine (CPU halted) is just as
-        // quiet, and the reset that follows a crash must not switch ROMs.
+        // Only a second reset opens it. A long hold doesn't switch ROMs: a crashed machine (CPU halted) is just as
+        // quiet, and the reset that follows a crash must not switch them. (It can open the boot menu, which changes
+        // nothing by itself: MENU_TRIGGER_LONG, timed by the start-up check.)
         if (!armed && !s->gave_up && s->current >= 0 && romswitch_servable_count(s) > 1 && !rom_role_is_32(rom_role()) &&
             double_reset && quiet >= ROMSWITCH_ARM_MS) {
             s->next = next_servable(s, s->current);
@@ -1148,6 +1203,7 @@ void romswitch_poll(romswitch_t *s) {
             rom_table_put(s->peek_pc, TRAP_LOOP);
         }
         if (s->peek != PEEK_WATCH || idx != s->peek_idx) romswitch_read(s, idx);
+        else romswitch_bus_sample(s, sio_hw->gpio_in);   // the long reset: the CPU off the bus, or on it from RAM
         uint64_t now = time_us_64();
         if (now - tick >= 1000) {
             tick = now;

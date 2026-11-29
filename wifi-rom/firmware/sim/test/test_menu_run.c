@@ -1705,6 +1705,113 @@ static void t_peek_power_on(void) {
     CHECK(run((ev_t[]){KEY(0x44)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
 }
 
+// ---- the long reset (MENU_TRIGGER_LONG, wifirom#25): Ctrl+Amiga+Amiga held 2 s opens the menu; a tap doesn't
+
+// The Amiga held in reset for ms, the pins sampled every ms as the adapter's follow loop does (D8-D15 steady at 0xFF,
+// D0-D7 flickering, /OE high), but at glitch_at ms (0: none) one sample with D8-D15 changed: an edge caught.
+static void held_in_reset_sampled(int ms, int glitch_at) {
+    for (int k = 1; k <= ms; k++) {
+        now_us += 1000;
+        romswitch_poll(&sw);
+        uint32_t d = k == glitch_at ? 0x1114u : 0xff00u | (k % 25 == 0 ? 0x10u : 0);
+        romswitch_bus_sample(&sw, 1u << ROMSWITCH_NOE_BIT | d);
+    }
+}
+// A program running from RAM with the OS off for ms: no ROM reads, the data lines busy.
+static void runs_from_ram(int ms) {
+    for (int k = 1; k <= ms; k++) {
+        now_us += 1000;
+        romswitch_poll(&sw);
+        romswitch_bus_sample(&sw, 1u << ROMSWITCH_NOE_BIT | (uint32_t)(k * 0x3b17u & 0xffffu));
+    }
+}
+static void long_reset(unsigned seed, int trigger) {
+    setup(seed, -1);
+    set_trigger(trigger);
+    held = (hold_t){0};
+    amiga_runs(200);
+}
+
+static void t_peek_long_reset_opens_menu(void) {
+    // Held 2 s (through the watch's recheck at 1 s: the timing carries on), every sample off the bus but one glitch
+    long_reset(120, MENU_TRIGGER_LONG);
+    held_in_reset_sampled(2000, 1700);
+    CHECK(sw.peek == PEEK_WATCH && serving(0));
+    auto_poll = true;
+    CHECK(cpu_reset() == 'M' && phase_in_check == ROMSWITCH_PEEK);
+    CHECK(sw.phase == ROMSWITCH_MENU && menu_run_state()->start_idx == 0);
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0) && !memcmp(ram, orig, MENU_LEN));
+    CHECK(rom_store_selected(sw.entries, sw.count) == 0);
+    // Held 6 s with no samples at all (timed from the quiet's start), the right button in the trigger too
+    long_reset(121, MENU_TRIGGER_LONG | MENU_TRIGGER_RMB);
+    held_in_reset(6000);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x44)}, 1).result == MENU_RES_PASS && serving(0));
+}
+
+static void t_peek_long_reset_tap_boots(void) {
+    // A tap (0.6 s, as the keyboard; the PiKVM's is 0.5 s) and 1.4 s: the image boots, as fast as with nothing held
+    for (int ms = 600; ms <= 1400; ms += 800) {
+        long_reset(122 + (unsigned)ms, MENU_TRIGGER_LONG);
+        held_in_reset_sampled(ms, 0);
+        auto_poll = true;
+        CHECK(cpu_reset() == 'I' && parked_seen && serving(0) && sw.phase == ROMSWITCH_IDLE && handshakes == 0);
+        CHECK(boot_us < 1200 && !memcmp(ram, orig, MENU_LEN));
+    }
+    // The right button still works beside it
+    long_reset(124, MENU_TRIGGER_LONG | MENU_TRIGGER_RMB);
+    held_in_reset_sampled(600, 0);
+    auto_poll = true;
+    held.rmb = true;
+    CHECK(cpu_reset() == 'M');
+    held.rmb = false;
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // Held 2 s with the long reset not in the trigger: nothing
+    long_reset(125, MENU_TRIGGER_RMB);
+    held_in_reset_sampled(2000, 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && serving(0) && sw.phase == ROMSWITCH_IDLE);
+}
+
+static void t_peek_long_reset_not_from_ram_quiet(void) {
+    // A program ran from RAM (no ROM reads) for 3 s, then a tap: only the tap counts
+    long_reset(126, MENU_TRIGGER_LONG);
+    runs_from_ram(3000);
+    CHECK(sw.peek == PEEK_WATCH);
+    held_in_reset_sampled(600, 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && serving(0) && sw.phase == ROMSWITCH_IDLE);
+    // ...a hold of 2 s after it does
+    long_reset(127, MENU_TRIGGER_LONG);
+    runs_from_ram(3000);
+    held_in_reset_sampled(2000, 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'M');
+    CHECK(run((ev_t[]){KEY(0x45)}, 1).result == MENU_RES_PASS && serving(0));
+    // A power-on isn't timed (no quiet before it to time): however long it waits, the image boots
+    setup(128, -1);
+    set_trigger(MENU_TRIGGER_LONG);
+    held = (hold_t){0};
+    romswitch_power_on(&sw);
+    CHECK(sw.peek == PEEK_WATCH);
+    for (int k = 0; k < 3000; k++) { now_us += 1000; romswitch_bus_sample(&sw, 1u << ROMSWITCH_NOE_BIT | 0xff00u); }
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I' && serving(0));
+}
+
+static void t_peek_long_reset_keeps_the_quick_switch(void) {
+    // Two taps: the banner, as ever (a pair's second reset is the banner's, never the check's)
+    long_reset(129, MENU_TRIGGER_LONG);
+    held_in_reset_sampled(600, 0);
+    auto_poll = true;
+    CHECK(cpu_reset() == 'I');
+    auto_poll = false;
+    amiga_runs(300);
+    held_in_reset_sampled(600, 0);
+    CHECK(sw.phase == ROMSWITCH_ARMED && sw.peek == PEEK_NONE);
+}
+
 static void t_peek_failures_boot_the_image(void) {
     // The adapter never takes the "menu" answer (missed samples): the check gives up and goes to FINAL; the image.
     start_reset(89, -1);
@@ -2934,6 +3041,10 @@ int main(void) {
         {"start-up: the quick switch keeps priority (the banner, not the check)", t_peek_quick_switch_keeps_priority},
         {"start-up: a reset while the check runs drops it", t_peek_reset_while_it_runs},
         {"start-up: at power-on", t_peek_power_on},
+        {"start-up: a long reset (held 2 s) opens the menu, timed from the quiet's start", t_peek_long_reset_opens_menu},
+        {"start-up: a long reset: a tap (0.6 s) or 1.4 s boots; not without the bit", t_peek_long_reset_tap_boots},
+        {"start-up: a long reset: a quiet from RAM doesn't count; nor a power-on", t_peek_long_reset_not_from_ram_quiet},
+        {"start-up: a long reset: the quick switch keeps its pair", t_peek_long_reset_keeps_the_quick_switch},
         {"start-up: any failure boots the image", t_peek_failures_boot_the_image},
         {"start-up: a quiet that wasn't a reset: the table untouched", t_peek_quiet_without_a_reset},
         {"start-up: a park store that lands late: no check, a plain boot", t_peek_late_park_store},

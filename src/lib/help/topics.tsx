@@ -282,7 +282,7 @@ export const HELP_TOPICS = {
   // Sources: rom-board-card.tsx (Show boot menu, Name on the Amiga… dialog, Hide/Show in the Amiga's menu, the
   // default can't be hidden, Start-up key… dialog and the row's F-key tag), rom-menu-setting.tsx + menu-config.ts (Title,
   // countdown choices 0/5/10/15/30/60 s, MENU_STARTUP_CHOICES bit set, start-up keys F1-F10 unique per board, saved only
-  // while the Amiga is on; an adapter before 2026-11-28 refuses a trigger above 3), adapter menu_model.h (keys, mouse,
+  // while the Amiga is on; an adapter before 2026-11-28 refuses a trigger above 3, one from before the long reset above 15; the long reset: romswitch.c, BRINGUP #25), adapter menu_model.h (keys, mouse,
   // countdown, Set default keeps the menu and is saved however it ends), menu_layout.h (32 KB of chip RAM backed up and put back),
   // romswitch.c (a reset in the menu goes back; the running ROM is always listed), peek.S (start-up check; a watched key
   // waits for the keyboard, ~0.5 s more for a USB keyboard adapter; the menu wins over a ROM key). Bench: wifi-rom/BRINGUP.md 2026-11-28.
@@ -296,7 +296,7 @@ export const HELP_TOPICS = {
           <strong>Opening it.</strong> <em>Show boot menu</em> in the card&apos;s ⋯ menu restarts into it. On the
           Amiga, press Help or the right mouse button in the banner, or hold your start-up choice. Some cards use these
           too, so <em>Hotkey for boot menu</em> (Board settings) offers: right button (default), left
-          button, Help, Del, right button or Help, or off.
+          button, Help, Del, right button or Help, a long reset (Ctrl+Amiga+Amiga held 2 s), or off.
         </p>
         <p>
           <strong>Start-up keys.</strong> <em>Start-up key…</em> in a ROM&apos;s ⋯ menu gives it F1-F10, one ROM
@@ -305,7 +305,7 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>Choosing.</strong> Up/Down, 1-9 or a click highlight; Return boots once. <em>Set default</em> (D)
-          moves ★ and the menu stays. Esc or a reset goes back. The countdown boots the highlighted ROM; a key stops it.
+          moves ★ and the menu stays. Esc or a reset goes back.
         </p>
         <p>
           <strong>The ROM: folder.</strong> On a 16-bit board, ROM: lists your library, pages loading as you
@@ -320,7 +320,7 @@ export const HELP_TOPICS = {
         <GoodToKnow items={[
           'The menu borrows 32 KB of chip RAM and puts it back: RAD: survives.',
           'USB keyboard adapter: press the key again after the reset.',
-          'Left button, Del and start-up keys need the latest firmware: an older one refuses the left button and Del, and ignores start-up keys.',
+          'Left button, Del, the long reset and start-up keys need the latest firmware: an older one refuses the left button and Del, and ignores start-up keys.',
         ]} />
       </>
     ),

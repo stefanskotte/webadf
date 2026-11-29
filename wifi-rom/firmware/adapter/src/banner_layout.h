@@ -59,6 +59,7 @@ static inline bool banner_in_hold(uint32_t w) {
 #define PEEK_TRIG_LMB     4         // the left mouse button (CIA-A PRA bit 6)
 #define PEEK_TRIG_DEL     8         // Del
 #define PEEK_TRIG_KEYS    (PEEK_TRIG_HELP + PEEK_TRIG_DEL)   // the ones that need the keyboard (+: | is a comment to gas)
+#define PEEK_TRIG_ALL     15        // every bit peek.S reads (MENU_TRIGGER_LONG is the adapter's alone)
 #define PEEK_KEY_DEL      0x46      // raw key codes: Del
 #define PEEK_KEY_F1       0x50      // F1; F1-F10 are $50-$59
 #define PEEK_KEY_COUNT    10

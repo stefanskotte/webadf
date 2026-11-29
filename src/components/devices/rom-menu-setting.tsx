@@ -14,7 +14,7 @@ const countdownChoices = (v: number): number[] => (MENU_COUNTDOWN_CHOICES as rea
 /** The trigger choices, plus a stored bit set made some other way (shown by its parts, so the select never lies). */
 export function startupChoices(v: MenuStartup): { value: MenuStartup; label: string }[] {
   if (MENU_STARTUP_CHOICES.some((c) => c.value === v)) return MENU_STARTUP_CHOICES;
-  const parts = [[1, 'right mouse button'], [4, 'left mouse button'], [2, 'Help'], [8, 'Del']] as const;
+  const parts = [[1, 'right mouse button'], [4, 'left mouse button'], [2, 'Help'], [8, 'Del'], [16, 'long reset']] as const;
   const words = parts.filter(([b]) => v & b).map(([, w]) => w).join(' or ');
   return [...MENU_STARTUP_CHOICES, { value: v, label: words ? `${words[0].toUpperCase()}${words.slice(1)} held` : `Setting ${v}` }];
 }
@@ -59,7 +59,8 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
       </label>
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-menu-startup-note-${id}`}>
         Some expansion cards use the right button, Help or Del at start-up themselves: pick one yours doesn&apos;t. The left
-        button and Del need the board&apos;s latest firmware.
+        button and Del need the board&apos;s latest firmware. A long reset needs a real Amiga keyboard (a PiKVM always
+        sends a short one) and the latest firmware too.
       </span>
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
         What the Amiga&apos;s boot menu shows. Names, hiding and start-up keys are set per ROM, from its ⋯ menu on the card.

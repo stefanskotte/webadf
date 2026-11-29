@@ -23,8 +23,9 @@
  * 'WMN1' (older main boards and webadf) is the same without the trigger byte, and parses as trigger 1. build always
  * writes 'WMN2'.
  * Limits: title <= 32 bytes, name <= 32, note <= 24, n <= 32; countdown 0 = off, else 3..60 seconds; trigger: a bit set
- * 0-15 (MENU_TRIGGER_*), any of its inputs held at start-up opens the menu: bit 0 the right mouse button, bit 1 Help,
- * bit 2 the left mouse button, bit 3 Del; 0 = off (0-3 keep their meaning from before the bit set). Text is
+ * 0-31 (MENU_TRIGGER_*), any of its inputs held at start-up opens the menu: bit 0 the right mouse button, bit 1 Help,
+ * bit 2 the left mouse button, bit 3 Del, bit 4 a long reset (Ctrl+Amiga+Amiga held 2 s: timed by the adapter, not
+ * peek.S); 0 = off (0-3 keep their meaning from before the bit set; an adapter from before bit 4 refuses a blob with it). Text is
  * Latin-1, printable only: every byte 0x20-0x7E or 0xA0-0xFF (no controls, no NUL: the parsed strings are C
  * strings). An unknown or invalid blob is no config.
  *
@@ -53,7 +54,8 @@
 #define MENU_TRIGGER_EITHER 3           // either (bit 0: the right button, bit 1: Help)
 #define MENU_TRIGGER_LMB    4           // the left mouse button held (CIA-A PRA bit 6, port 0's fire)
 #define MENU_TRIGGER_DEL    8           // Del held
-#define MENU_TRIGGER_ALL    15          // the largest valid trigger: every bit
+#define MENU_TRIGGER_LONG   16          // a long reset: Ctrl+Amiga+Amiga held 2 s or more (the adapter times it, romswitch.c)
+#define MENU_TRIGGER_ALL    31          // the largest valid trigger: every bit
 #define MENU_TRIGGER_KEYS   (MENU_TRIGGER_HELP | MENU_TRIGGER_DEL)   // the bits that need the keyboard
 #define MENU_TRIGGER_DEF    MENU_TRIGGER_RMB
 

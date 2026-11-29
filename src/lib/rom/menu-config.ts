@@ -13,11 +13,12 @@ export const MENU_DEFAULT_COUNTDOWN = 10;
 export const MENU_COUNTDOWN_CHOICES = [0, 5, 10, 15, 30, 60] as const;
 /**
  * Start-up trigger, a bit set: bit 0 the right mouse button held, bit 1 Help held, bit 2 the left mouse button held,
- * bit 3 Del held (0 off; 0-3 mean what they always did). The main board takes 0-15; an adapter from before the left
- * button and Del refuses a whole config with a trigger above 3.
+ * bit 3 Del held, bit 4 a long reset (Ctrl+Amiga+Amiga held 2 s: the adapter times the reset, wifirom#25) (0 off; 0-3
+ * mean what they always did). The main board takes 0-31; an adapter from before the left button and Del refuses a
+ * whole config with a trigger above 3, one from before the long reset one above 15.
  */
 export type MenuStartup = number;
-export const MENU_STARTUP_MAX = 15;
+export const MENU_STARTUP_MAX = 31;
 export const MENU_DEFAULT_STARTUP: MenuStartup = 1;
 export const validStartup = (n: unknown): n is MenuStartup => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= MENU_STARTUP_MAX;
 /** Board settings' choices (some cards use the right button, Help or Del at start-up themselves: pick one they don't). */
@@ -28,13 +29,20 @@ export const MENU_STARTUP_CHOICES: { value: MenuStartup; label: string }[] = [
   { value: 2, label: 'Help key' },
   { value: 8, label: 'Del key' },
   { value: 3, label: 'Right mouse button or Help' },
+  { value: 16, label: 'Long reset (hold Ctrl+Amiga+Amiga 2 s)' },
+  { value: 17, label: 'Right mouse button or long reset' },
 ];
 
-/** The card's "Boot menu" fact: what opens the menu at start-up (bit 0 right mouse, 1 Help, 2 left mouse, 3 Del). */
+/**
+ * The card's "Boot menu" fact: what opens the menu at start-up (bit 0 right mouse, 1 Help, 2 left mouse, 3 Del, 4 a
+ * long reset).
+ */
 export function startupSummary(startup: MenuStartup): string {
   const held = ([[1, 'the right mouse button'], [4, 'the left mouse button'], [2, 'Help'], [8, 'Del']] as const)
     .filter(([bit]) => startup & bit).map(([, w]) => w);
-  return held.length ? `Hold ${held.join(' or ')} at start-up` : 'Not opened at start-up';
+  const long = startup & 16 ? 'Ctrl+Amiga+Amiga for 2 s' : null;
+  if (!held.length) return long ? `Hold ${long}` : 'Not opened at start-up';
+  return `Hold ${held.join(' or ')} at start-up${long ? `, or ${long}` : ''}`;
 }
 
 /** A ROM's start-up key: 1-10 = F1-F10 (held at power-on or reset, it boots that ROM once). Unique on a board. */

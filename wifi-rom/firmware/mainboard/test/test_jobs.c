@@ -1236,7 +1236,7 @@ static void test_menu_parse(void) {
 static void test_menu_keys_and_triggers(void) {
     rom_job_args_t a;
     char j[400];
-    for (int k = 0; k <= 15; k++) {
+    for (int k = 0; k <= 31; k++) {
         snprintf(j, sizeof j, "{\"t\":\"x\",\"c\":10,\"k\":%d,\"i\":[]}", k);
         CHECK(rom_job_parse("menu", j, &a) && a.cfg.trigger == k);
     }
@@ -1294,7 +1294,7 @@ static void test_menu_job_rejects_bad_json(void) {
         "{\"t\":\"x\",\"c\":61,\"k\":1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":4294967306,\"k\":1,\"i\":[]}",                          // wraps to 10
         "{\"t\":\"x\",\"c\":10.5,\"k\":1,\"i\":[]}",
-        "{\"t\":\"x\",\"c\":10,\"k\":16,\"i\":[]}",                                 // trigger 16
+        "{\"t\":\"x\",\"c\":10,\"k\":32,\"i\":[]}",                                 // trigger 32
         "{\"t\":\"x\",\"c\":10,\"k\":-1,\"i\":[]}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":{}}",
         "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[1]}",

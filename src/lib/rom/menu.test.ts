@@ -126,7 +126,7 @@ describe('the job schema', () => {
   const ok = { t: 'x', c: 10, k: 1, i: [{ c: 'ABCDEF01', s: 262144, n: 'n', o: '', h: 0 }] };
   it('lower-cases the crc and refuses bad values', () => {
     expect(romJobArgsSchemas.menu.parse(ok).i[0].c).toBe('abcdef01');
-    for (const bad of [{ ...ok, c: 2 }, { ...ok, c: 61 }, { ...ok, k: 16 }, { ...ok, t: 'x'.repeat(33) },
+    for (const bad of [{ ...ok, c: 2 }, { ...ok, c: 61 }, { ...ok, k: 32 }, { ...ok, t: 'x'.repeat(33) },
       { ...ok, i: Array.from({ length: 33 }, () => ok.i[0]) }, { ...ok, i: [{ ...ok.i[0], n: 'x'.repeat(33) }] },
       { ...ok, i: [{ ...ok.i[0], o: 'x'.repeat(25) }] }, { ...ok, i: [{ ...ok.i[0], h: 2 }] }]) {
       expect(romJobArgsSchemas.menu.safeParse(bad).success).toBe(false);
@@ -135,14 +135,15 @@ describe('the job schema', () => {
 });
 
 describe('start-up triggers and ROM keys (2026-11-28)', () => {
-  it('offers the six trigger choices in order, right mouse button the default', () => {
-    expect(MENU_STARTUP_CHOICES.map((c) => c.value)).toEqual([0, 1, 4, 2, 8, 3]);
+  it('offers the eight trigger choices in order, right mouse button the default', () => {
+    expect(MENU_STARTUP_CHOICES.map((c) => c.value)).toEqual([0, 1, 4, 2, 8, 3, 16, 17]);
     expect(MENU_STARTUP_CHOICES.map((c) => c.label)).toEqual([
       'Off', 'Right mouse button (default)', 'Left mouse button', 'Help key', 'Del key', 'Right mouse button or Help',
+      'Long reset (hold Ctrl+Amiga+Amiga 2 s)', 'Right mouse button or long reset',
     ]);
     expect(DEFAULT_MENU.startup).toBe(1);
-    expect([0, 1, 2, 3, 4, 8, 15].every(validStartup)).toBe(true);
-    expect([16, -1, 1.5, '1', null].some(validStartup)).toBe(false);
+    expect([0, 1, 2, 3, 4, 8, 15, 16, 17, 31].every(validStartup)).toBe(true);
+    expect([32, -1, 1.5, '1', null].some(validStartup)).toBe(false);
   });
   it('normaliseMenu keeps a key 1-10 and drops anything else', () => {
     const n = normaliseMenu({ items: { a: { key: 1 }, b: { key: 10 }, c: { key: 0 }, d: { key: 11 }, e: { key: 2.5 }, f: { name: 'x', key: -1 } } });
@@ -180,6 +181,8 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     expect(startupSummary(4)).toBe('Hold the left mouse button at start-up');
     expect(startupSummary(8)).toBe('Hold Del at start-up');
     expect(startupSummary(0)).toBe('Not opened at start-up');
+    expect(startupSummary(16)).toBe('Hold Ctrl+Amiga+Amiga for 2 s');
+    expect(startupSummary(17)).toBe('Hold the right mouse button at start-up, or Ctrl+Amiga+Amiga for 2 s');
   });
   it('settleKeys: refuses a key another ROM on the board holds, moves one only an absent ROM holds, never checks a kept key', () => {
     const A = 'aaaaaaaa:524288', B = 'bbbbbbbb:262144', GONE = 'dddddddd:262144';
@@ -194,10 +197,10 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     expect(settleKeys(st(), stored, { ...stored, items: { ...stored.items, [A]: {} } }, [A])).not.toBe('key_taken');
     expect(settleKeys(st(), stored, { ...stored, title: 'x' }, [])).not.toBe('key_taken');
   });
-  it('the job schema takes k 0-15 and f 0-10, and nothing else', () => {
+  it('the job schema takes k 0-31 and f 0-10, and nothing else', () => {
     const it0 = { c: 'abcdef01', s: 262144, n: 'n', o: '', h: 0 };
-    for (const k of [0, 3, 4, 8, 15]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(true);
-    for (const k of [16, -1, 1.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(false);
+    for (const k of [0, 3, 4, 8, 15, 16, 31]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(true);
+    for (const k of [32, -1, 1.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(false);
     for (const f of [0, 1, 10]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(true);
     for (const f of [11, -1, '1', 2.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(false);
   });

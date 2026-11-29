@@ -124,10 +124,14 @@ static void test_rejects(void) {
         memcpy(blob2, blob, n); blob2[6] = bad_cd[i]; recrc(blob2, n);
         CHECK(!menu_config_parse(blob2, n, &got));                     // countdown 1, 2, 61, 255
     }
-    static const uint8_t bad_tr[] = {16, 0x80, 255};
+    for (unsigned t = 16; t <= MENU_TRIGGER_ALL; t++) {                // the long reset's bit (16), alone or with others
+        memcpy(blob2, blob, n); blob2[7] = (uint8_t)t; recrc(blob2, n);
+        CHECK(menu_config_parse(blob2, n, &got) && got.trigger == t && menu_config_blob_trigger(blob2, n) == t);
+    }
+    static const uint8_t bad_tr[] = {32, 0x80, 255};
     for (unsigned i = 0; i < sizeof bad_tr; i++) {
         memcpy(blob2, blob, n); blob2[7] = bad_tr[i]; recrc(blob2, n);
-        CHECK(!menu_config_parse(blob2, n, &got));                     // trigger 16, 0x80, 255
+        CHECK(!menu_config_parse(blob2, n, &got));                     // trigger 32, 0x80, 255
     }
     memcpy(blob2, blob, n); blob2[3] = '3'; recrc(blob2, n);
     CHECK(!menu_config_parse(blob2, n, &got));                         // 'WMN3': unknown
@@ -157,7 +161,7 @@ static void test_rejects(void) {
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
     make_small(&cfg, "t", 10); memset(cfg.title, 'T', sizeof cfg.title);                 // 33
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
-    make_small(&cfg, "t", 10); cfg.trigger = 16;
+    make_small(&cfg, "t", 10); cfg.trigger = 32;
     CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
 }
 
