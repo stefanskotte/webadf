@@ -744,7 +744,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         if (!F || F->slot == FW_SLOT_NONE) return ST_UNKNOWN;
         if (!F->ready) return ST_ORDER;
         F->boot_req = true;
-        F->boot_req_ms = time_us_32() / 1000;
+        F->boot_req_ms = (uint32_t)(time_us_64() / 1000);   // the clock fw_slot_poll is given (to_ms_since_boot)
         break;
 #endif
     default:
