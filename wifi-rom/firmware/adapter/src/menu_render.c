@@ -307,10 +307,12 @@ void menu_render_banner(const menu_banner_t *b, const topaz_t *font, uint16_t *p
         if (b->next == b->current) { memcpy(l + n, " (now)", 6); n += 6; }
     }
     banner_text(plane, font, MENU_BANNER_Y_VER, l, n, 1);
-    // The keys: 1-n when every listed image has a digit, else 1-9 (0 is the tenth)
-    static const char k0[] = "<- -> choose \xb7 1-", k1[] = " pick \xb7 Return boot \xb7 Esc keep \xb7 Help: boot menu";
+    // The keys: 1-n below ten listed images; from ten on 0-9 (0 picks the tenth)
+    static const char k0[] = "<- -> choose \xb7 ", k1[] = " pick \xb7 Return boot \xb7 Esc keep \xb7 Help: boot menu";
     n = 0;
     memcpy(l, k0, sizeof k0 - 1); n = (int)sizeof k0 - 1;
+    l[n++] = total >= 10 ? '0' : '1';
+    l[n++] = '-';
     n += put_dec(l + n, (unsigned)(total < 1 ? 1 : total > 9 ? 9 : total));
     memcpy(l + n, k1, sizeof k1 - 1); n += (int)sizeof k1 - 1;
     banner_text(plane, font, MENU_BANNER_Y_KEYS, l, n, 1);

@@ -68,7 +68,11 @@ typedef struct {
     uint16_t len;
     uint8_t mode;                   // MENU_MODE_*
     bool again, cancel;
+    uint8_t retries;                // restores asked for again after one that didn't check (menu_run_restore_again)
+    bool magic_out;                 // romswitch: MAGIC released for such a retry, the marker to go back in
 } menu_run_t;
+
+#define MENU_RESTORE_TRIES 3        // a banner restore that doesn't check is asked for again at most this often
 
 #define MENU_FETCH_IDLE_MS 60000u   // a fetch with no progress (no bytes), or a page request unanswered, fails
 #define MENU_LIB_PAGE 20u           // entries a page request asks for (a LIB_PAGE frame of 20 x 41 bytes fits)
@@ -118,6 +122,14 @@ void menu_run_start_banner(menu_run_t *r, const rom_entry_t *e, int n, int curre
  * no choice made, the backup never checked, the channel lost). (r->again is the caller's own: checked first.)
  */
 menu_action_t menu_run_banner_outcome(const menu_run_t *r, int *idx);
+
+/*
+ * The banner's 68000 is in FINAL after a reset while it ran, but its restore reported FAIL (or nothing): the region
+ * isn't known good, so it must not be backed up again over MENU_BUF (the only good copy). Asks for the restore again
+ * from the same copy (STATUS RESTORE, as after a reset; the caller releases MAGIC: RESET + JMP, the program restores).
+ * False once MENU_RESTORE_TRIES have been asked for: give up (the caller goes back to the running image).
+ */
+bool menu_run_restore_again(menu_run_t *r);
 
 // One ROM read at word index idx, at time us. Only channel reads do anything.
 void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us);

@@ -67,6 +67,8 @@ static void wr(uint32_t a, uint8_t v) { if (!ovl) ram[a] = v; }
 // Faults to inject, by position: a chip reset before backup byte k / before restoring word k; a reset (the 68000
 // stops, 'X') before restoring word k. -1: none. One-shot.
 static int chipreset_backup_at = -1, chipreset_restore_at = -1, reset_restore_at = -1;
+// The restore writes word 10 wrong (a bad RAM cell, a lost write): once, or every time.
+static int corrupt_restores;
 
 // The adapter's menu state lives in the table, which the hand-over fills with the image: the tests look at a copy
 // taken just before (snapshot), with the screen as it was.
@@ -202,6 +204,7 @@ static char restore_and_leave(cpu_t *c) {
             if ((int)i == reset_restore_at) { reset_restore_at = -1; return 'X'; }
             if ((int)i == chipreset_restore_at) { chipreset_restore_at = -1; chip_reset(); }
             uint16_t w = table[BUF_IDX + i];
+            if (i == 10 && corrupt_restores) { corrupt_restores--; w ^= 1; }
             wr(2 * i, (uint8_t)(w >> 8));
             wr(2 * i + 1, (uint8_t)w);
         }
@@ -336,6 +339,7 @@ static void setup(unsigned seed, int countdown) {
     twice = dead = auto_poll = false;
     ovl_off();
     chipreset_backup_at = chipreset_restore_at = reset_restore_at = -1;
+    corrupt_restores = 0;
     static const uint16_t ver[3][2] = {{40, 63}, {34, 5}, {37, 175}};
     for (int i = 0; i < 3; i++) {
         make_payload(img[i], K256, ver[i][0], ver[i][1], seed + i);
@@ -2851,6 +2855,43 @@ static void t_qs_no_progress_and_long_hold(void) {
 }
 
 
+static void t_qs_restore_fail_never_backs_up_over_the_copy(void) {
+    // A reset while shown, and the restore that follows doesn't check: the region isn't known good, so it is never
+    // backed up again over MENU_BUF; the restore is asked for again from the same copy, and only once that checks does
+    // the banner come back stepped on.
+    quick_switch(125);
+    CHECK(run((ev_t[]){KEY(0x4e), RESET}, 2).result == 'X');
+    hold_reset(200);
+    static uint16_t good[BANNER_HR_LEN / 2];
+    memcpy(good, table + BUF_IDX, sizeof good);
+    cpu_entry();
+    corrupt_restores = 1;
+    CHECK(run(NULL, 0).result == MENU_RES_FAIL && memcmp(ram, orig, MENU_LEN) != 0);
+    CHECK(sw.phase == ROMSWITCH_SHOWING && P(MP_STATUS) == MENU_ST_RESTORE && P(MP_ACK) != 0 && P32(MP_CRC) != 0);
+    CHECK(table[MAGIC_IDX] == BANNER_MARKER && !memcmp(good, table + BUF_IDX, sizeof good));   // left FINAL: marker back
+    cpu_entry();
+    CHECK(run(NULL, 0).result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN));   // restored from the copy: good now
+    CHECK(P(MP_ACK) == 0 && P(MP_STATUS) == 0);   // only now re-armed
+    cpu_entry();
+    CHECK(menu_run_state()->b.next == 0);
+    CHECK(run((ev_t[]){KEY(0x44)}, 1).result == MENU_RES_PASS && !memcmp(ram, orig, MENU_LEN) && serving(0));
+
+    quick_switch(126);   // it never checks: MENU_RESTORE_TRIES more, then the running image, no new backup at all
+    CHECK(run((ev_t[]){KEY(0x4e), RESET}, 2).result == 'X');
+    hold_reset(200);
+    memcpy(good, table + BUF_IDX, sizeof good);
+    corrupt_restores = 1000;
+    for (int k = 0; k < MENU_RESTORE_TRIES; k++) {
+        cpu_entry();
+        CHECK(run(NULL, 0).result == MENU_RES_FAIL && sw.phase == ROMSWITCH_SHOWING && P(MP_STATUS) == MENU_ST_RESTORE);
+        CHECK(!memcmp(good, table + BUF_IDX, sizeof good));
+    }
+    cpu_entry();
+    CHECK(run(NULL, 0).result == MENU_RES_FAIL);
+    CHECK(serving(0) && sw.phase == ROMSWITCH_IDLE && rom_store_selected(sw.entries, sw.count) == 0);
+    corrupt_restores = 0;
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"menu run: program installed, state in the table's scratch", t_install},
@@ -2927,6 +2968,7 @@ int main(void) {
         {"quick switch: a reset in the restore: a choice stands, else steps on again", t_qs_reset_mid_restore},
         {"quick switch: chip resets in each phase, an unseen reset", t_qs_chip_reset_and_lost},
         {"quick switch: no progress (never handed over under it), held in reset past 10 s", t_qs_no_progress_and_long_hold},
+        {"quick switch: a restore that doesn't check after a reset: restored again, never backed up over the copy", t_qs_restore_fail_never_backs_up_over_the_copy},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

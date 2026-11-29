@@ -452,6 +452,14 @@ static void to_restore(menu_run_t *r) {
     put16(MP_ACK, (uint16_t)r->bytes);
 }
 
+bool menu_run_restore_again(menu_run_t *r) {
+    if (r->retries >= MENU_RESTORE_TRIES || (r->status != MR_DONE && r->status != MR_SHOWN)) return false;
+    r->retries++;
+    r->runs++;
+    to_restore(r);
+    return true;
+}
+
 bool menu_run_stalled(menu_run_t *r) {
     if (r->status != MR_SHOWN && r->status != MR_DONE) return false;
     if (!r->stalled) to_restore(r);   // (once: a restore already under way keeps its result)

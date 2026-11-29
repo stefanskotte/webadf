@@ -164,6 +164,8 @@ Enter boot it at once, Esc keeps the current one (every key restarts the 8 s cou
 boots the image shown, which becomes the default. Tested on the A500+ from the PiKVM keyboard: right, 2, 3,
 Return booted Kickstart 1.3 (256 KB, mirrored) from a store of 3.1, 2.04 and 1.3. Tested on
 the A500+ from the PiKVM (whose Ctrl+Alt+Del is a 500 ms tap).
+(2026-11-29, wifirom#23: the banner is now drawn in hires by the boot menu's program, `firmware/banner/menu.S` in banner
+mode, which backs up 6 KB of chip RAM first and puts it back, checked; banner.S and its sprites are gone. Same keys.)
 
 **Main-board link.** The adapter is an SPI slave on the FFC (`firmware/adapter/src/link.c`); for now the
 main board runs debugprobe with its CDC port bridged to the link (`firmware/debugprobe/cdc_link.c`, built in

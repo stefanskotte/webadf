@@ -1,8 +1,9 @@
 /*
  * wifirom boot menu and quick-switch banner (68000, no OS). Protocol and layout: ../adapter/src/menu_layout.h; the
  * adapter's side is menu_run.c. MP_MODE says which: the menu (below), or the banner (BANNER MODE in menu_layout.h: the
- * same program on a smaller region, MP_LEN bytes, one plane of a 72-line strip, keys and the right button, no pointer). In short: back up 32 KB of chip RAM at $40000 into the adapter over the channel, and only once the
- * adapter has confirmed it (count + CRC-32) use that RAM for a 640x200 hires screen the adapter draws in the ROM
+ * same program on a smaller region, MP_LEN bytes, one plane of a 72-line strip, keys and the right button, no
+ * pointer). In short: back up MP_LEN bytes of chip RAM at $40000 (the menu: 32 KB) into the adapter over the channel,
+ * and only once the adapter has confirmed it (count + CRC-32) use that RAM for a 640x200 hires screen the adapter draws in the ROM
  * table; send keys, clicks and ticks, copy the lines the adapter redraws, and on its answer (STATUS DONE) put the
  * RAM back from the adapter's copy, check it, and leave through the FINAL loop as the banner does (the adapter then
  * puts the chosen image in place: RESET + JMP $F80002).

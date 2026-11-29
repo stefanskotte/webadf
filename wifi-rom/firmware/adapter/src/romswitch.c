@@ -25,6 +25,7 @@ void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands b
 #endif
 
 #define MENU_IDLE_US 15000000u   // SW_MENU: leave after this long with no byte accepted
+#define BANNER_START_MS 12000u   // the banner in the table, its program never seen starting: the image goes back
 
 // romswitch_t.trap_prog: which program the trap leads to, or the quick-switch banner's state (1 was the spike's).
 // PROG_BANNER: the banner (menu.S in banner mode) is in the table, its next start not seen yet (installed at the second
@@ -519,10 +520,24 @@ static void banner_start(romswitch_t *s, uint32_t idx) {
 static void banner_hand_over(romswitch_t *s) {
     menu_run_t *r = menu_run_state();
     s->shown_ms = now_ms() - s->phase_since;
+    if (r->again && !r->cancel && r->status != MR_LEFT && r->result != MENU_RES_PASS) {
+        // Its restore didn't check (FAIL, or no result): the region isn't known good, and a new backup would copy it
+        // over MENU_BUF, the only good copy. Restore again from that copy instead; after MENU_RESTORE_TRIES, the
+        // running image (no new backup, ever, over a region not known good).
+        bool fail = r->result == MENU_RES_FAIL, again = menu_run_restore_again(r);
+        printf("switch    banner: restore FAILED (%s) after a reset: %s\n", fail ? "its CRC isn't the backup's" : "no result",
+               again ? "restoring again from the backup" : "given up: NOT backing up again; back to the running image");
+        if (again) {
+            r->magic_out = true;   // the marker goes back once it has left FINAL (romswitch_read)
+            rom_table_put(MAGIC_IDX, (uint16_t)~BANNER_MARKER);   // RESET + JMP $F80002: it restores (STATUS RESTORE)
+            return;
+        }
+        r->cancel = true;
+    }
     if (r->again && !r->cancel) {
         printf("switch    banner: %s after a reset: again, showing entry %d\n",
-               r->status == MR_LEFT ? "left (RAM untouched)" : r->result == MENU_RES_PASS ? "restored" : "restore NOT checked",
-               s->next);
+               r->status == MR_LEFT ? "left (RAM untouched)" : "restored", s->next);
+        s->keys += r->keys;
         menu_run_rearm();
         s->trap_prog = PROG_BANNER;
         rom_table_put(MAGIC_IDX, (uint16_t)~BANNER_MARKER);   // RESET + JMP $F80002: its entry again
@@ -812,6 +827,12 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
     }
     if (s->phase == SW_SHOWING && !s->banner_in_reset) {
         if (s->trap_prog == PROG_BANNER_RUN) {
+            menu_run_t *r = menu_run_state();
+            if (r->magic_out) {   // released for a second restore: MAGIC's marker back once the CPU has left FINAL
+                if (banner_in_hold(idx)) return;   // (still there, or a stale sample of its MAGIC read)
+                rom_table_put(MAGIC_IDX, BANNER_MARKER);
+                r->magic_out = false;
+            }
             if (idx == MAGIC_IDX) banner_hand_over(s);   // in its last loop
             else if (idx - CHAN_IDX < MENU_CHAN_WORDS) menu_run_read(menu_run_state(), idx, fine_us());
         } else if (idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
@@ -1013,7 +1034,7 @@ static void poll_core(romswitch_t *s) {
                                    ROMSWITCH_CANCEL_MS / 1000, s->current);
             r->cancel = true;
         }
-        if (s->phase == SW_SHOWING && !s->banner_in_reset && !r && t - s->phase_since > 12000) {
+        if (s->phase == SW_SHOWING && !s->banner_in_reset && !r && t - s->phase_since > BANNER_START_MS) {
             finish(s, RUN_TIMEOUT);   // in the table, never started
         } else if (r && !s->banner_in_reset && fine_us() - r->t_last > MENU_IDLE_US) {
             // No byte for MENU_IDLE_US: as the menu (below). Confirmed: never hand over (it would overwrite the
