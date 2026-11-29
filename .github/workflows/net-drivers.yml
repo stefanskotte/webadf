@@ -1,0 +1,80 @@
+name: net-drivers
+
+# Every network-driver artifact, one job per driver, each scoped to its own paths (webadf#6): a PaulaNET change does not
+# rebuild romnet and the reverse. The workflow-level `paths` below are the union (GitHub cannot scope them per job); the
+# `changes` job then narrows each push/PR to the drivers whose sources moved. workflow_dispatch runs every driver.
+#
+# paulanet-driver: webadf's PaulaNET.device variant (spec docs/superpowers/specs/2026-10-18-paulanet-lz4-design.md §4):
+# the pinned toolchain first rebuilds Rob's stock driver to its known bytes, then the variant to its pin, which must be
+# the committed binary the driver disk and the self-host image use. The vamos tests (test.sh) run on the Mac.
+on:
+  push:
+    paths:
+      - 'tools/paulanet-driver/**'
+      - 'third-party/paulanet/src/**'
+      - 'm68k/lz4/**'
+      - '.github/workflows/net-drivers.yml'
+      # romnet install ADF (stefanskotte/wifirom#21): add its source paths here when its job is enabled below.
+  pull_request:
+    paths:
+      - 'tools/paulanet-driver/**'
+      - 'third-party/paulanet/src/**'
+      - 'm68k/lz4/**'
+      - '.github/workflows/net-drivers.yml'
+      # romnet: as above.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists a pull request's files through the API
+    outputs:
+      paulanet: ${{ steps.filter.outputs.paulanet }}
+      # romnet: ${{ steps.filter.outputs.romnet }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3.0.2
+        id: filter
+        with:
+          # (A manual run has no diff: the driver jobs run on workflow_dispatch regardless.)
+          filters: |
+            paulanet:
+              - 'tools/paulanet-driver/**'
+              - 'third-party/paulanet/src/**'
+              - 'm68k/lz4/**'
+              - '.github/workflows/net-drivers.yml'
+            # romnet:
+            #   - '<romnet install ADF sources>/**'   # fill in with the romnet job
+            #   - '.github/workflows/net-drivers.yml'
+
+  paulanet-driver:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.paulanet == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The toolchain rebuilds Rob's stock driver byte for byte
+        run: STOCK=1 tools/paulanet-driver/build.sh "$RUNNER_TEMP/stock.device"
+      - name: The variant builds to its pin
+        run: tools/paulanet-driver/build.sh "$RUNNER_TEMP/PaulaNET.device"
+      - name: The committed binary is that build
+        run: cmp "$RUNNER_TEMP/PaulaNET.device" tools/paulanet-driver/dist/PaulaNET.device
+
+  # romnet install ADF (stefanskotte/wifirom#21): romnet.device, the AmiTCP-NG point-to-point settings and Install, for
+  # Kickstart 3.1+. Not built yet. When its sources exist: add their paths to the push/pull_request lists above, enable
+  # the `romnet` filter and output in `changes`, and uncomment this job. Build it from the same source as the
+  # ROM-resident install volume so the two never drift apart.
+  #
+  # romnet-install-adf:
+  #   needs: changes
+  #   if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.romnet == 'true'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #     - name: Build the romnet install ADF
+  #       run: echo "TODO: wifirom#21"
