@@ -392,3 +392,11 @@ throughout on this machine (not usable here). Main board restored from
 /Users/sfs/Devel/wifirom/mainboard-before-rstprobe-20261130.bin (0.2.1, partition 1, adapter A current).
 The long reset's hold is now a setting (Board settings, 1-10 s, 1.5 s default; config 'WMN3', written only when not
 the default). Not benched on the adapter yet: needs a release (0.2.1 refuses the trigger).
+
+**Long reset opens the boot menu (2026-11-30, A500+, rom-0.2.2; wifirom#25).** Released as rom-0.2.2 (the first real
+wifirom release): the main board updated itself over the air (partition 1 -> 0, kept), staged the adapter's image
+(A due at 00:47:10, staged by 00:47:46), and "Update adapters now" switched it (A current at 00:52:26). Board settings:
+hotkey "Right mouse button or long reset", hold 2 s; `rom menu-get` reads it back ("long reset: Ctrl+Amiga+Amiga held
+at least 2.0 s": the 'WMN3' config). From the PiKVM (the owner's fixed a500pico-usb converter): held 1.5 s -> "nothing
+held, entry 1 boots"; held 3 s -> "a long reset (3.0 s off the bus): the boot menu", the menu ran (32 KB backup
+confirmed), Esc -> "cancel, restore PASS". A tap boots as ever.
