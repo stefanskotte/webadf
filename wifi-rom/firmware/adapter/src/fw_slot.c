@@ -104,7 +104,9 @@ void fw_slot_stage_attempt(uint32_t slot, uint8_t *page) {
     if (n < FW_MARK_TRIES) mark_word(slot, FW_MARK_ATTEMPT + 4 * n, page);
 }
 
-bool fw_slot_at_boot(fw_slot_t *f, uint8_t *page) {
+bool fw_slot_at_boot(fw_slot_t *f) {
+    uint32_t pagew[FLASH_PAGE_SIZE / 4];   // its own page (a frame of its own: gone before main goes deeper)
+    uint8_t *page = (uint8_t *)pagew;
     uint32_t idle, tries = 0;
     if (f->trial || !fw_slot_idle(f, &idle) || f->stage != FW_STAGE_STAGED) return false;
     fw_slot_stage_state_n(idle, NULL, NULL, &tries);
@@ -199,8 +201,11 @@ void fw_slot_erase_first(uint32_t slot, uint8_t *page) {
 
 bool fw_slot_buy(fw_slot_t *f) {
     if (!f->trial) return true;
-    // A page buffer of its own, on the stack: the buy runs only from the main loop (fw_slot_poll), a few frames deep,
-    // so it never waits for the link's page (a ROM upload left open would otherwise hold it off past a power cycle).
+    // A page buffer of its own, on the stack: the buy runs from the main loop (fw_slot_poll) and from romswitch's follow
+    // loop while the banner is armed or the menu runs (romswitch_busy_ms, fw_slot_buy_early): measured with
+    // -fstack-usage, main 72 + romswitch_poll 32 + poll_core 56 + romswitch_busy_ms 8 + fw_slot_buy 296 +
+    // fw_slot_erase_first 56 + the SDK's flash_range_erase/program and the boot ROM's flash calls (see the report) stays
+    // well under core 0's 2304-byte stack. It never waits for the link's page (a ROM upload left open would otherwise hold it off past a power cycle).
     uint32_t pagew[FLASH_PAGE_SIZE / 4];
     uint8_t *page = (uint8_t *)pagew;
     uint32_t me = fw_slot_off(f->slot), item;

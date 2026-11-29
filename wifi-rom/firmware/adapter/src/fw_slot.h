@@ -121,8 +121,8 @@ bool fw_slot_stage_mark(uint32_t slot, uint32_t size, const uint8_t sha[32], uin
 void fw_slot_stage_attempt(uint32_t slot, uint8_t *page);
 // At the very start of main, by f->reset (see above): a power-on with the idle slot staged reboots into it on trial (does
 // not return on the adapter: true where it would have); a watchdog boot after an attempt marks it failed. Not on a
-// trial, not from anything but A/B. page: a 256-byte buffer.
-bool fw_slot_at_boot(fw_slot_t *f, uint8_t *page);
+// trial, not from anything but A/B. Its page buffer is its own (a frame of its own, at the very start of main).
+bool fw_slot_at_boot(fw_slot_t *f);
 // The buy, from where the main loop can't run (romswitch's follow loop, while the machine is held in reset by the banner
 // or the boot menu runs: romserve.c): only once a HELLO has proved the trial.
 void fw_slot_buy_early(fw_slot_t *f);

@@ -35,6 +35,7 @@ typedef struct {
     bool damage;                // a byte goes wrong on the way: FW_END's SHA-256 doesn't match
     bool not_tbyb;              // FW_END: not a TBYB image (2)
     bool end_flash;             // FW_END: the image verified, its staged marker didn't program (6)
+    bool copy_fail;             // FW_END: the first sector's copy didn't program (6, no image ready)
     boot_mode_t mode;
     int menu_at_frame;          // > 0: the menu comes up at this FW_DATA frame (BUSY from then on)
     bool menu_stays;            // ... and stays up whatever the wait
@@ -190,6 +191,7 @@ static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint
         sha256_final(&s, d);
         if (memcmp(d, f->sha, 32)) return LINK_E_CRC;
         if (f->not_tbyb) return LINK_E_ARGS;
+        if (f->copy_fail) return LINK_E_FLASH;
         f->ready = true;
         if (f->end_flash) return LINK_E_FLASH;
         if (f->proto >= LINK_PROTO_STAGE) {
@@ -732,11 +734,52 @@ static void test_end_marker_failed(void) {
     CHECK_STR(pass(&u, NULL), "adapter error");
     CHECK_STR(state(&u, 0), "due");
     CHECK(u.port[0].tries == 1);
+    // the 6 of a first-sector copy that failed (no image ready): the job doesn't FW_BOOT it, it says flash failed
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].copy_fail = true;
+    CHECK_STR(au_job(&u, &env, -1), "adapter error");
+    CHECK(A[0].boots == 0);
+    CHECK_STR(s_seq, "BAEA");
+}
+
+// The job with this image staged already and the menu up: FW_INFO waits for the menu as the frames do (the automatic
+// path not at all); one that stays up fails the job "busy" after AU_JOB_BUSY_MS.
+static void test_job_info_waits(void) {
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    CHECK(pass(&u, NULL) == NULL);
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    au_init(&u, NEW, NULL);   // (a board that boots with it staged: FW_INFO is asked)
+    A[0].phase = 6;
+    A[0].menu_ms = 3000;
+    CHECK(au_job(&u, &env, -1) == NULL);
+    CHECK(s_busy_ms[0x17] == AU_JOB_BUSY_MS && A[0].begins == 1);
+    CHECK_STR(state(&u, 0), "current");
+    // the automatic path asks it with no wait: met the menu, it waits for it to close (AU_MENU_WAIT, not a failure)
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    CHECK(pass(&u, NULL) == NULL);
+    au_init(&u, NEW, NULL);
+    int n;
+    A[0].menu_at_frame = 0;
+    look(&u);
+    A[0].phase = 6;   // comes up between the look and the run
+    int ports[LINK_PORTS];
+    n = au_begin(&u, s_now, ports);
+    CHECK(n == 1 && au_run(&u, &env, ports, n, false) == AU_MENU_WAIT);
+    CHECK(s_busy_ms[0x17] == 0 && u.port[0].tries == 0 && u.port[0].backoffs == 0);
+    CHECK_STR(state(&u, 0), "due");
 }
 
 int main(void) {
     test_menu_not_blocked();
     test_end_marker_failed();
+    test_job_info_waits();
     test_stage_then_power_on();
     test_staged_found_after_reboot();
     test_reverted_not_restaged();

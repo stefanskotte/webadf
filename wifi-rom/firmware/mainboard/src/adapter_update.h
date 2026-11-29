@@ -133,6 +133,9 @@ typedef struct {
     const uint8_t *sha256;  // adapter_fw_sha256
 } au_env_t;
 
+// The automatic staging's answer when it met the banner or the menu (not a failure: waits for it to close; the same
+// words as the link's busy word, a pointer of its own).
+extern const char AU_MENU_WAIT[];
 // The job's (and the log's) error words.
 #define AU_ERR_SWD       "needs SWD install"
 #define AU_ERR_DAMAGED   "the firmware arrived damaged"

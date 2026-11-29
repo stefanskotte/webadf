@@ -39,5 +39,5 @@ link_status_t link_retry_busy(const link_retry_t *r);
 // LINK_BUSY_WAIT_MS (nothing is lost yet); WRITE_DATA and WRITE_END wait LINK_WAIT_LONG per try and LINK_BUSY_UPLOAD_MS
 // for the menu (the upload is under way). (The boot menu's fetch never waits: link_upload_fetch.) The adapter's own
 // firmware (link_fw_call) the same way: FW_BEGIN (0x13) LINK_WAIT_LONG per try (no compaction) and LINK_BUSY_WAIT_MS for
-// the menu; FW_DATA, FW_END and FW_BOOT as WRITE_DATA; FW_INFO (0x17) no wait for the menu at all.
+// the menu; FW_DATA, FW_END and FW_BOOT as WRITE_DATA; FW_INFO (0x17) as FW_BEGIN (the caller caps both).
 void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms);

@@ -93,8 +93,8 @@ static void test_upload_waits_busy(void) {
     // the adapter's own firmware (link_fw_call): FW_BEGIN starts something but never compacts; the rest as WRITE_DATA
     link_upload_waits(0x13, &ready, &wait);
     CHECK(ready == LINK_WAIT_LONG && wait == LINK_BUSY_WAIT_MS);
-    link_upload_waits(0x17, &ready, &wait);   // FW_INFO: asked again later, never waited for the menu
-    CHECK(ready == LINK_WAIT_LONG && wait == 0);
+    link_upload_waits(0x17, &ready, &wait);   // FW_INFO: as FW_BEGIN (link_fw_call's busy_ms caps it)
+    CHECK(ready == LINK_WAIT_LONG && wait == LINK_BUSY_WAIT_MS);
     for (uint8_t c = 0x14; c <= 0x16; c++) {
         link_upload_waits(c, &ready, &wait);
         CHECK(ready == LINK_WAIT_LONG && wait == LINK_BUSY_UPLOAD_MS);

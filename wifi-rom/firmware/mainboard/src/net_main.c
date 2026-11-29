@@ -689,7 +689,9 @@ static bool run_adapter_update(rom_client_t *c, const char *token) {
     uint32_t t0 = now_ms();
     const char *why = au_run(&s_au, &e, ports, n, false);
     au_rec_save();
-    wf_logf(why ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)", why ? why : "staged", (unsigned long)(now_ms() - t0));
+    wf_logf(why && why != AU_MENU_WAIT ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)",
+            !why ? "staged" : why == AU_MENU_WAIT ? "waiting for the boot menu to close" : why,
+            (unsigned long)(now_ms() - t0));
     memset(s_port_wait, 0, sizeof s_port_wait);
     memset(s_port_miss, 0, sizeof s_port_miss);
     watch_ms(5000, true);

@@ -6,6 +6,8 @@
 #include "crc32.h"
 #include "link_frames.h"
 
+const char AU_MENU_WAIT[] = "busy: the Amiga is in the boot menu or ROM switch";
+
 #define AU_REC_MAGIC 0x31465541u   // 'AUF1', little-endian
 
 // The link's failures in the job's words (as rom_jobs.c rom_job_link_word says them: the web maps these).
@@ -212,7 +214,7 @@ static const char *menu_retry(au_t *u, const au_env_t *env, int p) {
     q->kind = AU_DUE;
     q->retry = true;
     q->retry_at = env->now(env->ctx) + AU_MENU_RETRY_MS;
-    return link_word(LINK_E_BUSY_MENU);
+    return AU_MENU_WAIT;
 }
 
 static void set_pct(au_port_t *q, const au_env_t *env, int p, uint8_t pct) {
@@ -222,11 +224,11 @@ static void set_pct(au_port_t *q, const au_env_t *env, int p, uint8_t pct) {
 
 // FW_INFO (proto 7): is this board's image staged (or staged and reverted) in the idle slot? 1 staged, 2 reverted, 0
 // neither (another image, none); <0 the link's failure (-status).
-static int staged_ours(const au_env_t *env, int p) {
+static int staged_ours(const au_env_t *env, int p, uint32_t busy_ms) {
     uint8_t a[38];   // (and the attempts used: not needed here)
     size_t got = 0;
     uint8_t req = 0x17;
-    link_status_t s = env->call(env->ctx, p, &req, 1, a, sizeof a, &got, 0);
+    link_status_t s = env->call(env->ctx, p, &req, 1, a, sizeof a, &got, busy_ms);
     if (s) return -(int)s;
     if (got < 37 || (a[0] != 1 && a[0] != 2)) return 0;
     uint32_t size = a[1] | a[2] << 8 | a[3] << 16 | (uint32_t)a[4] << 24;
@@ -275,7 +277,7 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
     env->lock(env->ctx);
     int mine = 0;
     if (stage && (h.fw_staged || h.fw_reverted)) {
-        mine = staged_ours(env, p);
+        mine = staged_ours(env, p, forced ? AU_JOB_BUSY_MS : 0);
         if (mine == -(int)LINK_E_BUSY_MENU && !forced) { env->unlock(env->ctx); return menu_retry(u, env, p); }
         if (mine < 0) { env->unlock(env->ctx); return fail_soft(u, env, p, (link_status_t)-mine); }
         if (mine == 2 && !forced) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REVERTED); }
@@ -283,7 +285,12 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
     if (mine != 1) {
         note(env, "adapter %c: firmware %s: uploading the new one", p, ver[0] ? ver : "(unknown)");
         s = upload(u, env, p, forced ? AU_JOB_BUSY_MS : 0);
-        if (s == LINK_E_FLASH && forced) s = LINK_OK;   // FW_END: the image verified, only its staged marker didn't program
+        if (s == LINK_E_FLASH && forced) {
+            // FW_END's 6: either its staged marker didn't program (the image is there: HELLO's bit 3, FW_BOOT starts
+            // it) or the copy of its first sector failed (no image: a flash failure, as anywhere else)
+            link_hello_t r;
+            if (env->hello(env->ctx, p, &r) == LINK_OK && r.fw_known && r.fw_ready) s = LINK_OK;
+        }
         if (s == LINK_E_UNKNOWN) { env->unlock(env->ctx); q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
         if (s == LINK_E_SPACE || s == LINK_E_ARGS) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REFUSED); }
         if (s == LINK_E_BUSY_MENU && !forced) { env->unlock(env->ctx); return menu_retry(u, env, p); }
@@ -341,6 +348,12 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
 const char *au_run(au_t *u, const au_env_t *env, const int *ports, int n, bool forced) {
     for (int k = 0; k < n; k++) {
         const char *why = run_port(u, env, ports[k], forced);
+        if (why == AU_MENU_WAIT) {
+            note(env, "adapter %c: %s: waiting for the boot menu to close", ports[k], "staging given up");
+            for (int j = k + 1; j < n; j++)
+                if (u->port[ports[j]].kind == AU_UPDATING) u->port[ports[j]].kind = AU_DUE;
+            return why;
+        }
         if (why) {
             note(env, "adapter %c: firmware update failed: %s", ports[k], why);
             for (int j = k + 1; j < n; j++)   // the rest wait for the next pass (or job)

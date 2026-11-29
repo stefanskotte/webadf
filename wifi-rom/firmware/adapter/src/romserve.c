@@ -68,10 +68,7 @@ int main(void) {
     unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
     fw_slot_t *fw = FW_RAM;
     fw_rp2350_init(fw);
-    {
-        uint32_t pagew[64];   // the taken word's page program (main's stack, once)
-        fw_slot_at_boot(fw, (uint8_t *)pagew);   // a power-on with a staged image: reboots into it (fw_slot.h)
-    }
+    fw_slot_at_boot(fw);   // a power-on with a staged image: reboots into it (fw_slot.h)
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);
     // Keep the timers running while a debugger has a core halted (e.g. while openocd writes an image
     // to flash with the Amiga running): otherwise every sleep here would stop until both cores run.

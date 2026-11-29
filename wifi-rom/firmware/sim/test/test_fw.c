@@ -425,7 +425,8 @@ static void t_cut_upload(void) {
             boot(0, false);   // the adapter restarts on A (a power-on): it takes B only if B is the whole new image
             uint8_t pg[FLASH_PAGE_SIZE];
             fw.reset = FW_RESET_POWER_ON;
-            if (fw_slot_at_boot(&fw, pg)) CHECK(slot_is(1, new_img, NEW_SIZE) && reboot_off == FW_SLOT_B);
+            (void)pg;
+            if (fw_slot_at_boot(&fw)) CHECK(slot_is(1, new_img, NEW_SIZE) && reboot_off == FW_SLOT_B);
             boot(0, false);   // an upload from scratch works
             CHECK(upload(new_img, NEW_SIZE, new_sha, 1024) == 0 && slot_is(1, new_img, NEW_SIZE));
         }
@@ -498,9 +499,8 @@ static void t_cut_begin_over_plain(void) {
 static int s_info_tries;   // the last FW_INFO's attempts used
 // The adapter booting by reset kind (FW_RESET_*): fw_slot_at_boot's decision, as the first lines of main make it.
 static bool at_boot(uint8_t kind) {
-    uint8_t pg[FLASH_PAGE_SIZE];
     fw.reset = kind;
-    return fw_slot_at_boot(&fw, pg);
+    return fw_slot_at_boot(&fw);
 }
 static int fw_info(uint32_t *size, uint8_t sha[32]) {
     uint32_t n;
@@ -627,8 +627,7 @@ static void t_cut_marks(void) {
             flash_host_cut_after(1, tear);
             if (!setjmp(flash_host_cut_jmp)) {
                 fw.reset = kind;
-                uint8_t pg[FLASH_PAGE_SIZE];
-                fw_slot_at_boot(&fw, pg);
+                fw_slot_at_boot(&fw);
                 CHECK(0);   // (the cut always comes)
             }
             flash_host_cut_after(0, 0);
