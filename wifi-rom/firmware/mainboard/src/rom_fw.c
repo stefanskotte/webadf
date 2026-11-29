@@ -5,6 +5,7 @@
 #include <string.h>
 #include "fw_offer.h"
 #include "fw_verify.h"
+#include "crc32.h"
 #include "json_scan.h"
 
 void rom_fw_init(rom_fw_t *f, int update_protocol) {
@@ -50,9 +51,17 @@ bool rom_fw_handle(rom_fw_t *f, fwu_t *u, uint32_t installed_sequence, const cha
         fw_offer_t o;
         if (fw_offer_parse(f->update_json, &o)) {
             fw_verdict_t v = fw_check_offer_with_key(&o, installed_sequence, key_id, pubkey);
-            snprintf(note, (size_t)cap, "fw: offered %s (seq %lu): %s", o.version, (unsigned long)o.sequence,
-                     fw_verdict_text(v));
-            fwu_on_instruction(u, &o, v);
+            if (v == FW_OK && f->bad.sequence && o.sequence == f->bad.sequence) {
+                // The same release failed its trial here: never again (a higher sequence is a new one).
+                char why[FWU_ERROR_MAX + 1];
+                snprintf(why, sizeof why, "refused: release %s failed on this board", o.version);
+                snprintf(note, (size_t)cap, "fw: offered %s (seq %lu): %s", o.version, (unsigned long)o.sequence, why);
+                fwu_refuse(u, why);
+            } else {
+                snprintf(note, (size_t)cap, "fw: offered %s (seq %lu): %s", o.version, (unsigned long)o.sequence,
+                         fw_verdict_text(v));
+                fwu_on_instruction(u, &o, v);
+            }
         } else {
             snprintf(note, (size_t)cap, "fw: malformed update instruction %lu", (unsigned long)f->cursor);
             fwu_refuse(u, "refused: malformed update instruction");
@@ -125,4 +134,46 @@ int rom_fw_register_tail(char *out, int cap, const rom_fw_t *f) {
     int n = snprintf(out, (size_t)cap, ",\"updateProtocol\":%d", f->update_protocol);
     if (n < 0 || n >= cap) { out[0] = 0; return -1; }
     return n;
+}
+
+// --- the release that failed here ---
+
+#define BAD_MAGIC 0x31424652u   // "RFB1"
+#define BAD_OFF_SEQ 4
+#define BAD_OFF_VER 8
+#define BAD_OFF_CRC 76
+_Static_assert(BAD_OFF_VER + 68 == BAD_OFF_CRC && BAD_OFF_CRC + 4 == ROM_FW_BAD_RECORD_BYTES, "record layout");
+
+static void put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint32_t get32(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+void rom_fw_bad_encode(const rom_fw_bad_t *b, uint8_t out[ROM_FW_BAD_RECORD_BYTES]) {
+    memset(out, 0, ROM_FW_BAD_RECORD_BYTES);
+    put32(out, BAD_MAGIC);
+    put32(out + BAD_OFF_SEQ, b->sequence);
+    size_t n = strnlen(b->version, sizeof b->version - 1);
+    memcpy(out + BAD_OFF_VER, b->version, n);
+    put32(out + BAD_OFF_CRC, crc32_update(0, out + 4, BAD_OFF_CRC - 4));
+}
+
+bool rom_fw_bad_decode(const uint8_t *p, rom_fw_bad_t *out) {
+    memset(out, 0, sizeof *out);
+    if (get32(p) != BAD_MAGIC) return false;
+    if (get32(p + BAD_OFF_CRC) != crc32_update(0, p + 4, BAD_OFF_CRC - 4)) return false;
+    if (!memchr(p + BAD_OFF_VER, 0, 65)) return false;
+    out->sequence = get32(p + BAD_OFF_SEQ);
+    memcpy(out->version, p + BAD_OFF_VER, 65);
+    return true;
+}
+
+bool rom_fw_note_boot(rom_fw_t *f, const fw_state_t *before, fw_boot_t outcome) {
+    if (outcome != FW_BOOT_REVERTED || !before->pending || before->pending_sequence == 0) return false;
+    if (f->bad.sequence == before->pending_sequence && !strcmp(f->bad.version, before->pending_version)) return false;
+    f->bad.sequence = before->pending_sequence;
+    snprintf(f->bad.version, sizeof f->bad.version, "%s", before->pending_version);
+    return true;
 }

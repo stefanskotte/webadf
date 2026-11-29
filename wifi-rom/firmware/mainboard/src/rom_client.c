@@ -11,7 +11,8 @@
 
 #define POLL_TIMEOUT_MS 30000   // the server holds a poll up to 25 s
 #define READ_TIMEOUT_MS 15000
-#define BODY_MAX        7680    // the poll body: an arrange job or a menu job with 32 images fits (webadf device-limits)
+#define BODY_MAX        8192    // the poll body: a menu job with 32 images (args up to 6656, rom_client.h) and an
+                                // `update` offer (~400 bytes) fit, with the rest, plus ~700 bytes of margin
 
 typedef struct {
     char buf[BODY_MAX + 1];

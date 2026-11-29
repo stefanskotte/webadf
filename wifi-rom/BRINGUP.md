@@ -173,6 +173,13 @@ uploaded in 5.3 s (48 KB/s, 0 late reads), selected, booted after a reset, delet
 puts the main board's Pico into BOOTSEL (the 1200-baud touch) for `picotool load -x`; the first install
 needs the BOOT button (with RESET, or with the Amiga off too, as the Pico is also powered from the Amiga).
 
+**Main board firmware: A/B slots (2026-11-29).** The main board's firmware lives in partition A or B (the floppy's
+table) and updates itself over the air. Flash it by hand only with `mainboard/build/wifirom-main-install.uf2`: drop it
+on the BOOTSEL drive, or `picotool load -x build/wifirom-main-install.uf2` (it writes the partition table, the install
+image into A and blanks B; Wi-Fi settings, the token and the server override in the top sectors stay). The build makes
+no `wifirom_main.uf2` any more: `wifirom_main.bin` is the TBYB over-the-air image, which the boot ROM only starts
+through an update reboot into its slot -- loaded by hand it leaves the board in BOOTSEL.
+
 **Restart without a reset line (issue #14).** The main board's reset transistor pulls `/RST`. On the rev 8A
 board that line runs from the 68000 through U37 to the chips' `_RESET`/`_IORESET` (schematic sheet 7), and
 without `/HALT` (driven by Gary) it never resets the CPU. Measured: ROM reads carried on through a 1 s hold.

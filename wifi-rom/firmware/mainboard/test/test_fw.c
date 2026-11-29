@@ -327,6 +327,68 @@ static int test_trial_reports_applying(void) {
     return 0;
 }
 
+// A release whose trial failed and was reverted: the same release offered again is refused (no download); a higher
+// sequence is taken. The record survives a reboot (encode/decode), and a plain boot changes nothing.
+static int test_a_failed_release_is_not_taken_again(void) {
+    char upd[400], body[800], note[200], tail[400];
+    // The boot after the revert: the record still names the pending release the trial ran.
+    fw_state_t before;
+    memset(&before, 0, sizeof before);
+    before.installed_sequence = 1;
+    before.pending = true;
+    before.pending_sequence = 2;
+    snprintf(before.pending_version, sizeof before.pending_version, "0.3.0");
+    snprintf(before.failure, sizeof before.failure, "version mismatch");
+    fw_state_t st = before;
+    char why[FWU_ERROR_MAX + 1];
+    fw_boot_t b = fw_boot_reconcile(&st, "0.2.0", why, (int)sizeof why);
+    CHECK(b == FW_BOOT_REVERTED && !st.pending && st.installed_sequence == 1);
+    rom_fw_t f;
+    rom_fw_init(&f, 1);
+    CHECK(rom_fw_note_boot(&f, &before, b));
+    CHECK(f.bad.sequence == 2 && !strcmp(f.bad.version, "0.3.0"));
+    CHECK(!rom_fw_note_boot(&f, &before, b));                          // already noted: nothing to save
+    // ... saved and read back on the next boot.
+    uint8_t rec[ROM_FW_BAD_RECORD_BYTES];
+    rom_fw_bad_encode(&f.bad, rec);
+    rom_fw_t g;
+    rom_fw_init(&g, 1);
+    CHECK(rom_fw_bad_decode(rec, &g.bad) && g.bad.sequence == 2 && !strcmp(g.bad.version, "0.3.0"));
+    rec[10] ^= 1;
+    rom_fw_bad_t junk;
+    CHECK(!rom_fw_bad_decode(rec, &junk) && junk.sequence == 0);
+    memset(rec, 0xFF, sizeof rec);                                      // an erased sector
+    CHECK(!rom_fw_bad_decode(rec, &junk));
+    // The same release offered again: refused, never downloaded.
+    fwu_t u;
+    fwu_init(&u, g_stage, sizeof g_stage);
+    memset(&F, 0, sizeof F);
+    F.fetch_status = 200;
+    offer_json(upd, sizeof upd, "0.3.0", 2, sizeof g_img, KEY_ID);
+    poll_body(body, sizeof body, 7, upd);
+    rom_fw_take(&g, body);
+    CHECK(rom_fw_handle(&g, &u, st.installed_sequence, KEY_ID, g_pk, note, sizeof note));
+    CHECK(u.phase == FWU_FAILED && g.ack == 7);
+    CHECK(!fwu_step(&u, &OPS, &st, true, 0) && F.fetches == 0);
+    rom_fw_status_tail(tail, sizeof tail, &g, &u);
+    CHECK(strstr(tail, "\"firmwareUpdateError\":\"refused: release 0.3.0 failed on this board\""));
+    // A higher sequence: a new release, taken.
+    offer_json(upd, sizeof upd, "0.3.1", 3, sizeof g_img, KEY_ID);
+    poll_body(body, sizeof body, 8, upd);
+    rom_fw_take(&g, body);
+    rom_fw_handle(&g, &u, st.installed_sequence, KEY_ID, g_pk, note, sizeof note);
+    CHECK(u.phase == FWU_QUEUED);
+    fwu_step(&u, &OPS, &st, true, 0);
+    fwu_step(&u, &OPS, &st, true, 0);
+    CHECK(F.fetches == 1 && !strcmp(F.fetched, "0.3.1") && u.phase == FWU_STAGED);
+    // A plain or confirmed boot notes nothing.
+    rom_fw_t h;
+    rom_fw_init(&h, 1);
+    CHECK(!rom_fw_note_boot(&h, &before, FW_BOOT_CONFIRMED_LATE) && !rom_fw_note_boot(&h, &before, FW_BOOT_CLEAN));
+    CHECK(h.bad.sequence == 0);
+    return 0;
+}
+
 int main(void) {
     uint8_t seed[32];
     for (int i = 0; i < 32; i++) seed[i] = (uint8_t)(i * 7 + 1);
@@ -340,7 +402,7 @@ int main(void) {
     sha256_hex(d, g_img_sha);
     int (*tests[])(void) = {test_take_lifts_the_update, test_offer_runs_the_updater_through_the_ops,
                             test_a_bad_download_fails_and_is_reported, test_refusals, test_sync_cancel_and_repair,
-                            test_trial_reports_applying};
+                            test_trial_reports_applying, test_a_failed_release_is_not_taken_again};
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
         if (tests[i]()) return 1;
     printf("test_fw: %u tests passed\n", (unsigned)(sizeof tests / sizeof tests[0]));

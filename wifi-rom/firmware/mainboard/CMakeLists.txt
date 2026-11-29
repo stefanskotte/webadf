@@ -154,8 +154,15 @@ endif ()
 set_source_files_properties(${ALTCP_TLS_SRC} PROPERTIES
   COMPILE_OPTIONS "-Wno-unused-result" COMPILE_DEFINITIONS "MBEDTLS_ALLOW_PRIVATE_ACCESS")
 
-pico_add_extra_outputs(wifirom_main)   # wifirom_main.bin: the release's OTA image (the signed one)
-# wifirom_main_install's outputs: pico_add_extra_outputs minus the .uf2 (and its PICO_TARGET_NAME).
+# Outputs: the .bin (wifirom_main.bin: the release's OTA image, the signed one), the map and the disassembly -- NO .uf2
+# for either build. The only UF2s are wifirom_main_pt.uf2 and wifirom-main-install.uf2 below: a UF2 of the TBYB image,
+# dropped on the BOOTSEL drive, would leave the board in BOOTSEL. Both names pinned to "wifirom_main" (what
+# pico_add_extra_outputs would have defined), so the two .bin files differ only in the TBYB bit and the hash.
+target_compile_definitions(wifirom_main PRIVATE PICO_TARGET_NAME="wifirom_main")
+picotool_postprocess_binary(wifirom_main)
+pico_add_bin_output(wifirom_main)
+pico_add_map_output(wifirom_main)
+pico_add_dis_output(wifirom_main)
 picotool_postprocess_binary(wifirom_main_install)
 pico_add_bin_output(wifirom_main_install)
 pico_add_map_output(wifirom_main_install)

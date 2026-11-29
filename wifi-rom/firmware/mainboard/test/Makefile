@@ -35,7 +35,7 @@ test_link_retry: test_link_retry.c $(SRC)/link_retry.c $(SRC)/link_retry.h $(SRC
 # fw_update, fw_stage, fw_apply; the vendored Monocypher for the signatures, built once without the warnings).
 MONO := $(FLOPPY)/vendor/monocypher
 FWSRC := $(SRC)/rom_fw.c $(FLOPPY)/fw_offer.c $(FLOPPY)/fw_verify.c $(FLOPPY)/fw_update.c $(FLOPPY)/fw_stage.c \
-         $(FLOPPY)/fw_apply.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
+         $(FLOPPY)/fw_apply.c $(FLOPPY)/fw_trial.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c $(ADAPTER)/crc32.c
 mono.o: $(MONO)/monocypher.c
 	$(CC) -std=c11 -O1 -w -c -o $@ $<
 mono-ed25519.o: $(MONO)/monocypher-ed25519.c

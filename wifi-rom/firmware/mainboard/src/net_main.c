@@ -114,6 +114,22 @@ static char s_rom_sent[sizeof s_rom_json];   // as last sent in a status
 // FW_MAX_IMAGE_BYTES), the update record (fw_state: flash, the third sector from the top), the updater, its wire.
 static __uninitialized_psram("fwstage") uint8_t s_fw_stage[FW_MAX_IMAGE_BYTES];
 static fw_state_t s_fst;
+// The release that failed on this board (rom_fw.h rom_fw_bad_t): a sector of its own, the fifth from the top -- unused
+// on this board (the floppy's drive_store there), inside the top sectors the install UF2 never writes, outside both
+// partitions.
+#include "hardware/flash.h"
+#include "hardware/address_mapped.h"
+#define FW_BAD_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - 5 * FLASH_SECTOR_SIZE)
+static void fw_bad_program(void *page) {
+    flash_range_erase(FW_BAD_FLASH_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(FW_BAD_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
+}
+static bool fw_bad_save(const rom_fw_bad_t *b) {
+    static uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, 0xFF, sizeof page);
+    rom_fw_bad_encode(b, page);
+    return flash_safe_execute(fw_bad_program, page, 1000) == PICO_OK;
+}
 static fwu_t s_fwu;
 static rom_fw_t s_fw;
 static bool s_fw_reboot_owed;         // the update is written: reboot into it once its last report is in
@@ -198,6 +214,9 @@ bool net_reboot_overdue(void) {
 }
 
 void net_reboot_now(void) {
+    // Core1's loop feeds the watchdog (fw_rom_service): it would keep pushing the 10 ms reset below back for as long as
+    // it runs. Released first, it never feeds again (one-way), so the reset comes at once.
+    fw_rom_release_watchdog();
     if (s_reboot == NET_REBOOT_BOOTSEL) reset_usb_boot(0, 0);
     watchdog_reboot(0, 0, 10);
     for (;;) tight_loop_contents();
@@ -687,7 +706,9 @@ void net_fw_boot(void) {
     // updateProtocol only from a build that can update itself: a partitioned board (the first-install UF2) with the
     // PSRAM stage. An old, unpartitioned install says nothing, and the server never offers it an update.
     rom_fw_init(&s_fw, stage_ok && fw_rom_booted_partition() >= 0 ? 1 : 0);
+    rom_fw_bad_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + FW_BAD_FLASH_OFFSET), &s_fw.bad);
     if (!fw_rom_trial_boot()) {
+        const fw_state_t before = s_fst;
         // The one place an update's pending record is settled: a bought image comes back here as a plain boot
         // (CONFIRMED_LATE); the old image running again means the new one never proved itself (REVERTED: reported).
         static char why[FWU_ERROR_MAX + 1];
@@ -698,7 +719,16 @@ void net_fw_boot(void) {
             wf_logf(WF_INFO, "fw: update to %s confirmed (sequence %lu)", WIFIROM_FW_VERSION,
                     (unsigned long)s_fst.installed_sequence);
         if (b == FW_BOOT_REVERTED) { fwu_fail(&s_fwu, why); wf_logf(WF_WARN, "fw: %s", why); }
+        // A revert names the release that failed: never installed again (rom_fw_handle refuses its sequence).
+        if (rom_fw_note_boot(&s_fw, &before, b)) {
+            bool saved = fw_bad_save(&s_fw.bad);
+            wf_logf(saved ? WF_INFO : WF_ERR, "fw: release %s (sequence %lu) failed here: %s", s_fw.bad.version,
+                    (unsigned long)s_fw.bad.sequence, saved ? "not taken again" : "NOT saved");
+        }
     }
+    if (s_fw.bad.sequence)
+        wf_logf(WF_INFO, "fw: release %s (sequence %lu) failed on this board: refused if offered",
+                s_fw.bad.version, (unsigned long)s_fw.bad.sequence);
     wf_logf(WF_INFO, "fw: %s, partition %d%s, updateProtocol %d (stage %s), installed sequence %lu",
             WIFIROM_FW_VERSION, fw_rom_booted_partition(), fw_rom_trial_boot() ? " (TRIAL)" : "",
             s_fw.update_protocol, stage_ok ? "ok" : "MISSING", (unsigned long)s_fst.installed_sequence);

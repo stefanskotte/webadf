@@ -15,9 +15,25 @@
  */
 #include <stdbool.h>
 #include <stdint.h>
+#include "fw_trial.h"
 #include "fw_update.h"
 
 #define ROM_FW_UPDATE_JSON_BYTES 512   // as the floppy's DC_FW_UPDATE_JSON_BYTES: the offer is ~400 bytes
+
+// The release that failed on this board: its trial gave up (no status heard in 5 minutes, a version mismatch, ...) and
+// the boot ROM went back to the old image. Kept in flash (net_main.c: its own sector, the fifth from the top) so an
+// offer of the SAME release is refused instead of installed, failed and reverted again, round after round, whatever
+// the server keeps sending; a higher sequence is a new release and is taken. The floppy's fw_state record is left as
+// it is (shared format): this is the main board's own record beside it.
+typedef struct {
+    uint32_t sequence;   // 0: none
+    char version[65];
+} rom_fw_bad_t;
+#define ROM_FW_BAD_RECORD_BYTES 80
+// Layout (little-endian): "RFB1", sequence, version NUL-padded (68), CRC-32 over [4..75]. Decode: false (and *out
+// zeroed) for anything else (an erased sector included).
+void rom_fw_bad_encode(const rom_fw_bad_t *b, uint8_t out[ROM_FW_BAD_RECORD_BYTES]);
+bool rom_fw_bad_decode(const uint8_t *p, rom_fw_bad_t *out);
 
 typedef struct {
     int update_protocol;            // 1: this board can update itself (partitioned, a PSRAM stage); 0: says nothing
@@ -31,6 +47,7 @@ typedef struct {
     bool offer_present;             // an `update` object came with it
     bool malformed;                 // an `update` that is there but could not be lifted (never read as a cancel)
     char update_json[ROM_FW_UPDATE_JSON_BYTES];
+    rom_fw_bad_t bad;               // the release that failed here (loaded at boot; rom_fw_note_boot)
 } rom_fw_t;
 
 void rom_fw_init(rom_fw_t *f, int update_protocol);
@@ -41,12 +58,17 @@ void rom_fw_init(rom_fw_t *f, int update_protocol);
 void rom_fw_take(rom_fw_t *f, char *body);
 
 // Acts on what rom_fw_take found, if it is fresh: the offer is parsed (fw_offer_parse), checked against the signing
-// key and the installed sequence (fw_check_offer_with_key: anti-rollback, the ed25519 signature) and handed to the
+// key and the installed sequence (fw_check_offer_with_key: anti-rollback, the ed25519 signature), refused if it is
+// the release that already failed here (f->bad: "refused: release <v> failed on this board"), and handed to the
 // updater (fwu_on_instruction), or refused (fwu_refuse), or a cancel. True when an instruction was handled: the ack
 // moved, a status report is owed (and the updater must wait for it: rom_fw_handle's ack must land before a flash
 // write). note (cap bytes) gets one line for the log ("" when nothing happened).
 bool rom_fw_handle(rom_fw_t *f, fwu_t *u, uint32_t installed_sequence, const char *key_id, const uint8_t pubkey[32],
                    char *note, int cap);
+
+// At boot, with the update record as it was BEFORE fw_boot_reconcile and what that came to: a revert names the
+// release that failed (pending_sequence/pending_version) as f->bad. True when f->bad changed (to be saved).
+bool rom_fw_note_boot(rom_fw_t *f, const fw_state_t *before, fw_boot_t outcome);
 
 // The board paired again (a new device row, its cursor starting at 0): an offer the old row sent no longer applies.
 void rom_fw_repaired(rom_fw_t *f, fwu_t *u);
