@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "banner_layout.h"
-#include "banner_rom.h"
 #include "hardware/sync.h"
 #include "pico/time.h"
 #include "rom_bus.h"
@@ -12,8 +11,8 @@
 #include "menu_config.h"
 #include "menu_layout.h"
 #include "menu_run.h"
+#include "menu_rom.h"
 #include "peek_rom.h"
-#include "topaz.h"
 
 #ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
 uint32_t wifirom_sim_fine_us(void);
@@ -27,27 +26,23 @@ void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands b
 
 #define MENU_IDLE_US 15000000u   // SW_MENU: leave after this long with no byte accepted
 
-enum { PROG_NONE, PROG_MENU = 2 };   // romswitch_t.trap_prog (1 was the spike's)
+// romswitch_t.trap_prog: which program the trap leads to, or the quick-switch banner's state (1 was the spike's).
+// PROG_BANNER: the banner (menu.S in banner mode) is in the table, its next start not seen yet (installed at the second
+// reset of a pair, re-armed after a reset while it ran, or parked by the trap); PROG_BANNER_RUN: it runs (its state is
+// menu_run_state(), in the table).
+enum { PROG_NONE, PROG_MENU = 2, PROG_BANNER = 3, PROG_BANNER_RUN = 4 };
 
 #define BLOCK_IDX   (BANNER_BLOCK / 2)
 #define BLOCK_WORDS (BANNER_BLOCK_SIZE / 2)
 #define FINAL_IDX   (BANNER_FINAL / 2)
 #define FINAL_WORDS (BANNER_FINAL_SIZE / 2)
 #define MAGIC_IDX   (BANNER_MAGIC / 2)
-#define KEYS_IDX    (BANNER_KEYS / 2)
+#define CHAN_IDX    (MENU_CHAN / 2)
 #define SAY_IDX     (PEEK_SAY / 2)
 #define PK_IDX      (PEEK_PARAMS / 2)
 _Static_assert(PEEK_TRIG_RMB == MENU_TRIGGER_RMB && PEEK_TRIG_HELP == MENU_TRIGGER_HELP && PEEK_TRIG_LMB == MENU_TRIGGER_LMB &&
                PEEK_TRIG_DEL == MENU_TRIGGER_DEL && PEEK_TRIG_KEYS == MENU_TRIGGER_KEYS && PEEK_KEY_COUNT == MENU_KEY_MAX,
                "peek.S's trigger bits and keys are menu_config.h's");
-
-#define TEXT_COLS   16   // 8 sprites x 16 pixels, 8-pixel glyphs
-#define TEXT_LINES  4   // position, name, version, key hint
-#define LINE_ROWS   16   // 8 glyph rows, each shown twice
-#define GAP_ROWS    6
-#define BITMAP_ROWS (TEXT_LINES * LINE_ROWS + (TEXT_LINES - 1) * GAP_ROWS)
-#define TEXT_X      (0x81 + (320 - TEXT_COLS * 8) / 2)   // first sprite's horizontal position
-#define TEXT_Y      (0x90 - BITMAP_ROWS / 2)
 
 static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static rom_info_t *info_for(romswitch_t *s, int i);
@@ -198,13 +193,7 @@ static void put_entry_range(const rom_entry_t *e, uint32_t from, uint32_t n) {
 
 
 // ---------------------------------------------------------------------------------------------------
-// Banner text, in Topaz 8 taken from a Kickstart image in the store (never shipped with the firmware).
-
-static bool scan_topaz(const rom_entry_t *e, topaz_t *t) {
-    return e->kick && topaz_scan(rom_entry_data(e), e->size, t);
-}
-
-// The cached facts about entry i (CRC, font), computing them now if the background hasn't yet.
+// The cached facts about entry i (its CRC check), computing them now if the background hasn't yet.
 static rom_info_t *info_for(romswitch_t *s, int i) {
     const rom_entry_t *e = &s->entries[i];
     rom_info_t *free_slot = NULL;
@@ -215,13 +204,7 @@ static rom_info_t *info_for(romswitch_t *s, int i) {
     }
     rom_info_t *f = free_slot ? free_slot : &s->info[i % ROM_STORE_MAX];
     memset(f, 0, sizeof *f);
-    topaz_t t;
     f->crc_ok = rom_entry_crc_ok(e);
-    if ((f->has_font = scan_topaz(e, &t))) {
-        f->font_data = t.data;
-        f->font_loc = t.loc;
-        f->font_modulo = t.modulo;
-    }
     f->offset = e->offset;
     f->crc32 = e->crc32;
     return f;
@@ -234,117 +217,43 @@ static bool cached(const romswitch_t *s, int i) {
     return false;
 }
 
-static bool find_topaz(romswitch_t *s, int i, topaz_t *t) {
-    rom_info_t *f = info_for(s, i);
-    if (!f->has_font) return false;
-    *t = (topaz_t){rom_entry_data(&s->entries[i]), f->font_data, f->font_loc, f->font_modulo, 0x20, 0xff};
-    return true;
+// The quick-switch banner (menu_layout.h, banner mode: menu.S on a 6 KB region of chip RAM, backed up and put back as
+// the boot menu's 32 KB) into the table: words 0-3 and the block, as the sprite banner before it (the rest keeps the
+// image until the program starts). It shows entry s->next.
+static void install_banner(romswitch_t *s) {
+    menu_run_install(false, MENU_MODE_BANNER);
+    s->trap_prog = PROG_BANNER;
 }
 
-// A fallback for images without Topaz: digits, '.', '/', space; 5x7 in an 8x8 cell.
-static uint8_t tiny_row(uint8_t c, int y) {
-    static const uint8_t digits[10][7] = {
-        {0x70, 0x88, 0x98, 0xa8, 0xc8, 0x88, 0x70}, {0x20, 0x60, 0x20, 0x20, 0x20, 0x20, 0x70},
-        {0x70, 0x88, 0x08, 0x30, 0x40, 0x80, 0xf8}, {0xf8, 0x10, 0x20, 0x10, 0x08, 0x88, 0x70},
-        {0x10, 0x30, 0x50, 0x90, 0xf8, 0x10, 0x10}, {0xf8, 0x80, 0xf0, 0x08, 0x08, 0x88, 0x70},
-        {0x30, 0x40, 0x80, 0xf0, 0x88, 0x88, 0x70}, {0xf8, 0x08, 0x10, 0x20, 0x40, 0x40, 0x40},
-        {0x70, 0x88, 0x88, 0x70, 0x88, 0x88, 0x70}, {0x70, 0x88, 0x88, 0x78, 0x08, 0x10, 0x60}};
-    if (y >= 7) return 0;
-    if (c >= '0' && c <= '9') return digits[c - '0'][y];
-    if (c == '.') return y == 6 ? 0x20 : 0;
-    static const uint8_t slash[7] = {0x08, 0x08, 0x10, 0x20, 0x40, 0x80, 0x80};
-    if (c == '/') return slash[y];
-    return 0;
-}
-
-// Draws straight into the banner's bitmap in the table (program RAM is too small for a copy).
-static void render(const char lines[TEXT_LINES][TEXT_COLS + 1], const topaz_t *t) {
-    const uint32_t b = BANNER_BITMAP / 2;
-    for (uint32_t i = 0; i < BITMAP_ROWS * 16; i++) rom_table_put(b + i, 0);
-    for (int l = 0; l < TEXT_LINES; l++) {
-        int len = (int)strlen(lines[l]), x0 = (TEXT_COLS - len) * 4;
-        for (int y = 0; y < 8; y++) {
-            for (int c = 0; c < len; c++) {
-                uint8_t g = t ? topaz_row(t, (uint8_t)lines[l][c], y) : tiny_row((uint8_t)lines[l][c], y);
-                for (int x = 0; x < 8; x++) {
-                    if (!(g & (0x80 >> x))) continue;
-                    int px = x0 + c * 8 + x;
-                    for (int dy = 0; dy < 2; dy++) {
-                        int row = l * (LINE_ROWS + GAP_ROWS) + y * 2 + dy;
-                        uint32_t w = b + row * 16 + (px / 16) * 2;   // SPRxDATA; SPRxDATB stays 0
-                        rom_table_put(w, rom_table_get(w) | (uint16_t)(0x8000 >> (px % 16)));
-                    }
-                }
-            }
-        }
-    }
-}
-
-// Writes the banner, announcing entry `next`, over words 0-3 and the banner block.
-static void install_banner(romswitch_t *s, int next) {
-    const rom_entry_t *e = &s->entries[next];
-    char lines[TEXT_LINES][TEXT_COLS + 1];
-    topaz_t t;
-    bool font = find_topaz(s, next, &t) || (s->current >= 0 && find_topaz(s, s->current, &t));
-    const char *name = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;
-    listing_t l = listing(s);
-    int pos = rom_listed_position(s->entries, s->count, next, l.def, l.run, hidden_cb, &l);
-    int total = rom_listed_count(s->entries, s->count, l.def, l.run, hidden_cb, &l);
-    if (font) {
-        snprintf(lines[0], sizeof lines[0], "ROM %d of %d", pos, total);
-        snprintf(lines[1], sizeof lines[1], "%s", name ? name : (e->kick ? "Kickstart" : "ROM image"));
-        if (e->kick) snprintf(lines[2], sizeof lines[2], "%u.%u%s", e->ver, e->rev, next == s->current ? " (now)" : "");
-        else snprintf(lines[2], sizeof lines[2], "%08lx", (unsigned long)e->crc32);
-        if (total <= 9) snprintf(lines[3], sizeof lines[3], "<- -> 1-%d Return", total);
-        else snprintf(lines[3], sizeof lines[3], "<- ->   Return");
-    } else {
-        snprintf(lines[0], sizeof lines[0], "%d/%d", pos, total);
-        lines[1][0] = 0;
-        if (e->kick) snprintf(lines[2], sizeof lines[2], "%u.%u", e->ver, e->rev);
-        else lines[2][0] = 0;
-        lines[3][0] = 0;
-    }
-
-    for (int i = 0; i < 4; i++) rom_table_put(i, banner_head[i]);
-    for (uint32_t i = 0; i < BLOCK_WORDS; i++) rom_table_put(BLOCK_IDX + i, banner_block[i]);
-    render(lines, font ? &t : NULL);
-    uint32_t p = BANNER_PARAMS / 2;
-    rom_table_put(p + BP_COLOR_BG / 2, 0x0036);
-    rom_table_put(p + BP_COLOR_TEXT / 2, 0x0fff);
-    rom_table_put(p + BP_FRAMES / 2, 400 - 1);   // 8 s on PAL, 6.7 s on NTSC: time to read it, or reset again to step on
-    rom_table_put(p + BP_YSTART / 2, TEXT_Y);
-    rom_table_put(p + BP_ROWS / 2, BITMAP_ROWS - 1);
-    for (int i = 0; i < 8; i++) {
-        uint32_t h = TEXT_X + 16 * i;
-        rom_table_put(p + BP_SPRPOS / 2 + i, (uint16_t)((TEXT_Y & 0xff) << 8 | (h >> 1)));
-        rom_table_put(p + BP_SPRCTL / 2 + i, (uint16_t)(((TEXT_Y + BITMAP_ROWS) & 0xff) << 8 | (h & 1)));
-    }
-    printf("switch    banner: \"%s\" / \"%s\" / \"%s\"%s\n", lines[0], lines[1], lines[2], font ? "" : " (no Topaz)");
-    (void)lines[3];
-}
-
-// Puts the current image back over what the banner used.
-static void remove_banner(const romswitch_t *s) {
-    const rom_entry_t *e = &s->entries[s->current];
-    put_entry_range(e, 0, 4);
-    put_entry_range(e, BLOCK_IDX, BLOCK_WORDS);
-}
+// Puts the current image back over everything the banner used (its program's words, and the table's scratch area,
+// screen and channel once it has run).
+static void remove_banner(const romswitch_t *s) { put_entry_range(&s->entries[s->current], 0, ROM_TABLE_WORDS); }
 
 // ---------------------------------------------------------------------------------------------------
 // The banner run, as a state machine: romswitch_read() sees ROM reads (every read in the emulator; on
 // the adapter, the DMA's last address sampled in a tight loop: a 68000 read lasts over 500 ns), and
 // romswitch_poll() keeps time.
 //
-//   IDLE -> ARMED       banner in the table, machine still quiet (held in reset, or between two resets)
-//   ARMED -> SHOWING    ROM reads again: the banner runs. A reset while it shows steps to the next image.
-//   SHOWING -> RELEASING  it read MAGIC from its last loop: the new image goes in around that loop
+//   IDLE -> ARMED       banner in the table (PROG_BANNER), machine still quiet (held in reset, or between two resets)
+//   ARMED -> SHOWING    ROM reads again; at the first fetch in the program's code it runs (PROG_BANNER_RUN): it backs
+//                       up its region over the channel (menu_run.c), shows the strip, sends keys and ticks
+//   SHOWING, a reset    steps to the next image: the program, started again, restores (or, not confirmed, leaves) and
+//                       goes to FINAL; there it is re-armed (PROG_BANNER) and released, and backs up again
+//   SHOWING -> RELEASING  it read MAGIC from its last loop with a choice (or none): the new image goes in around that
+//                       loop (or the boot menu: romswitch_menu)
 //   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
 enum { SW_IDLE = ROMSWITCH_IDLE, SW_ARMED = ROMSWITCH_ARMED, SW_SHOWING = ROMSWITCH_SHOWING,
        SW_RELEASING = ROMSWITCH_RELEASING, SW_TRAP = ROMSWITCH_TRAP, SW_PEEK = ROMSWITCH_PEEK, SW_MENU = ROMSWITCH_MENU };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
-static bool banner_word(uint32_t idx) { return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS); }
+// A word the banner's program reads: words 0-3, the block, its screen, the backup and the channel (MENU_SCREEN up to the
+// channel's end: the restore reads the backup, the backup the channel). Any other read before it runs: no reset after
+// all, the OS (or a program) reads its ROM.
+static bool banner_word(uint32_t idx) {
+    return idx < 4 || (idx >= BLOCK_IDX && idx < BLOCK_IDX + BLOCK_WORDS) ||
+           (idx >= MENU_SCREEN / 2 && idx < CHAN_IDX + MENU_CHAN_WORDS);
+}
 
 static void finish(romswitch_t *s, run_result_t r) {
     s->phase = SW_IDLE;
@@ -382,32 +291,6 @@ static void finish(romswitch_t *s, run_result_t r) {
     }
     s->last_reads = rom_bus_reads();
     s->quiet_since = now_ms();
-}
-
-// A key read in the banner's key window (raw Amiga key code): step, jump to a number, or keep the current; Help or
-// the right button: the boot menu, at the banner's hand-over (it goes to its last loop now).
-static void on_key(romswitch_t *s, uint8_t code) {
-    static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
-    int to = -1, n = -1;
-    if (code == BANNER_KEY_HELP || code == BANNER_KEY_RMB) {
-        if (s->trap_prog != PROG_MENU) printf("switch    banner: %s: the boot menu\n", code == BANNER_KEY_HELP ? "Help" : "right button");
-        s->trap_prog = PROG_MENU;   // romswitch_read, at MAGIC: romswitch_menu(s, true, s->next)
-        return;
-    }
-    if (code == 0x4e || code == 0x4d) to = step_servable(s, s->next, 1);        // right, down
-    else if (code == 0x4f || code == 0x4c) to = step_servable(s, s->next, -1);  // left, up
-    else if (code == 0x45) to = s->current;                                     // Esc: keep the current one
-    else if (code >= 0x01 && code <= 0x0a) n = code == 0x0a ? 10 : code;        // 1-9, 0 = 10
-    else for (int d = 0; d < 10; d++) if (pad[d] == code) n = d ? d : 10;
-    if (n > 0) {   // the n-th image the banner lists (servable, not hidden), in menu order (rom_store_order)
-        listing_t l = listing(s);
-        int i = rom_listed_nth(s->entries, s->count, n, l.def, l.run, hidden_cb, &l);
-        if (i >= 0 && usable(s, &l, i)) to = i;
-    }
-    if (to < 0 || to == s->next) return;
-    s->next = to;
-    install_banner(s, to);
-    s->keys++;
 }
 
 // The CPU sits in the last loop (FINAL), polling MAGIC: load image `next` everywhere except that loop and
@@ -457,10 +340,10 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
     int n = 0;
     code[n++] = 0x46fc; code[n++] = 0x2700;                 // move.w #$2700,sr  (from user mode: a privilege
                                                             //   violation, whose handler is in ROM: caught again)
-    if (s->trap_prog == PROG_MENU) code[n++] = TRAP_LOOP;   // bra.s *: parked, see TRAP_MENU_WAIT
+    if (s->trap_banner) code[n++] = TRAP_LOOP;              // bra.s *: parked, see TRAP_MENU_WAIT
     if (s->trap_banner) {
         code[n++] = 0x4e70;                                 // reset             (the chips, as at power-on)
-        code[n++] = 0x4ef9; code[n++] = banner_head[2]; code[n++] = banner_head[3];   // jmp banner entry (the menu's too)
+        code[n++] = 0x4ef9; code[n++] = menu_head[2]; code[n++] = menu_head[3];   // jmp the program's entry
     } else {
         uint32_t final = BANNER_ROM_BASE + BANNER_FINAL;
         code[n++] = 0x41f9; code[n++] = 0x00f8; code[n++] = 0x0002;                       // lea $F80002,a0
@@ -493,19 +376,18 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner) {
     } else if (i < 0 || i >= s->count || !usable(s, &l, i)) {
         return false;
     }
-    s->trap_banner = banner;
-    s->trap_prog = PROG_NONE;
+    s->trap_banner = banner;   // the banner: menu.S in banner mode, as the boot menu's trap (romswitch_menu)
+    s->trap_prog = banner ? PROG_BANNER : PROG_NONE;
     s->peek = PEEK_NONE;   // (a watch for the start-up check: nothing of it is in the table)
     s->restarting = !banner;
     s->next = i;
     // The field. The vector table points into it too: once the chips are reset (OVL set) the vectors are
-    // read from here, and an odd or wild one would end in a double bus fault, which only /HALT undoes.
+    // read from here, and an odd or wild one would end in a double bus fault, which only /HALT undoes. For the banner
+    // the whole table, the block too: its program goes in once the CPU is caught and parked (trap_read), as the menu's.
     for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
     for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
-    if (banner) {
-        install_banner(s, i);
-    } else {
-        for (uint32_t w = 0; w < FINAL_WORDS; w++) rom_table_put(FINAL_IDX + w, banner_block[FINAL_IDX - BLOCK_IDX + w]);
+    if (!banner) {
+        for (uint32_t w = 0; w < FINAL_WORDS; w++) rom_table_put(FINAL_IDX + w, menu_block[FINAL_IDX - BLOCK_IDX + w]);
         rom_table_put(MAGIC_IDX, BANNER_MARKER);
     }
     s->trap_n = 0;
@@ -532,11 +414,11 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
     s->restarting = true;
     s->next = start_idx;
     if (from_banner) {
-        // The banner sits in its last loop, polling MAGIC: put the menu program in around that loop (the rest of the
-        // table keeps the running image, which the banner had put back around itself), then release it. It does
-        // RESET + JMP $F80002, which is now the menu's word 1: jmp entry. menu_run_start puts the menu's own FINAL
-        // and MAGIC in once it runs.
-        menu_run_install(true);
+        // The banner (its RAM put back) or the start-up check sits in its last loop, polling MAGIC: put the menu
+        // program in around that loop (the same program as the banner's, in menu mode: parameters cleared), then
+        // release it. It does RESET + JMP $F80002, which is now the menu's word 1: jmp entry. menu_run_start puts the
+        // menu's own FINAL and MAGIC in once it runs (the banner's state in the table's scratch goes then).
+        menu_run_install(true, MENU_MODE_MENU);
         rom_table_put(MAGIC_IDX, (uint16_t)~BANNER_MARKER);
         if (peek)
             printf("switch    start-up check: into the boot menu (entry %d highlighted, entry %d on a Cancel; check ran %lu us)\n",
@@ -605,6 +487,60 @@ static void menu_hand_over(romswitch_t *s) {
     hand_over(s);
 }
 
+// ---- the quick-switch banner's program (menu.S in banner mode; menu_run.c)
+
+// The program's first fetch in its code since it was put in (or re-armed): it runs. Its state goes into the table's
+// scratch, with which images it lists and which may be chosen (romswitch's own rules: listed, usable), entry s->next
+// shown.
+static void banner_start(romswitch_t *s, uint32_t idx) {
+    listing_t l = listing(s);
+    uint32_t lm = 0, um = 0;
+    for (int i = 0; i < s->count && i < 32; i++) {
+        if (listed(s, &l, i)) lm |= 1u << i;
+        if (usable(s, &l, i)) um |= 1u << i;
+    }
+    wifirom_sim_menu_event(0);
+    menu_run_t *r = menu_run_state();
+    menu_run_start_banner(r, s->entries, s->count, s->current, s->next, lm, um);
+    r->t_last = fine_us();
+    if (s->phase != SW_SHOWING) s->phase_since = now_ms();   // (from the trap; re-armed: shown since the first)
+    s->phase = SW_SHOWING;
+    s->trap_prog = PROG_BANNER_RUN;
+    s->banner_in_reset = false;
+    s->reset_end = 0x80000000u;   // the banner's own resets don't count towards another pair
+    s->probing = false;
+    printf("switch    banner: running, entry %d shown (seen at word %05lx)\n", s->next, (unsigned long)idx);
+}
+
+// The program is in its FINAL loop (or lost). A reset while it ran (again): re-armed, released, it backs up again and
+// shows the image stepped to. Otherwise its choice goes in around the loop: an image (saved as the default: the
+// banner's hand-over is the Amiga's own choice, as ever; Esc's is the running one), or the boot menu; or, with no
+// choice (the backup didn't check, the channel was lost, held in reset too long), the running image.
+static void banner_hand_over(romswitch_t *s) {
+    menu_run_t *r = menu_run_state();
+    s->shown_ms = now_ms() - s->phase_since;
+    if (r->again && !r->cancel) {
+        printf("switch    banner: %s after a reset: again, showing entry %d\n",
+               r->status == MR_LEFT ? "left (RAM untouched)" : r->result == MENU_RES_PASS ? "restored" : "restore NOT checked",
+               s->next);
+        menu_run_rearm();
+        s->trap_prog = PROG_BANNER;
+        rom_table_put(MAGIC_IDX, (uint16_t)~BANNER_MARKER);   // RESET + JMP $F80002: its entry again
+        return;
+    }
+    wifirom_sim_menu_event(1);
+    menu_run_log(r);
+    s->keys += r->keys;
+    int i;
+    menu_action_t a = menu_run_banner_outcome(r, &i);
+    int j = a == MA_CANCEL ? -1 : menu_entry_now(s, r, i);
+    s->trap_prog = PROG_NONE;
+    if (a == MA_MENU && romswitch_menu(s, true, j >= 0 ? j : s->current)) return;
+    if (a == MA_CANCEL) printf("switch    banner: no choice made: back to entry %d\n", s->current);
+    s->next = a == MA_BOOT && j >= 0 ? j : s->current;
+    hand_over(s);
+}
+
 static void trap_read(romswitch_t *s, uint32_t idx) {
     if (!s->trap_banner && idx == MAGIC_IDX) {          // in the last loop, in supervisor mode: hand over
         s->shown_ms = now_ms() - s->phase_since;
@@ -615,6 +551,10 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
     // CPU, released, is the only way into it); then any fetch in its code counts (on the adapter,
     // sampling may miss the single fetch of the entry word; the emulator sees it). Before the catch the block is the
     // field: a fetch there is the OS's own, looping harmlessly, never the menu.
+    if (s->trap_prog == PROG_BANNER && s->trap_at == TRAP_MENU_IN && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+        banner_start(s, idx);   // the banner (RESTART 0xfc), the same way in
+        return;
+    }
     if (s->trap_prog == PROG_MENU && s->trap_at == TRAP_MENU_IN && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
         wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
@@ -628,28 +568,13 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         printf("switch    menu: running (entry seen at word %05lx)\n", (unsigned long)idx);
         return;
     }
-    if (s->trap_banner && s->trap_prog != PROG_MENU && s->trap_at != ~0u && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
-        // In the banner's code, once the CPU is caught (before, a fetch there is the OS's own; after, the catch's jmp
-        // is the way in): it runs from here. Any of its words, not only the entry: on the adapter, sampling may miss
-        // the entry's single fetch, and the banner would then run unseen until the trap's timeout pulled it away.
-        // Put the current image back around the banner (it reads only its own words), so the banner ends
-        // as any other: switched, or back to the current image.
-        const rom_entry_t *e = &s->entries[s->current];
-        for (uint32_t w = 4; w < BLOCK_IDX; w++) rom_table_put(w, rom_entry_word(e, w));
-        s->phase = SW_SHOWING;
-        s->phase_since = now_ms();
-        s->banner_in_reset = false;
-        s->reset_end = 0x80000000u;
-        s->probing = false;
-        return;
-    }
-    if (s->trap_prog == PROG_MENU && s->trap_at != ~0u && s->trap_at != TRAP_MENU_IN && idx >= s->trap_lo &&
-        idx < s->trap_hi) {
-        // In the menu's catch code: parked in its loop (the word and its prefetch) long enough, put the menu in.
+    if (s->trap_banner && s->trap_at != ~0u && s->trap_at != TRAP_MENU_IN && idx >= s->trap_lo && idx < s->trap_hi) {
+        // In the catch code: parked in its loop (the word and its prefetch) long enough, put the program in (the menu,
+        // or the banner).
         uint32_t w = s->trap_lo + TRAP_MENU_WAIT;
         if (idx != w && idx != w + 1) { s->trap_n = 0; return; }
         if (++s->trap_n < TRAP_STEADY) return;
-        menu_run_install(false);
+        menu_run_install(false, s->trap_prog == PROG_BANNER ? MENU_MODE_BANNER : MENU_MODE_MENU);
         rom_table_put(w, NOP);
         s->trap_at = TRAP_MENU_IN;
         s->trap_n = 0;
@@ -885,23 +810,16 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
         else if (idx - MENU_CHAN / 2 < MENU_CHAN_WORDS) menu_run_read(menu_run_state(), idx, fine_us());
         return;
     }
-    if (s->phase == SW_SHOWING && !s->banner_in_reset && idx >= KEYS_IDX && idx < KEYS_IDX + 128) {
-        // The banner reads the key's word twice, with instruction fetches between: act once per press.
-        uint32_t t = now_ms();
-        if (idx - KEYS_IDX != s->last_key || t - s->key_at > 50) on_key(s, (uint8_t)(idx - KEYS_IDX));
-        s->last_key = idx - KEYS_IDX;
-        s->key_at = t;
-        return;
-    }
     if (s->phase == SW_SHOWING && !s->banner_in_reset) {
-        if (idx == MAGIC_IDX) {
-            s->shown_ms = now_ms() - s->phase_since;
-            // Help or the right button asked for the boot menu: it goes in instead of the image.
-            if (s->trap_prog == PROG_MENU && romswitch_menu(s, true, s->next)) return;
-            s->trap_prog = PROG_NONE;
-            hand_over(s);
+        if (s->trap_prog == PROG_BANNER_RUN) {
+            if (idx == MAGIC_IDX) banner_hand_over(s);   // in its last loop
+            else if (idx - CHAN_IDX < MENU_CHAN_WORDS) menu_run_read(menu_run_state(), idx, fine_us());
+        } else if (idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+            // In its code (any of its words, not only the entry: on the adapter, sampling may miss the entry's single
+            // fetch): it runs from here.
+            banner_start(s, idx);
         } else if (!banner_word(idx)) {
-            finish(s, RUN_NOT_BANNER);
+            finish(s, RUN_NOT_BANNER);   // not a reset after all: the OS reads its ROM
         }
     } else if (s->phase == SW_RELEASING && !banner_in_hold(idx)) {
         // The CPU did RESET and jumped through the new ROM's $F80002: fill in the loop's words too.
@@ -1056,24 +974,66 @@ static void poll_core(romswitch_t *s) {
         return;
     }
     if (s->phase == SW_SHOWING || s->phase == SW_RELEASING) {
+        // The banner's program runs (its state in the table), or is in the table waiting for its start.
+        menu_run_t *r = s->phase == SW_SHOWING && s->trap_prog == PROG_BANNER_RUN ? menu_run_state() : NULL;
         if (moved && s->peek == PEEK_RELEASING) {
             reads_again(s, reads, t, quiet);   // the start-up check's hand-over: the reset that began it counts
         } else if (moved) {
             s->last_reads = reads;
             s->quiet_since = t;
-            if (s->banner_in_reset) { s->banner_in_reset = false; s->phase_since = t; }
+            if (s->banner_in_reset) {
+                s->banner_in_reset = false;
+                s->phase_since = t;
+                if (r) r->t_last = fine_us();
+            }
         } else if (s->phase == SW_SHOWING && !s->banner_in_reset && quiet >= ROMSWITCH_ARM_MS) {
-            s->banner_in_reset = true;   // reset while it shows: step on
-            s->trap_prog = PROG_NONE;    // (a Help just before the reset is forgotten)
-            s->next = next_servable(s, s->next);
-            install_banner(s, s->next);
-            s->steps++;
+            // A reset while it shows: step on. Running, the program starts again from its words 0-3 and restores
+            // (backup confirmed: RAM may hold the strip) or leaves (RAM untouched), as the menu's does
+            // (menu_run_reset); at its FINAL it is re-armed and backs up again (banner_hand_over). A choice already
+            // made (DONE: the restore under way) stands. Not running yet: it starts with the image stepped to.
+            s->banner_in_reset = true;
+            bool chosen = r && r->status == MR_DONE && !r->again;
+            if (r) menu_run_reset(r);
+            if (!chosen) {
+                // from the image it shows now (its keys may have moved it), found in the list as it is; stepped
+                // once already in this run (a reset in the restore that one brought): from that step
+                int from = r && !r->again ? menu_entry_now(s, r, r->b.next) : -1;
+                s->next = next_servable(s, from >= 0 ? from : s->next);
+                s->steps++;
+                if (r) r->again = true;
+            }
+            printf("switch    banner: reset while it %s: %s\n", r ? "ran" : "started",
+                   chosen ? "the choice made stands" : r && r->status == MR_DONE ? "it restores, then again, stepped on"
+                                                     : "again, stepped on (RAM untouched)");
         } else if (s->banner_in_reset && quiet >= ROMSWITCH_CANCEL_MS) {
-            finish(s, RUN_TIMEOUT);
-            return;
+            // Held in reset too long: back to the running image. With RAM borrowed (confirmed) the program has to
+            // restore it first: it stays, and its FINAL hands back. Otherwise the image goes in now.
+            if (!r || r->status != MR_DONE) { finish(s, RUN_TIMEOUT); return; }
+            if (!r->cancel) printf("switch    banner: held past %u s: back to entry %d once it has restored\n",
+                                   ROMSWITCH_CANCEL_MS / 1000, s->current);
+            r->cancel = true;
         }
-        if (s->phase == SW_SHOWING && !s->banner_in_reset && t - s->phase_since > 12000) finish(s, RUN_TIMEOUT);
-        else if (s->phase == SW_RELEASING && t - s->phase_since > 1000) {
+        if (s->phase == SW_SHOWING && !s->banner_in_reset && !r && t - s->phase_since > 12000) {
+            finish(s, RUN_TIMEOUT);   // in the table, never started
+        } else if (r && !s->banner_in_reset && fine_us() - r->t_last > MENU_IDLE_US) {
+            // No byte for MENU_IDLE_US: as the menu (below). Confirmed: never hand over (it would overwrite the
+            // backup); STATUS RESTORE, and the program restores first whatever it does next. Not: hand back now.
+            bool first = !r->stalled;
+            r->cancel = true;
+            if (menu_run_stalled(r)) {
+                if (first) {
+                    s->aborts++;
+                    printf("switch    banner: NO PROGRESS for %u s at byte %lu after the confirm: waiting for it to "
+                           "restore: reset the Amiga\n", MENU_IDLE_US / 1000000u, (unsigned long)r->bytes);
+                }
+                r->t_last = fine_us();
+            } else {
+                printf("switch    banner: no progress for %u s at byte %lu (RAM untouched): handing back\n",
+                       MENU_IDLE_US / 1000000u, (unsigned long)r->bytes);
+                s->aborts++;
+                banner_hand_over(s);
+            }
+        } else if (s->phase == SW_RELEASING && t - s->phase_since > 1000) {
             const rom_entry_t *e = &s->entries[s->next];
             put_entry_range(e, FINAL_IDX, FINAL_WORDS);
             rom_table_put(MAGIC_IDX, rom_entry_word(e, MAGIC_IDX));
@@ -1105,7 +1065,7 @@ static void poll_core(romswitch_t *s) {
             double_reset && quiet >= ROMSWITCH_ARM_MS) {
             s->next = next_servable(s, s->current);
             if (s->next != s->current) {
-                install_banner(s, s->next);
+                install_banner(s);
                 s->phase = SW_ARMED;
                 s->peek = PEEK_NONE;   // the banner, not the start-up check
                 printf("switch    second reset: banner in place\n");
@@ -1114,6 +1074,7 @@ static void poll_core(romswitch_t *s) {
         if (s->phase == SW_ARMED && quiet >= ROMSWITCH_CANCEL_MS) {
             remove_banner(s);
             s->phase = SW_IDLE;
+            s->trap_prog = PROG_NONE;
             s->gave_up = true;   // not again until the Amiga reads ROM (a crashed or switched-off machine stays quiet)
             s->cancels++;
             printf("switch    held past %u s: cancelled, keeping entry %d\n", ROMSWITCH_CANCEL_MS / 1000, s->current);
@@ -1124,15 +1085,14 @@ static void poll_core(romswitch_t *s) {
     reads_again(s, reads, t, quiet);
     s->peek = PEEK_NONE;   // (a watch that saw no vector fetch: the table was never touched)
     if (s->phase == SW_ARMED) {
-        s->phase = SW_SHOWING;           // reads again: the banner runs
-        s->trap_prog = PROG_NONE;
+        s->phase = SW_SHOWING;           // reads again: the banner starts (PROG_BANNER: at its first fetch in its code)
         s->phase_since = t;
         s->banner_in_reset = false;
         s->reset_end = 0x80000000u;      // the banner's own resets don't count towards another pair
         s->probing = false;
         return;
     }
-    // Meanwhile, get ready: CRC and font of one image per call, so a banner can go in quickly.
+    // Meanwhile, get ready: the CRC check of one image per call, so a banner can go in quickly.
     for (int i = 0; i < s->count; i++)
         if (rom_entry_servable(&s->entries[i]) && !cached(s, i)) { info_for(s, i); break; }
 }
@@ -1176,7 +1136,8 @@ void romswitch_poll(romswitch_t *s) {
             // 68000 re-reads a channel word until it is acked, so a gap costs turns, never a byte.
             uint64_t t0 = time_us_64();
             romswitch_busy_ms(s);
-            if (s->phase == SW_MENU) menu_run_busy(menu_run_state(), (uint32_t)(time_us_64() - t0));
+            if (s->phase == SW_MENU || (s->phase == SW_SHOWING && s->trap_prog == PROG_BANNER_RUN))
+                menu_run_busy(menu_run_state(), (uint32_t)(time_us_64() - t0));
         }
     }
     restore_interrupts(irq);

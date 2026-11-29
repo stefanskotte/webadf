@@ -53,7 +53,8 @@
  */
 #define MENU_DOUBLE_MS 400
 
-typedef enum { MA_NONE, MA_REDRAW, MA_BOOT, MA_SET_DEFAULT, MA_CANCEL } menu_action_t;
+// MA_MENU: the quick-switch banner's Help / right button (menu_banner_*): the boot menu instead.
+typedef enum { MA_NONE, MA_REDRAW, MA_BOOT, MA_SET_DEFAULT, MA_CANCEL, MA_MENU } menu_action_t;
 
 // A ROM: library entry, as the main board pages them in (link.c LIB_PAGE) and the cache keeps them (menu_run.c).
 #define MENU_LIB_NAME_MAX 32
@@ -145,3 +146,40 @@ bool menu_scrollable(const menu_t *m);
 void menu_slider(const menu_t *m, int *knob_y, int *knob_h);
 // Seconds the countdown has left, rounded up, or 0 if it isn't running.
 int menu_countdown_secs(const menu_t *m);
+
+/*
+ * The quick-switch banner (menu_layout.h, banner mode), pure: which image it shows ("ROM n of m", the name, the
+ * version, "(now)" on the running one), the keys and the countdown. Which entries it lists and which may be chosen are
+ * romswitch.c's rules (rom_listed.h, and an image must pass its CRC check), worked out by the caller and given as bit
+ * masks (bit i: entry i), so the model reads no flash and no config record.
+ *   Right / Down ($4E / $4D) and Left / Up ($4F / $4C): the next / previous chosable image, wrapping round (to the
+ *   running one too); 1-9 and 0 (= 10), the keypad's too: the n-th listed image, if it may be chosen; Return / Enter:
+ *   boot the one shown (MA_BOOT); Esc: keep the running one (next = current, MA_BOOT); Help ($5F): the boot menu
+ *   (MA_MENU), as is the right mouse button (menu_banner_right). Any other key does nothing; every key-down restarts
+ *   the countdown, a key-up (bit 7) is ignored.
+ *   The countdown: MENU_BANNER_MS after the first menu_banner_tick, or after the last key, it boots the one shown.
+ * Names: the config's name for the entry if it has one (as the menu shows it), else the Kickstart name.
+ */
+#define MENU_BANNER_MS 8000
+
+typedef struct {
+    const rom_entry_t *e;
+    const menu_config_t *c;     // names (NULL: none)
+    uint32_t listed, usable;    // bit i: entry i is listed ("ROM n of m", 1-9) / may be chosen
+    uint32_t tick_ms;
+    uint16_t remaining_ms;
+    uint8_t ne;
+    int8_t current, next;       // the running image (Esc), the one shown (what Return and the countdown boot)
+    bool ticking;
+} menu_banner_t;
+
+void menu_banner_init(menu_banner_t *b, const rom_entry_t *e, int n, const menu_config_t *c, uint32_t listed,
+                      uint32_t usable, int current, int next);
+menu_action_t menu_banner_key(menu_banner_t *b, uint8_t raw);
+menu_action_t menu_banner_right(menu_banner_t *b);
+menu_action_t menu_banner_tick(menu_banner_t *b, uint32_t now_ms);
+// "ROM n of m": the 1-based position of the one shown among the listed (at least 1), and how many are listed.
+int menu_banner_position(const menu_banner_t *b);
+int menu_banner_count(const menu_banner_t *b);
+// The name of entry idx as the banner and the menu show it (the config's, else the Kickstart name).
+const char *menu_banner_name(const menu_banner_t *b, int idx);

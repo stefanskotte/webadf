@@ -33,11 +33,11 @@
  * before its ACK.
  *
  * STREAM:
- *   [0, 32768)   the region, word by word, high byte first
+ *   [0, MP_LEN)  the region, word by word, high byte first (32,768 bytes for the menu, BANNER_HR_LEN for the banner)
  *   4 bytes      the 68000's CRC-32 of the region (crc32.h's: IEEE, as zlib), big-endian. Before acking the last,
  *                the adapter checks it against its own and writes MP_CNT, MP_CRC and MP_STATUS (OK or BAD); with OK
  *                it has also drawn the whole screen (MP_SEQ 1, lines 0-199). The 68000 writes RAM only if STATUS is
- *                OK, CNT is 32768 and CRC equals its own; otherwise it goes straight to FINAL, RAM untouched.
+ *                OK, CNT is MP_LEN and CRC equals its own; otherwise it goes straight to FINAL, RAM untouched.
  *   events       one opcode byte, then its arguments:
  *                  'K' code          a raw key code from the keyboard (a key-up has bit 7 set; the model ignores it)
  *                  'M' xh xl y       a mouse button pressed, at pointer x = (xh & 3) << 8 | xl (0-639), y (0-199);
@@ -115,7 +115,9 @@
 #define MP_FIRST         0x0E      // first and last screen line the redraw changed (inclusive)
 #define MP_LAST          0x10
 #define MP_TARGET        0x12      // MENU_TG_*, with STATUS DONE (or RESTORE)
-#define MP_WORDS         10
+#define MP_LEN           0x14      // the region's length in bytes (MENU_LEN, or BANNER_HR_LEN): backed up and restored
+#define MP_MODE          0x16      // MENU_MODE_*: what the screen is
+#define MP_WORDS         12
 
 #define MENU_ST_OK       0x600D    // backup confirmed: the screen is drawn, the 68000 may write RAM
 #define MENU_ST_BAD      0xBAD5    // the backup didn't check: RAM must stay untouched
@@ -136,4 +138,37 @@
 #define MENU_M_RIGHT     0x40
 
 #define MENU_TICK_FRAMES 8
+
+/*
+ * BANNER MODE (MP_MODE = MENU_MODE_BANNER): the quick-switch banner (two resets: "ROM 3 of 6" / the name / the
+ * version), served by romswitch.c in place of an image for one boot, as the same program with the same protocol,
+ * the same rules for RAM and the same ways out. Only the screen differs: a strip of BANNER_HR_LINES hires lines, one
+ * bitplane (80 bytes a line), where the sprite banner had its text (centred on raster line BANNER_HR_Y0 +
+ * BANNER_HR_LINES / 2), the rest of the screen the background colour; no pointer. The region is MP_LEN =
+ * BANNER_HR_LEN bytes at MENU_REGION (backed up, checked and restored like the menu's 32 KB, in a fifth of the time):
+ *   $40000  the plane (BANNER_HR_LINES x 80 bytes)   $41680  copper list (< 64 bytes)   $416C0  the 68000's variables
+ *   $41700-$417FF  its stack
+ * The adapter renders the strip into MENU_SCREEN (menu_render.h: menu_render_banner) and redraws it whole (MP_FIRST 0,
+ * MP_LAST BANNER_HR_LINES - 1). Input: keys as the menu's ('K'); the right mouse button pressed: 'M' with
+ * MENU_M_RIGHT, x and y 0 (no left button, no pointer); the ticks as ever. The adapter's banner model
+ * (menu_model.h: menu_banner_*) answers: a redraw, or DONE (boot the image shown, keep the running one, or the boot
+ * menu: then romswitch puts the menu program in at the MAGIC read, as from the sprite banner before).
+ * Resets, chip resets, timeouts and BAD are the menu's (above), with one difference in romswitch.c: a reset while the
+ * banner shows steps on. The program, started again, restores (or, not confirmed, leaves) as the menu's does and goes
+ * to FINAL; there the adapter re-arms it (menu_run_rearm: the parameters of a fresh start) instead of handing over,
+ * and releases it: it backs up again and shows the image stepped to. A BAD backup: the running image, no banner.
+ */
+#define MENU_MODE_MENU   0
+#define MENU_MODE_BANNER 1
+#define BANNER_HR_LINES  72
+#define BANNER_HR_LEN    0x1800    // 6 KB: plane, copper list, variables, stack
+#define BANNER_HR_PLANE  0x40000   // = MENU_PLANE0 (the 68000's copy writes plane 0 there in both modes)
+#define BANNER_HR_COPPER 0x41680   // BANNER_HR_PLANE + 72 x 80
+#define BANNER_HR_VARS   0x416C0
+#define BANNER_HR_STACK  0x41800   // top: MENU_REGION + BANNER_HR_LEN
+#define BANNER_HR_Y0     0x6C      // the strip's first raster line (0x90, the sprite banner's centre, - 36)
+#define BANNER_HR_Y1     0xB4      // the line after its last (0x6C + 72; at or above 0x80: OCS DIWSTOP's V8 = !V7)
+#define BANNER_HR_BG     0x0036    // COLOR00 outside the strip (the sprite banner's colours)
+#define BANNER_HR_BAND   0x0058    // COLOR00 in the strip, behind the text
+#define BANNER_HR_TEXT   0x0fff    // COLOR01
 #define MENU_POLLS       200000    // ACK polls before the 68000 gives up on a byte (about 1.5 s at 7 MHz)

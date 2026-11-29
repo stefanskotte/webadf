@@ -637,6 +637,76 @@ static void test_folder_keep_key(void) {
     }
 }
 
+// ---- the quick-switch banner's model (menu_banner_*)
+
+static menu_banner_t bn;
+
+static void test_banner_keys(void) {
+    make_entries(5);
+    make_cfg(0);
+    // entry 3 not chosable (its CRC check failed: listed, not usable), entry 4 not listed (hidden): 1-4 listed
+    menu_banner_init(&bn, ent, 5, &cfg, 0x0f, 0x07, 0, 1);
+    CHECK(bn.next == 1 && menu_banner_position(&bn) == 2 && menu_banner_count(&bn) == 4);
+    CHECK(menu_banner_key(&bn, K_DOWN) == MA_REDRAW && bn.next == 2);
+    CHECK(menu_banner_key(&bn, 0x4e) == MA_REDRAW && bn.next == 0);   // Right: 3 and 4 skipped, round to the running one
+    CHECK(menu_banner_key(&bn, K_UP) == MA_REDRAW && bn.next == 2);   // Up: round the other way
+    CHECK(menu_banner_key(&bn, 0x4f) == MA_REDRAW && bn.next == 1);   // Left
+    CHECK(menu_banner_key(&bn, 0x03) == MA_REDRAW && bn.next == 2);   // 3: the third listed
+    CHECK(menu_banner_key(&bn, 0x04) == MA_NONE && bn.next == 2);     // 4: listed (entry 3), not chosable
+    CHECK(menu_banner_key(&bn, 0x05) == MA_NONE && bn.next == 2);     // 5: only four listed
+    CHECK(menu_banner_key(&bn, 0x1d) == MA_REDRAW && bn.next == 0);   // keypad 1
+    CHECK(menu_banner_key(&bn, 0x0a) == MA_NONE);                      // 0 = tenth: none
+    CHECK(menu_banner_key(&bn, 0x82) == MA_NONE && bn.next == 0);     // a key-up
+    CHECK(menu_banner_key(&bn, 0x20) == MA_NONE);                      // A: nothing
+    CHECK(menu_banner_key(&bn, K_HELP) == MA_MENU);
+    CHECK(menu_banner_right(&bn) == MA_MENU);
+    CHECK(menu_banner_key(&bn, 0x02) == MA_REDRAW && bn.next == 1);
+    CHECK(menu_banner_key(&bn, K_RETURN) == MA_BOOT && bn.next == 1);
+    CHECK(menu_banner_key(&bn, 0x43) == MA_BOOT && bn.next == 1);     // keypad Enter
+    CHECK(menu_banner_key(&bn, K_ESC) == MA_BOOT && bn.next == 0);    // Esc: the running one
+    // nothing else chosable: the stepping stays put
+    menu_banner_init(&bn, ent, 3, &cfg, 0x07, 0x01, 0, 0);
+    CHECK(menu_banner_key(&bn, K_DOWN) == MA_NONE && bn.next == 0);
+}
+
+static void test_banner_countdown(void) {
+    make_entries(3);
+    menu_banner_init(&bn, ent, 3, NULL, 7, 7, 0, 1);
+    CHECK(menu_banner_tick(&bn, 1000) == MA_NONE);   // the baseline: it starts now
+    CHECK(menu_banner_tick(&bn, 1000 + MENU_BANNER_MS - 1) == MA_NONE);
+    CHECK(menu_banner_tick(&bn, 1000 + MENU_BANNER_MS) == MA_BOOT && bn.next == 1);
+    menu_banner_init(&bn, ent, 3, NULL, 7, 7, 0, 1);
+    menu_banner_tick(&bn, 0);
+    CHECK(menu_banner_tick(&bn, 5000) == MA_NONE);
+    menu_banner_key(&bn, 0x20);   // any key-down starts it again...
+    CHECK(menu_banner_tick(&bn, 5000 + MENU_BANNER_MS - 1) == MA_NONE);
+    CHECK(menu_banner_tick(&bn, 5000 + MENU_BANNER_MS) == MA_BOOT);
+    menu_banner_init(&bn, ent, 3, NULL, 7, 7, 0, 1);
+    menu_banner_tick(&bn, 0);
+    menu_banner_key(&bn, 0xa0);   // ...a key-up doesn't
+    CHECK(menu_banner_tick(&bn, MENU_BANNER_MS) == MA_BOOT);
+    menu_banner_init(&bn, ent, 3, NULL, 7, 7, 0, 1);   // the clock wraps cleanly
+    menu_banner_tick(&bn, 0xfffff000u);
+    CHECK(menu_banner_tick(&bn, 0xfffff000u + MENU_BANNER_MS) == MA_BOOT);
+}
+
+static void test_banner_names(void) {
+    make_entries(3);
+    ent[1].ver = 37; ent[1].rev = 175;
+    ent[2].kick = false;
+    make_cfg(0);
+    cfg.item[cfg.n++] = (menu_item_t){.crc = ent[0].crc32, .size = ent[0].size, .name = "My 3.1"};
+    menu_banner_init(&bn, ent, 3, &cfg, 7, 7, 0, 0);
+    CHECK(!strcmp(menu_banner_name(&bn, 0), "My 3.1"));   // the config's, as the menu shows it
+    CHECK(!strcmp(menu_banner_name(&bn, 1), rom_kickstart_name(37, 175)));
+    CHECK(!strcmp(menu_banner_name(&bn, 2), "ROM image") && !strcmp(menu_banner_name(&bn, 9), ""));
+    menu_banner_init(&bn, ent, 3, NULL, 7, 7, 0, 2);
+    CHECK(!strcmp(menu_banner_name(&bn, 0), rom_kickstart_name(40, 60)) || !strcmp(menu_banner_name(&bn, 0), "Kickstart"));
+    CHECK(menu_banner_position(&bn) == 3 && menu_banner_count(&bn) == 3);
+    menu_banner_init(&bn, ent, 3, NULL, 0x5, 7, 0, 1);   // the one shown not listed: the listed ones before it
+    CHECK(menu_banner_position(&bn) == 1 && menu_banner_count(&bn) == 2);
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -671,6 +741,9 @@ int main(void) {
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},
         {"the running image is never hidden (model and banner agree)", test_running_never_hidden},
+        {"banner: arrows, 1-9 and the keypad over the listed, chosable ones; Return, Enter, Esc, Help, the right button", test_banner_keys},
+        {"banner: the 8 s countdown, started again by a key-down", test_banner_countdown},
+        {"banner: names (the config's first), ROM n of m", test_banner_names},
     };
     return run_tests(t, sizeof t / sizeof *t);
 }

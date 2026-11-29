@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the switch banner (banner.S, 68000) into ../adapter/src/banner_rom.h, the boot menu (menu.S) into
+# Builds the boot menu and the quick-switch banner (menu.S, 68000: one program, MP_MODE says which) into
 # ../adapter/src/menu_rom.h and the start-up check (peek.S) into ../adapter/src/peek_rom.h.
 # Needs m68k-elf-gcc (brew install m68k-elf-gcc). The generated header is committed, so the adapter
 # firmware builds without it.
@@ -40,7 +40,6 @@ with open(sys.argv[2], "w") as f:
 PY
 echo "wrote ../adapter/src/$1_rom.h"
 }
-build banner
 build menu
 build peek
 # The start-up check must write no RAM: no stack at all (no bsr/jsr/rts, no push, no sp).

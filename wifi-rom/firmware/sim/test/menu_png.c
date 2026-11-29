@@ -1,11 +1,13 @@
 // Writes what menu_render.c draws as a PPM (colours as the 68000 program will load them) for looking at.
-//   ./menu_png [out.ppm] [topaz|builtin] [many]   topaz: use a font read from a generated image instead of the built-in
-//   one; many: 16 images, scrolled to the middle (both scroll arrows)
+//   ./menu_png [out.ppm] [topaz|builtin] [many|banner]   topaz: use a font read from a generated image instead of the
+//   built-in one; many: 16 images, scrolled to the middle (both scroll arrows); banner: the quick-switch banner instead
+//   (its strip on the PAL screen, 640x256, in the colours menu.S loads: menu_layout.h BANNER_HR_*)
 // The picture is 640x400: each hires line twice, as a monitor shows 640x200 in 640x400 interlace-like proportions.
 #include <stdio.h>
 #include <string.h>
 #include "harness.h"
 #include "menu_config.h"
+#include "menu_layout.h"
 #include "menu_render.h"
 #include "topaz_fixture.h"
 
@@ -32,6 +34,27 @@ int main(int argc, char **argv) {
         strcpy(it->name, items[i % ni].name); strcpy(it->note, items[i % ni].note);
     }
     cfg.countdown = 10;
+    if (argc > 3 && !strcmp(argv[3], "banner")) {   // "ROM 3 of 7", Kickstart 3.1 (its config name), 40.63
+        static uint16_t strip[MENU_BANNER_WORDS];
+        menu_banner_t b;
+        menu_banner_init(&b, ent, ni, &cfg, 0x7f, 0x7f, 0, 2);
+        menu_render_banner(&b, use_topaz ? &t : NULL, strip);
+        FILE *f = fopen(out, "wb");
+        if (!f) { perror(out); return 1; }
+        fprintf(f, "P6\n640 512\n255\n");
+        for (int line = 0x2c; line < 0x2c + 256; line++)
+            for (int rep = 0; rep < 2; rep++)
+                for (int x = 0; x < 640; x++) {
+                    int y = line - BANNER_HR_Y0;
+                    bool in = y >= 0 && y < BANNER_HR_LINES;
+                    unsigned c = !in ? BANNER_HR_BG : (strip[y * 40 + x / 16] >> (15 - (x & 15)) & 1) ? BANNER_HR_TEXT : BANNER_HR_BAND;
+                    uint8_t rgb[3] = {(uint8_t)((c >> 8 & 15) * 17), (uint8_t)((c >> 4 & 15) * 17), (uint8_t)((c & 15) * 17)};
+                    fwrite(rgb, 1, 3, f);
+                }
+        fclose(f);
+        printf("wrote %s (the banner)\n", out);
+        return 0;
+    }
     menu_t m;
     menu_init(&m, ent, n, &cfg, 2, 3, n > ni ? 9 : 3);
     if (n > ni) m.top = 2;

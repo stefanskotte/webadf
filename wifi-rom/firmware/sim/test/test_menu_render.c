@@ -1,4 +1,5 @@
 // Host tests for the boot menu's renderer (menu_render.c): colours, clipping, markers, the dirty range, the plane layout.
+#include <stdlib.h>
 #include <string.h>
 #include "crc32.h"
 #include "harness.h"
@@ -477,6 +478,67 @@ static void test_scroll_arrows(void) {
     }
 }
 
+// The banner's strip (menu_render_banner): one plane, the four lines centred, pinned by its own golden CRC (the menu's
+// above is unchanged). Change the look on purpose: look at banner.ppm (./menu_png menu.ppm builtin banner), then
+// update BANNER_GOLDEN_CRC from the line this prints.
+#define BANNER_GOLDEN_CRC 0x2fb65437u
+static uint32_t crc_banner(const uint16_t *p) {
+    uint32_t c = 0;
+    for (int i = 0; i < MENU_BANNER_WORDS; i++) {
+        uint8_t b[2] = {(uint8_t)(p[i] >> 8), (uint8_t)p[i]};
+        c = crc32_update(c, b, 2);
+    }
+    return c;
+}
+static int bpx(const uint16_t *p, int x, int y) { return (p[y * 40 + x / 16] >> (15 - (x & 15))) & 1; }
+static int bcount(const uint16_t *p, int y0, int y1, int *xmin, int *xmax) {
+    int n = 0;
+    *xmin = MENU_SCREEN_W; *xmax = -1;
+    for (int y = y0; y < y1; y++)
+        for (int x = 0; x < MENU_SCREEN_W; x++)
+            if (bpx(p, x, y)) { n++; if (x < *xmin) *xmin = x; if (x > *xmax) *xmax = x; }
+    return n;
+}
+static void test_banner(void) {
+    make(6, 0, 0, 0, 0);
+    ent[2].ver = 37; ent[2].rev = 175;
+    menu_banner_t b;
+    menu_banner_init(&b, ent, 6, &cfg, 0x3f, 0x3f, 0, 2);
+    static uint16_t bp[MENU_BANNER_WORDS + 8];
+    for (int i = 0; i < MENU_BANNER_WORDS + 8; i++) bp[i] = 0xaaaa;   // not a clear buffer; nothing past the strip
+    menu_render_banner(&b, NULL, bp);
+    for (int i = MENU_BANNER_WORDS; i < MENU_BANNER_WORDS + 8; i++) CHECK(bp[i] == 0xaaaa);
+    int x0, x1, n;
+    // every line's text in its band, centred, nothing between them
+    static const int ys[4] = {MENU_BANNER_Y_POS, MENU_BANNER_Y_NAME, MENU_BANNER_Y_VER, MENU_BANNER_Y_KEYS};
+    static const int hs[4] = {8, 16, 8, 8};
+    for (int k = 0; k < 4; k++) {
+        n = bcount(bp, ys[k], ys[k] + hs[k], &x0, &x1);
+        CHECK(n > 0 && abs((x0 + x1 + 1) / 2 - MENU_SCREEN_W / 2) <= 8);
+        int end = k < 3 ? ys[k + 1] : MENU_BANNER_LINES;
+        CHECK(bcount(bp, ys[k] + hs[k], end, &x0, &x1) == 0);
+    }
+    CHECK(bcount(bp, 0, MENU_BANNER_Y_POS, &x0, &x1) == 0);
+    // the name at twice the size: as wide as its glyphs at 16 px each
+    const char *name = menu_banner_name(&b, 2);
+    n = bcount(bp, MENU_BANNER_Y_NAME, MENU_BANNER_Y_NAME + 16, &x0, &x1);
+    CHECK(x1 - x0 + 1 <= (int)strlen(name) * 16 && x1 - x0 + 1 > ((int)strlen(name) - 1) * 16);
+    // "(now)" only on the running image: the version line is wider then
+    int w_other, w_now;
+    bcount(bp, MENU_BANNER_Y_VER, MENU_BANNER_Y_VER + 8, &x0, &x1);
+    w_other = x1 - x0;
+    b.next = 0;
+    menu_render_banner(&b, NULL, bp);
+    bcount(bp, MENU_BANNER_Y_VER, MENU_BANNER_Y_VER + 8, &x0, &x1);
+    w_now = x1 - x0;
+    CHECK(w_now > w_other + 4 * 8);   // " (now)" is 6 characters, and 40.60 one shorter than 37.175
+    b.next = 2;
+    menu_render_banner(&b, NULL, bp);
+    uint32_t c = crc_banner(bp);
+    if (c != BANNER_GOLDEN_CRC) printf("    banner golden CRC is 0x%08x\n", c);
+    CHECK(c == BANNER_GOLDEN_CRC);
+}
+
 int main(void) {
     host_reset_flash();   // the role (which sizes are servable) is read from the settings
     harness_test_t t[] = {
@@ -490,6 +552,7 @@ int main(void) {
         {"folder: its row, its rows, a page, the fetch's status line (dirty: what changed only)", test_folder_and_fetch},
         {"folder alone: Waiting, no countdown", test_folder_only_waits},
         {"golden with the folder: the ROM: row adds to it, nothing else changes", test_golden_folder},
+        {"banner: the strip's four lines, centred; its own golden CRC", test_banner},
     };
     return run_tests(t, sizeof t / sizeof t[0]);
 }

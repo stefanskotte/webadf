@@ -1,6 +1,7 @@
 #include "menu_model.h"
 #include <string.h>
 #include "menu_geometry.h"
+#include "rom_step.h"
 
 // Amiga raw key codes.
 #define K_RETURN 0x44
@@ -13,14 +14,23 @@
 #define K_D      0x22
 #define K_K      0x27
 
-// The config's item for entry idx: library items (older webadf's) never name an entry.
-static const menu_item_t *item_of(const menu_t *m, int idx) {
-    if (!m->c) return NULL;
-    for (int i = 0; i < m->c->n && i < MENU_ITEMS_MAX; i++) {
-        const menu_item_t *it = &m->c->item[i];
-        if (!(it->flags & MENU_FLAG_LIBRARY) && it->crc == m->e[idx].crc32 && it->size == m->e[idx].size) return it;
+// The config's item for entry e: library items (older webadf's) never name an entry.
+static const menu_item_t *item_for(const menu_config_t *c, const rom_entry_t *e) {
+    if (!c) return NULL;
+    for (int i = 0; i < c->n && i < MENU_ITEMS_MAX; i++) {
+        const menu_item_t *it = &c->item[i];
+        if (!(it->flags & MENU_FLAG_LIBRARY) && it->crc == e->crc32 && it->size == e->size) return it;
     }
     return NULL;
+}
+static const menu_item_t *item_of(const menu_t *m, int idx) { return item_for(m->c, &m->e[idx]); }
+
+// What an entry is called: the config's name, else the Kickstart name (as the banner has always shown it).
+static const char *entry_name(const menu_config_t *c, const rom_entry_t *e) {
+    const menu_item_t *it = item_for(c, e);
+    if (it && it->name[0]) return it->name;
+    const char *k = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;
+    return k ? k : (e->kick ? "Kickstart" : "ROM image");
 }
 
 static bool hidden(const menu_t *m, int idx) {
@@ -171,13 +181,7 @@ const char *menu_row_name(const menu_t *m, int row) {
     default: { const char *n = m->lib[row - 1].name; return n[0] ? n : "Kickstart"; }
     }
 }
-const char *menu_entry_name(const menu_t *m, int idx) {
-    const menu_item_t *it = item_of(m, idx);
-    if (it && it->name[0]) return it->name;
-    const rom_entry_t *e = &m->e[idx];
-    const char *k = e->kick ? rom_kickstart_name(e->ver, e->rev) : NULL;   // as the banner shows it
-    return k ? k : (e->kick ? "Kickstart" : "ROM image");
-}
+const char *menu_entry_name(const menu_t *m, int idx) { return entry_name(m->c, &m->e[idx]); }
 const char *menu_row_note(const menu_t *m, int row) {
     switch (menu_row_kind(m, row)) {
     case MENU_RK_BOARD: { const menu_item_t *it = item_of(m, m->row[row]); return it ? it->note : ""; }
@@ -403,4 +407,72 @@ menu_action_t menu_tick(menu_t *m, uint32_t now_ms) {
     }
     m->remaining_ms = (uint16_t)(m->remaining_ms - dt);
     return menu_countdown_secs(m) != before ? MA_REDRAW : MA_NONE;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The quick-switch banner
+
+static bool banner_ok(void *ctx, int i) { const menu_banner_t *b = ctx; return (b->usable >> i) & 1u; }
+
+void menu_banner_init(menu_banner_t *b, const rom_entry_t *e, int n, const menu_config_t *c, uint32_t listed,
+                      uint32_t usable, int current, int next) {
+    memset(b, 0, sizeof *b);
+    if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
+    if (n < 0) n = 0;
+    uint32_t all = n >= 32 ? 0xffffffffu : (1u << n) - 1u;
+    b->e = e;
+    b->c = c;
+    b->ne = (uint8_t)n;
+    b->listed = listed & all;
+    b->usable = usable & all;
+    b->current = (int8_t)(current >= 0 && current < n ? current : -1);
+    b->next = (int8_t)(next >= 0 && next < n ? next : b->current);
+    b->remaining_ms = MENU_BANNER_MS;
+}
+
+menu_action_t menu_banner_key(menu_banner_t *b, uint8_t raw) {
+    static const uint8_t pad[10] = {0x0f, 0x1d, 0x1e, 0x1f, 0x2d, 0x2e, 0x2f, 0x3d, 0x3e, 0x3f};   // keypad 0-9
+    if (raw & 0x80) return MA_NONE;   // a key-up
+    b->remaining_ms = MENU_BANNER_MS;   // every key-down restarts the countdown
+    if (raw == K_RETURN || raw == K_ENTER) return MA_BOOT;
+    if (raw == K_ESC) { b->next = b->current; return MA_BOOT; }
+    if (raw == 0x5f) return MA_MENU;   // Help
+    int to = -1, k = -1;
+    if (b->next >= 0 && (raw == K_RIGHT || raw == K_DOWN)) to = rom_step(b->ne, b->next, 1, banner_ok, b);
+    else if (b->next >= 0 && (raw == K_LEFT || raw == K_UP)) to = rom_step(b->ne, b->next, -1, banner_ok, b);
+    else if (raw >= 0x01 && raw <= 0x0a) k = raw == 0x0a ? 10 : raw;   // 1-9, 0 = 10
+    else for (int d = 0; d < 10; d++) if (pad[d] == raw) k = d ? d : 10;
+    if (k > 0)   // the k-th listed image, if it may be chosen
+        for (int i = 0, c = 0; i < b->ne; i++)
+            if ((b->listed >> i & 1u) && ++c == k) { if (b->usable >> i & 1u) to = i; break; }
+    if (to < 0 || to == b->next) return MA_NONE;
+    b->next = (int8_t)to;
+    return MA_REDRAW;
+}
+
+menu_action_t menu_banner_right(menu_banner_t *b) { b->remaining_ms = MENU_BANNER_MS; return MA_MENU; }
+
+menu_action_t menu_banner_tick(menu_banner_t *b, uint32_t now_ms) {
+    if (!b->ticking) { b->ticking = true; b->tick_ms = now_ms; return MA_NONE; }
+    uint32_t dt = now_ms - b->tick_ms;
+    b->tick_ms = now_ms;
+    if (dt >= b->remaining_ms) { b->remaining_ms = 0; return MA_BOOT; }
+    b->remaining_ms = (uint16_t)(b->remaining_ms - dt);
+    return MA_NONE;
+}
+
+int menu_banner_count(const menu_banner_t *b) {
+    int c = 0;
+    for (int i = 0; i < b->ne; i++) c += (int)(b->listed >> i & 1u);
+    return c;
+}
+
+int menu_banner_position(const menu_banner_t *b) {
+    int c = 0;
+    for (int i = 0; i <= b->next && i < b->ne; i++) c += (int)(b->listed >> i & 1u);
+    return c ? c : 1;
+}
+
+const char *menu_banner_name(const menu_banner_t *b, int idx) {
+    return idx >= 0 && idx < b->ne ? entry_name(b->c, &b->e[idx]) : "";
 }

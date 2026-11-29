@@ -1,6 +1,7 @@
 /*
- * wifirom boot menu (68000, no OS). Protocol and layout: ../adapter/src/menu_layout.h; the adapter's side is
- * menu_run.c. In short: back up 32 KB of chip RAM at $40000 into the adapter over the channel, and only once the
+ * wifirom boot menu and quick-switch banner (68000, no OS). Protocol and layout: ../adapter/src/menu_layout.h; the
+ * adapter's side is menu_run.c. MP_MODE says which: the menu (below), or the banner (BANNER MODE in menu_layout.h: the
+ * same program on a smaller region, MP_LEN bytes, one plane of a 72-line strip, keys and the right button, no pointer). In short: back up 32 KB of chip RAM at $40000 into the adapter over the channel, and only once the
  * adapter has confirmed it (count + CRC-32) use that RAM for a 640x200 hires screen the adapter draws in the ROM
  * table; send keys, clicks and ticks, copy the lines the adapter redraws, and on its answer (STATUS DONE) put the
  * RAM back from the adapter's copy, check it, and leave through the FINAL loop as the banner does (the adapter then
@@ -13,21 +14,22 @@
  * Started again by a reset, it does what the adapter left in MP_STATUS: RESTORE (restore only) or LEAVE (RAM never
  * written: straight to FINAL). A chip reset under it (CIA-A's DDRA cleared) is caught too: menu_layout.h.
  *
- * COLOR00 shows where it is if it hangs: grey $AAA backing up (then the menu), magenta $F0F not confirmed (RAM
- * untouched), black $000 restoring.
+ * COLOR00 shows where it is if it hangs: grey $AAA backing up (then the menu; the banner: its blue $036), magenta
+ * $F0F not confirmed (RAM untouched), black $000 restoring.
  *
  * Registers: a6 custom, a5 params, a4 channel, a3 RAM pointer (backup) / variables (menu), a2 return address of
  * send, a1 where send goes on a timeout (0: carry on), a0 scratch; d0-d2 send and scratch, d3/d4 pointer x/y
  * (menu), d5 bytes sent, d6 the region's CRC-32 (from the backup), d7 counter / scratch.
  */
 #include "../adapter/src/menu_layout.h"
+#include "rmb.i"
 
 #define R(off) (BANNER_ROM_BASE + (off))
 
 | the 68000's variables, at MENU_VARS (a3 in the menu loop)
 #define V_SEQ   0           /* MP_SEQ last copied */
 #define V_JOY   2           /* JOY0DAT last frame */
-#define V_BTN   4           /* left button last frame (byte, $ff = down) */
+#define V_BTN   4           /* left button last frame (banner: the right one) (byte, $ff = down) */
 #define V_TICK  6           /* frames to the next tick */
 
 | send the byte in d0 (see send)
@@ -132,6 +134,11 @@ entry:
     lea     R(MENU_CHAN),%a4
     lea     untouched(%pc),%a1      | until the confirm, a timeout means: leave, RAM untouched
     moveq   #0,%d5
+    tst.w   MP_MODE(%a5)
+    beq.s   1f
+    RMB_SETUP                       | the banner: the right button (its pin settles during the backup)
+    move.w  #BANNER_HR_BG,0x180(%a6)    | and its background while it backs up (not the menu's grey)
+1:
 
     | Started again by a reset before the confirm: RAM was never written, leave (back to the running image).
     cmp.w   #MENU_ST_LEAVE,MP_STATUS(%a5)
@@ -154,10 +161,17 @@ entry:
     bra     restore
 
 backup:
+    move.w  MP_LEN(%a5),%d7         | the region's length: 4 to MENU_LEN, a multiple of 4, or RAM is left alone
+    beq     untouched
+    cmp.w   #MENU_LEN,%d7
+    bhi     untouched
+    moveq   #3,%d0
+    and.w   %d7,%d0
+    bne     untouched
+    subq.w  #1,%d7
     lea     MENU_REGION,%a3
     lea     R(MENU_CRCTAB),%a0
     moveq   #-1,%d6                 | CRC-32, kept inverted until the end
-    move.w  #MENU_LEN-1,%d7
 1:  move.b  (%a3),%d0               | the byte (CRCSTEP takes it again, with the post-increment)
     CRCSTEP %d6
     SEND
@@ -176,12 +190,16 @@ backup:
     | The adapter set these before acking the last byte. Anything but a full, matching copy: RAM untouched.
     cmp.w   #MENU_ST_OK,MP_STATUS(%a5)
     bne     untouched
-    cmp.l   #MENU_LEN,MP_CNT(%a5)
+    moveq   #0,%d0
+    move.w  MP_LEN(%a5),%d0
+    cmp.l   MP_CNT(%a5),%d0
     bne     untouched
     cmp.l   MP_CRC(%a5),%d6
     bne     untouched
 
     | ---- confirmed: from here on RAM has to be put back whatever happens
+    tst.w   MP_MODE(%a5)
+    bne     bshow
     lea     MENU_STACK,%sp
     lea     lost(%pc),%a1           | a timeout now: the adapter is lost, restore and leave
     lea     MENU_VARS,%a3
@@ -239,6 +257,8 @@ loop:
     WAITFRAME
     cmp.b   #3,0xbfe201             | DDRA cleared: a chip reset (display off, OVL on): restore and leave
     bne     lost
+    tst.w   MP_MODE(%a5)
+    bne     brmb                    | the banner: no pointer, the right button
     | ---- the mouse: JOY0DAT counters (Y high byte, X low byte), deltas since the last frame
     move.w  0xa(%a6),%d0
     move.w  V_JOY(%a3),%d1
@@ -311,6 +331,65 @@ nokey:
     bsr     after
     bra     loop
 
+| ---- banner mode, confirmed: the strip (one hires plane) where the sprite banner had its text, in a band of its
+| own colour; the rest of the screen the background (menu_layout.h, BANNER MODE). Then the menu's loop, which comes
+| to brmb instead of the pointer and the left button.
+bshow:
+    lea     BANNER_HR_STACK,%sp
+    lea     lost(%pc),%a1           | a timeout now: the adapter is lost, restore and leave
+    lea     BANNER_HR_VARS,%a3
+    lea     BANNER_HR_COPPER,%a0
+    CPTR    0xe0, BANNER_HR_PLANE   | BPL1PT
+    move.l  #0x01800000+BANNER_HR_BG,(%a0)+
+    move.l  #((BANNER_HR_Y0 << 24) + 0x01fffe),(%a0)+   | wait for the strip's first line
+    move.l  #0x01800000+BANNER_HR_BAND,(%a0)+
+    move.l  #((BANNER_HR_Y1 << 24) + 0x01fffe),(%a0)+   | and for the line after it
+    move.l  #0x01800000+BANNER_HR_BG,(%a0)+
+    move.l  #0xfffffffe,(%a0)+      | end
+    clr.w   V_SEQ(%a3)
+    st      V_BTN(%a3)              | the right button "down" until seen up: one held from before isn't a press
+    move.w  #MENU_TICK_FRAMES-1,V_TICK(%a3)
+    bsr     copy                    | the whole strip (SEQ 1), before the display goes on
+    lea     0x142(%a6),%a0          | SPR0CTL...: no sprite DMA, and none left armed from before
+    moveq   #8-1,%d7
+1:  clr.w   (%a0)
+    addq.l  #8,%a0
+    dbf     %d7,1b
+    move.w  #((BANNER_HR_Y0 << 8) + 0x81),0x8e(%a6)  | DIWSTRT: the strip only
+    move.w  #((BANNER_HR_Y1 << 8) + 0xc1),0x90(%a6)  | DIWSTOP
+    move.w  #0x003c,0x92(%a6)       | DDFSTRT (hires)
+    move.w  #0x00d4,0x94(%a6)       | DDFSTOP
+    move.w  #0,0x108(%a6)           | BPL1MOD
+    move.w  #BANNER_HR_BG,0x180(%a6)
+    move.w  #BANNER_HR_TEXT,0x182(%a6)
+    move.l  #BANNER_HR_COPPER,0x80(%a6)  | COP1LC
+    move.w  %d0,0x88(%a6)           | COPJMP1
+    move.w  #0x9200,0x100(%a6)      | BPLCON0: hires, 1 bitplane, colour burst
+    move.w  #0x8380,0x96(%a6)       | DMACON: DMAEN, BPLEN, COPEN
+    bra     loop
+
+| the banner's right button: a press (down now, up the frame before) is 'M' with MENU_M_RIGHT at 0, 0
+brmb:
+    moveq   #0,%d0
+    RMB_DOWN
+    seq     %d0
+    move.b  V_BTN(%a3),%d1
+    move.b  %d0,V_BTN(%a3)
+    tst.b   %d0
+    beq     nobtn
+    tst.b   %d1
+    bne     nobtn
+    moveq   #MENU_EV_MOUSE,%d0
+    SEND
+    moveq   #MENU_M_RIGHT,%d0
+    SEND
+    moveq   #0,%d0
+    SEND
+    moveq   #0,%d0
+    SEND
+    bsr     after
+    bra     nobtn
+
 | After an event: DONE ends it (never returns: the stack is given up), else copy a redraw.
 after:
     cmp.w   #MENU_ST_DONE,MP_STATUS(%a5)
@@ -323,9 +402,13 @@ copy:
     move.w  %d0,V_SEQ(%a3)
     move.w  MP_FIRST(%a5),%d0
     move.w  MP_LAST(%a5),%d1
-    cmp.w   #199,%d1
+    move.w  #199,%d2                | the last line: the menu's 200, or the banner's strip
+    tst.w   MP_MODE(%a5)
+    beq.s   0f
+    move.w  #BANNER_HR_LINES-1,%d2
+0:  cmp.w   %d2,%d1
     bls.s   1f
-    move.w  #199,%d1
+    move.w  %d2,%d1
 1:  cmp.w   %d1,%d0
     bhi.s   9f
     sub.w   %d0,%d1                 | lines - 1
@@ -340,6 +423,8 @@ copy:
 3:  move.l  (%a0)+,(%a2)+
     dbf     %d0,3b
     dbf     %d7,2b
+    tst.w   MP_MODE(%a5)            | the banner: one plane
+    bne.s   9f
     lea     R(MENU_SCREEN + 16000),%a0
     adda.l  %d2,%a0
     lea     MENU_PLANE1,%a2
@@ -387,14 +472,17 @@ again:
     OVLOFF                          | (again: a chip reset turns OVL on)
     lea     R(MENU_BUF),%a0
     lea     MENU_REGION,%a3
-    move.w  #MENU_LEN/4-1,%d7
+    move.w  MP_LEN(%a5),%d7         | (checked at the backup: confirmed, it is the region's length)
+    lsr.w   #2,%d7
+    subq.w  #1,%d7
 1:  move.l  (%a0)+,(%a3)+           | a plain copy from ROM
     dbf     %d7,1b
     | Check: the restored region's CRC-32 must be the backup's (ours, or after a reset the adapter's).
     lea     MENU_REGION,%a3
     lea     R(MENU_CRCTAB),%a0
     moveq   #-1,%d3
-    move.w  #MENU_LEN-1,%d7
+    move.w  MP_LEN(%a5),%d7
+    subq.w  #1,%d7
 2:  CRCSTEP %d3
     dbf     %d7,2b
     not.l   %d3

@@ -37,3 +37,17 @@ typedef struct { int16_t first, last; } menu_lines_t;
  * the 68000 only needs those copied. One range: two changed rows apart come with the lines between them.
  */
 menu_lines_t menu_render_dirty(const menu_t *before, const menu_t *after);
+
+/*
+ * The quick-switch banner's strip (menu_layout.h, banner mode): MENU_BANNER_LINES hires lines, one plane (colour 1 the
+ * text, 0 the band behind it), 40 words a line as above: plane[y * 40 + x / 16]. Centred, top to bottom: "ROM n of m",
+ * the name at twice the size, the version ("37.175 (now)" on the running image; a ROM that isn't a Kickstart: its
+ * CRC-32), the keys. font: NULL = the built-in 8x8 font (as the menu's).
+ */
+#define MENU_BANNER_LINES  72
+#define MENU_BANNER_WORDS  (MENU_BANNER_LINES * MENU_LINE_WORDS)
+#define MENU_BANNER_Y_POS  7
+#define MENU_BANNER_Y_NAME 21
+#define MENU_BANNER_Y_VER  43
+#define MENU_BANNER_Y_KEYS 57
+void menu_render_banner(const menu_banner_t *b, const topaz_t *font, uint16_t *plane);

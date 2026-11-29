@@ -2,14 +2,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "rom_store.h"
-#include "topaz.h"
 
 /*
  * ROM switching. Rule: the table the Amiga reads never changes while it runs. A new image is only
  * put in place while the machine is held in reset (no ROM reads at all).
  *
- *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS: serve the banner (banner_layout.h) for one boot,
- *     showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.)
+ *   - Two Ctrl+Amiga+Amiga within ROMSWITCH_DOUBLE_MS: serve the banner (menu_layout.h, banner mode: the boot menu's
+ *     program, drawing a hires strip in 6 KB of chip RAM it backs up first and puts back, checked, on every way out)
+ *     for one boot, showing the next image. (Holding the keys is not a trigger: a crashed machine is just as quiet.)
  *     On the banner: left/right (up/down) step, 1-9 pick, Return/Enter boot it now, Esc keeps the current. Each further reset while it shows
  *     steps to the next image (round to the current one, which cancels). Images the boot menu's config hides
  *     (menu_config.h) are skipped by the stepping and 1-9 and not counted in "ROM n of m", except the default and the running one. Left alone for 8 s, the
@@ -37,9 +37,7 @@
 // Worked out in the background while the Amiga runs, so a banner can go in within the ~400 ms of a reset.
 typedef struct {
     uint32_t offset, crc32;  // which image (0 = unused slot)
-    uint32_t font_data, font_loc;
-    uint16_t font_modulo;
-    bool crc_ok, has_font;
+    bool crc_ok;
 } rom_info_t;
 
 typedef struct {
@@ -59,12 +57,12 @@ typedef struct {
     bool started, reset_seen, probing, gave_up, banner_in_reset;
     bool peek_off;  // a check that never answered: not served again until the adapter restarts (in padding too)
     uint32_t last_reads, quiet_since, reset_end, probe_at, probe_reads, recheck_at, phase_since;
-    uint32_t last_key, key_at;   // banner key window: the last key read and when
     // trap (romswitch_trap): catching a running CPU in the ROM
     bool trap_banner, restarting;
-    // The boot menu (PROG_MENU, romswitch.c): the trap leads to it instead of the banner, or the banner asked for it
-    // (Help, the right button) and hands over into it; and whether a reset is holding it. (One byte, not a bool
-    // each: the USB RAM is nearly full.) The menu's own state lives in the table while it runs (menu_run.h).
+    // The program the trap leads to, or the banner's (PROG_*, romswitch.c): the boot menu (PROG_MENU: the trap, or the
+    // banner asked for it: Help, the right button), the banner (installed, or running); and whether a reset is
+    // holding the menu. (One byte, not a bool each: the USB RAM is nearly full.) The program's own state lives in the
+    // table while it runs (menu_run.h).
     uint8_t trap_prog;
     bool prog_in_reset;
     union {   // the trap's state, or the start-up check's: never both at once

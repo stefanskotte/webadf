@@ -249,3 +249,69 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     if (d.last < d.first) return (menu_lines_t){0, -1};
     return d;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The quick-switch banner
+
+// s[0..n) centred on the line at y, each font pixel scale x scale, in one plane.
+static void banner_text(uint16_t *pl, const topaz_t *font, int y, const char *s, int n, int scale) {
+    ctx_t c = {NULL, font};
+    int x0 = (MENU_SCREEN_W - n * MENU_CHAR_W * scale) / 2;
+    if (x0 < 0) x0 = 0;
+    for (int i = 0; i < n; i++)
+        for (int r = 0; r < 8; r++) {
+            uint8_t g = glyph_row(&c, (uint8_t)s[i], r);
+            for (int bx = 0; bx < 8; bx++) {
+                if (!(g & (0x80 >> bx))) continue;
+                for (int dy = 0; dy < scale; dy++)
+                    for (int dx = 0; dx < scale; dx++) {
+                        int x = x0 + (i * MENU_CHAR_W + bx) * scale + dx, yy = y + r * scale + dy;
+                        if (x >= 0 && x < MENU_SCREEN_W && yy >= 0 && yy < MENU_BANNER_LINES)
+                            pl[yy * MENU_LINE_WORDS + x / 16] |= (uint16_t)(0x8000u >> (x & 15));
+                    }
+            }
+        }
+}
+
+// v as decimal digits at d; returns their count.
+static int put_dec(char *d, unsigned v) {
+    char t[10];
+    int n = 0, k = 0;
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 10);
+    while (n) d[k++] = t[--n];
+    return k;
+}
+
+void menu_render_banner(const menu_banner_t *b, const topaz_t *font, uint16_t *plane) {
+    memset(plane, 0, MENU_BANNER_WORDS * sizeof *plane);
+    char l[MENU_SCREEN_W / MENU_CHAR_W + 1];
+    int n = 0, total = menu_banner_count(b);
+    memcpy(l, "ROM ", 4); n = 4;
+    n += put_dec(l + n, (unsigned)menu_banner_position(b));
+    memcpy(l + n, " of ", 4); n += 4;
+    n += put_dec(l + n, (unsigned)total);
+    banner_text(plane, font, MENU_BANNER_Y_POS, l, n, 1);
+    const char *name = menu_banner_name(b, b->next);
+    banner_text(plane, font, MENU_BANNER_Y_NAME, name, str_len(name, MENU_NAME_MAX), 2);
+    n = 0;
+    if (b->next >= 0) {
+        const rom_entry_t *e = &b->e[b->next];
+        if (e->kick) {
+            n += put_dec(l + n, e->ver);
+            l[n++] = '.';
+            n += put_dec(l + n, e->rev);
+        } else {
+            static const char hex[] = "0123456789abcdef";
+            for (int k = 7; k >= 0; k--) l[n++] = hex[e->crc32 >> (4 * k) & 15];
+        }
+        if (b->next == b->current) { memcpy(l + n, " (now)", 6); n += 6; }
+    }
+    banner_text(plane, font, MENU_BANNER_Y_VER, l, n, 1);
+    // The keys: 1-n when every listed image has a digit, else 1-9 (0 is the tenth)
+    static const char k0[] = "<- -> choose \xb7 1-", k1[] = " pick \xb7 Return boot \xb7 Esc keep \xb7 Help: boot menu";
+    n = 0;
+    memcpy(l, k0, sizeof k0 - 1); n = (int)sizeof k0 - 1;
+    n += put_dec(l + n, (unsigned)(total < 1 ? 1 : total > 9 ? 9 : total));
+    memcpy(l + n, k1, sizeof k1 - 1); n += (int)sizeof k1 - 1;
+    banner_text(plane, font, MENU_BANNER_Y_KEYS, l, n, 1);
+}

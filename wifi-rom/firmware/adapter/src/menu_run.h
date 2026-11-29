@@ -61,6 +61,13 @@ typedef struct {
     bool lp_on;                     // a page request is out: offset lp_off (= l_next), MENU_LIB_PAGE entries at most
     uint32_t lp_off, lp_ms;         // ... and the menu clock at its start (MENU_FETCH_IDLE_MS: "Couldn't load ROM:")
     uint32_t pages, l_skipped;      // pages taken; entries skipped (a size this adapter can't serve)
+    // Banner mode (menu_layout.h; menu_run_start_banner): the quick-switch banner instead of the menu. len is the
+    // region's length (MP_LEN: MENU_LEN, or BANNER_HR_LEN), mode MP_MODE. again, cancel: romswitch's, read at the
+    // banner's MAGIC (a reset while it ran: show it again, stepped on; held in reset too long: keep the running image).
+    menu_banner_t b;
+    uint16_t len;
+    uint8_t mode;                   // MENU_MODE_*
+    bool again, cancel;
 } menu_run_t;
 
 #define MENU_FETCH_IDLE_MS 60000u   // a fetch with no progress (no bytes), or a page request unanswered, fails
@@ -78,10 +85,15 @@ enum { MR_RECEIVING, MR_SHOWN, MR_BAD, MR_DONE, MR_LEFT };
 // The state, at the start of the table's scratch area (aligned for the struct).
 menu_run_t *menu_run_state(void);
 
-// Puts the program into the table: words 0-3 and the block (code, cleared parameters, FINAL, MAGIC, CRC table).
-// around_final: the banner's 68000 sits in its FINAL loop polling MAGIC: leave those words alone (the caller then
-// releases MAGIC; menu_run_start puts the menu's own in).
-void menu_run_install(bool around_final);
+// Puts the program into the table: words 0-3 and the block (code, cleared parameters, FINAL, MAGIC, CRC table), and
+// the parameters for mode (MENU_MODE_*: MP_LEN, MP_MODE). around_final: a 68000 sits in its FINAL loop polling MAGIC:
+// leave those words alone (the caller then releases MAGIC; menu_run_start puts the program's own in).
+void menu_run_install(bool around_final, int mode);
+
+// The banner's 68000 sits in its FINAL loop after a reset while it ran (again): the parameters as for a fresh start
+// (the caller then releases MAGIC: RESET, JMP $F80002, the program from its entry backs up again). The state is set up
+// again when it starts (menu_run_start_banner).
+void menu_run_rearm(void);
 
 /*
  * The program has started (its first fetches seen): sets the state up, and puts the program's FINAL loop and MAGIC in
@@ -91,6 +103,21 @@ void menu_run_install(bool around_final);
  */
 void menu_run_start(menu_run_t *r, const rom_entry_t *e, int n, int default_idx, int running_idx, int start_idx,
                     const topaz_t *font);
+
+/*
+ * Banner mode: as menu_run_start, for the quick-switch banner (menu_model.h: menu_banner_*): entries e[0..n), listed and
+ * usable their masks (romswitch.c's rules), current the running image, next the one to show. The strip is drawn at the
+ * confirm.
+ */
+void menu_run_start_banner(menu_run_t *r, const rom_entry_t *e, int n, int current, int next, uint32_t listed,
+                           uint32_t usable);
+
+/*
+ * How the banner ended, once its 68000 is in FINAL: MA_BOOT (boot *idx, the default from now on: the banner's choice,
+ * Esc's too: the running image), MA_MENU (the boot menu, *idx highlighted), or MA_CANCEL (back to the running image:
+ * no choice made, the backup never checked, the channel lost). (r->again is the caller's own: checked first.)
+ */
+menu_action_t menu_run_banner_outcome(const menu_run_t *r, int *idx);
 
 // One ROM read at word index idx, at time us. Only channel reads do anything.
 void menu_run_read(menu_run_t *r, uint32_t idx, uint32_t us);
