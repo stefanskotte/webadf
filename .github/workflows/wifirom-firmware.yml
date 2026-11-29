@@ -33,7 +33,7 @@ permissions:
 
 env:
   PICO_SDK_TAG: '2.3.0'                   # both CMakeLists refuse anything older
-  ARM_GCC: '15.3.rel1'                    # the Arm GNU Toolchain releases are built with (arm-none-eabi-gcc --version)
+  ARM_GCC: '14.3.rel1'                    # Arm's own build (releases come from 15.3.rel1 on macOS; Arm ships no x86_64 15.3 here)
 
 jobs:
   # No toolchain and no SDK: plain C with the sanitizers, and Python. A wrong rule is worth knowing about before
@@ -78,7 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake
           if [ ! -x arm-gnu-toolchain/bin/arm-none-eabi-gcc ]; then
-            curl -fsSL -o armgcc.tar.xz "https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GCC}/binrel/arm-gnu-toolchain-${ARM_GCC}-x86_64-arm-none-eabi.tar.xz"
+            curl -fsSL -o armgcc.tar.xz "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/${ARM_GCC}/binrel/arm-gnu-toolchain-${ARM_GCC}-x86_64-arm-none-eabi.tar.xz"
             mkdir -p arm-gnu-toolchain && tar -xJf armgcc.tar.xz -C arm-gnu-toolchain --strip-components=1 && rm armgcc.tar.xz
           fi
           echo "$PWD/arm-gnu-toolchain/bin" >> "$GITHUB_PATH"
