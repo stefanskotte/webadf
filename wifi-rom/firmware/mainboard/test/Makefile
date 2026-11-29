@@ -3,7 +3,7 @@
 SRC := ../src
 ADAPTER := ../../adapter/src
 FLOPPY := ../../../../wifi-floppy/firmware/src
-CFLAGS := -DMENU_CONFIG_NO_FLASH -std=c11 -Wall -Wextra -Wno-unused-parameter -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+CFLAGS := -DMENU_CONFIG_NO_FLASH -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-parameter -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
           -I$(SRC) -I$(ADAPTER) -I$(FLOPPY)
 TESTS := $(patsubst %.c,%,$(wildcard test_*.c))
 COMMON := $(SRC)/rom_report.c $(SRC)/fw_version.c

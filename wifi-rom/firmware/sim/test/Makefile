@@ -1,7 +1,7 @@
 # Host tests for the adapter's firmware (plain C, no pico-sdk). `make` builds every test_*.c into its own
 # binary and runs them all; a new test file needs no Makefile change.
 SRC := ../../adapter/src
-CFLAGS := -std=c11 -Wall -Wextra -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I../include -I$(SRC)
+CFLAGS := -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I../include -I$(SRC)
 TESTS := $(patsubst %.c,%,$(wildcard test_*.c))
 COMMON := harness.c flash_host.c $(SRC)/rom_store.c $(SRC)/crc32.c $(SRC)/menu_config.c
 DEPS := harness.h flash_host.h $(wildcard ../include/*/*.h) $(SRC)/rom_store.h $(SRC)/menu_config.h $(SRC)/rom_bus.h $(SRC)/crc32.h
