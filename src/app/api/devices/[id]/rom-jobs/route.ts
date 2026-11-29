@@ -5,7 +5,7 @@ import { createRomJob, listRomJobs } from '@/lib/rom/jobs';
 
 // Same session-cookie CSRF stance as the mount route.
 const body = z.object({
-  kind: z.enum(['add', 'remove', 'arrange', 'restart', 'fetch', 'boot']),
+  kind: z.enum(['add', 'remove', 'arrange', 'restart', 'fetch', 'boot', 'fwadapter']),
   args: z.unknown().optional(),
 });
 

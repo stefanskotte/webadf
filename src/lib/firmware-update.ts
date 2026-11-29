@@ -2,7 +2,8 @@ import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { listReleases } from '@/lib/firmware-releases';
-import { buildRegistry } from '@/lib/firmware-state';
+import { buildRegistry, type ReleaseRef, type Registry } from '@/lib/firmware-state';
+import { FIRMWARE_PRODUCTS, productOfDevice, type FirmwareProduct } from '@/lib/firmware-product';
 import { refuseTarget, type TargetRefusal } from '@/lib/firmware-update-rules';
 
 export type BatchRefusal = { deviceId: string; name: string; reason: TargetRefusal };
@@ -30,16 +31,20 @@ export async function requestFirmwareUpdate(
 ): Promise<BatchResult> {
   const db = getDb();
 
-  const releases = await listReleases(orgId);
-  const target = releases.find((r) => r.version === version);
-  if (!target) return { ok: false, kind: 'unknown_version' };
-  const reg = buildRegistry(releases);
+  // Each board is told a release of its OWN line (firmware_releases.product = its kind): the version is looked up in
+  // the floppy's line for a floppy and in wifirom's for a ROM board. A version neither line has is unknown; a board
+  // whose line lacks it is refused (other_product), never pointed at the other line's image.
+  const lines = await Promise.all(FIRMWARE_PRODUCTS.map((p) => listReleases(orgId, p)));
+  const line = Object.fromEntries(FIRMWARE_PRODUCTS.map((p, i) => [p, {
+    target: lines[i].find((r) => r.version === version) ?? null, reg: buildRegistry(lines[i]),
+  }])) as Record<FirmwareProduct, { target: ReleaseRef | null; reg: Registry }>;
+  if (FIRMWARE_PRODUCTS.every((p) => !line[p].target)) return { ok: false, kind: 'unknown_version' };
 
   // Org-scoped in the statement. A device id alone is not enough to name a
   // device -- the same rule setDesired already follows.
   const rows = await db
     .select({
-      id: devices.id, name: devices.name,
+      id: devices.id, name: devices.name, kind: devices.kind,
       updateProtocol: devices.updateProtocol,
       firmwareVersion: devices.firmwareVersion,
       desiredFirmwareVersion: devices.desiredFirmwareVersion,
@@ -55,14 +60,15 @@ export async function requestFirmwareUpdate(
 
   const refusals: BatchRefusal[] = [];
   for (const d of rows) {
-    const reason = refuseTarget(d, target, reg);
+    const { target, reg } = line[productOfDevice(d.kind)];
+    const reason = target ? refuseTarget(d, target, reg) : 'other_product';
     if (reason) refusals.push({ deviceId: d.id, name: d.name, reason });
   }
   if (refusals.length > 0) return { ok: false, kind: 'refused', refusals };
 
   await db.update(devices)
     .set({
-      desiredFirmwareVersion: target.version,
+      desiredFirmwareVersion: version,
       desiredFirmwareSetAt: new Date(),
       desiredFirmwareSetByUserId: userId,
       // The cursor moves, which IS the wake. Computed column-relative so two

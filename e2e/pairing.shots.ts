@@ -85,7 +85,7 @@ test('pairing pictures for the README Quick start', async ({ page, request, brow
   const signedUp = await signUpFresh(page);
   email = signedUp.email;
   // A real board on the newest release, so its card reads as one does after pairing rather than "unrecognised build".
-  const newest = buildRegistry(await listReleases(signedUp.orgId)).latest?.version ?? '1.24.1';
+  const newest = buildRegistry(await listReleases(signedUp.orgId, 'floppy')).latest?.version ?? '1.24.1';
 
   // 1. No board yet: the steps on the empty page.
   await page.goto('/devices');

@@ -18,8 +18,10 @@ import { DriveBox } from './drive-box';
 import { TransferBox } from './transfer-box';
 import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
-import { RomBoardCard, RomChipTile } from './rom-board-card';
+import { RomAdapterFirmware, RomBoardCard, RomChipTile } from './rom-board-card';
 import { romHeaderLine } from '@/lib/rom/card-look';
+import { romMainFirmwareText } from '@/lib/rom/fw-look';
+import type { ReleaseRef } from '@/lib/firmware-state';
 import { DEFAULT_MENU, startupSummary } from '@/lib/rom/menu-config';
 
 /**
@@ -31,8 +33,10 @@ import { DEFAULT_MENU, startupSummary } from '@/lib/rom/menu-config';
  * box; the glass is a canvas.
  */
 export function DeviceCard(
-  { device, now, firmware, selection, onUpdate, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings }: {
+  { device, now, firmware, selection, onUpdate, updateTarget, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings }: {
     device: DeviceListItem; now: number; firmware: FirmwareState;
+    /** What "Update to" asks for: the board's line's release (DeviceList targetOf); the floppy's latest when absent. */
+    updateTarget?: ReleaseRef | null;
     /** Only when two or more boards can be updated (page-level multi-select); absent otherwise -- no checkbox. */
     selection?: { selected: boolean; onToggle: (id: string) => void };
     /** Absent when this board cannot be updated: "Update to <version>" opens the confirm dialog for this board alone. */
@@ -76,10 +80,14 @@ export function DeviceCard(
   const signal = signalCell(device.rssi, online);
   // The board reports Network (and can take the setting): its Transfer box sits in the DF1 box's Network panel.
   const inNetwork = device.secondDriveReported === 'net' && device.secondDriveCapable;
-  const behind = update !== null || firmware.kind === 'behind';
   // A ROM board (rom boards spec, "Devices: the ROM board card"): its chip and ROM list in place of the drive pieces;
-  // the alias, Board settings, the online pill and the facts are shared.
+  // the alias, Board settings, the online pill and the facts are shared. Its main board updates itself (wifirom OTA):
+  // its own firmware words, no Update button but for a bench org's TEST build.
   const rom = device.kind === 'rom';
+  const romFw = rom ? romMainFirmwareText(device, firmware) : null;
+  const behind = romFw ? romFw.warn : update !== null || firmware.kind === 'behind';
+  const target = updateTarget ?? (firmware.kind === 'behind' ? firmware.latest : null);
+  const offerUpdate = onUpdate && target && (romFw ? !romFw.busy : !update && firmware.kind === 'behind');
 
   return (
     <article id={`device-${device.id}`} aria-label={device.name}
@@ -148,16 +156,16 @@ export function DeviceCard(
                         style={{ overflowWrap: 'break-word', color: behind ? 'var(--amber-text)' : 'var(--ink)' }}
                         title={device.firmwareVersion ? `Firmware ${device.firmwareVersion}` : undefined}
                         data-testid={`device-firmware-${device.id}`}>
-                    {firmwareCardText(update ?? firmwareLabel(firmware))}
+                    {firmwareCardText(romFw ? romFw.text : update ?? firmwareLabel(firmware))}
                   </span>
                   <HelpTip topic={rom ? 'rom-boards' : 'boards'} className="-mt-1" />
                 </span>
-                {onUpdate && !update && firmware.kind === 'behind' && (
+                {offerUpdate && (
                   <button type="button" onClick={() => onUpdate(device.id)} data-testid={`device-update-${device.id}`}
-                          title={`Update to ${firmware.latest.version}`}
+                          title={`Update to ${target.version}`}
                           className="flex min-h-[34px] items-center rounded-[10px] px-3 text-[13px] font-semibold max-sm:min-h-11"
                           style={{ background: 'var(--ink)', color: 'var(--surface)' }}>
-                    Update to {shortVersion(firmware.latest.version)}
+                    Update to {shortVersion(target.version)}
                   </button>
                 )}
                 {selection && (
@@ -186,6 +194,7 @@ export function DeviceCard(
                 </dd>
               </div>
             )}
+            {rom && device.romState && <RomAdapterFirmware device={device} now={now} />}
             {rom && (
               <div className="col-span-2 min-w-0">
                 <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Boot menu</dt>

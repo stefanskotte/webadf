@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { desc, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { getDb, type Db } from '@/db';
 import { firmwareReleases } from '@/db/schema/firmware';
 import { isTestOrgSql } from '@/lib/test-org';
 import type { ReleaseRef } from '@/lib/firmware-state';
 import type { FirmwareShow } from '@/lib/admin-firmware';
 import { decidePublish, PublishRefused, type ExistingRelease } from '@/lib/firmware-publish-rules';
+import { FIRMWARE_PRODUCTS, type FirmwareProduct } from '@/lib/firmware-product';
+
+// Every read here is of ONE firmware line (firmware_releases.product, src/lib/firmware-product.ts): `product` is a
+// required argument everywhere, never a default -- a call site that forgot it must not compile and quietly read the
+// floppy's line for a ROM board (or the reverse). Sequences are per line: comparing them across lines means nothing.
 
 export interface PublishInput {
+  product: FirmwareProduct;
   version: string;
   semver: string;
   sha256: string;
@@ -20,15 +26,16 @@ export interface PublishInput {
   signatureFormat: number;
 }
 
-/** What decidePublish needs, and nothing else. */
-export async function readExistingReleases(): Promise<ExistingRelease[]> {
+/** What decidePublish needs, and nothing else: the releases of one line (each counts its own sequence). */
+export async function readExistingReleases(product: FirmwareProduct): Promise<ExistingRelease[]> {
   return getDb()
     .select({
       version: firmwareReleases.version,
       semver: firmwareReleases.semver,
       sequence: firmwareReleases.sequence,
     })
-    .from(firmwareReleases);
+    .from(firmwareReleases)
+    .where(eq(firmwareReleases.product, product));
 }
 
 /**
@@ -51,7 +58,7 @@ export async function publishRelease(
   expectedSequence: number,
 ): Promise<{ id: string; sequence: number }> {
   const db = getDb();
-  const existing = await readExistingReleases();
+  const existing = await readExistingReleases(input.product);
   const sequence = decidePublish(existing, input);
   if (sequence !== expectedSequence) {
     // The signature covers the sequence (spec D4). A sequence that moved between
@@ -109,25 +116,31 @@ export function isRealReleaseSql(): SQL {
 }
 
 /**
- * "Current release" (A7 spec §1): the highest-sequence real release, as a one-row select of `version, sequence`
- * (no row when nothing real is published). Shared by the admin Overview and the admin Firmware tags, so the two can
- * never disagree on which release is current. Use it as a CTE or a subquery:
- * `sql\`... = (select sequence from (${currentReleaseSql()}) cur)\``.
+ * "Current release" (A7 spec §1) of one line: its highest-sequence real release, as a one-row select of `version,
+ * sequence` (no row when nothing real is published). Shared by the admin Overview and the admin Firmware tags, so the
+ * two can never disagree on which release is current. Use it as a CTE or a subquery:
+ * `sql\`... = (select sequence from (${currentReleaseSql('floppy')}) cur)\``.
  */
-export function currentReleaseSql(): SQL {
+export function currentReleaseSql(product: FirmwareProduct): SQL {
   return sql`select ${firmwareReleases.version} as version, ${firmwareReleases.sequence} as sequence
-    from ${firmwareReleases} where ${isRealReleaseSql()}
+    from ${firmwareReleases} where ${firmwareReleases.product} = ${product} and ${isRealReleaseSql()}
     order by ${firmwareReleases.sequence} desc limit 1`;
 }
 
-/** The current release (currentReleaseSql), or null when nothing real is published. */
-export async function readCurrentRelease(): Promise<{ version: string; sequence: number } | null> {
-  const { rows } = await getDb().execute<{ version: string; sequence: number }>(currentReleaseSql());
+/** A line's current release (currentReleaseSql), or null when nothing real is published there. */
+export async function readCurrentRelease(product: FirmwareProduct): Promise<{ version: string; sequence: number } | null> {
+  const { rows } = await getDb().execute<{ version: string; sequence: number }>(currentReleaseSql(product));
   const row = rows[0];
   return row ? { version: row.version, sequence: Number(row.sequence) } : null;
 }
 
-export function listReleasesQuery(db: Db, orgId: string) {
+/** Every line's current release, for the admin pages (one query each). */
+export async function readCurrentReleases(): Promise<Record<FirmwareProduct, { version: string; sequence: number } | null>> {
+  const cur = await Promise.all(FIRMWARE_PRODUCTS.map((p) => readCurrentRelease(p)));
+  return Object.fromEntries(FIRMWARE_PRODUCTS.map((p, i) => [p, cur[i]])) as Record<FirmwareProduct, { version: string; sequence: number } | null>;
+}
+
+export function listReleasesQuery(db: Db, orgId: string, product: FirmwareProduct) {
   return db
     .select({
       version: firmwareReleases.version,
@@ -138,7 +151,7 @@ export function listReleasesQuery(db: Db, orgId: string) {
       signatureFormat: firmwareReleases.signatureFormat,
     })
     .from(firmwareReleases)
-    .where(releaseVisibleToSql(orgId))
+    .where(and(eq(firmwareReleases.product, product), releaseVisibleToSql(orgId)))
     .orderBy(desc(firmwareReleases.sequence));
 }
 
@@ -153,12 +166,13 @@ export function listReleasesQuery(db: Db, orgId: string) {
  * redirects every non-admin -- making `--notes` write-only for exactly the
  * audience it exists for.
  */
-export async function listReleases(orgId: string): Promise<ReleaseRef[]> {
-  return listReleasesQuery(getDb(), orgId);
+export async function listReleases(orgId: string, product: FirmwareProduct): Promise<ReleaseRef[]> {
+  return listReleasesQuery(getDb(), orgId, product);
 }
 
 export interface FirmwareReleaseListItem {
   id: string;
+  product: FirmwareProduct;
   version: string;
   semver: string;
   sequence: number;
@@ -169,7 +183,7 @@ export interface FirmwareReleaseListItem {
   publishedAt: Date;
   publishedByEmail: string | null;
   signatureFormat: number;
-  /** The current release (currentReleaseSql) -- the same rule as the admin Overview's, so the two agree. */
+  /** Its line's current release (currentReleaseSql) -- the same rule as the admin Overview's, so the two agree. */
   isCurrent: boolean;
 }
 
@@ -186,18 +200,19 @@ function showSql(show: FirmwareShow = 'all'): SQL | undefined {
 }
 
 /**
- * For /admin/firmware: one page, newest first (countReleases gives "Page N of M" its M). Only the columns the page
- * renders -- sha256, blobPath and the base64 signature are ~180 bytes a row that it never shows. Board counts per
- * version are a cross-tenant devices read, so they live in admin-queries.ts (adminBoardsByVersion), not here.
+ * For /admin/firmware: one page, each line's newest first, the WiFiFloppy's line before wifirom's (sequences of two
+ * lines do not compare, so they are not interleaved by it; countReleases gives "Page N of M" its M). Only the columns
+ * the page renders -- sha256, blobPath and the base64 signature are ~180 bytes a row that it never shows. Board counts
+ * per version are a cross-tenant devices read, so they live in admin-queries.ts (adminBoardsByVersion), not here.
  */
 export async function listReleasesFull(
   opts: { limit: number; offset: number; show?: FirmwareShow },
 ): Promise<FirmwareReleaseListItem[]> {
   const { user } = await import('@/db/schema/auth');
-  const { eq } = await import('drizzle-orm');
   const rows = await getDb()
     .select({
       id: firmwareReleases.id,
+      product: firmwareReleases.product,
       version: firmwareReleases.version,
       semver: firmwareReleases.semver,
       sequence: firmwareReleases.sequence,
@@ -210,15 +225,18 @@ export async function listReleasesFull(
       // this" is unanswerable from one without a join.
       publishedByEmail: user.email,
       signatureFormat: firmwareReleases.signatureFormat,
-      isCurrent: sql<boolean>`coalesce(${firmwareReleases.sequence} = (select sequence from (${currentReleaseSql()}) cur), false)`,
+      isCurrent: sql<boolean>`coalesce(case ${firmwareReleases.product}
+        ${sql.join(FIRMWARE_PRODUCTS.map((p) => sql`when ${p} then ${firmwareReleases.sequence} = (select sequence from (${currentReleaseSql(p)}) cur)`), sql` `)}
+        end, false)`,
     })
     .from(firmwareReleases)
     .leftJoin(user, eq(user.id, firmwareReleases.publishedByUserId))
     .where(showSql(opts.show))
-    .orderBy(desc(firmwareReleases.sequence))
+    // 'floppy' < 'rom': the WiFiFloppy's line first, as it always was; then wifirom's.
+    .orderBy(firmwareReleases.product, desc(firmwareReleases.sequence))
     .limit(opts.limit)
     .offset(opts.offset);
-  return rows.map((r) => ({ ...r, isCurrent: r.isCurrent === true }));
+  return rows.map((r) => ({ ...r, product: r.product as FirmwareProduct, isCurrent: r.isCurrent === true }));
 }
 
 /** Release rows, for /admin/firmware's page count -- all of them, or those the `show` filter keeps. */
@@ -227,34 +245,45 @@ export async function countReleases(opts: { show?: FirmwareShow } = {}): Promise
   return Number(row.n);
 }
 
-export function latestReleaseQuery(db: Db, orgId: string) {
+export function latestReleaseQuery(db: Db, orgId: string, product: FirmwareProduct) {
   return db
     .select({ sequence: firmwareReleases.sequence })
     .from(firmwareReleases)
-    .where(releaseVisibleToSql(orgId))
+    .where(and(eq(firmwareReleases.product, product), releaseVisibleToSql(orgId)))
     .orderBy(desc(firmwareReleases.sequence))
     .limit(1);
 }
 
 /**
- * The newest sequence `orgId` may see (listReleases' rule), or 0 when nothing is published.
+ * The newest sequence of a line that `orgId` may see (listReleases' rule), or 0 when nothing is published.
  *
  * One row via the sequence index, because the live-state poll runs every few
  * seconds per open browser and only needs to know whether the registry moved.
  * Org-scoped like listReleases, so an e2e publish does not refresh a real org's open tabs either.
  */
-export async function latestReleaseSequence(orgId: string): Promise<number> {
-  const rows = await latestReleaseQuery(getDb(), orgId);
+export async function latestReleaseSequence(orgId: string, product: FirmwareProduct): Promise<number> {
+  const rows = await latestReleaseQuery(getDb(), orgId, product);
   return rows[0]?.sequence ?? 0;
+}
+
+/**
+ * The live-state fingerprint's registry input: each line's newest visible sequence, "floppy/rom" (e.g. "41/3"). Either
+ * line's publish moves it; one number could not say both (the lines count separately). The layout and
+ * /api/live-state both call this, so their fingerprints agree.
+ */
+export async function latestReleaseMarker(orgId: string): Promise<string> {
+  const seqs = await Promise.all(FIRMWARE_PRODUCTS.map((p) => latestReleaseSequence(orgId, p)));
+  return seqs.join('/');
 }
 
 /**
  * Self-hosting P3 D3: a release imported from GitHub keeps the sequence its signature covers -- never
  * decidePublish's next number (TEST builds take sequences that never reach GitHub). The unique version
- * and sequence constraints make a second import of the same release a no-op.
+ * and sequence constraints (per line) make a second import of the same release a no-op. `product` is required: the
+ * column's default would file a wifirom release under the floppy's line.
  */
 export async function importRelease(
-  row: Omit<typeof firmwareReleases.$inferInsert, 'id' | 'publishedByUserId' | 'publishedAt'>,
+  row: Omit<typeof firmwareReleases.$inferInsert, 'id' | 'publishedByUserId' | 'publishedAt' | 'product'> & { product: FirmwareProduct },
   userId: string,
 ): Promise<boolean> {
   const inserted = await getDb().insert(firmwareReleases)

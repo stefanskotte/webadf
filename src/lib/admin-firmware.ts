@@ -1,6 +1,7 @@
 // Pure rules for the admin Firmware page (A7 spec §3). No I/O: the page and the promote route do that.
 
 import { isTestBuild } from '@/lib/firmware-github-release';
+import { releaseTagPrefix, type FirmwareProduct } from '@/lib/firmware-product';
 
 /** Releases per page on /admin/firmware. */
 export const FIRMWARE_PAGE_SIZE = 25;
@@ -39,10 +40,12 @@ export function looksLikeTestBuild(notes: string): boolean {
  * The GitHub release page for a Release row: `fw-<semver>` (githubReleasePlan's tag). Null for a TEST build (never
  * published to GitHub) and for a semver that is not plain x.y.z (githubReleasePlan refuses those too).
  */
-export function githubReleaseUrl(semver: string, notes: string | null, repo: string): string | null {
+export function githubReleaseUrl(
+  semver: string, notes: string | null, repo: string, product: FirmwareProduct = 'floppy',
+): string | null {
   if (isTestBuild(notes)) return null;
   if (!/^\d+\.\d+\.\d+$/.test(semver)) return null;
-  return `https://github.com/${repo}/releases/tag/fw-${semver}`;
+  return `https://github.com/${repo}/releases/tag/${releaseTagPrefix(product)}${semver}`;
 }
 
 /**

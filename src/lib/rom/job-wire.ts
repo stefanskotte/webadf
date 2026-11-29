@@ -31,6 +31,10 @@ export const romJobArgsSchemas = {
       f: z.number().int().min(0).max(10).optional(),
     })).max(32),
   }),
+  // "Update now" for the adapters' firmware (wifirom OTA, Task 4: the main board's rom_jobs.c): `{}` updates every
+  // adapter that is due or staged (a 32-bit pair B then A), `{"port":"a"|"b"}` one. The board switches the adapter to
+  // the new firmware at once, so the Amiga loses its ROM for a moment and needs a reset afterwards (the card asks).
+  fwadapter: z.union([z.object({}).strict(), z.object({ port: z.enum(['a', 'b']) }).strict()]),
 } as const;
 
 /** What the poll body carries: `romJob` (the board's poll budget, device-limits.test.ts). */

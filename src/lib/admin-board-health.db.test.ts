@@ -91,7 +91,7 @@ describe('admin overview: board counts, firmware distribution, needs attention',
   });
 
   it('the current release skips TEST builds and e2e versions', async () => {
-    expect(await readCurrentRelease()).toEqual({ version: '1.21.0+gcur', sequence: 11 });
+    expect(await readCurrentRelease('floppy')).toEqual({ version: '1.21.0+gcur', sequence: 11 });
   });
 
   it('board counts: paired, online within STALE_AFTER_MS, seen in 7 days -- across both orgs', async () => {
@@ -102,10 +102,10 @@ describe('admin overview: board counts, firmware distribution, needs attention',
     const rows = await Q.adminFirmwareDistribution(NOW);
     const by = new Map(rows.map((r) => [r.version, r]));
     expect(rows).toHaveLength(4);
-    expect(by.get('1.21.0+gcur')).toEqual({ version: '1.21.0+gcur', count: 3, sequence: 11 });
-    expect(by.get('1.20.0+gold')).toEqual({ version: '1.20.0+gold', count: 1, sequence: 10 });
-    expect(by.get('1.22.0+gbench')).toEqual({ version: '1.22.0+gbench', count: 1, sequence: 12 });
-    expect(by.get(null)).toEqual({ version: null, count: 1, sequence: null });
+    expect(by.get('1.21.0+gcur')).toEqual({ product: 'floppy', version: '1.21.0+gcur', count: 3, sequence: 11 });
+    expect(by.get('1.20.0+gold')).toEqual({ product: 'floppy', version: '1.20.0+gold', count: 1, sequence: 10 });
+    expect(by.get('1.22.0+gbench')).toEqual({ product: 'floppy', version: '1.22.0+gbench', count: 1, sequence: 12 });
+    expect(by.get(null)).toEqual({ product: 'floppy', version: null, count: 1, sequence: null });
   });
 
   it('attention: error, behind, offline; healthy, never-seen and long-gone boards absent; owner emails', async () => {

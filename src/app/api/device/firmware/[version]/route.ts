@@ -1,6 +1,7 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { firmwareReleases } from '@/db/schema/firmware';
+import { devices } from '@/db/schema/devices';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { firmwareStore } from '@/lib/storage';
 import { firmwareVersionSchema, semverOf } from '@/lib/firmware-version';
@@ -17,12 +18,13 @@ export async function GET(
   ctx: { params: Promise<{ version: string }> },
 ) {
   let orgId: string;
+  let deviceId: string;
   try {
     // Authentication IS the boundary here. Unlike the image route there is
     // deliberately NO per-org entitlement check: firmware is a product
     // artifact, global by design (the release registry's D5), and every
     // paired device is entitled to the firmware it has been told to run.
-    ({ orgId } = await requireDevice(request));
+    ({ orgId, deviceId } = await requireDevice(request));
   } catch (e) {
     const res = deviceAuthResponse(e);
     if (res) {
@@ -46,8 +48,12 @@ export async function GET(
   const [rel] = await getDb()
     .select({ blobPath: firmwareReleases.blobPath, sizeBytes: firmwareReleases.sizeBytes })
     .from(firmwareReleases)
-    // The e2e suite's `+e2e` releases exist only for test orgs' boards (releaseVisibleToSql).
-    .where(and(eq(firmwareReleases.version, version), releaseVisibleToSql(orgId)))
+    // The e2e suite's `+e2e` releases exist only for test orgs' boards (releaseVisibleToSql). Only the board's own
+    // line (product = its kind): a floppy cannot download a wifirom image, nor a ROM board a floppy's.
+    .where(and(
+      eq(firmwareReleases.version, version),
+      eq(firmwareReleases.product, sql`(select ${devices.kind} from ${devices} where ${devices.id} = ${deviceId})`),
+      releaseVisibleToSql(orgId)))
     .limit(1);
 
   // 404, not 403: a caller learns nothing about which versions exist.

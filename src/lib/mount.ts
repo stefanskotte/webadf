@@ -728,9 +728,11 @@ export async function readFirmwareInstruction(
     })
     .from(devices)
     // A `+e2e` release only joins for a board in a test org (releaseVisibleToSql): a real board is never
-    // offered one, even if a desired version somehow named it.
+    // offered one, even if a desired version somehow named it. And only a release of the board's own line
+    // (firmware_releases.product = devices.kind): a floppy is never offered wifirom firmware, nor the reverse.
     .leftJoin(firmwareReleases, and(
-      eq(firmwareReleases.version, devices.desiredFirmwareVersion), releaseVisibleToSql(devices.orgId)))
+      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, devices.kind),
+      releaseVisibleToSql(devices.orgId)))
     .where(eq(devices.id, deviceId))
     .limit(1);
 

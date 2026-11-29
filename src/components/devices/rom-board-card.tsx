@@ -20,6 +20,10 @@ import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
 import { requestRomJob, saveRomMenu } from './rom-board-actions';
 import { JOB_WORDS } from '@/lib/rom/job-words';
 import {
+  ADAPTERS_UPDATED_WORDS, UPDATE_ADAPTERS_TITLE, UPDATE_ADAPTERS_WORDS, adapterFirmwareLines, adapterFwUpdatable, adapterJobNews,
+  type AdapterFwTone,
+} from '@/lib/rom/fw-look';
+import {
   DEFAULT_MENU, MENU_KEY_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, boardKeys, isDefaultImage, keyLabel, menuKey, menuName, type RomMenuItem,
 } from '@/lib/rom/menu-config';
 
@@ -50,6 +54,77 @@ export function RomChipTile({ device, now }: { device: DeviceListItem; now: numb
            data-testid={`rom-tile-${device.id}`}>
         <RomArt name={device.name} led={led} bus={st?.bus === 32 ? 32 : 16} version={version} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * The adapters' firmware on the ROM card's facts (wifirom OTA, Task 5): each adapter's version and update state, in the
+ * main board's words (fw-look.ts), and "Update adapters now" while one is due or staged. It asks first (the user's rule:
+ * never under a running Amiga without asking): the board switches the adapter at once, so the Amiga loses its ROM for a
+ * moment and needs a reset. Otherwise a staged adapter switches by itself at the Amiga's next power-on.
+ */
+export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; now: number }) {
+  const router = useRouter();
+  const [, startRefresh] = useTransition();
+  const [asking, setAsking] = useState(false);
+  const [sending, setSending] = useState(false);
+  const st = device.romState;
+  if (!st) return null;
+  const lines = adapterFirmwareLines(st);
+  if (lines.length === 0) return null;
+  const status = romBoardStatus(device.lastSeenAt, st, now);
+  const news = adapterJobNews(device.romJobs, now);
+  const offer = status.ok && news !== 'running' && adapterFwUpdatable(st);
+  const tone = (t: AdapterFwTone) => (t === 'warn' ? 'var(--amber-text)' : t === 'ok' ? 'var(--muted)' : t === 'busy' ? 'var(--ink)' : 'var(--muted)');
+  async function go() {
+    setSending(true);
+    const job = await requestRomJob(device.id, 'fwadapter', {}, 'The adapters were not updated');
+    setSending(false);
+    setAsking(false);
+    if (job) {
+      toast.success('Updating the adapters', { description: 'Reset the Amiga once they are done.' });
+      startRefresh(() => router.refresh());
+    }
+  }
+  return (
+    <div className="col-span-2 min-w-0" data-testid={`rom-adapter-fw-${device.id}`}>
+      <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Adapter firmware</dt>
+      <dd className="flex min-w-0 flex-col items-start gap-1.5 text-[13px]">
+        <ul className="flex flex-col gap-0.5">
+          {lines.map((l) => (
+            <li key={l.label} className="[overflow-wrap:anywhere]" data-testid={`rom-adapter-fw-line-${device.id}`}>
+              <span style={{ color: 'var(--ink)' }}>{l.label} {l.version ?? 'version unknown'}</span>
+              {l.words && <span style={{ color: tone(l.tone) }}>{` · ${l.words}`}</span>}
+            </li>
+          ))}
+        </ul>
+        {news === 'running' && <span style={{ color: 'var(--ink)' }} data-testid={`rom-adapter-fw-running-${device.id}`}>Updating the adapters…</span>}
+        {news === 'done' && <span style={{ color: 'var(--ink)' }} data-testid={`rom-adapter-fw-done-${device.id}`}>{ADAPTERS_UPDATED_WORDS}</span>}
+        {offer && (
+          <button type="button" onClick={() => setAsking(true)} data-testid={`rom-adapter-fw-update-${device.id}`}
+                  className="flex min-h-[34px] items-center rounded-[10px] px-3 text-[13px] font-semibold max-sm:min-h-11"
+                  style={{ background: 'var(--ink)', color: 'var(--surface)' }}>
+            Update adapters now
+          </button>
+        )}
+      </dd>
+      <Modal open={asking} onOpenChange={(o) => { if (!o) setAsking(false); }} width={440} dismissible={!sending}
+             testId="rom-adapter-fw-dialog" closeTestId="rom-adapter-fw-close" title={UPDATE_ADAPTERS_TITLE}
+             subtitle={UPDATE_ADAPTERS_WORDS}
+             footer={(
+               <>
+                 <span className="flex-1" />
+                 <button type="button" className={BOX_BTN} style={BOX_BTN_STYLE} disabled={sending} onClick={() => setAsking(false)}>Cancel</button>
+                 <button type="button" data-testid="rom-adapter-fw-confirm" disabled={sending} onClick={() => { void go(); }}
+                         className="min-h-[38px] rounded-[10px] px-4 text-[13px] font-semibold disabled:opacity-50"
+                         style={{ background: 'var(--ink)', color: 'var(--surface)' }}>Update now</button>
+               </>
+             )}>
+        <p className="px-6 py-4 text-[13px]" style={{ color: 'var(--muted)' }}>
+          Otherwise each adapter switches to its new firmware by itself the next time the Amiga is switched on.
+        </p>
+      </Modal>
     </div>
   );
 }

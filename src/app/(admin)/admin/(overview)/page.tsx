@@ -3,7 +3,8 @@ import { Link } from '@/components/shell/link';
 import {
   adminCounts, adminBoardCounts, adminFirmwareDistribution, adminAttentionCandidates,
 } from '@/lib/admin-queries';
-import { readCurrentRelease } from '@/lib/firmware-releases';
+import { readCurrentReleases } from '@/lib/firmware-releases';
+import { FIRMWARE_PRODUCTS, productLabel } from '@/lib/firmware-product';
 import { needsAttention, orderDistribution, versionLabel } from '@/lib/admin-board-health';
 import { nowMs } from '@/lib/clock';
 import { overviewTiles, serverAttention, ATTENTION_DOT, REASON_FG } from '@/lib/admin-overview-look';
@@ -23,10 +24,12 @@ export default async function AdminOverviewPage() {
   const now = nowMs();
   const [counts, boards, dist, candidates, current] = await Promise.all([
     adminCounts(), adminBoardCounts(now), adminFirmwareDistribution(now), adminAttentionCandidates(now),
-    readCurrentRelease(),
+    readCurrentReleases(),
   ]);
   const attention = needsAttention(candidates, current, now);
-  const distribution = orderDistribution(dist, current?.sequence ?? null);
+  // Each firmware line on its own (sequences do not compare across lines): the WiFiFloppy's first, then wifirom's.
+  const distribution = FIRMWARE_PRODUCTS.flatMap((p) => orderDistribution(
+    dist.filter((r) => (r.product ?? 'floppy') === p), current[p]?.sequence ?? null));
   const tiles = overviewTiles(counts, boards);
   const server = serverAttention(counts);
   return (
@@ -84,10 +87,11 @@ export default async function AdminOverviewPage() {
                 </div>
               ) : distribution.map((row) => (
                 <div
-                  key={row.version ?? '\u0000null'}
+                  key={`${row.product ?? 'floppy'}:${row.version ?? '\u0000null'}`}
                   className="grid grid-cols-[minmax(0,1fr)_60px] items-center gap-x-3.5 gap-y-1.5 text-[13px] sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)_60px]"
                   data-testid="fw-dist-row"
                   data-version={row.version ?? ''}
+                  data-product={row.product ?? 'floppy'}
                   data-count={row.count}
                 >
                   <span className="flex min-w-0 items-center gap-2">
@@ -95,7 +99,7 @@ export default async function AdminOverviewPage() {
                           style={{ background: row.current ? 'var(--online-dot)' : 'var(--dash)' }} />
                     <span className="min-w-0 font-mono [overflow-wrap:anywhere]" style={{ color: 'var(--ink)' }}
                           title={row.version ?? undefined}>
-                      {versionLabel(row.version)}
+                      {row.product === 'rom' ? `${productLabel('rom')} ` : ''}{versionLabel(row.version)}
                     </span>
                     {row.current && (
                       <span data-dist="current" className="shrink-0 text-[12px]" style={{ color: 'var(--success-fg)' }}>

@@ -4,6 +4,7 @@ import { DC_TITLE_MAX, DC_LABEL_MAX } from './device-limits';
 import { FIRMWARE_VERSION_MAX } from './firmware-version';
 import { buildXfer, buildReq } from './xfer-wire';
 import { buildRomJob, romJobArgsSchemas } from './rom/job-wire';
+import { ROM_UPDATE_BUDGET } from './rom/fw-offer-rules';
 
 const header = readFileSync('wifi-floppy/firmware/src/device_client.h', 'utf8');
 const define = (name: string): number => {
@@ -142,7 +143,7 @@ describe('the firmware bounds the server respects', () => {
   });
 
   // The boot menu job: the main board takes args up to rc_job_t.args (rom_client.h, 6656) and a poll body up to BODY_MAX
-  // (rom_client.c, 7680), both read from the C. Worst case: a 32-character title, a two-digit trigger (k 15) and 32
+  // (rom_client.c, 8192 since its OTA: room for the `update` offer beside the job), both read from the C. Worst case: a 32-character title, a two-digit trigger (k 15) and 32
   // items whose names and notes are all 2-byte UTF-8 (Latin-1) characters, every one a ROM: library item (`l: 1`, still
   // taken) with a two-digit start-up key (`f: 10` on all 32; the web sends f only when set, and keys are unique, so it
   // never sends this many: a bound, not a job; start-up keys 2026-11-28).
@@ -151,23 +152,31 @@ describe('the firmware bounds the server respects', () => {
     const argsMax = Number(/char args\[(\d+)\]/.exec(main('rom_client.h'))?.[1]);
     const bodyMax = Number(/#define BODY_MAX\s+(\d+)/.exec(main('rom_client.c'))?.[1]);
     expect(argsMax).toBe(6656);
-    expect(bodyMax).toBe(7680);
+    expect(bodyMax).toBe(8192);
     const args = {
       t: 'é'.repeat(32), c: 60, k: 15,
       i: Array.from({ length: 32 }, (_, n) => ({ c: (0x10000000 + n).toString(16), s: 524288, n: 'é'.repeat(32), o: 'ÿ'.repeat(24), h: 1, l: 1, f: 10 })),
     };
     expect(romJobArgsSchemas.menu.safeParse(args).success).toBe(true);
     const argBytes = Buffer.byteLength(JSON.stringify(args), 'utf8');
+    // ...and the main board's automatic `update` offer in the same body (wifirom OTA): the longest version, the
+    // widest numbers (readFirmwareInstruction's shape, under ROM_UPDATE_BUDGET).
+    const update = {
+      version: `999.999.999+g${'f'.repeat(51)}`, sequence: 4294967295, sha256: 'f'.repeat(64), sizeBytes: 2097152,
+      signature: `${'A'.repeat(86)}==`, keyId: `wf-${'f'.repeat(16)}`,
+    };
+    expect(update.version.length).toBe(64);
     const body = JSON.stringify({
       version: 4294967295, desired: null, instructionVersion: 4294967295,
-      romJob: buildRomJob({ seq: 4294967295, kind: 'menu', args }),
+      romJob: buildRomJob({ seq: 4294967295, kind: 'menu', args }), update,
     });
     const bodyBytes = Buffer.byteLength(body, 'utf8');
     // The worst case, not a small one: the 5628 bytes rom_client.h counts (5403 before the keys, + 7 x 32 for `,"f":10`
-    // and 1 for the two-digit trigger), 1 KB under the buffer.
+    // and 1 for the two-digit trigger); with the offer, still over 2 KB under the buffer.
     expect(argBytes).toBe(5628);
     // The args buffer holds the string and its NUL.
     expect(argBytes, `worst-case menu args ${argBytes} bytes against ${argsMax}`).toBeLessThan(argsMax);
     expect(bodyBytes, `worst-case menu poll body ${bodyBytes} bytes against ${bodyMax}`).toBeLessThan(bodyMax);
+    expect(Buffer.byteLength(JSON.stringify({ update }))).toBeLessThanOrEqual(ROM_UPDATE_BUDGET);
   });
 });

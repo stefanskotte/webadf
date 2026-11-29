@@ -56,6 +56,10 @@ beforeAll(async () => {
     dev('bfull', { romState: state({ free: 1000 }) }),
     dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'), dev('bboot'), dev('bnob'), dev('bkind'),
     dev('bonce'), dev('bonce2'), dev('bonceboot'),
+    // Adapter firmware (wifirom OTA): one staged, one up to date, a 32-bit pair with only B due.
+    dev('bfwst', { romState: state({ adapterFw: ['0.2.0+ga'], adapterFwState: ['staged 0.2.1+gb'] }) }),
+    dev('bfwcur', { romState: state({ adapterFw: ['0.2.1+gb'], adapterFwState: ['current'] }) }),
+    dev('bfwpair', { romState: state({ bus: 32, adapters: ['ok', 'ok'], adapterFwState: ['current', 'due'] }) }),
     // Full, but holding a once image the adapter drops before a once upload (not the running one).
     dev('boncefull', { romState: state({ free: 1000, images: [
       { size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 }, { size: 524288, crc: 'eeeeeeee', ver: null, rev: null, once: true },
@@ -347,5 +351,28 @@ describe('restarting into an image on the board (restart, a new default)', () =>
     // Once B's machine is set to 16-bit it can be restarted into.
     await db.update(roms).set({ busConfirmed: true }).where(eq(roms.id, 'rb'));
     expect((await create('brdef', 'restart', B)).ok).toBe(true);
+  });
+});
+
+// wifirom OTA (Task 5): "Update adapters now" queues the main board's fwadapter job, only while one is due or staged.
+describe('fwadapter (Update adapters now)', () => {
+  it('queues {} for a board with an adapter staged, and the poll delivers it', async () => {
+    const r = await create('bfwst', 'fwadapter', {});
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.job).toMatchObject({ kind: 'fwadapter', args: {}, state: 'pending' });
+    expect(await nextRomJob('bfwst', 0, NOW)).toEqual({ seq: r.job.seq, kind: 'fwadapter', args: {} });
+  });
+  it('refuses when no adapter has an update waiting', async () => {
+    expect(await create('bfwcur', 'fwadapter', {})).toEqual({ ok: false, reason: 'fw_not_due' });
+    expect(await create('b16', 'fwadapter', {})).toEqual({ ok: false, reason: 'fw_not_due' });   // an older board: no states
+  });
+  it('one port of a pair: only the one that is due', async () => {
+    expect(await create('bfwpair', 'fwadapter', { port: 'a' })).toEqual({ ok: false, reason: 'fw_not_due' });
+    expect((await create('bfwpair', 'fwadapter', { port: 'b' })).ok).toBe(true);
+  });
+  it('bad args, and the Amiga off, are refused as for every job', async () => {
+    expect(await create('bfwst', 'fwadapter', { port: 'c' })).toEqual({ ok: false, reason: 'bad_args' });
+    expect(await create('bamiga', 'fwadapter', {})).toEqual({ ok: false, reason: 'amiga_off' });
   });
 });

@@ -15,7 +15,8 @@ import { user, member, organization } from '@/db/schema/auth';
 import { invites, devices } from '@/db/schema/devices';
 import { firmwareReleases } from '@/db/schema/firmware';
 import { STALE_AFTER_MS } from '@/lib/device-state';
-import { readCurrentRelease } from '@/lib/firmware-releases';
+import { readCurrentReleases } from '@/lib/firmware-releases';
+import type { FirmwareProduct } from '@/lib/firmware-product';
 import {
   ERROR_WINDOW_MS, SEEN_WINDOW_MS, needsAttention,
   type AttentionRow, type BoardHealthRow, type DistributionInput,
@@ -196,23 +197,27 @@ export async function adminBoardCounts(now: number = Date.now()): Promise<AdminB
 }
 
 /**
- * Boards seen in the last 7 days, grouped by firmware_version (NULL kept as its own group), with the matching
- * release row's sequence (null = no release row: "unrecognised"). firmware_releases.version is unique, so the join
- * cannot fan a group out. Ordering is orderDistribution's (admin-board-health.ts).
+ * Boards seen in the last 7 days, grouped by firmware line (the device kind) and firmware_version (NULL kept as its
+ * own group), with the matching release row's sequence in the board's OWN line (null = no release row:
+ * "unrecognised"). (product, version) is unique, so the join cannot fan a group out. Ordering is orderDistribution's
+ * (admin-board-health.ts), per line.
  */
 export async function adminFirmwareDistribution(now: number = Date.now()): Promise<DistributionInput[]> {
   const seen = new Date(now - SEEN_WINDOW_MS);
   const rows = await getDb()
     .select({
+      product: devices.kind,
       version: devices.firmwareVersion,
       count: sql<number>`count(*)::int`,
       sequence: firmwareReleases.sequence,
     })
     .from(devices)
-    .leftJoin(firmwareReleases, eq(firmwareReleases.version, devices.firmwareVersion))
+    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, devices.kind)))
     .where(gte(devices.lastSeenAt, seen))
-    .groupBy(devices.firmwareVersion, firmwareReleases.sequence);
-  return rows.map((r) => ({ version: r.version, count: Number(r.count), sequence: r.sequence }));
+    .groupBy(devices.kind, devices.firmwareVersion, firmwareReleases.sequence);
+  return rows.map((r) => ({
+    product: r.product as FirmwareProduct, version: r.version, count: Number(r.count), sequence: r.sequence,
+  }));
 }
 
 /**
@@ -226,6 +231,7 @@ export async function adminAttentionCandidates(now: number = Date.now()): Promis
   return getDb()
     .select({
       deviceId: devices.id,
+      product: sql<FirmwareProduct>`${devices.kind}`,
       name: devices.name,
       ownerEmail: sql<string | null>`(select u.email from auth.member m join auth."user" u on u.id = m.user_id
         where m.organization_id = ${devices.orgId}
@@ -237,7 +243,8 @@ export async function adminAttentionCandidates(now: number = Date.now()): Promis
       lastErrorAt: devices.lastErrorAt,
     })
     .from(devices)
-    .leftJoin(firmwareReleases, eq(firmwareReleases.version, devices.firmwareVersion))
+    // The release row of the board's own line: a ROM board's 0.2.0 is never looked up among the floppy's releases.
+    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, devices.kind)))
     .where(or(
       and(isNotNull(devices.lastError), gte(devices.lastErrorAt, errorSince)),
       gte(devices.lastSeenAt, seen),
@@ -246,21 +253,27 @@ export async function adminAttentionCandidates(now: number = Date.now()): Promis
 
 /** The Needs attention list (spec §1): at most ATTENTION_LIMIT boards with their reasons, sorted. */
 export async function adminNeedsAttention(now: number = Date.now()): Promise<AttentionRow[]> {
-  const [candidates, current] = await Promise.all([adminAttentionCandidates(now), readCurrentRelease()]);
+  const [candidates, current] = await Promise.all([adminAttentionCandidates(now), readCurrentReleases()]);
   return needsAttention(candidates, current, now);
 }
 
+/** adminBoardsByVersion's key: a version of one firmware line. */
+export const boardsKey = (product: FirmwareProduct, version: string) => `${product}\n${version}`;
+
 /**
- * The admin Firmware page's "N boards" (A7 spec §3): devices whose firmware_version is each of `versions`, every org,
- * any last-seen (a paired board that has not reported in a year still runs what it last said). A version no device
- * reports is absent from the map (read it as 0); a NULL firmware_version matches nothing.
+ * The admin Firmware page's "N boards" (A7 spec §3): devices of each release's line (their kind) whose
+ * firmware_version is its version, every org, any last-seen (a paired board that has not reported in a year still
+ * runs what it last said). Keyed by boardsKey(product, version): the two lines may share a version string. A version
+ * no device reports is absent from the map (read it as 0); a NULL firmware_version matches nothing.
  */
-export async function adminBoardsByVersion(versions: string[]): Promise<Map<string, number>> {
-  if (versions.length === 0) return new Map();
+export async function adminBoardsByVersion(
+  releases: readonly { product: FirmwareProduct; version: string }[],
+): Promise<Map<string, number>> {
+  if (releases.length === 0) return new Map();
   const rows = await getDb()
-    .select({ version: devices.firmwareVersion, n: sql<number>`count(*)::int` })
+    .select({ product: devices.kind, version: devices.firmwareVersion, n: sql<number>`count(*)::int` })
     .from(devices)
-    .where(inArray(devices.firmwareVersion, versions))
-    .groupBy(devices.firmwareVersion);
-  return new Map(rows.map((r) => [r.version as string, Number(r.n)]));
+    .where(inArray(devices.firmwareVersion, [...new Set(releases.map((r) => r.version))]))
+    .groupBy(devices.kind, devices.firmwareVersion);
+  return new Map(rows.map((r) => [boardsKey(r.product as FirmwareProduct, r.version as string), Number(r.n)]));
 }

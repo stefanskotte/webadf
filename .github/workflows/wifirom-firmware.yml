@@ -1,0 +1,175 @@
+name: wifirom-firmware
+
+# The wifirom firmware (wifirom OTA plan, decided 2026-11-27): builds the main board and the adapter from one commit
+# (one version for both, wifi-rom/firmware/VERSION plus git), runs both host test suites (the adapter's sim tests and
+# the main board's) and the tools' tests, checks the first-install UF2, and keeps every file a release carries as a
+# run artifact with a manifest, for diagnosis. It does NOT publish: `pnpm firmware:publish --product rom` signs and
+# records a release from the operator's Mac (the signing key is there) and makes the GitHub release rom-<semver> with
+# the SAME signed bytes the web app serves over the air. A TEST build never goes to GitHub.
+#
+# The main board compiles the floppy's networking and fw_* update modules in place (wifi-floppy/firmware/src), and its
+# version covers them (cmake/wifirom_version.cmake), so a change there rebuilds and retests this too. The floppy's
+# make_install_uf2.py packs the first-install UF2 and monocypher verifies signatures in the main board's tests.
+
+on:
+  push:
+    paths:
+      - 'wifi-rom/firmware/**'
+      - 'wifi-floppy/firmware/src/**'
+      - 'wifi-floppy/firmware/tools/make_install_uf2.py'
+      - 'wifi-floppy/firmware/vendor/**'
+      - '.github/workflows/wifirom-firmware.yml'
+  pull_request:
+    paths:
+      - 'wifi-rom/firmware/**'
+      - 'wifi-floppy/firmware/src/**'
+      - 'wifi-floppy/firmware/tools/make_install_uf2.py'
+      - 'wifi-floppy/firmware/vendor/**'
+      - '.github/workflows/wifirom-firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PICO_SDK_TAG: '2.3.0'                   # both CMakeLists refuse anything older
+
+jobs:
+  # No toolchain and no SDK: plain C with the sanitizers, and Python. A wrong rule is worth knowing about before
+  # spending minutes linking.
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Adapter host tests (sim)
+        run: make -C wifi-rom/firmware/sim/test
+
+      - name: Main board host tests
+        run: make -C wifi-rom/firmware/mainboard/test
+
+      # test_romslot.py is left out: it needs Kickstart images, and none live in the repo.
+      - name: Tools tests
+        working-directory: wifi-rom/firmware/tools
+        run: |
+          python3 test_link.py
+          python3 test_swd_install.py
+
+  build:
+    runs-on: ubuntu-latest
+    needs: host-tests
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0                  # the version's +g<hash> is the last commit touching the firmware
+
+      - name: Install the ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi ninja-build cmake
+          arm-none-eabi-gcc --version | head -1
+
+      # Shared with the floppy's workflow by key: the SDK plus its submodules is most of the wall-clock time.
+      - name: Cache pico-sdk
+        id: sdk-cache
+        uses: actions/cache@v6
+        with:
+          path: pico-sdk
+          key: pico-sdk-${{ env.PICO_SDK_TAG }}
+
+      - name: Fetch pico-sdk
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch "$PICO_SDK_TAG" --depth 1 \
+            https://github.com/raspberrypi/pico-sdk.git pico-sdk
+          git -C pico-sdk submodule update --init --depth 1 \
+            lib/tinyusb lib/cyw43-driver lib/lwip lib/mbedtls
+
+      # The main board's build builds the adapter first (its own project, in build/adapter) and carries its TBYB image
+      # as data; it refuses an adapter of another version. Its outputs: wifirom_main.bin (the OTA image, the one that is
+      # signed), wifirom_main_install.bin and wifirom-main-install.uf2 (the first install), wifirom_main_pt.uf2.
+      - name: Build the main board (and the adapter it carries)
+        run: |
+          cmake -S wifi-rom/firmware/mainboard -B wifi-rom/firmware/mainboard/build -G Ninja \
+            -DPICO_SDK_PATH="$PWD/pico-sdk"
+          cmake --build wifi-rom/firmware/mainboard/build
+          ls -la wifi-rom/firmware/mainboard/build/wifirom_main.bin \
+                 wifi-rom/firmware/mainboard/build/wifirom_main_install.bin \
+                 wifi-rom/firmware/mainboard/build/wifirom-main-install.uf2 \
+                 wifi-rom/firmware/mainboard/build/wifirom_main_pt.uf2 \
+                 wifi-rom/firmware/mainboard/build/adapter/romserve.bin
+
+      # The adapter's own build: its first install over SWD (romserve_install.bin, not TBYB) and partition table.
+      - name: Build the adapter's first-install files
+        run: |
+          cmake -S wifi-rom/firmware/adapter -B wifi-rom/firmware/adapter/build -G Ninja \
+            -DPICO_SDK_PATH="$PWD/pico-sdk"
+          cmake --build wifi-rom/firmware/adapter/build
+          ls -la wifi-rom/firmware/adapter/build/romserve.bin \
+                 wifi-rom/firmware/adapter/build/romserve_install.bin \
+                 wifi-rom/firmware/adapter/build/romserve_pt.bin
+
+      # The packer's tests on synthetic input, then against the REAL main board install UF2 just built (all blocks
+      # absolute, the table at 0, the image in slot A, the settings sectors at the top of flash untouched).
+      - name: Check the first-install UF2
+        env:
+          WF_INSTALL_UF2: wifi-rom/firmware/mainboard/build/wifirom-main-install.uf2
+        run: python3 wifi-floppy/firmware/tools/test_make_install_uf2.py
+
+      # The version the images carry (the string the board reports and an offer must equal), from the generated
+      # header; the main board, the adapter it carries and the standalone adapter build must all be that version.
+      - name: Read the built version
+        id: builtver
+        run: |
+          v=$(sed -n 's/^#define WIFIROM_FW_VERSION "\(.*\)"$/\1/p' \
+                wifi-rom/firmware/mainboard/build/generated/wifirom_version.h)
+          test -n "$v" || { echo "no WIFIROM_FW_VERSION in the generated header"; exit 1; }
+          for f in wifi-rom/firmware/mainboard/build/wifirom_main.bin \
+                   wifi-rom/firmware/mainboard/build/adapter/romserve.bin \
+                   wifi-rom/firmware/adapter/build/romserve_install.bin; do
+            grep -qaF "$v" "$f" || { echo "$f does not carry $v"; exit 1; }
+          done
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
+      # Every ${{ }} value reaches the script through env, never by interpolation into the shell (a branch name is
+      # attacker-chosen on a pull request). The digest is of wifirom_main.bin: the file `pnpm firmware:publish
+      # --product rom` signs and the main board downloads, hashes and verifies.
+      - name: Manifest
+        env:
+          FW_VERSION: ${{ steps.builtver.outputs.value }}
+          FW_COMMIT: ${{ github.sha }}
+          FW_REF: ${{ github.ref }}
+        run: |
+          python3 - wifi-rom/firmware/mainboard/build/wifirom_main.bin wifi-rom/firmware/mainboard/build/adapter/romserve.bin \
+            > wifi-rom/firmware/mainboard/build/manifest.json <<'PY'
+          import hashlib, json, os, sys, datetime
+          main, adapter = (open(p, 'rb').read() for p in sys.argv[1:3])
+          json.dump({
+              "product":   "rom",
+              "version":   os.environ["FW_VERSION"],
+              "commit":    os.environ["FW_COMMIT"],
+              "ref":       os.environ["FW_REF"],
+              "builtAt":   datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "picoSdk":   os.environ["PICO_SDK_TAG"],
+              "file":      "wifirom_main.bin",
+              "sizeBytes": len(main),
+              "sha256":    hashlib.sha256(main).hexdigest(),
+              "adapter":   {"file": "romserve.bin", "sizeBytes": len(adapter), "sha256": hashlib.sha256(adapter).hexdigest()},
+          }, sys.stdout, indent=2)
+          PY
+          cat wifi-rom/firmware/mainboard/build/manifest.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wifirom-${{ steps.builtver.outputs.value }}
+          path: |
+            wifi-rom/firmware/mainboard/build/wifirom_main.bin
+            wifi-rom/firmware/mainboard/build/wifirom_main_install.bin
+            wifi-rom/firmware/mainboard/build/wifirom-main-install.uf2
+            wifi-rom/firmware/mainboard/build/wifirom_main_pt.uf2
+            wifi-rom/firmware/mainboard/build/wifirom_main.elf
+            wifi-rom/firmware/mainboard/build/adapter/romserve.bin
+            wifi-rom/firmware/adapter/build/romserve_install.bin
+            wifi-rom/firmware/adapter/build/romserve_pt.bin
+            wifi-rom/firmware/mainboard/build/manifest.json
+          if-no-files-found: error

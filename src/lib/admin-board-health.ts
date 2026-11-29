@@ -4,6 +4,7 @@
  */
 import { relative } from '@/lib/device-state';
 import { semverOf } from '@/lib/firmware-version';
+import type { FirmwareProduct } from '@/lib/firmware-product';
 
 /** An error counts while `last_error_at` is at most this old. */
 export const ERROR_WINDOW_MS = 24 * 3_600_000;
@@ -20,6 +21,8 @@ export interface AttentionReason { kind: AttentionKind; text: string }
 /** One board as the attention query reads it. `sequence` is its version's release row's; null = unrecognised. */
 export interface BoardHealthRow {
   deviceId: string;
+  /** The board's firmware line (its kind); absent reads as the floppy's. Its `sequence` is of that line. */
+  product?: FirmwareProduct;
   name: string;
   ownerEmail: string | null;
   firmwareVersion: string | null;
@@ -31,6 +34,13 @@ export interface BoardHealthRow {
 
 /** The current release (spec §1): the highest-sequence release that is not a TEST build and not an e2e version. */
 export interface CurrentRelease { version: string; sequence: number }
+/** Each firmware line's current release: a board is behind only its own line's (sequences do not compare across). */
+export type CurrentByProduct = Readonly<Record<FirmwareProduct, CurrentRelease | null>>;
+
+function currentFor(row: BoardHealthRow, current: CurrentRelease | null | CurrentByProduct): CurrentRelease | null {
+  if (current === null || 'sequence' in current) return current;
+  return current[row.product ?? 'floppy'];
+}
 
 function within(at: Date | null, windowMs: number, now: number): boolean {
   return at !== null && now - at.getTime() <= windowMs;
@@ -65,14 +75,20 @@ export function sortAttention<T extends { reasons: AttentionReason[]; lastSeenAt
 export type AttentionRow = BoardHealthRow & { reasons: AttentionReason[] };
 
 /** The Needs attention list: boards with a reason, sorted, at most ATTENTION_LIMIT. */
-export function needsAttention(rows: readonly BoardHealthRow[], current: CurrentRelease | null, now: number): AttentionRow[] {
+export function needsAttention(
+  rows: readonly BoardHealthRow[], current: CurrentRelease | null | CurrentByProduct, now: number,
+): AttentionRow[] {
   const flagged = rows
-    .map((r) => ({ ...r, reasons: attentionReasons(r, current, now) }))
+    .map((r) => ({ ...r, reasons: attentionReasons(r, currentFor(r, current), now) }))
     .filter((r) => r.reasons.length > 0);
   return sortAttention(flagged).slice(0, ATTENTION_LIMIT);
 }
 
-export interface DistributionInput { version: string | null; count: number; sequence: number | null }
+export interface DistributionInput {
+  version: string | null; count: number; sequence: number | null;
+  /** The boards' firmware line; absent reads as the floppy's. Order and tag each line on its own (orderDistribution). */
+  product?: FirmwareProduct;
+}
 export interface DistributionRow extends DistributionInput {
   /** count / the largest count, for the bar's width (0..1). */
   share: number;

@@ -30,6 +30,7 @@
     "firmware:keygen": "tsx scripts/firmware-keygen.ts",
     "firmware:headers": "tsx scripts/firmware-c-headers.ts",
     "firmware:publish": "dotenv -e .env.local -- tsx scripts/firmware-release.ts",
+    "wifirom:build": "cmake -S wifi-rom/firmware/mainboard -B wifi-rom/firmware/mainboard/build -G Ninja -DPICO_SDK_PATH=$HOME/pico-sdk && cmake --build wifi-rom/firmware/mainboard/build && cmake -S wifi-rom/firmware/adapter -B wifi-rom/firmware/adapter/build -G Ninja -DPICO_SDK_PATH=$HOME/pico-sdk && cmake --build wifi-rom/firmware/adapter/build",
     "nfc:write": "dotenv -e .env.local -- tsx scripts/nfc-write.ts",
     "lha:verify": "tsx scripts/lha-verify.ts",
     "dms:verify": "tsx scripts/dms-verify.ts",

@@ -63,14 +63,14 @@ test('a +e2e release is shown and offered to test orgs only, never to a real org
   const [{ orgId }] = await getDb().select({ orgId: devices.orgId }).from(devices).where(eq(devices.id, deviceId));
   await publishTestRelease('0.0.0+e2e90');
 
-  const mine = await listReleases(orgId);
+  const mine = await listReleases(orgId, 'floppy');
   expect(mine[0]?.version).toBe('0.0.0+e2e90');
-  expect(await latestReleaseSequence(orgId)).toBe(mine[0].sequence);
+  expect(await latestReleaseSequence(orgId, 'floppy')).toBe(mine[0].sequence);
 
   const realOrg = `real-org-${randomUUID()}`;
-  const theirs = await listReleases(realOrg);
+  const theirs = await listReleases(realOrg, 'floppy');
   expect(theirs.filter((r) => r.version.includes('+e2e'))).toEqual([]);
-  expect(await latestReleaseSequence(realOrg)).toBeLessThan(mine[0].sequence);
+  expect(await latestReleaseSequence(realOrg, 'floppy')).toBeLessThan(mine[0].sequence);
   // Nor can a real org point a board at one.
   expect(await requestFirmwareUpdate(realOrg, 'e2e', [], '0.0.0+e2e90')).toEqual({ ok: false, kind: 'unknown_version' });
 });

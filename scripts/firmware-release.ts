@@ -17,7 +17,14 @@
  * a manifest over the same bytes the board downloads and verifies (spec D4),
  * so the published blob and the signed bytes must be identical.
  *
- * Usage:  pnpm firmware:publish [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
+ * Usage:  pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
+ *
+ * --product rom (wifirom OTA plan, Task 5): wifirom's line instead of the WiFiFloppy's (the default). The version is
+ * WIFIROM_FW_VERSION, read from the main board's generated header and checked against the image itself and
+ * wifi-rom/firmware/VERSION (src/lib/rom-firmware-release.ts refuseRomVersion); the image is the main board's TBYB
+ * wifirom_main.bin (checked along its own block loop, never by scanning the file: it embeds the adapter's image);
+ * the blob goes to firmware/rom/<version>.bin, the row to product 'rom' (its own sequence), and the GitHub release is
+ * rom-<semver> (romGithubReleasePlan). TEST builds ("TEST build" notes) never go to GitHub, as on the floppy's line.
  *
  * --allow-local-storage: publish even though file storage resolves to local disk
  * (no BLOB_READ_WRITE_TOKEN). Only a self-hoster publishing into their own
@@ -38,7 +45,7 @@ import { readFileSync, existsSync, statSync, writeFileSync, mkdtempSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { user } from '@/db/schema/auth';
 import { firmwareStore, storageLabel } from '@/lib/storage';
@@ -54,14 +61,13 @@ import {
   githubReleasePlan, assertSameBytes, checkInstallUf2, INSTALL_UF2_BUILD_NAME, type GithubReleaseInput,
 } from '@/lib/firmware-github-release';
 import { signingKeyId, PRIVATE_KEY_PATH } from './firmware-signing-key';
+import { parseProduct, releaseBlobPath } from '@/lib/firmware-product';
+import {
+  ROM_BUILD, readRomVersionHeader, refuseRomVersion, refuseRomReleaseImage, refuseRomRegistryArtifact,
+  refuseRomAdapterInstall, romGithubReleasePlan,
+} from '@/lib/rom-firmware-release';
 
 const repoRoot = process.cwd();
-const headerPath = join(repoRoot, 'wifi-floppy/firmware/build/generated/wifi_floppy_version.h');
-const buildDir = join(repoRoot, 'wifi-floppy/firmware/build');
-const binPath = join(buildDir, 'wifi_floppy.bin');
-// The first-install image (non-TBYB) and the UF2 that carries it: GitHub only.
-const installBinPath = join(buildDir, 'wifi_floppy_install.bin');
-const installUf2Path = join(buildDir, INSTALL_UF2_BUILD_NAME);
 
 function die(msg: string): never {
   console.error(msg);
@@ -76,6 +82,7 @@ let args;
 try {
   ({ values: args } = parseArgs({
     options: {
+      product: { type: 'string', default: 'floppy' },
       notes: { type: 'string' },
       security: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
@@ -86,8 +93,20 @@ try {
     strict: true,
   }));
 } catch (e) {
-  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
+  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
 }
+const product = parseProduct(args.product) ?? die(`--product must be floppy or rom, not ${args.product}`);
+const rom = product === 'rom';
+const at = (p: string) => join(repoRoot, p);
+// The line's files. The floppy's are where they always were.
+const buildDir = rom ? at(ROM_BUILD.dir) : at('wifi-floppy/firmware/build');
+const headerPath = rom ? at(ROM_BUILD.header) : join(buildDir, 'generated/wifi_floppy_version.h');
+const binPath = rom ? at(ROM_BUILD.bin) : join(buildDir, 'wifi_floppy.bin');
+// The first-install image (non-TBYB) and the UF2 that carries it: GitHub only.
+const installBinPath = rom ? at(ROM_BUILD.installBin) : join(buildDir, 'wifi_floppy_install.bin');
+const installUf2Path = rom ? at(ROM_BUILD.installUf2) : join(buildDir, INSTALL_UF2_BUILD_NAME);
+const buildHint = rom ? 'pnpm wifirom:build' : 'pnpm firmware:build';
+console.log(`product   ${product}`);
 const dryRun = args['dry-run'] ?? false;
 const notes = args.notes ?? null;
 const security = args.security ?? false;
@@ -117,11 +136,12 @@ if (storage === 'Local disk' && !allowLocalStorage) {
 // perfectly clean, correctly-versioned image because an unrelated web-app file
 // had moved.
 if (!existsSync(headerPath)) {
-  die(`No generated header at ${headerPath}.\nRun pnpm firmware:build first.`);
+  die(`No generated header at ${headerPath}.\nRun ${buildHint} first.`);
 }
-const m = /#define WF_FIRMWARE_VERSION "([^"]+)"/.exec(readFileSync(headerPath, 'utf8'));
-if (!m) die(`Could not read WF_FIRMWARE_VERSION from ${headerPath}.`);
-const version = m[1];
+const headerText = readFileSync(headerPath, 'utf8');
+const headerVersion = rom ? readRomVersionHeader(headerText) : /#define WF_FIRMWARE_VERSION "([^"]+)"/.exec(headerText)?.[1];
+if (!headerVersion) die(`Could not read ${rom ? 'WIFIROM_FW_VERSION' : 'WF_FIRMWARE_VERSION'} from ${headerPath}.`);
+const version: string = headerVersion;
 const semver = semverOf(version);
 if (!semver) die(`Cannot read a semver out of ${version}.`);
 
@@ -134,13 +154,22 @@ if (!semver) die(`Cannot read a semver out of ${version}.`);
 // its image, which is the whole class of lie this increment removes. The
 // version string is embedded in the image, so the check is exact rather than
 // a timestamp heuristic.
-if (!existsSync(binPath)) die(`No artifact at ${binPath}.\nRun pnpm firmware:build first.`);
+if (!existsSync(binPath)) die(`No artifact at ${binPath}.\nRun ${buildHint} first.`);
 const bytes = readFileSync(binPath);
+if (rom) {
+  // wifirom: the version is the image's own (and the embedded adapter's, the same), and VERSION's semver.
+  const adapterPath = at(ROM_BUILD.adapterBin);
+  if (!existsSync(adapterPath)) die(`No adapter image at ${adapterPath}.\nBuild the main board (it builds the adapter it carries).`);
+  const versionRefusal = refuseRomVersion({
+    header: version, versionFile: readFileSync(at(ROM_BUILD.versionFile), 'utf8'), mainBin: bytes, adapterBin: readFileSync(adapterPath),
+  });
+  if (versionRefusal) die(`Publish refused: ${versionRefusal}`);
+}
 if (!bytes.includes(Buffer.from(version, 'ascii'))) {
   die(
     `${binPath} does not contain the version ${version} from the generated header.\n`
     + `The header is regenerated before compilation, so this usually means the last\n`
-    + `build FAILED and left the previous image in place. Re-run pnpm firmware:build\n`
+    + `build FAILED and left the previous image in place. Re-run ${buildHint}\n`
     + `and check it succeeds.`,
   );
 }
@@ -155,32 +184,33 @@ try {
 } catch (e) {
   die(`picotool not found or failed: ${(e as Error).message} — install picotool 2.x (brew install picotool)`);
 }
-const refusal = refuseReleaseImage(info, bytes.byteLength, bytes, notes);
+const refusal = rom ? refuseRomReleaseImage(info, bytes, notes) : refuseReleaseImage(info, bytes.byteLength, bytes, notes);
 if (refusal) die(`Publish refused: ${refusal}`);
 
 if (statSync(binPath).mtimeMs < statSync(headerPath).mtimeMs) {
-  die(`${binPath} is older than the generated header. Re-run pnpm firmware:build.`);
+  die(`${binPath} is older than the generated header. Re-run ${buildHint}.`);
 }
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 
 // The registry (and so every board's OTA) only ever takes wifi_floppy.bin --
 // never wifi_floppy_install.bin, which has no TBYB. refuseReleaseImage above
 // already refuses a non-TBYB image; this guards the path itself too.
-const registryRefusal = refuseRegistryArtifact(binPath);
+const registryRefusal = rom ? refuseRomRegistryArtifact(binPath) : refuseRegistryArtifact(binPath);
 if (registryRefusal) die(`Publish refused: ${registryRefusal}`);
 
 // Checked up front (unless GitHub is skipped), so a missing or stale install
 // UF2 stops the run before anything is signed or recorded.
 if (!noGithub) {
   const installRefusal = installArtifactsRefusal(version);
-  if (installRefusal) die(`Publish refused: ${installRefusal}\nRun pnpm firmware:build, or pass --no-github.`);
+  if (installRefusal) die(`Publish refused: ${installRefusal}\nRun ${buildHint}, or pass --no-github.`);
 }
 
 // --github-only: attach an ALREADY-published version's files to its GitHub
 // release. Nothing is signed or recorded; the registry row supplies the
 // signature, and the built .bin must be byte-identical to the published one.
 if (githubOnly) {
-  const [row] = await getDb().select().from(firmwareReleases).where(eq(firmwareReleases.version, version)).limit(1);
+  const [row] = await getDb().select().from(firmwareReleases)
+    .where(and(eq(firmwareReleases.product, product), eq(firmwareReleases.version, version))).limit(1);
   if (!row) die(`${version} is not in the registry; publish it first.`);
   try { assertSameBytes(row.sha256, sha256); } catch (e) { die((e as Error).message); }
   publishToGithub({
@@ -201,7 +231,7 @@ if (!existsSync(PRIVATE_KEY_PATH)) {
 const key = createPrivateKey(readFileSync(PRIVATE_KEY_PATH));
 const keyId = signingKeyId(createPublicKey(key));
 
-const blobPath = `firmware/${version}.bin`;
+const blobPath = releaseBlobPath(product, version);
 
 console.log(`version   ${version}`);
 console.log(`semver    ${semver}`);
@@ -219,7 +249,7 @@ if (security) console.log('security  YES');
 // commit hash and cannot be chosen. Deciding first also makes --dry-run able
 // to report the refusal the real publish would hit, which is the entire point
 // of a dry run.
-const existing = await readExistingReleases();
+const existing = await readExistingReleases(product);
 let sequence: number;
 try {
   sequence = decidePublish(existing, { version, semver });
@@ -298,7 +328,7 @@ if (!already) {
 try {
   const published = await publishRelease(
     {
-      version, semver, sha256, sizeBytes: bytes.byteLength, blobPath, signature, signingKeyId: keyId, notes,
+      product, version, semver, sha256, sizeBytes: bytes.byteLength, blobPath, signature, signingKeyId: keyId, notes,
       security, signatureFormat: 2,
     },
     userId,
@@ -312,7 +342,7 @@ try {
     try {
       publishToGithub({ version, semver, sequence: published.sequence, sha256, signature, signingKeyId: keyId, notes, security });
     } catch (e) {
-      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish --github-only`);
+      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish${rom ? ' --product rom' : ''} --github-only`);
     }
   }
 } catch (e) {
@@ -321,7 +351,9 @@ try {
 }
 
 // GitHub: the same signed wifi_floppy.bin the web app serves, plus the USB files (src/lib/firmware-github-release.ts).
+// wifirom's: wifirom_main.bin and the main board's and adapter's install files (src/lib/rom-firmware-release.ts).
 function publishToGithub(r: GithubReleaseInput): void {
+  if (rom) { publishRomToGithub(r); return; }
   const plan = githubReleasePlan(r);
   if (!plan.publish) { console.log(`GitHub release skipped: ${plan.reason}`); return; }
   const files = ['wifi_floppy.bin', 'wifi_floppy.uf2', 'wifi_floppy_pt.uf2'].map((f) => join(buildDir, f));
@@ -350,9 +382,46 @@ function publishToGithub(r: GithubReleaseInput): void {
   console.log(`GitHub release ${plan.tag} ${exists ? 'updated' : 'created'} with the published files.`);
 }
 
+function publishRomToGithub(r: GithubReleaseInput): void {
+  const plan = romGithubReleasePlan(r);
+  if (!plan.publish) { console.log(`GitHub release skipped: ${plan.reason}`); return; }
+  const installRefusal = installArtifactsRefusal(r.version);
+  if (installRefusal) throw new Error(installRefusal);
+  const tmp = mkdtempSync(join(tmpdir(), 'wr-gh-'));
+  const assets: string[] = [];
+  for (const a of plan.assets) {
+    const src = at(ROM_BUILD[a.from]);
+    if (!existsSync(src)) throw new Error(`missing ${src}`);
+    // Every asset under its release name, copied (a rename of the build's file would break the next build).
+    const out = join(tmp, a.name);
+    writeFileSync(out, readFileSync(src));
+    assets.push(out);
+  }
+  const manifestPath = join(tmp, 'manifest.json');
+  writeFileSync(manifestPath, JSON.stringify(plan.manifest, null, 2) + '\n');
+  assets.push(manifestPath);
+  const short = /\+g([0-9a-f]+)$/.exec(r.version)?.[1];
+  const commit = short ? execFileSync('git', ['rev-parse', short], { encoding: 'utf8' }).trim() : 'master';
+  const gh = (a: string[]) => execFileSync('gh', a, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  let exists = true;
+  try { gh(['release', 'view', plan.tag]); } catch { exists = false; }
+  if (exists) {
+    gh(['release', 'edit', plan.tag, '--title', plan.title, '--notes', plan.body]);
+    gh(['release', 'upload', plan.tag, ...assets, '--clobber']);
+  } else {
+    gh(['release', 'create', plan.tag, ...assets, '--target', commit, '--title', plan.title, '--notes', plan.body]);
+  }
+  console.log(`GitHub release ${plan.tag} ${exists ? 'updated' : 'created'} with the published files.`);
+}
+
 // The first-install UF2 must carry THIS version's non-TBYB image, all in the
 // absolute family and clear of the settings sectors. null when it does.
 function installArtifactsRefusal(v: string): string | null {
+  if (rom) {
+    for (const f of [ROM_BUILD.ptUf2, ROM_BUILD.adapterInstallBin, ROM_BUILD.adapterPtBin]) if (!existsSync(at(f))) return `missing ${at(f)}`;
+    const adapterRefusal = refuseRomAdapterInstall(v, readFileSync(at(ROM_BUILD.adapterInstallBin)));
+    if (adapterRefusal) return adapterRefusal;
+  }
   if (!existsSync(installBinPath)) return `missing ${installBinPath}`;
   if (!existsSync(installUf2Path)) return `missing ${installUf2Path}`;
   const installBin = readFileSync(installBinPath);
@@ -372,7 +441,7 @@ function installArtifactsRefusal(v: string): string | null {
   const uf2Refusal = checkInstallUf2(readFileSync(installUf2Path), v);
   if (uf2Refusal) return `${installUf2Path}: ${uf2Refusal}`;
   if (statSync(installUf2Path).mtimeMs < statSync(installBinPath).mtimeMs) {
-    return `${installUf2Path} is older than ${installBinPath}; re-run pnpm firmware:build`;
+    return `${installUf2Path} is older than ${installBinPath}; re-run ${buildHint}`;
   }
   return null;
 }

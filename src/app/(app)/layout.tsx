@@ -3,7 +3,7 @@ import { requireOrg } from "@/lib/session";
 import { isSuperAdminEmail } from "@/lib/superadmin";
 import { getDb } from "@/db";
 import { liveFingerprint, liveStateRows } from "@/lib/live-state";
-import { latestReleaseSequence } from "@/lib/firmware-releases";
+import { latestReleaseMarker } from "@/lib/firmware-releases";
 import { TopNav } from "@/components/shell/top-nav";
 import { SearchBox } from "@/components/shell/search-box";
 import { SignOutButton } from "@/components/sign-out-button";
@@ -35,7 +35,7 @@ export default async function AppLayout({
   // disagrees with the poll makes every idle tab refresh forever.
   const [liveRows, latestRelease] = await Promise.all([
     liveStateRows(getDb(), orgId),
-    latestReleaseSequence(orgId),
+    latestReleaseMarker(orgId),
   ]);
   // ONE clock reading for both: the chips and the fingerprint must describe
   // the same instant, or a board crossing the online threshold between two

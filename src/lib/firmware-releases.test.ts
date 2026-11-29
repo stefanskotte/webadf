@@ -10,8 +10,8 @@ import { benchOrgIds, listReleasesQuery, latestReleaseQuery } from './firmware-r
 const ORG = 'org-real-1';
 
 for (const [name, build] of [
-  ['listReleasesQuery', () => listReleasesQuery(drizzle.mock(), ORG)],
-  ['latestReleaseQuery', () => latestReleaseQuery(drizzle.mock(), ORG)],
+  ['listReleasesQuery', () => listReleasesQuery(drizzle.mock(), ORG, 'floppy')],
+  ['latestReleaseQuery', () => latestReleaseQuery(drizzle.mock(), ORG, 'floppy')],
 ] as const) {
   describe(name, () => {
     const { sql, params } = build().toSQL();
@@ -46,7 +46,7 @@ for (const [name, build] of [
 
 describe('TEST builds and FIRMWARE_BENCH_ORGS', () => {
   const build = () => {
-    const { sql, params } = listReleasesQuery(drizzle.mock(), ORG).toSQL();
+    const { sql, params } = listReleasesQuery(drizzle.mock(), ORG, 'floppy').toSQL();
     return { q: sql.toLowerCase().replace(/\s+/g, ' '), params };
   };
   afterEach(() => { delete process.env.FIRMWARE_BENCH_ORGS; });
@@ -71,4 +71,33 @@ describe('benchOrgIds', () => {
     expect(benchOrgIds(undefined)).toEqual([]);
     expect(benchOrgIds('')).toEqual([]);
   });
+});
+
+// wifirom OTA (Task 5): two firmware lines share the registry, and every org-facing read is of ONE of them, by a
+// bound parameter -- a floppy is never shown or offered wifirom's releases, nor a ROM board the floppy's.
+describe('every read is of one firmware line', () => {
+  for (const product of ['floppy', 'rom'] as const) {
+    for (const [name, build] of [
+      ['listReleasesQuery', () => listReleasesQuery(drizzle.mock(), ORG, product)],
+      ['latestReleaseQuery', () => latestReleaseQuery(drizzle.mock(), ORG, product)],
+      ['readExistingReleases', null],
+    ] as const) {
+      if (!build) continue;
+      it(`${name} filters on product = ${product}`, () => {
+        const { sql, params } = build().toSQL();
+        const q = sql.toLowerCase().replace(/\s+/g, ' ');
+        expect(q).toMatch(/"firmware_releases"\."product" = \$\d+/);
+        expect(params).toContain(product);
+        expect(params).not.toContain(product === 'rom' ? 'floppy' : 'rom');
+      });
+    }
+    it(`currentReleaseSql filters on product = ${product}, real releases only`, async () => {
+      const { currentReleaseSql } = await import('./firmware-releases');
+      const { PgDialect } = await import('drizzle-orm/pg-core');
+      const { sql, params } = new PgDialect().sqlToQuery(currentReleaseSql(product));
+      expect(sql.toLowerCase()).toMatch(/"firmware_releases"\."product" = \$1/);
+      expect(params[0]).toBe(product);
+      expect(params).toContain('TEST build%');
+    });
+  }
 });

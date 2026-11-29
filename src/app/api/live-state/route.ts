@@ -3,7 +3,7 @@ import { headers } from 'next/headers';
 import { getDb } from '@/db';
 import { auth } from '@/lib/auth';
 import { liveFingerprint, liveStateRows } from '@/lib/live-state';
-import { latestReleaseSequence } from '@/lib/firmware-releases';
+import { latestReleaseMarker } from '@/lib/firmware-releases';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,7 +35,7 @@ export async function GET() {
 
   const [rows, latestRelease] = await Promise.all([
     liveStateRows(getDb(), orgId),
-    latestReleaseSequence(orgId),
+    latestReleaseMarker(orgId),
   ]);
   const fingerprint = liveFingerprint(rows, Date.now(), latestRelease);
   return NextResponse.json({ fingerprint }, { headers: { 'Cache-Control': 'no-store' } });

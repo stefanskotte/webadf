@@ -131,7 +131,8 @@ export function liveFingerprint(
   rows: readonly LiveStateRow[],
   now: number,
   /**
-   * The newest release's sequence, or 0 when nothing is published.
+   * The newest release's sequence, or 0 when nothing is published -- or, with two firmware lines, both
+   * (latestReleaseMarker's "floppy/rom"): either line's publish must move it.
    *
    * /devices renders the firmware verdict from TWO inputs -- the device's
    * reported version (above) and the registry -- and only the first was in
@@ -146,7 +147,7 @@ export function liveFingerprint(
    * default parameter is an ignored input: it lets a stale call site compile
    * and be wrong.
    */
-  latestReleaseSequence: number,
+  latestReleaseSequence: number | string,
 ): string {
   const lines = [...rows]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

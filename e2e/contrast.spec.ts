@@ -1089,7 +1089,7 @@ test('the Admin pairs are legible: tiles, firmware rows, attention, Users, Invit
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   const u = await signUpFresh(page);
-  const current = await readCurrentRelease();
+  const current = await readCurrentRelease('floppy');
   const [errored] = await seedDevices(u.orgId, 1, current?.version ?? '0.0.0+e2e-c6-contrast');
   await getDb().update(devices).set({ lastError: 'e2e contrast', lastErrorAt: new Date() }).where(eq(devices.id, errored));
   await publishTestRelease('0.0.0+e2e63', { notes: 'TEST build c6 contrast' });

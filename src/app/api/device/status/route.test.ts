@@ -30,6 +30,9 @@ vi.mock('@/lib/mount', () => ({
 const recordRomState = vi.fn<(deviceId: string, st: unknown) => Promise<{ addDone: boolean }>>(async () => ({ addDone: false }));
 vi.mock('@/lib/rom/board', () => ({ recordRomState: (id: string, st: unknown) => recordRomState(id, st) }));
 vi.mock('@/lib/rom/menu', () => ({ sendMenuAfterAdd: async () => undefined }));
+// The automatic main board offer (fw-offer.ts): called after every ROM board report, best effort.
+const offerRomFirmware = vi.fn<(deviceId: string) => Promise<unknown>>(async () => null);
+vi.mock('@/lib/rom/fw-offer', () => ({ offerRomFirmware: (id: string) => offerRomFirmware(id) }));
 vi.mock('@/db', () => ({
   getDb: () => ({ select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ kind: 'rom' }] }) }) }) }),
 }));
@@ -325,5 +328,32 @@ describe('POST /api/device/status -- rom once images', () => {
     const st = recordRomState.mock.calls[0]![1] as { images: Record<string, unknown>[] };
     expect(st.images[0]).toEqual({ size: 524288, crc: 'aaaaaaaa', ver: 47, rev: 111 });
     expect(st.images[1]).toEqual({ size: 262144, crc: 'bbbbbbbb', ver: null, rev: null, once: true });
+  });
+});
+
+// wifirom OTA (Task 5): a ROM board's report is followed by the automatic offer, after the report is recorded.
+describe('POST /api/device/status -- the automatic main board offer', () => {
+  const rom = { bus: 16, adapters: ['ok'], free: 0, running: 0, default: 0, images: [], jobAck: 0, job: null };
+  it('a ROM board report asks for the offer after recording it', async () => {
+    const { POST } = await import('./route');
+    const res = await POST(post({ mountedSha256: null, firmwareVersion: '0.2.0+gabc', updateProtocol: 1, rom }));
+    expect(res.status).toBe(204);
+    expect(offerRomFirmware).toHaveBeenCalledWith('dev-1');
+    expect(recordStatus.mock.invocationCallOrder[0]).toBeLessThan(offerRomFirmware.mock.invocationCallOrder[0]);
+  });
+  it('a report with updateProtocol but no rom object is offered too (the kind decides)', async () => {
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, updateProtocol: 1 }))).status).toBe(204);
+    expect(offerRomFirmware).toHaveBeenCalledTimes(1);
+  });
+  it('an offer that throws never costs the report', async () => {
+    offerRomFirmware.mockRejectedValueOnce(new Error('db down'));
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, updateProtocol: 1, rom }))).status).toBe(204);
+  });
+  it('a report with neither rom nor updateProtocol reads nothing more', async () => {
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null }))).status).toBe(204);
+    expect(offerRomFirmware).not.toHaveBeenCalled();
   });
 });

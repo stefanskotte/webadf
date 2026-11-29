@@ -7,6 +7,7 @@ import { romJobs, roms } from '@/db/schema/roms';
 import { stableId } from '@/lib/ingest';
 import { romBoardOnline } from './board';
 import { bootFits } from './card-look';
+import { adapterFwUpdatable } from './fw-look';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomJobRefusal } from './job-words';
 import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
@@ -90,6 +91,10 @@ export async function createRomJob(
     if (run && run.crc === a.crc && run.size === a.size) return { ok: false, reason: 'running' };
   } else if (kind === 'restart' && st.bus === 32) {
     return { ok: false, reason: 'restart_32_later' };
+  } else if (kind === 'fwadapter') {
+    // Update now: only while an adapter has an update waiting (due, or staged for the next power-on), as the card
+    // offers it; the board would answer an up-to-date adapter "nothing due", after costing the Amiga its ROM.
+    if (!adapterFwUpdatable(st, 'port' in a ? a.port as 'a' | 'b' : null)) return { ok: false, reason: 'fw_not_due' };
   } else if (kind === 'boot') {
     // Boot once: a ROM of the library, for this board's bus, on a 16-bit board (restart is 16-bit only for now).
     const [rom] = await db.select({ size: roms.size, bus: roms.bus, busConfirmed: roms.busConfirmed, crc32: roms.crc32 }).from(roms)

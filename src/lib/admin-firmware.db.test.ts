@@ -77,11 +77,12 @@ describe('admin firmware list: paging, Current, boards', () => {
     await device('d4', 'org-a', '1.1.0+gbench', new Date());
     await device('d5', 'org-a', null, null);
     await device('d6', 'org-a', '9.9.9+gunknown', new Date());
-    const m = await Q.adminBoardsByVersion(['1.0.27+g27', '1.1.0+gbench', '1.0.1+g1']);
-    expect(m.get('1.0.27+g27')).toBe(3);
-    expect(m.get('1.1.0+gbench')).toBe(1);
-    expect(m.get('1.0.1+g1') ?? 0).toBe(0);
-    expect(m.has('9.9.9+gunknown')).toBe(false);
+    const m = await Q.adminBoardsByVersion(['1.0.27+g27', '1.1.0+gbench', '1.0.1+g1'].map((version) => ({ product: 'floppy' as const, version })));
+    const k = (v: string) => Q.boardsKey('floppy', v);
+    expect(m.get(k('1.0.27+g27'))).toBe(3);
+    expect(m.get(k('1.1.0+gbench'))).toBe(1);
+    expect(m.get(k('1.0.1+g1')) ?? 0).toBe(0);
+    expect(m.has(k('9.9.9+gunknown'))).toBe(false);
   });
 
   it('?show= filters by the TEST build notes pattern, newest first, and counts what it shows (C6 Ruling 30)', async () => {

@@ -22,13 +22,19 @@ import { PairAnotherButton } from './pairing';
  * the server would refuse.
  */
 export function DeviceList({
-  devices, now, states, selectableIds, latest, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
+  devices, now, states, selectableIds, latest, romTarget = null, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
 }: {
   devices: DeviceListItem[];
   now: number;
   states: FirmwareState[];
   selectableIds: string[];
+  /** The WiFiFloppy line's newest release: the floppy boards' target, the banner's and the update bar's. */
   latest: ReleaseRef | null;
+  /**
+   * A ROM board's target, only when it is a TEST build (a bench org's; the real releases arrive by themselves,
+   * fw-offer-rules.ts). Such a card has its own "Update to"; a ROM board is never in the multi-select.
+   */
+  romTarget?: ReleaseRef | null;
   /** How many boards are behind `latest`, and whether a security release is pending (the banner's words). */
   behind: number;
   security: boolean;
@@ -66,6 +72,8 @@ export function DeviceList({
   const [single, setSingle] = useState(false);
 
   const selectable = new Set(selectableIds);
+  /** The release a board's own "Update to" asks for: its line's (firmware-product.ts). */
+  const targetOf = (d: DeviceListItem): ReleaseRef | null => (d.kind === 'rom' ? romTarget : latest);
   // Intersected with `selectable`, not just with `devices`. LiveRefresh calls
   // router.refresh() while an update is in flight -- that is the point of
   // putting the update into the fingerprint -- so a ticked board can stop
@@ -74,6 +82,8 @@ export function DeviceList({
   // it would 409 the whole ALL-OR-NOTHING batch on a device the operator can
   // no longer see or untick.
   const chosen = devices.filter((d) => picked.has(d.id) && selectable.has(d.id));
+  // The dialog's release: one board's own line's; a multi-select is floppy boards only (below), so the floppy's.
+  const target = single && chosen.length === 1 ? targetOf(chosen[0]) : latest;
   // Counted on `chosen`, the list that is actually sent, not on `picked`.
   const untick = overBatchCap(chosen.length);
   const titleId = useId();
@@ -147,7 +157,7 @@ export function DeviceList({
   }
 
   async function confirm() {
-    if (!latest || chosen.length === 0 || untick > 0 || busy || (!skipPassword && password.length === 0)) return;
+    if (!target || chosen.length === 0 || untick > 0 || busy || (!skipPassword && password.length === 0)) return;
     setBusy(true);
     setRefusals([]);
     try {
@@ -155,7 +165,7 @@ export function DeviceList({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          deviceIds: chosen.map((d) => d.id), version: latest.version,
+          deviceIds: chosen.map((d) => d.id), version: target.version,
           ...(skipPassword ? {} : { password }),
         }),
       });
@@ -213,14 +223,16 @@ export function DeviceList({
 
   // Ticking boards for one update is offered only when two or more can be updated (2026-11-12); each such card has its
   // own "Update to <version>" either way.
-  const multi = selectableIds.length >= 2;
+  // ROM boards never: their target is another line's release (and a TEST build at that).
+  const multiIds = devices.filter((d) => d.kind !== 'rom' && selectable.has(d.id));
+  const multi = multiIds.length >= 2;
 
   return (
     <>
       {latest && behind > 0 && (
         // No action in the banner (operator 2026-11-12): the card's own "Update to <version>" is the one button; the
         // banner keeps the release and its notes.
-        <FirmwareNotice behind={behind} total={devices.length} latest={latest} security={security} />
+        <FirmwareNotice behind={behind} total={devices.filter((d) => d.kind !== 'rom').length} latest={latest} security={security} />
       )}
       {latest && picked.size > 0 && !single && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl p-4" data-testid="update-bar"
@@ -269,10 +281,11 @@ export function DeviceList({
           {devices.map((d, i) => (
             <DeviceCard
               key={d.id} device={d} now={now} firmware={states[i]}
-              selection={multi && selectable.has(d.id)
+              selection={multi && d.kind !== 'rom' && selectable.has(d.id)
                 ? { selected: picked.has(d.id) && !single, onToggle: toggle }
                 : undefined}
-              onUpdate={latest && selectable.has(d.id) ? updateOne : undefined}
+              onUpdate={targetOf(d) && selectable.has(d.id) ? updateOne : undefined}
+              updateTarget={targetOf(d)}
               onCancelUpdate={d.desiredFirmwareVersion ? cancel : undefined}
               next={nextById[d.id] ?? null}
               sendLine={sendLineById[d.id] ?? null}
@@ -297,7 +310,7 @@ export function DeviceList({
         condition the Update button's `disabled` does, since a form submit
         does not consult that attribute on its own.
       */}
-      {open && latest && createPortal((
+      {open && target && createPortal((
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
              style={{ background: 'var(--scrim)' }}>
           <form role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="update-dialog"
@@ -309,16 +322,16 @@ export function DeviceList({
             <ul className="flex flex-col gap-1 text-[12px]" style={{ color: 'var(--muted)' }}>
               {chosen.map((d) => (
                 <li key={d.id} className="break-all font-mono">
-                  {d.name} · {d.firmwareVersion ?? 'version unknown'} → {latest.version}
+                  {d.name} · {d.firmwareVersion ?? 'version unknown'} → {target.version}
                 </li>
               ))}
             </ul>
-            {latest.security && (
+            {target.security && (
               <span className="text-[12px] font-semibold uppercase tracking-wide"
                     style={{ color: 'var(--amber-text)' }}>Security release</span>
             )}
-            {latest.notes && (
-              <p className="text-[13px]" style={{ color: 'var(--ink)' }}>{latest.notes}</p>
+            {target.notes && (
+              <p className="text-[13px]" style={{ color: 'var(--ink)' }}>{target.notes}</p>
             )}
             {/* Said plainly here rather than discovered afterwards. */}
             <p className="text-[12px]" style={{ color: 'var(--muted)' }}>

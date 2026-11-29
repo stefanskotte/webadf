@@ -12,7 +12,9 @@ export type TargetRefusal =
   | 'would_roll_back'
   | 'already_current'
   | 'update_in_flight'
-  | 'unverifiable_release';
+  | 'unverifiable_release'
+  /** The version is a release of the other firmware line (a floppy's for a ROM board, or the reverse). */
+  | 'other_product';
 
 export interface TargetCandidate {
   id: string;

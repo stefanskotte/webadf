@@ -297,7 +297,7 @@ test('capture the README screenshots', async ({ page, request, browser }) => {
   expect(mount.status()).toBe(200);
   const { version } = await mount.json();
   // The newest release this org may install, so the card neither offers an update nor reads as ahead.
-  const firmware = (await listReleases(orgId))[0]?.version;
+  const firmware = (await listReleases(orgId, 'floppy'))[0]?.version;
   if (!firmware) throw new Error('screenshots: no firmware release is published -- the Devices card would read as unknown');
   // What a running board reports with each poll. Sent again before the
   // Devices pictures, so the card reads Online (seen in the last minute).

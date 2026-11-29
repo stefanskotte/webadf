@@ -9,6 +9,7 @@ import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import { romStateSchema } from '@/lib/rom/state';
 import { recordRomState } from '@/lib/rom/board';
 import { sendMenuAfterAdd } from '@/lib/rom/menu';
+import { offerRomFirmware } from '@/lib/rom/fw-offer';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { eq } from 'drizzle-orm';
@@ -209,14 +210,18 @@ export async function POST(request: Request) {
     origDrive: parsed.data.origDrive,
   });
 
-  if (parsed.data.rom) {
+  if (parsed.data.rom || parsed.data.updateProtocol !== undefined) {
     // A floppy board's rom field is ignored: only a board registered as 'rom' has ROM state.
     const [d] = await getDb().select({ kind: devices.kind }).from(devices).where(eq(devices.id, device.deviceId)).limit(1);
-    if (d?.kind === 'rom') {
+    if (d?.kind === 'rom' && parsed.data.rom) {
       const { addDone } = await recordRomState(device.deviceId, parsed.data.rom);
       // An add is done: send the boot menu again so the new ROM's name reaches the Amiga (best effort).
       if (addDone) await sendMenuAfterAdd(device.deviceId).catch(() => undefined);
     }
+    // A ROM board that can update is offered the newest wifirom release by itself (fw-offer-rules.ts), after this
+    // report is recorded so the rule reads what it just said (its version, a failure). Best effort: a failed offer
+    // must not cost the report, and the next report decides again.
+    if (d?.kind === 'rom') await offerRomFirmware(device.deviceId).catch(() => undefined);
   }
 
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });

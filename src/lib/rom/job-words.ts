@@ -1,7 +1,8 @@
 // What a refused or failed ROM job says, in words. Client-safe: no @/db (the ROM card and Files use it as the server does).
 
 export type RomJobRefusal =
-  | 'not_found' | 'not_rom' | 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' | 'bus_mismatch' | 'bus_unconfirmed' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running' | 'default_hidden' | 'key_taken';
+  | 'not_found' | 'not_rom' | 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' | 'bus_mismatch' | 'bus_unconfirmed' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running' | 'default_hidden' | 'key_taken'
+  | 'fw_not_due';
 
 export const JOB_WORDS: Record<RomJobRefusal, string> = {
   not_found: 'Board not found',
@@ -18,6 +19,7 @@ export const JOB_WORDS: Record<RomJobRefusal, string> = {
   running: 'That ROM is running now; restart into another one first',
   default_hidden: "The default ROM can't be hidden from the menu",
   key_taken: 'Another ROM on this board already has that start-up key',
+  fw_not_due: 'The adapters have no firmware update waiting',
 };
 
 /** What the main board says when a job fails (its exact error strings), in words. */
@@ -35,6 +37,14 @@ export const BOARD_ERROR_WORDS: Record<string, string> = {
   'no room': JOB_WORDS.no_room,
   'wrong bus': 'The board is now a different bus width than this ROM',
   'not found': 'That ROM is no longer on the board',
+  // Update now for the adapters (fwadapter, the main board's adapter_update.c error words).
+  'needs SWD install': 'This adapter needs a one-time SWD install before it can update over the link',
+  'the firmware arrived damaged': 'The new firmware arrived damaged: try again',
+  'the adapter refused the firmware': 'The adapter refused the new firmware',
+  'the new firmware did not start': 'The new firmware did not start; the adapter went back to its old one',
+  'no answer after the restart': 'The adapter did not answer after the restart: reset the Amiga and look again',
+  'the new firmware did not keep itself': 'The new firmware did not keep itself; the adapter went back to its old one',
+  'the adapter did not restart': 'The adapter did not restart into the new firmware',
 };
 
 /** A main board from before Boot once answers a boot job "bad job" (it does not know the kind). */

@@ -11,6 +11,7 @@ import { listDevices } from '@/lib/queries';
 import { listReleases } from '@/lib/firmware-releases';
 import { firmwareState, countBehind, buildRegistry } from '@/lib/firmware-state';
 import { refuseTarget } from '@/lib/firmware-update-rules';
+import { isTestBuild } from '@/lib/firmware-github-release';
 import { isOnline } from '@/lib/device-state';
 import { readNextForDevices, nextInfo } from '@/lib/next-disk';
 import { listNextCardWriters } from '@/lib/nfc/store';
@@ -32,7 +33,12 @@ export default async function DevicesPage() {
   // The user's own skip-password preference decides whether Update asks for
   // the password; the route checks the same preference again, so this only
   // shapes the dialog.
-  const [devices, releases, writers, prefs] = await Promise.all([listDevices(orgId, { withRomBoards: true }), listReleases(orgId), listNextCardWriters(orgId), getUserPrefs(userId)]);
+  // Two firmware lines (firmware-product.ts): a floppy is measured against the WiFiFloppy's releases, a ROM board
+  // against wifirom's, never the other's.
+  const [devices, releases, romReleases, writers, prefs] = await Promise.all([
+    listDevices(orgId, { withRomBoards: true }), listReleases(orgId, 'floppy'), listReleases(orgId, 'rom'),
+    listNextCardWriters(orgId), getUserPrefs(userId),
+  ]);
 
   const online = devices.filter((d) => isOnline(d.lastSeenAt, now)).length;
 
@@ -65,19 +71,28 @@ export default async function DevicesPage() {
   // about it, and the per-device step is a map lookup rather than three walks
   // of the whole release list.
   const registry = buildRegistry(releases);
-  const states = devices.map((d) => firmwareState(d.firmwareVersion, registry));
-  const behind = countBehind(states);
+  const romRegistry = buildRegistry(romReleases);
+  const regOf = (d: { kind: string }) => (d.kind === 'rom' ? romRegistry : registry);
+  const states = devices.map((d) => firmwareState(d.firmwareVersion, regOf(d)));
+  // The banner is the floppy's: a ROM board behind updates itself (src/lib/rom/fw-offer-rules.ts).
+  const floppyStates = states.filter((_, i) => devices[i].kind !== 'rom');
+  const behind = countBehind(floppyStates);
   // True when any release a BEHIND device is missing is a security release --
   // not merely when the newest one is. A security release followed by an
   // ordinary one must not go quiet for the boards still missing the fix.
-  const securityPending = states.some((s) => s.kind === 'behind' && s.securityPending);
+  const securityPending = floppyStates.some((s) => s.kind === 'behind' && s.securityPending);
+
+  // A ROM board is offered the newest real wifirom release by itself, so it has no Update button -- except for a TEST
+  // build, which only a bench org sees and only a request sends: then its card offers "Update to <test>".
+  const romTarget = romRegistry.latest && isTestBuild(romRegistry.latest.notes) ? romRegistry.latest : null;
 
   // Computed HERE, with the same refuseTarget the batch route rejects with, so
   // the UI can never offer a checkbox for something the server would refuse.
   // A board that cannot update gets no control at all rather than a dead one.
-  const selectableIds = registry.latest
-    ? devices.filter((d) => refuseTarget(d, registry.latest!, registry) === null).map((d) => d.id)
-    : [];
+  const selectableIds = devices.filter((d) => {
+    const target = d.kind === 'rom' ? romTarget : registry.latest;
+    return target !== null && refuseTarget(d, target, regOf(d)) === null;
+  }).map((d) => d.id);
 
   return (
     <PairingProvider>
@@ -105,7 +120,7 @@ export default async function DevicesPage() {
       <div className="flex flex-col gap-6 px-4 pb-10 sm:px-7">
         <PairingPanel />
         <DeviceList devices={devices} now={now} states={states}
-                    selectableIds={selectableIds} latest={registry.latest} behind={behind} security={securityPending}
+                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} behind={behind} security={securityPending}
                     nextById={nextById} sendLineById={sendLineById} transferById={transferById} uploadLineById={uploadLineById}
                     skipPassword={prefs.firmware.skipPassword} />
       </div>

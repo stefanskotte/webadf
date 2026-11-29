@@ -40,15 +40,16 @@ function fieldProblem(m: ReleaseManifest): string | null {
   return null;
 }
 
-export function verifyRelease(m: ReleaseManifest, bin: Buffer, keys = FIRMWARE_PUBLIC_KEYS): string | null {
-  if (m.file !== 'wifi_floppy.bin') return `manifest names ${m.file}; only wifi_floppy.bin is a release image`;
+/** `file`: the line's one release image (firmware-product.ts releaseImageName): wifi_floppy.bin, or wifirom_main.bin. */
+export function verifyRelease(m: ReleaseManifest, bin: Buffer, keys = FIRMWARE_PUBLIC_KEYS, file = 'wifi_floppy.bin'): string | null {
+  if (m.file !== file) return `manifest names ${m.file}; only ${file} is a release image`;
   if (m.signatureFormat !== 2) return `signatureFormat ${m.signatureFormat}; boards accept 2`;
   const bad = fieldProblem(m);
   if (bad) return bad;
   if (bin.length === 0) return 'image is empty';
   if (bin.length > FIRMWARE_MAX_BYTES) return `image is ${bin.length} bytes; the limit is 2 MB`;
   const sha = createHash('sha256').update(bin).digest('hex');
-  if (sha !== m.sha256) return `wifi_floppy.bin sha256 ${sha} is not the manifest's ${m.sha256}`;
+  if (sha !== m.sha256) return `${file} sha256 ${sha} is not the manifest's ${m.sha256}`;
   // Imported notes are unsigned, so a bench build's "TEST build" excuse cannot be believed: refuse it outright.
   const marked = refuseImageMarkers(bin, null);
   if (marked) return marked;

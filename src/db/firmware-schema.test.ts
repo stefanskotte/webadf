@@ -27,10 +27,18 @@ describe('firmware_releases', () => {
   // lookup that decides "is this board behind" ambiguous; a duplicate
   // sequence would make the ordering ambiguous, and the sequence is what
   // increment 2's anti-rollback rule reads.
-  it('makes version and sequence unique', () => {
-    const names = t.uniqueConstraints.map((u) => u.name);
-    expect(names).toContain('firmware_releases_version_key');
-    expect(names).toContain('firmware_releases_sequence_key');
+  // Per firmware line (migration 0065): the WiFiFloppy's and wifirom's each count their own sequence, and a board
+  // only ever compares sequences of its own line.
+  it('makes version and sequence unique per product', () => {
+    const byName = Object.fromEntries(t.uniqueConstraints.map((u) => [u.name, u.columns.map((c) => c.name)]));
+    expect(byName.firmware_releases_product_version_key).toEqual(['product', 'version']);
+    expect(byName.firmware_releases_product_sequence_key).toEqual(['product', 'sequence']);
+  });
+
+  it("names its product, defaulting to the floppy's line, and only the two lines", () => {
+    expect(col('product')!.notNull).toBe(true);
+    expect(col('product')!.default).toBe('floppy');
+    expect(t.checks.map((c) => c.name)).toContain('firmware_releases_product_check');
   });
 
   it('requires the fields a release cannot be published without', () => {

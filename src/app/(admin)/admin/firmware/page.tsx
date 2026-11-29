@@ -1,6 +1,7 @@
 import { Link } from '@/components/shell/link';
-import { listReleasesFull, countReleases, readCurrentRelease } from '@/lib/firmware-releases';
-import { adminBoardsByVersion } from '@/lib/admin-queries';
+import { listReleasesFull, countReleases, readCurrentReleases } from '@/lib/firmware-releases';
+import { adminBoardsByVersion, boardsKey } from '@/lib/admin-queries';
+import { productLabel } from '@/lib/firmware-product';
 import { fmtSize, fmtTimeUtc } from '@/lib/format';
 import { signatureLabel } from '@/lib/firmware-state';
 import { isTestBuild } from '@/lib/firmware-github-release';
@@ -43,19 +44,21 @@ export default async function AdminFirmwarePage({
 }) {
   const sp = await searchParams;
   const show = parseShow(sp.show);
-  const [total, shown, current] = await Promise.all([
-    countReleases(), show === 'all' ? Promise.resolve(null) : countReleases({ show }), readCurrentRelease(),
+  const [total, shown, currents] = await Promise.all([
+    countReleases(), show === 'all' ? Promise.resolve(null) : countReleases({ show }), readCurrentReleases(),
   ]);
+  const current = currents.floppy;
   const pages = Math.max(1, Math.ceil((shown ?? total) / FIRMWARE_PAGE_SIZE));
   const page = clampPage(sp.page, pages);
   const releases = await listReleasesFull({
     limit: FIRMWARE_PAGE_SIZE, offset: (page - 1) * FIRMWARE_PAGE_SIZE, show,
   });
-  const boards = await adminBoardsByVersion(releases.map((r) => r.version));
+  const boards = await adminBoardsByVersion(releases);
   const repo = firmwareRepo();
   const subtitle = total === 0
     ? 'No releases published · nothing to compare devices against'
-    : `${total} published · ${current ? `current ${current.version}` : 'no current release yet'}`;
+    : `${total} published · ${current ? `current ${current.version}` : 'no current release yet'}`
+      + (currents.rom ? ` · ${productLabel('rom')} current ${currents.rom.version}` : '');
 
   return (
     <>
@@ -95,13 +98,14 @@ export default async function AdminFirmwarePage({
             </div>
           ) : releases.map((r) => {
             const test = isTestBuild(r.notes);
-            const github = githubReleaseUrl(r.semver, r.notes, repo);
-            const n = boards.get(r.version) ?? 0;
+            const github = githubReleaseUrl(r.semver, r.notes, repo, r.product);
+            const n = boards.get(boardsKey(r.product, r.version)) ?? 0;
             return (
               <article
                 key={r.id}
                 data-testid="firmware-release-row"
                 data-version={r.version}
+                data-product={r.product}
                 className="flex flex-col gap-2.5 rounded-[16px] px-5 py-4 md:flex-row md:items-start md:gap-5"
                 style={{ background: 'var(--surface)', boxShadow: `0 0 0 1px ${r.isCurrent ? 'var(--mounted-line)' : 'var(--line)'}` }}
               >
@@ -121,6 +125,11 @@ export default async function AdminFirmwarePage({
                 </div>
                 <div data-fw-part="middle" className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <div className="flex flex-wrap gap-1.5">
+                    {r.product === 'rom' && (
+                      <span data-testid="fw-tag-product" className={PILL} style={{ background: 'var(--track)', color: 'var(--ink)' }}>
+                        {productLabel('rom')}
+                      </span>
+                    )}
                     {r.isCurrent ? (
                       // One pill that holds both ids (Ruling 28): Current keeps its meaning, so does release.
                       <span className={PILL} style={{ background: 'var(--success-bg)', color: 'var(--success-fg)' }}>
