@@ -248,10 +248,13 @@ static void t_update_then_buy(void) {
     CHECK(fw.trial && wd_starts == 1 && hello_slot() == 1);
     CHECK(hello_flags() == 1);                               // on trial
     CHECK(fw_begin(NEW_SIZE, new_sha) == 7);                 // the idle slot is the one to go back to: BUSY
-    fw_slot_poll(&fw, 100, true, NULL);                      // proven, but no page free: the buy waits
-    CHECK(fw.trial && wd_feeds == 1);
-    fw_slot_poll(&fw, 101, true, lb.page);
-    CHECK(!fw.trial && wd_stops == 1);
+    uint8_t wb[9] = {0x10};                                  // a ROM upload left open (its page buffer busy) ...
+    wr32(wb + 1, 256 * 1024); wr32(wb + 5, 0x12345678);
+    CHECK(link_call(wb, 9, NULL) == 0 && lb.writing);
+    fw_slot_poll(&fw, 101, true);                            // ... doesn't hold the buy off: it has its own page
+    CHECK(!fw.trial && wd_stops == 1 && wd_feeds == 1);
+    CHECK(lb.writing);                                       // (and the ROM upload is untouched)
+    boot(1, false);
     CHECK(fw_image_type(FW_SLOT_B, FW_STAGE_LEN, NULL) == (int32_t)IMG_TYPE);   // the flag cleared, nothing else changed
     uint8_t want[NEW_SIZE];
     memcpy(want, new_img, NEW_SIZE);
@@ -260,7 +263,7 @@ static void t_update_then_buy(void) {
     CHECK(bootable() == SLOT_BOOTS(1) && !update_boots(0));  // B on every power-on; A's first sector erased
     CHECK(hello_flags() == 0);
     int feeds = wd_feeds;
-    fw_slot_poll(&fw, 200, true, lb.page);
+    fw_slot_poll(&fw, 200, true);
     fw_slot_feed(&fw);
     CHECK(wd_feeds == feeds);                                // bought: the watchdog is off, nothing feeds it
     // The next update goes to A (the idle one now).
@@ -278,14 +281,14 @@ static void t_trial_60s_and_feeding(void) {
     put_slot(1, new_img, NEW_SIZE);
     boot(1, true);
     CHECK(fw.trial && wd_starts == 1);
-    for (uint32_t t = 0; t < 30000; t += 500) fw_slot_poll(&fw, t, false, lb.page);   // no image served: no clock
+    for (uint32_t t = 0; t < 30000; t += 500) fw_slot_poll(&fw, t, false);   // no image served: no clock
     CHECK(fw.trial);
-    fw_slot_poll(&fw, 30000, true, lb.page);
-    fw_slot_poll(&fw, 30000 + FW_TRIAL_BUY_MS - 1, true, lb.page);
+    fw_slot_poll(&fw, 30000, true);
+    fw_slot_poll(&fw, 30000 + FW_TRIAL_BUY_MS - 1, true);
     CHECK(fw.trial && wd_feeds == 62);
     fw_slot_feed(&fw);   // romswitch's follow loop feeds it too
     CHECK(wd_feeds == 63);
-    fw_slot_poll(&fw, 30000 + FW_TRIAL_BUY_MS, true, lb.page);
+    fw_slot_poll(&fw, 30000 + FW_TRIAL_BUY_MS, true);
     CHECK(!fw.trial && bootable() == SLOT_BOOTS(1));
     boot(1, true);   // a flash-update boot of a slot already bought: no trial, no watchdog
     CHECK(!fw.trial && wd_starts == 0);
@@ -304,10 +307,10 @@ static void t_buy_fails_reverts(void) {
     z[0x48] = 0;   // the end marker
     flash_range_program(FW_SLOT_B + 0x100, z, sizeof z);
     CHECK(call0(0x01) == 0);
-    fw_slot_poll(&fw, 10, true, lb.page);
+    fw_slot_poll(&fw, 10, true);
     CHECK(fw.trial && fw.reverting);
     int feeds = wd_feeds;
-    fw_slot_poll(&fw, 20, true, lb.page);
+    fw_slot_poll(&fw, 20, true);
     fw_slot_feed(&fw);
     CHECK(wd_feeds == feeds && wd_stops == 0);
     CHECK(slot_is(0, old_img, OLD_SIZE) && bootable() == SLOT_BOOTS(0));
@@ -383,9 +386,9 @@ static void t_boot_answer_unread(void) {
     link_poll();
     CHECK(link_stub_ready && lb.tx[3] == 0 && reboots == 0);
     fw.boot_req_ms = 1000;
-    fw_slot_poll(&fw, 1000 + FW_BOOT_WAIT_MS - 1, true, NULL);
+    fw_slot_poll(&fw, 1000 + FW_BOOT_WAIT_MS - 1, true);
     CHECK(reboots == 0);
-    fw_slot_poll(&fw, 1000 + FW_BOOT_WAIT_MS, true, NULL);
+    fw_slot_poll(&fw, 1000 + FW_BOOT_WAIT_MS, true);
     CHECK(reboots == 1 && reboot_off == FW_SLOT_B);
 }
 
@@ -412,27 +415,63 @@ static void t_cut_upload(void) {
         }
 }
 
-// A power cut at every flash operation of the buy: some slot always boots by itself (the old one until the flag is
-// cleared, then the new one, or either for the moment both are plain images).
+// Every slot an ordinary power-on could boot holds a whole image (a or b as given, NULL: none may boot from it): never a
+// half-erased one whose IMAGE_DEF survived (no hash: the boot ROM would start it and fault at every power-on).
+static bool boots_only_whole(const uint8_t *a, uint32_t na, const uint8_t *b, uint32_t nb) {
+    int m = bootable();
+    if (m & SLOT_BOOTS(0) && !(a && slot_is(0, a, na))) return false;
+    if (m & SLOT_BOOTS(1) && !(b && slot_is(1, b, nb))) return false;
+    return m != 0;
+}
+
+// A power cut at every flash operation of the buy (the flag's program; the old slot's invalidating program; its erase),
+// torn at many lengths (an erase: its first `tear` bytes; the IMAGE_DEF is at 0x138): some slot always boots by
+// itself, and only a whole image: the old one until the flag is cleared, then the new one, the old one as well only
+// while it is untouched.
 static void t_cut_buy(void) {
-    for (int k = 1; k <= 2; k++)
-        for (size_t tear = 0; tear <= 4096; tear += 0x138 / 2) {
+    uint8_t bought[NEW_SIZE];
+    for (int k = 1; k <= 3; k++)
+        for (size_t tear = 0; tear <= 4096; tear += 0x138 / 4) {
             setup();
             put_slot(1, new_img, NEW_SIZE);
             boot(1, true);
             CHECK(call0(0x01) == 0);
             flash_host_cut_after(k, tear);
             if (!setjmp(flash_host_cut_jmp)) {
-                fw_slot_poll(&fw, 10, true, lb.page);
+                fw_slot_poll(&fw, 10, true);
                 CHECK(0);
             }
             flash_host_cut_after(0, 0);
-            int b = bootable();
-            CHECK(b != 0);
-            if (k == 1) CHECK(b & SLOT_BOOTS(0));   // the flag's program cut: A is whole
+            memcpy(bought, new_img, NEW_SIZE);
+            bought[0x13f] &= 0x7f;
+            CHECK(boots_only_whole(old_img, OLD_SIZE, bought, NEW_SIZE));
+            if (k == 1) CHECK(bootable() & SLOT_BOOTS(0));   // the flag's program cut: A is whole
+            else CHECK(bootable() & SLOT_BOOTS(1));          // the flag cleared: B boots
             boot(1, true);                          // the next boot: a trial again if the flag held; it buys
-            if (fw.trial) { CHECK(call0(0x01) == 0); fw_slot_poll(&fw, 10, true, lb.page); }
+            if (fw.trial) { CHECK(call0(0x01) == 0); fw_slot_poll(&fw, 10, true); }
             CHECK(!fw.trial);
+        }
+}
+
+// FW_BEGIN over an idle slot holding a PLAIN image (a cut between the buy's two steps left both slots plain, and the
+// board came up on B): a cut at each of its flash operations, at many tear lengths, leaves B booting and A either
+// whole or no image at all.
+static void t_cut_begin_over_plain(void) {
+    uint8_t plain[NEW_SIZE];
+    make_image(plain, NEW_SIZE, false, 10);
+    for (int k = 1; k <= 3; k++)   // the invalidating program, the first sector's erase, the stage's erase
+        for (size_t tear = 0; tear <= 4096; tear += 0x138 / 4) {
+            setup();
+            put_slot(1, plain, NEW_SIZE);
+            boot(1, false);
+            flash_host_cut_after(k, tear);
+            if (!setjmp(flash_host_cut_jmp)) {
+                fw_begin(NEW_SIZE, new_sha);
+                CHECK(0);
+            }
+            flash_host_cut_after(0, 0);
+            CHECK(boots_only_whole(old_img, OLD_SIZE, plain, NEW_SIZE) && (bootable() & SLOT_BOOTS(1)));
+            if (k > 1) CHECK(!(bootable() & SLOT_BOOTS(0)));   // invalidated: A holds no image any more
         }
 }
 
@@ -442,14 +481,15 @@ int main(void) {
         {"fw: partitions.json matches fw_slot.h (A 32K, B 512K, 480K each, below the config)", t_partitions_json},
         {"fw: IMAGE_DEF's IMAGE_TYPE flags found (and not, in a broken block)", t_image_type},
         {"fw: HELLO proto 6, old fields unchanged, slot and flags after the want; no slots: unknown", t_hello},
-        {"fw: upload into B, FW_BOOT reboots into it on trial, HELLO buys it, then A is the idle slot", t_update_then_buy},
+        {"fw: upload into B, FW_BOOT reboots into it on trial, HELLO buys it (a ROM upload open or not), then A is idle", t_update_then_buy},
         {"fw: a trial buys after 60 s serving; fed until then; a bought image is no trial", t_trial_60s_and_feeding},
         {"fw: a buy that fails stops feeding the watchdog (the old slot comes back)", t_buy_fails_reverts},
         {"fw: FW_END's SHA-256 and TBYB checks; FW_BOOT refused before a good FW_END; bad frames", t_end_checks_and_args},
         {"fw: FW_BEGIN refused while a ROM upload is open; WRITE_BEGIN drops it; BUSY under the banner/menu", t_rom_upload_and_busy},
         {"fw: FW_BOOT's answer never read: it reboots 2 s later", t_boot_answer_unread},
         {"fw: a cut at every flash op of an upload leaves the old slot booting", t_cut_upload},
-        {"fw: a cut at every flash op of the buy leaves a bootable slot", t_cut_buy},
+        {"fw: a cut at every flash op of the buy leaves a bootable slot, and only whole images bootable", t_cut_buy},
+        {"fw: a cut in FW_BEGIN's erase of a plain idle image never leaves a startable half-image", t_cut_begin_over_plain},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

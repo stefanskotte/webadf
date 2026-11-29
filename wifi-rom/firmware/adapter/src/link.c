@@ -693,7 +693,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         if (L->writing || F->trial) return ST_BUSY;   // a ROM upload open; or the idle slot is the one to go back to
         F->open = F->ready = false;
         for (int i = 0; i < 32; i++) F->sha[i] = a[4 + i];
-        flash_erase_sector(slot);                               // from here the slot holds no image
+        fw_slot_erase_first(slot, L->page);                     // from here the slot holds no image (power-safe)
         flash_erase_sector(slot + FW_SLOT_LEN - FW_STAGE_LEN);  // the stage for its first sector
         L->w_off = slot;
         L->w_size = size;

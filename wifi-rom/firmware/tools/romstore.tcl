@@ -34,10 +34,19 @@ proc wrom_word {addr} { return [lindex [read_memory $addr 32 1] 0] }
 # openocd's RP2350 flash algorithm leaves the coprocessors (FPU, GPIO/RCP) disabled in CPACR; the
 # firmware's next FPU instruction would then fault. And a core left halted pauses the system timer
 # (TIMER DBGPAUSE), so both cores must be resumed. Halt/resume around flash work with these.
+#
+# And the QMI's address translation: once the adapter boots from a partition-table slot, ATRANS0 maps that slot at
+# 0x10000000 (the running firmware's code). openocd's RP2350 flash driver resets the translation before its raw flash
+# commands (FUNC_FLASH_RESET_ADDRESS_TRANS) and doesn't put it back, so the firmware resumed after it would fetch its code
+# from physical 0x0xxxx: the partition table and slot A's start, not its slot. ATRANS0-7 (QMI 0x400d0034-0x400d0050) are
+# saved at the halt and written back before the resume. (On an unpartitioned adapter they hold the identity mapping, so
+# this changes nothing there.)
+set QMI_ATRANS0 0x400d0034
 proc wrom_halt {} {
-    global wrom_cpacr
+    global wrom_cpacr wrom_atrans QMI_ATRANS0
     halt
     set wrom_cpacr [wrom_word 0xE000ED88]
+    set wrom_atrans [read_memory $QMI_ATRANS0 32 8]
 }
 # Runs script with the CPU halted for flash work, resuming it whatever happens.
 proc wrom_guarded {script} {
@@ -47,7 +56,8 @@ proc wrom_guarded {script} {
     if {$rc} { error $err }
 }
 proc wrom_resume {} {
-    global wrom_cpacr
+    global wrom_cpacr wrom_atrans QMI_ATRANS0
+    write_memory $QMI_ATRANS0 32 $wrom_atrans
     write_memory 0xE000ED88 32 $wrom_cpacr
     foreach t [target names] {
         catch { $t arp_poll }

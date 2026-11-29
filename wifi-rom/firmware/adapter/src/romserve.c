@@ -89,8 +89,7 @@ int main(void) {
     for (;;) {
         uint32_t now = time_us_32();
         link_poll();
-        // The trial: fed, and bought once proven (a page buffer for the buy: the link's, when no upload holds it).
-        fw_slot_poll(fw, to_ms_since_boot(get_absolute_time()), serving, linkb->writing || fw->open ? NULL : linkb->page);
+        fw_slot_poll(fw, to_ms_since_boot(get_absolute_time()), serving);   // the trial: fed, and bought once proven
         if (serving) romswitch_poll(&sw);
         else if (now - scan_at >= 1000000u && (scan_at = now, romswitch_init(&sw)) && romswitch_load(&sw, sw.current)) {
             // An image has been written to a blank adapter: serve it. The Amiga, if on, has been stuck with

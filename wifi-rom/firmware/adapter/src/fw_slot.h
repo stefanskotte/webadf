@@ -33,7 +33,9 @@
  * are full). It does what the ROM's does for an unsigned image without a version (the floppy measured it, M8): clears
  * the IMAGE_DEF's TBYB flag (one page programmed over the slot's first sector: programming only clears bits, so no
  * erase and no buffer but a page), then erases the other slot's first sector, so the old image can't be picked again.
- * In that order: a power cut between them leaves two ordinary images, either of which boots.
+ * In that order: a power cut between them leaves two ordinary images, either of which boots. Every erase of a slot's
+ * first sector (the buy's, FW_BEGIN's) zeroes the IMAGE_DEF's page first (fw_slot_erase_first): a cut inside the erase
+ * then leaves no image there, never a startable half-erased one.
  */
 #define FW_SLOT_A       0x00008000u
 #define FW_SLOT_B       0x00080000u
@@ -86,14 +88,16 @@ int32_t fw_image_type(uint32_t off, uint32_t n, uint32_t *at);
 // SHA-256 of an image in flash written as FW_* writes it: its first min(size, 4 KB) at stage, the rest at slot + 4 KB.
 void fw_slot_hash(uint32_t slot, uint32_t stage, uint32_t size, uint8_t out[32]);
 
-// From the main loop (not romswitch's follow loop): feeds the watchdog, buys a trial that has proven itself (page: a
-// free 256-byte page buffer, or NULL if none is free now: the buy waits), and reboots after FW_BOOT if the answer was
-// never read. serving: the bus serves an image.
-void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving, uint8_t *page);
+// From the main loop (not romswitch's follow loop): feeds the watchdog, buys a trial that has proven itself, and
+// reboots after FW_BOOT if the answer was never read. serving: the bus serves an image.
+void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving);
 // From romswitch's follow loop (romswitch_busy_ms): feeds the watchdog only.
 void fw_slot_feed(fw_slot_t *f);
-// The buy itself (fw_slot_poll calls it): true if this boot's image is bought now.
-bool fw_slot_buy(fw_slot_t *f, uint8_t *page);
+// The buy itself (fw_slot_poll calls it): true if this boot's image is bought now. Its page buffer is its own.
+bool fw_slot_buy(fw_slot_t *f);
+// Erases a slot's first sector power-safe: its IMAGE_DEF's page is zeroed first, so a cut in the erase never leaves a
+// startable half-image (see fw_slot.c). page: a 256-byte buffer to use.
+void fw_slot_erase_first(uint32_t slot, uint8_t *page);
 // FW_BOOT's answer was read: reboot into the idle slot on trial (does not return on the adapter).
 void fw_slot_reboot(fw_slot_t *f);
 

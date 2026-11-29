@@ -71,5 +71,46 @@ class Install(unittest.TestCase):
         self.assertIn("no IMAGE_DEF", r.stdout + r.stderr)
 
 
+# romstore.tcl's flash work on a RUNNING adapter (swd.sh rom, rom-add, select, delete, role, swap) under a fake openocd:
+# the flash driver clobbers the QMI address translation, as the RP2350 driver's FUNC_FLASH_RESET_ADDRESS_TRANS does;
+# by the resume ATRANS0-7 must hold the slot's translation again.
+TCL_FAKE_OPENOCD = r"""
+set qmi {0x04000108 0x04000400 0x04000800 0x04000c00 0 0 0 0}   ;# booted from slot A: ATRANS0 base 8 sectors
+set log {}
+proc halt {} { global log; lappend log halt }
+proc resume {} { global log qmi; lappend log [list resume $qmi] }
+proc targets {args} {}
+proc target {what} { return {rp2350.cm0} }
+proc rp2350.cm0 {args} { if {[lindex $args 0] eq "curstate"} { return halted }; return {} }
+proc echo {args} {}
+proc read_memory {addr width n} {
+    global qmi
+    if {$addr == 0x400d0034} { return [lrange $qmi 0 [expr {$n - 1}]] }
+    set out {}; for {set i 0} {$i < $n} {incr i} { lappend out 0 }; return $out
+}
+proc write_memory {addr width data} {
+    global qmi log
+    if {$addr == 0x400d0034} { set qmi $data }
+    lappend log [list write $addr $data]
+}
+proc flash {args} { global qmi log; set qmi {0 0 0 0 0 0 0 0}; lappend log [list flash {*}$args] }
+proc verify_image {args} {}
+source $romstore
+wrom_guarded { flash write_image erase /x.bin 0x10100000 bin }
+puts [lindex $log end]
+"""
+
+
+@unittest.skipUnless(subprocess.run(["which", "tclsh"], capture_output=True).returncode == 0, "no tclsh")
+class RomstoreKeepsTranslation(unittest.TestCase):
+    def test_atrans_restored_before_resume(self):
+        script = "set romstore {%s}\n%s" % (os.path.join(TOOLS, "romstore.tcl"), TCL_FAKE_OPENOCD)
+        r = subprocess.run(["tclsh"], input=script, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        last = r.stdout.strip()
+        self.assertTrue(last.startswith("resume"), last)
+        self.assertIn("0x04000108 0x04000400 0x04000800 0x04000c00 0 0 0 0", last)   # the slot's mapping is back
+
+
 if __name__ == "__main__":
     unittest.main()

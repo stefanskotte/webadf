@@ -80,8 +80,35 @@ static void program_page(uint32_t addr, const uint8_t *page) {
     restore_interrupts(irq);
 }
 
-bool fw_slot_buy(fw_slot_t *f, uint8_t *page) {
+void fw_slot_erase_first(uint32_t slot, uint8_t *page) {
+    // 1. Invalidate: every page of the first sector that holds a block start marker is programmed to all zeros. The boot
+    //    ROM finds an IMAGE_DEF only by searching the first 4 KB for that marker word (0xffffded3, PICOBIN_BLOCK_MARKER_
+    //    START), then the items and the end marker after it; with the marker 0 there is no block at all, so the slot
+    //    holds no image whatever the rest of it says. A program only clears bits: a cut in it leaves the marker either
+    //    as it was (the image whole) or with some bits cleared (no longer the marker). Zeroing the whole page, not just
+    //    the word, means a torn erase after it would have to bring back every byte of the page (marker, items, end
+    //    marker) to make a block appear again.
+    // 2. Erase the sector. Without step 1 a cut in the middle of the erase could leave the block whole over a
+    //    half-erased vector table: an image the boot ROM would start (there is no hash to reject it), faulting at every
+    //    power-on with no watchdog to revert it.
+    for (uint32_t p = 0; p < FLASH_SECTOR_SIZE; p += 4) {
+        if (raw32(slot + p) != FW_BLOCK_START) continue;
+        uint32_t pg = p & ~(FLASH_PAGE_SIZE - 1);
+        memset(page, 0, FLASH_PAGE_SIZE);
+        program_page(slot + pg, page);
+        p = pg + FLASH_PAGE_SIZE - 4;   // (that page is done)
+    }
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_erase(slot, FLASH_SECTOR_SIZE);
+    restore_interrupts(irq);
+}
+
+bool fw_slot_buy(fw_slot_t *f) {
     if (!f->trial) return true;
+    // A page buffer of its own, on the stack: the buy runs only from the main loop (fw_slot_poll), a few frames deep,
+    // so it never waits for the link's page (a ROM upload left open would otherwise hold it off past a power cycle).
+    uint32_t pagew[FLASH_PAGE_SIZE / 4];
+    uint8_t *page = (uint8_t *)pagew;
     uint32_t me = fw_slot_off(f->slot), item;
     int32_t t = fw_image_type(me, FW_STAGE_LEN, &item);
     if (t >= 0 && (t & FW_TYPE_TBYB)) {
@@ -99,10 +126,7 @@ bool fw_slot_buy(fw_slot_t *f, uint8_t *page) {
         return false;
     }
     // Bought: the old slot's image goes (its first sector: the boot ROM finds no IMAGE_DEF there), so it can't win.
-    uint32_t other = fw_slot_off(f->slot ^ 1);
-    uint32_t irq = save_and_disable_interrupts();
-    flash_range_erase(other, FLASH_SECTOR_SIZE);
-    restore_interrupts(irq);
+    fw_slot_erase_first(fw_slot_off(f->slot ^ 1), page);
     f->trial = false;
     f->ready = false;   // (an image there was the old one)
     f->wd = false;
@@ -119,12 +143,12 @@ void fw_slot_reboot(fw_slot_t *f) {
     fw_hw_reboot_flash_update(off);
 }
 
-void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving, uint8_t *page) {
+void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving) {
     if (!f) return;
     fw_slot_feed(f);
     if (f->boot_req && now_ms - f->boot_req_ms >= FW_BOOT_WAIT_MS) fw_slot_reboot(f);
     if (!f->trial || f->reverting) return;
     if (serving && !f->served) { f->served = true; f->serving_ms = now_ms; }
     bool proven = f->hello || (f->served && now_ms - f->serving_ms >= FW_TRIAL_BUY_MS);
-    if (proven && page) fw_slot_buy(f, page);
+    if (proven) fw_slot_buy(f);
 }
