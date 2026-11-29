@@ -4,6 +4,8 @@
 void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms) {
     // FW_BEGIN (0x13) starts something, as WRITE_BEGIN does, but never compacts: two sector erases (~100 ms)
     if (cmd == 0x13) { *ready_ms = LINK_WAIT_LONG; *max_wait_ms = LINK_BUSY_WAIT_MS; return; }
+    // FW_INFO (0x17) only asks: under the banner or the menu it answers BUSY, given up at once (asked again later)
+    if (cmd == 0x17) { *ready_ms = LINK_WAIT_LONG; *max_wait_ms = 0; return; }
     bool begin = cmd == 0x10;
     *ready_ms = begin ? LINK_WAIT_WRITE_BEGIN : LINK_WAIT_LONG;
     *max_wait_ms = begin ? LINK_BUSY_WAIT_MS : LINK_BUSY_UPLOAD_MS;

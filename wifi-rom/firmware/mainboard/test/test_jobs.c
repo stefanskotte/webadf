@@ -1616,6 +1616,15 @@ static void test_hello_parse_proto6(void) {
     b[n++] = 0;
     CHECK(link_parse_hello(b, n, &h) && h.want_page && h.want_offset == 40 && h.want_limit == 20);
     CHECK(h.fw_known && h.fw_slot == 0 && !h.fw_trial && !h.fw_ready);
+    // proto 7: bits 4 (staged) and 5 (reverted)
+    b[0] = 7;
+    n = base;
+    b[n++] = 0;
+    b[n++] = 0 | 16;
+    CHECK(link_parse_hello(b, n, &h) && h.fw_known && h.fw_staged && !h.fw_reverted && h.fw_slot == 0);
+    b[n - 1] = 1 | 32;
+    CHECK(link_parse_hello(b, n, &h) && h.fw_known && !h.fw_staged && h.fw_reverted && h.fw_slot == 1);
+    b[0] = 6;
     // an unknown kind: nothing read
     b[base] = 9;
     CHECK(link_parse_hello(b, base + 2, &h) && !h.fw_known && !h.want_page && !h.want_size);

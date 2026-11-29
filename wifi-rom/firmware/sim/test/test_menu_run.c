@@ -986,7 +986,7 @@ bool link_stub_ncs = true, link_stub_ready;
 void fw_hw_watchdog_start(uint32_t ms) { (void)ms; }
 void fw_hw_watchdog_feed(void) {}
 void fw_hw_watchdog_stop(void) {}
-void fw_hw_reboot_flash_update(uint32_t off) { (void)off; }
+void fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { (void)off; (void)ms; }
 
 // One exchange as the main board makes it: the request, READY, the response read. Returns the status; the payload
 // is at lb.tx + 4, *plen bytes.
@@ -1039,8 +1039,8 @@ static void t_link_answers_while_menu_shows(void) {
     // Everything that would change the store, the settings or the table: BUSY, and nothing changes.
     static const uint8_t busy_reqs[][10] = {{0x03, 1}, {0x04, 1}, {0x05, 0}, {0x07, 0xff}, {0x07, 1}, {0x08, 0, 0},
                                             {0x0A, 0, 0, 4, 0, 1, 2, 3, 4}, {0x10, 0, 0, 4, 0, 1, 2, 3, 4}, {0x11, 0},
-                                            {0x12}, {0x13, 0, 4}, {0x14, 0}, {0x15}, {0x16}};   // and FW_* (proto 6)
-    static const uint8_t busy_len[] = {2, 2, 2, 2, 2, 3, 9, 9, 2, 1, 3, 2, 1, 1};
+                                            {0x12}, {0x13, 0, 4}, {0x14, 0}, {0x15}, {0x16}, {0x17}};   // and FW_* (proto 6, FW_INFO 7)
+    static const uint8_t busy_len[] = {2, 2, 2, 2, 2, 3, 9, 9, 2, 1, 3, 2, 1, 1, 1};
     for (unsigned k = 0; k < sizeof busy_len; k++) CHECK(link_call(busy_reqs[k], busy_len[k], &n) == 7 && n == 0);
     CHECK(sw.count == 3 && rom_store_selected(sw.entries, sw.count) == 0 && rom_role() == ROM_ROLE_16);
     const uint8_t *cfg = menu_config_blob(&n);
@@ -1815,7 +1815,7 @@ static void t_link_once_upload(void) {
     setup(70, -1);
     link_init(&lb, &sw);
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 6);   // HELLO: protocol 6 (3: once images; 6: FW_*)
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 7);   // HELLO: protocol 7 (3: once images; 6: FW_*; 7: staged)
     for (int i = 0; i < 3; i++) make_payload(extra[i], K256, 40, (uint16_t)(70 + i), 700u + (unsigned)i);
     int idx = -1, cnt = 0;
     bool once = false;
@@ -1947,7 +1947,7 @@ static uint32_t le32_at(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16
 // NUL) is as before, and never exactly 8 bytes after the NUL (a proto-4 main board's want).
 static int hello(uint32_t *a, uint32_t *b) {
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 6);
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 7);
     const uint8_t *p = lb.tx + 4;
     size_t fl = strlen((const char *)p + 26);
     CHECK(fl > 9 && !memcmp(p + 26, "romserve ", 9));

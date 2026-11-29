@@ -27,7 +27,8 @@ describe('romStateSchema', () => {
     expect(romStateSchema.safeParse({ ...good, adapterFw: ['0.2.0', '0.2.0', '0.2.0'] }).success).toBe(false);
   });
   it('takes the adapters\' firmware update states, null where there is nothing to say, and works without them', () => {
-    const st = ['updating 40%', null];
+    const st = ['staged 0.2.1+gabc1234', null];
+    expect(romStateSchema.parse({ ...good, adapterFwState: ['updating 40%', 'due'] }).adapterFwState).toEqual(['updating 40%', 'due']);
     expect(romStateSchema.parse({ ...good, adapterFwState: st }).adapterFwState).toEqual(st);
     expect(romStateSchema.parse({ ...good, adapterFwState: ['failed: the new firmware did not start', 'needs SWD install'] })
       .adapterFwState).toEqual(['failed: the new firmware did not start', 'needs SWD install']);

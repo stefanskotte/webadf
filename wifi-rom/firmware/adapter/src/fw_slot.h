@@ -23,6 +23,18 @@
  *   with its last write. A TBYB image there boots only through FW_BOOT's flash-update reboot, so even a copy cut short
  *   can't be started by an ordinary power-on.
  *
+ * STAGED, then taken at a power-on (proto 7). FW_END, once the slot holds the image, erases the stage sector (its job
+ * is done) and programs a marker page there: 'STG1', the size, the SHA-256, a CRC-32 over those, and a "taken" word
+ * left 0xffffffff. The idle slot is "staged" while that marker is whole, untaken, AND the slot's first 4 KB holds a TBYB
+ * IMAGE_DEF; "reverted" when the same holds but the marker is taken (the switch was made and the boot ROM came back to
+ * this slot: the new image never bought itself). Anything else (no marker, a torn one, an erased or bought image) is
+ * nothing. At a power-on (POR or brown-out, not a watchdog or RUN reset: fw_hw_power_on) with the idle slot staged,
+ * the very start of main (fw_slot_power_on, before the clock change, the image load or the bus) programs the taken
+ * word to 0 and reboots into the slot on trial, as FW_BOOT does: the 68000 is still in the Amiga's power-on reset, it
+ * never sees the socket go quiet. Taken first, then the reboot: a revert can't loop (the next power-on sees it taken),
+ * and a program cut short leaves some bits cleared, which reads as taken too. FW_BOOT takes it the same way.
+ * FW_BEGIN's erase of the slot's first sector ends "staged" (no IMAGE_DEF), its stage erase the marker.
+ *
  * THE TRIAL (a boot with the boot ROM's "buy pending"): the 8 s watchdog runs, fed by the main loop and by romswitch's
  * follow loop (fw_slot_feed); the image buys itself once it has answered a link HELLO, or after 60 s of serving ROM
  * reads, whichever comes first (fw_slot_poll, from the main loop only: never beside the bus's follow loop). A hang or a
@@ -64,11 +76,16 @@ typedef struct fw_slot {
     bool boot_req;         // FW_BOOT answered: reboot as soon as the answer is read
     bool wd;               // the watchdog is armed (the trial)
     bool served;           // ROM serving seen in the trial, since serving_ms
+    uint8_t stage;         // the idle slot: FW_STAGE_NONE, _STAGED, _REVERTED (fw_slot_stage_state, kept current)
     uint32_t serving_ms;   // when ROM serving was first seen in the trial
     uint32_t boot_req_ms;  // when FW_BOOT was answered
     uint8_t sha[32];       // the open upload's SHA-256 (FW_BEGIN)
 } fw_slot_t;
 _Static_assert(sizeof(fw_slot_t) <= 52, "fw_slot_t lives in the USB RAM beside the switch state and the link: keep it small");
+
+enum { FW_STAGE_NONE = 0, FW_STAGE_STAGED = 1, FW_STAGE_REVERTED = 2 };
+#define FW_MARK_MAGIC  0x31475453u   // 'STG1'
+#define FW_MARK_TAKEN  44u           // the taken word's offset in the marker page
 
 // Where slot 0 (A) or 1 (B) starts.
 static inline uint32_t fw_slot_off(int slot) { return slot == 0 ? FW_SLOT_A : FW_SLOT_B; }
@@ -77,6 +94,16 @@ static inline uint32_t fw_slot_off(int slot) { return slot == 0 ? FW_SLOT_A : FW
 // TBYB flag. A trial whose image no longer carries the flag (bought already) is not one. The watchdog: started here
 // for a trial (fw_hw_watchdog_start).
 void fw_slot_init(fw_slot_t *f, int partition, bool buy_pending);
+
+// The staged state of the slot at slot (see above); size and sha (may be NULL) from its marker when not NONE.
+int fw_slot_stage_state(uint32_t slot, uint32_t *size, uint8_t sha[32]);
+// FW_END's last step: the stage sector erased, the marker for this image programmed and read back: true if staged.
+bool fw_slot_stage_mark(uint32_t slot, uint32_t size, const uint8_t sha[32], uint8_t *page);
+// The switch to the slot taken (FW_BOOT, or the power-on): its marker's taken word programmed to 0.
+void fw_slot_stage_take(uint32_t slot, uint8_t *page);
+// At the very start of main: a power-on with the idle slot staged reboots into it on trial (does not return on the
+// adapter: true where it would have). Not on a trial, not from anything but A/B. page: a 256-byte buffer.
+bool fw_slot_power_on(fw_slot_t *f, bool power_on, uint8_t *page);
 
 // The idle slot's offset: false if the adapter was not booted from A or B.
 bool fw_slot_idle(const fw_slot_t *f, uint32_t *off);
@@ -104,9 +131,12 @@ void fw_slot_reboot(fw_slot_t *f);
 // The adapter's start-up (fw_rp2350.c): reads the boot ROM's boot info and calls fw_slot_init. A boot ROM query, no
 // flash access: microseconds, after the bus serves.
 void fw_rp2350_init(fw_slot_t *f);
+void fw_rp2350_report(const fw_slot_t *f);   // its log lines, once stdio is up
+// The last reset was a power-on (POR or brown-out) and not the watchdog's (a reboot, the boot ROM's revert) nor RUN.
+bool fw_hw_power_on(void);
 
 // The hardware underneath (fw_rp2350.c on the adapter; the host tests bring their own).
 void fw_hw_watchdog_start(uint32_t ms);
 void fw_hw_watchdog_feed(void);
 void fw_hw_watchdog_stop(void);
-void fw_hw_reboot_flash_update(uint32_t slot_off);   // rom_reboot FLASH_UPDATE into the slot at slot_off
+void fw_hw_reboot_flash_update(uint32_t slot_off, uint32_t delay_ms);   // rom_reboot FLASH_UPDATE into slot_off

@@ -6,8 +6,6 @@
 #include "crc32.h"
 #include "link_frames.h"
 
-const char AU_AMIGA_ON[] = "the Amiga is running";
-
 #define AU_REC_MAGIC 0x31465541u   // 'AUF1', little-endian
 
 // The link's failures in the job's words (as rom_jobs.c rom_job_link_word says them: the web maps these).
@@ -109,7 +107,7 @@ static void rec_clear(au_t *u, int p) {
     u->rec_dirty = true;
 }
 
-// The version of this HELLO into ver ("" unknown); what it is to the board.
+// The version of this HELLO into ver ("" unknown); what it is to the board (CURRENT, NEEDS_SWD, FAILED or DUE).
 static au_kind_t classify(const au_t *u, int p, const link_hello_t *h, char ver[FW_VERSION_MAX]) {
     if (!fw_adapter_version(h->fw, ver, FW_VERSION_MAX)) ver[0] = 0;
     if (ver[0] && !strcmp(ver, u->target)) return AU_CURRENT;
@@ -119,8 +117,10 @@ static au_kind_t classify(const au_t *u, int p, const link_hello_t *h, char ver[
     return AU_DUE;
 }
 
+static const char *fail_hard(au_t *u, int p, const char *why);
+
 void au_observe(au_t *u, const rom_board_t *b, uint32_t now) {
-    bool any = false, quiet = true;
+    (void)now;
     for (int p = 0; p < LINK_PORTS; p++) {
         const rom_port_t *r = &b->port[p];
         au_port_t *q = &u->port[p];
@@ -128,39 +128,29 @@ void au_observe(au_t *u, const rom_board_t *b, uint32_t now) {
             memset(q, 0, sizeof *q);
             continue;
         }
-        if (r->hello_st != LINK_OK) { quiet = false; continue; }   // the state as it was
-        any = true;
-        if (r->fresh) {
-            if (!q->have_reads || r->hello.reads != q->reads) {
-                q->have_reads = true;
-                q->reads = r->hello.reads;
-                q->reads_since = now;
-            }
-            q->seen_at = now;
-        }
-        quiet &= q->have_reads && q->seen_at - q->reads_since >= AU_QUIET_MS && now - q->seen_at <= AU_FRESH_MS &&
-                 r->hello.phase == 0;
+        if (r->hello_st != LINK_OK) continue;   // the state as it was
         char ver[FW_VERSION_MAX];
         au_kind_t k = classify(u, p, &r->hello, ver);
-        if (strcmp(ver, q->ver)) { q->tries = q->backoffs = 0; q->retry = q->no_fw = false; }   // another adapter, or updated
+        bool same = !strcmp(ver, q->ver);
+        if (!same) { q->tries = q->backoffs = 0; q->retry = q->no_fw = false; }   // another adapter, or updated
         copy(q->ver, sizeof q->ver, ver);
+        q->proto = r->hello.proto;
         if (k == AU_CURRENT) { q->tries = q->backoffs = 0; q->retry = false; rec_clear(u, p); }
         if (k == AU_FAILED) copy(q->why, sizeof q->why, u->rec.why[p]);
+        if (k == AU_DUE && same && q->kind == AU_STAGED) {
+            // staged by this board: still waiting for the power-on, or taken and come back (reverted: for good)
+            if (r->hello.fw_staged) continue;
+            if (r->hello.fw_reverted) { fail_hard(u, p, AU_ERR_REVERTED); continue; }
+        }
         q->kind = k;
-    }
-    u->quiet = any && quiet;
-    for (int p = 0; p < LINK_PORTS; p++) {
-        au_port_t *q = &u->port[p];
-        if (q->kind == AU_DUE || q->kind == AU_WAITING) q->kind = u->quiet ? AU_DUE : AU_WAITING;
     }
 }
 
 int au_begin(au_t *u, uint32_t now, int ports[LINK_PORTS]) {
-    if (!u->quiet) return 0;
     int n = 0;
     for (int p = LINK_PORTS - 1; p >= 0; p--) {   // B first
         au_port_t *q = &u->port[p];
-        if (q->kind != AU_DUE || (q->retry && (int32_t)(now - q->retry_at) < 0)) continue;
+        if (q->kind != AU_DUE || q->proto < LINK_PROTO_STAGE || (q->retry && (int32_t)(now - q->retry_at) < 0)) continue;
         q->kind = AU_UPDATING;
         q->pct = 0;
         ports[n++] = p;
@@ -172,9 +162,9 @@ void au_state_text(const au_t *u, int port, char *out, size_t cap) {
     const au_port_t *q = &u->port[port];
     switch (q->kind) {
     case AU_CURRENT: snprintf(out, cap, "current"); break;
-    case AU_WAITING: snprintf(out, cap, "waiting"); break;
     case AU_DUE: snprintf(out, cap, "due"); break;
     case AU_UPDATING: snprintf(out, cap, "updating %u%%", q->pct); break;
+    case AU_STAGED: snprintf(out, cap, "staged %s", u->target); break;
     case AU_FAILED: snprintf(out, cap, "failed: %s", q->why[0] ? q->why : "?"); break;
     case AU_NEEDS_SWD: snprintf(out, cap, AU_ERR_SWD); break;
     default: if (cap) out[0] = 0;
@@ -208,13 +198,47 @@ static const char *fail_soft(au_t *u, const au_env_t *env, int p, link_status_t 
     if (q->backoffs < 255) q->backoffs++;
     q->retry = true;
     q->retry_at = env->now(env->ctx) + wait;
-    q->kind = AU_DUE;   // au_observe makes it waiting again while the Amiga runs
+    q->kind = AU_DUE;
     return why;
 }
 
 static void set_pct(au_port_t *q, const au_env_t *env, int p, uint8_t pct) {
     q->pct = pct;
     if (env->progress) env->progress(env->ctx, p, pct);
+}
+
+// FW_INFO (proto 7): is this board's image staged (or staged and reverted) in the idle slot? 1 staged, 2 reverted, 0
+// neither (another image, none); <0 the link's failure (-status).
+static int staged_ours(const au_env_t *env, int p) {
+    uint8_t a[37];
+    size_t got = 0;
+    uint8_t req = 0x17;
+    link_status_t s = env->call(env->ctx, p, &req, 1, a, sizeof a, &got);
+    if (s) return -(int)s;
+    if (got != 37 || (a[0] != 1 && a[0] != 2)) return 0;
+    uint32_t size = a[1] | a[2] << 8 | a[3] << 16 | (uint32_t)a[4] << 24;
+    if (size != env->len || memcmp(a + 5, env->sha256, 32)) return 0;
+    return a[0];
+}
+
+// The upload: FW_BEGIN, FW_DATA, FW_END, under the lock (held by the caller). LINK_OK, or the status that ended it.
+static link_status_t upload(au_t *u, const au_env_t *env, int p) {
+    au_port_t *q = &u->port[p];
+    static uint8_t req[LINK_UPLOAD_FRAME];
+    uint8_t ans[8];
+    size_t got;
+    q->kind = AU_UPDATING;
+    set_pct(q, env, p, 0);
+    link_status_t s = env->call(env->ctx, p, req, link_frame_fw_begin(req, env->len, env->sha256), ans, sizeof ans, &got);
+    if (s) return s;
+    for (uint32_t pos = 0; pos < env->len; pos += LINK_UPLOAD_BLOCK) {
+        uint32_t n = env->len - pos < LINK_UPLOAD_BLOCK ? env->len - pos : LINK_UPLOAD_BLOCK;
+        if ((s = env->call(env->ctx, p, req, link_frame_fw_data(req, pos, env->img + pos, n), NULL, 0, NULL))) return s;
+        uint8_t pct = (uint8_t)((uint64_t)(pos + n) * 100 / env->len);
+        if (pct / 10 != q->pct / 10) set_pct(q, env, p, pct);
+    }
+    req[0] = 0x15;   // FW_END: the SHA-256 over the adapter's flash; proto 7: and staged
+    return env->call(env->ctx, p, req, 1, NULL, 0, NULL);
 }
 
 // One adapter, whole. Expects the lock not held.
@@ -228,58 +252,46 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
     copy(q->ver, sizeof q->ver, ver);
     if (k == AU_CURRENT) { q->kind = AU_CURRENT; rec_clear(u, p); return NULL; }
     if (k == AU_NEEDS_SWD) { q->kind = AU_NEEDS_SWD; return AU_ERR_SWD; }
-    if (!forced && (k == AU_FAILED || !q->have_reads || h.reads != q->reads || h.phase != 0)) {
-        if (k == AU_FAILED) { q->kind = AU_FAILED; copy(q->why, sizeof q->why, u->rec.why[p]); return q->why; }
-        q->kind = AU_WAITING;
-        return AU_AMIGA_ON;
-    }
-    note(env, "adapter %c: firmware %s: updating", p, ver[0] ? ver : "(unknown)");
-    q->kind = AU_UPDATING;
-    set_pct(q, env, p, 0);
+    if (k == AU_FAILED && !forced) { q->kind = AU_FAILED; copy(q->why, sizeof q->why, u->rec.why[p]); return q->why; }
+    bool stage = h.proto >= LINK_PROTO_STAGE;
+    if (!stage && !forced) { q->kind = AU_DUE; return NULL; }   // no staging: the job only
 
-    static uint8_t req[LINK_UPLOAD_FRAME];
-    uint8_t ans[8];
-    size_t got;
     env->lock(env->ctx);
-    s = env->call(env->ctx, p, req, link_frame_fw_begin(req, env->len, env->sha256), ans, sizeof ans, &got);
-    if (s == LINK_E_UNKNOWN) { env->unlock(env->ctx); q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
-    if (s == LINK_E_SPACE) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REFUSED); }
-    if (s) { env->unlock(env->ctx); return fail_soft(u, env, p, s); }
-    for (uint32_t pos = 0; pos < env->len; pos += LINK_UPLOAD_BLOCK) {
-        uint32_t n = env->len - pos < LINK_UPLOAD_BLOCK ? env->len - pos : LINK_UPLOAD_BLOCK;
-        if ((s = env->call(env->ctx, p, req, link_frame_fw_data(req, pos, env->img + pos, n), NULL, 0, NULL))) {
-            env->unlock(env->ctx);
-            return fail_soft(u, env, p, s);
-        }
-        uint8_t pct = (uint8_t)((uint64_t)(pos + n) * 100 / env->len);
-        if (pct / 10 != q->pct / 10) set_pct(q, env, p, pct);
+    int mine = 0;
+    if (stage && (h.fw_staged || h.fw_reverted)) {
+        mine = staged_ours(env, p);
+        if (mine < 0) { env->unlock(env->ctx); return fail_soft(u, env, p, (link_status_t)-mine); }
+        if (mine == 2 && !forced) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REVERTED); }
     }
-    req[0] = 0x15;   // FW_END: the SHA-256 over the adapter's flash
-    s = env->call(env->ctx, p, req, 1, NULL, 0, NULL);
-    if (s == LINK_E_ARGS) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REFUSED); }   // not a TBYB image
-    if (s) { env->unlock(env->ctx); return fail_soft(u, env, p, s); }
-    if (!forced) {
-        // The upload took seconds: still off? Else the image waits in the idle slot and nothing is restarted.
-        link_hello_t h2;
-        if (env->hello(env->ctx, p, &h2) || h2.reads != h.reads || h2.phase != 0) {
-            env->unlock(env->ctx);
-            q->kind = AU_WAITING;
-            note(env, "adapter %c: %s again: not restarted", p, AU_AMIGA_ON);
-            return AU_AMIGA_ON;
-        }
+    if (mine != 1) {
+        note(env, "adapter %c: firmware %s: uploading the new one", p, ver[0] ? ver : "(unknown)");
+        s = upload(u, env, p);
+        if (s == LINK_E_UNKNOWN) { env->unlock(env->ctx); q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
+        if (s == LINK_E_SPACE || s == LINK_E_ARGS) { env->unlock(env->ctx); return fail_hard(u, p, AU_ERR_REFUSED); }
+        if (s) { env->unlock(env->ctx); return fail_soft(u, env, p, s); }
+        set_pct(q, env, p, 100);
     }
-    req[0] = 0x16;   // FW_BOOT: answered, then the adapter restarts into the idle slot on trial
-    s = env->call(env->ctx, p, req, 1, NULL, 0, NULL);
+    if (!forced) {   // staged: the adapter takes it at its next power-on, by itself
+        env->unlock(env->ctx);
+        q->kind = AU_STAGED;
+        q->tries = q->backoffs = 0;
+        q->retry = false;
+        note(env, "adapter %c: %s: staged (taken at the next power-on)", p, u->target);
+        return NULL;
+    }
+    uint8_t req = 0x16;   // FW_BOOT: answered, then the adapter restarts into the idle slot on trial
+    q->kind = AU_UPDATING;
+    q->pct = 100;
+    s = env->call(env->ctx, p, &req, 1, NULL, 0, NULL);
     env->unlock(env->ctx);
     if (s == LINK_E_UNKNOWN) { q->kind = AU_NEEDS_SWD; q->no_fw = true; return AU_ERR_SWD; }
     // a lost answer (no READY, garbled) may still have restarted it: the HELLOs below tell
     if (s && s != LINK_E_TIMEOUT && s != LINK_E_PROTOCOL) return fail_soft(u, env, p, s);
-    set_pct(q, env, p, 100);
     note(env, "adapter %c: %s: waiting for the new firmware", p, "restarted");
 
     // The new firmware's HELLO: its first one answered makes it keep itself; then no longer on trial.
     uint32_t t0 = env->now(env->ctx);
-    bool seen_new = false, stayed = false;   // stayed: the last answer was the old firmware with the image waiting
+    bool seen_new = false, stayed = false;   // stayed: the last answer was the old firmware, not gone yet
     while (env->now(env->ctx) - t0 < AU_BOOT_WAIT_MS) {
         env->sleep(env->ctx, AU_HELLO_MS);
         link_hello_t n;
@@ -299,8 +311,8 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
             }
             continue;   // on trial: it buys from its main loop, at once
         }
-        // the old firmware: with the image still waiting it hasn't gone yet (FW_BOOT's 2 s fallback); without, it went
-        // and came back on the old slot (no image the boot ROM would start, or the trial's watchdog: its revert)
+        // the old firmware: with its image still waiting (FW_BOOT keeps HELLO's bit 3 up) it hasn't gone yet (FW_BOOT's
+        // 2 s fallback); without, it went and came back on the old slot (the boot ROM's revert)
         if (n.fw_known && n.fw_ready) { stayed = true; continue; }
         return fail_hard(u, p, AU_ERR_REVERTED);
     }
@@ -310,11 +322,6 @@ static const char *run_port(au_t *u, const au_env_t *env, int p, bool forced) {
 const char *au_run(au_t *u, const au_env_t *env, const int *ports, int n, bool forced) {
     for (int k = 0; k < n; k++) {
         const char *why = run_port(u, env, ports[k], forced);
-        if (why == AU_AMIGA_ON) {
-            for (int j = k + 1; j < n; j++)
-                if (u->port[ports[j]].kind == AU_UPDATING) u->port[ports[j]].kind = AU_WAITING;
-            return why;
-        }
         if (why) {
             note(env, "adapter %c: firmware update failed: %s", ports[k], why);
             for (int j = k + 1; j < n; j++)   // the rest wait for the next pass (or job)

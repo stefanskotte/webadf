@@ -9,7 +9,9 @@
 #include "pico/platform.h"
 #include "rom_store.h"
 #include "fw_sha256.h"
+#include "crc32.h"
 
+static void program_page(uint32_t addr, const uint8_t *page);
 static inline uint32_t raw32(uint32_t off) { return *(const volatile uint32_t *)(ROM_FLASH_RAW + off); }
 
 int32_t fw_image_type(uint32_t off, uint32_t n, uint32_t *at) {
@@ -37,7 +39,9 @@ int32_t fw_image_type(uint32_t off, uint32_t n, uint32_t *at) {
 void fw_slot_init(fw_slot_t *f, int partition, bool buy_pending) {
     memset(f, 0, sizeof *f);
     f->slot = partition == 0 || partition == 1 ? (uint8_t)partition : FW_SLOT_NONE;
-    if (f->slot == FW_SLOT_NONE || !buy_pending) return;
+    if (f->slot == FW_SLOT_NONE) return;
+    f->stage = (uint8_t)fw_slot_stage_state(fw_slot_off(f->slot ^ 1), NULL, NULL);
+    if (!buy_pending) return;
     // The boot ROM says "buy pending", but a flag already cleared (a buy done, then a reboot by flash update into this
     // slot) is no trial: nothing would revert it.
     int32_t t = fw_image_type(fw_slot_off(f->slot), FW_STAGE_LEN, NULL);
@@ -45,6 +49,54 @@ void fw_slot_init(fw_slot_t *f, int partition, bool buy_pending) {
     f->trial = true;
     f->wd = true;
     fw_hw_watchdog_start(FW_WATCHDOG_MS);
+}
+
+static uint32_t stage_of(uint32_t slot) { return slot + FW_SLOT_LEN - FW_STAGE_LEN; }
+
+int fw_slot_stage_state(uint32_t slot, uint32_t *size, uint8_t sha[32]) {
+    uint32_t m = stage_of(slot), w[11];
+    for (int i = 0; i < 11; i++) w[i] = raw32(m + 4u * (uint32_t)i);
+    if (w[0] != FW_MARK_MAGIC || w[1] == 0 || w[1] > FW_IMAGE_MAX || crc32_update(0, w, 40) != w[10]) return FW_STAGE_NONE;
+    int32_t t = fw_image_type(slot, FW_STAGE_LEN, NULL);
+    if (t < 0 || !(t & FW_TYPE_TBYB)) return FW_STAGE_NONE;   // erased (FW_BEGIN), bought, or never there
+    if (size) *size = w[1];
+    if (sha) memcpy(sha, &w[2], 32);
+    return raw32(m + FW_MARK_TAKEN) == 0xffffffffu ? FW_STAGE_STAGED : FW_STAGE_REVERTED;
+}
+
+bool fw_slot_stage_mark(uint32_t slot, uint32_t size, const uint8_t sha[32], uint8_t *page) {
+    uint32_t m = stage_of(slot), w[11];
+    w[0] = FW_MARK_MAGIC;
+    w[1] = size;
+    memcpy(&w[2], sha, 32);
+    w[10] = crc32_update(0, w, 40);
+    uint32_t irq = save_and_disable_interrupts();
+    flash_range_erase(m, FLASH_SECTOR_SIZE);
+    restore_interrupts(irq);
+    memset(page, 0xff, FLASH_PAGE_SIZE);
+    memcpy(page, w, sizeof w);   // the taken word (44) stays 0xff
+    program_page(m, page);
+    uint8_t got[32];
+    uint32_t n = 0;
+    uint8_t diff = 0;
+    bool ok = fw_slot_stage_state(slot, &n, got) == FW_STAGE_STAGED && n == size;
+    for (int i = 0; i < 32; i++) diff |= got[i] ^ sha[i];   // (no memcmp: libc's string calls are linked into RAM)
+    return ok && !diff;
+}
+
+void fw_slot_stage_take(uint32_t slot, uint8_t *page) {
+    memset(page, 0xff, FLASH_PAGE_SIZE);
+    memset(page + FW_MARK_TAKEN, 0, 4);
+    program_page(stage_of(slot), page);
+}
+
+bool fw_slot_power_on(fw_slot_t *f, bool power_on, uint8_t *page) {
+    uint32_t idle;
+    if (!power_on || f->trial || !fw_slot_idle(f, &idle) || f->stage != FW_STAGE_STAGED) return false;
+    fw_slot_stage_take(idle, page);   // first: a revert must not come back to this at the next power-on
+    f->stage = FW_STAGE_NONE;
+    fw_hw_reboot_flash_update(idle, 1);
+    return true;
 }
 
 bool fw_slot_idle(const fw_slot_t *f, uint32_t *off) {
@@ -148,6 +200,7 @@ bool fw_slot_buy(fw_slot_t *f) {
     fw_slot_erase_first(fw_slot_off(f->slot ^ 1), page);
     f->trial = false;
     f->ready = false;   // (an image there was the old one)
+    f->stage = FW_STAGE_NONE;
     f->wd = false;
     fw_hw_watchdog_stop();
     printf("fw        trial over: slot %c bought (%s)\n", "AB"[f->slot], f->hello ? "a HELLO answered" : "60 s serving");
@@ -159,7 +212,7 @@ void fw_slot_reboot(fw_slot_t *f) {
     if (!f->boot_req || !fw_slot_idle(f, &off)) return;
     f->boot_req = false;
     printf("fw        rebooting into slot %c on trial\n", "AB"[f->slot ^ 1]);
-    fw_hw_reboot_flash_update(off);
+    fw_hw_reboot_flash_update(off, 10);
 }
 
 void fw_slot_poll(fw_slot_t *f, uint32_t now_ms, bool serving) {

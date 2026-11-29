@@ -54,6 +54,19 @@ void romswitch_busy_ms(const romswitch_t *s) {
 }
 
 int main(void) {
+    // First of all: which slot runs, and a staged update to take. The firmware slots' state lives in the USB
+    // controller's RAM (released from reset here, before anything else touches it). On a trial the watchdog starts now,
+    // so a trial image that hangs anywhere from here (the image load included) is reverted. At a power-on with a new
+    // image staged in the idle slot this reboots into it on trial before the clock change, the image load or the bus
+    // (fw_slot.h): the 68000 is still in the Amiga's power-on reset. Its cost on every boot: a boot ROM query and ~1 K
+    // uncached flash reads (the idle slot's marker and IMAGE_DEF), ~0.3 ms.
+    unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
+    fw_slot_t *fw = FW_RAM;
+    fw_rp2350_init(fw);
+    {
+        uint32_t pagew[64];   // the taken word's page program (main's stack, once)
+        fw_slot_power_on(fw, fw_hw_power_on(), (uint8_t *)pagew);
+    }
     rom_bus_set_clock_khz(ROMSERVE_SYS_KHZ);
     // Keep the timers running while a debugger has a core halted (e.g. while openocd writes an image
     // to flash with the Amiga running): otherwise every sleep here would stop until both cores run.
@@ -64,16 +77,11 @@ int main(void) {
     led_init();
 
     bool qe_set = flash_ensure_qe();
-    // The switch state lives in the USB controller's 4 KB RAM: this firmware has no USB, and the
-    // scratch SRAM holding everything else is full (main SRAM is the ROM table).
-    unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
+    // The switch state lives in the USB controller's 4 KB RAM (released from reset at the top): this firmware has no
+    // USB, and the scratch SRAM holding everything else is full (main SRAM is the ROM table).
 #define sw (*SW_RAM)
     link_buf_t *linkb = LINK_RAM;
-    fw_slot_t *fw = FW_RAM;
-    // Which slot runs, and whether on trial: then the watchdog starts now, so a trial image that hangs anywhere from
-    // here (the image load included) is reverted. A boot ROM query (microseconds; a trial also reads its own first 4 KB,
-    // ~0.3 ms); nothing of the trial's buy runs before the first HELLO or 60 s of serving.
-    fw_rp2350_init(fw);
+    fw_rp2350_report(fw);   // nothing of the trial's buy runs before the first HELLO or 60 s of serving
     bool serving = romswitch_init(&sw) && romswitch_load(&sw, sw.current);
     if (serving) romswitch_power_on(&sw);   // the start-up check watches for the Amiga's first vector fetch
     if (serving) rom_bus_start();
@@ -108,7 +116,8 @@ int main(void) {
         if (qe_set) printf("flash     QE was 0 and has been set\n");
         printf("role      %s\n", rom_role_name(rom_role()));
         if (fw->slot == FW_SLOT_NONE) printf("firmware  unpartitioned (no updates over the link: swd.sh install)\n");
-        else printf("firmware  slot %c%s%s\n", "AB"[fw->slot], fw->trial ? ", ON TRIAL" : "", fw->ready ? ", a new image waits in the other" : "");
+        else printf("firmware  slot %c%s%s%s\n", "AB"[fw->slot], fw->trial ? ", ON TRIAL" : "", fw->ready ? ", a new image waits in the other" : "",
+                    fw->stage == FW_STAGE_STAGED ? " (staged: taken at the next power-on)" : fw->stage == FW_STAGE_REVERTED ? ", the staged one reverted" : "");
         int named = rom_store_order_len();
         printf("store     %d image%s, %d servable, in menu order", sw.count, sw.count == 1 ? "" : "s", romswitch_servable_count(&sw));
         if (named) printf(" (%d named, the rest in store order)\n", named);

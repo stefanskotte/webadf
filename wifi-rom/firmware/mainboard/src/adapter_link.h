@@ -20,6 +20,7 @@
 #define LINK_PROTO_WANT 4   // ... and HELLO's want: the image the boot menu is fetching (the menu's library rows)
 #define LINK_PROTO_PAGE 5   // ... the want's kind (a fetch, or a page of the ROM: library for the menu's folder: LIB_PAGE)
 #define LINK_PROTO_FW   6   // ... and FW_BEGIN/DATA/END/BOOT (the adapter's own firmware, A/B slots), HELLO's fw byte
+#define LINK_PROTO_STAGE 7  // ... FW_END stages (taken at the adapter's next power-on), FW_INFO, HELLO fw bits 4-5
 #define LINK_PHASE_MENU 6   // HELLO's phase while the boot menu runs (romswitch.h ROMSWITCH_*)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
@@ -58,6 +59,7 @@ typedef struct {
     bool fw_known;
     uint8_t fw_slot;
     bool fw_trial, fw_ready;
+    bool fw_staged, fw_reverted;   // proto 7: an image staged in the idle slot; the one staged there was taken and reverted
 } link_hello_t;
 
 typedef struct {

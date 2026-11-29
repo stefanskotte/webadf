@@ -76,6 +76,8 @@ bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
         h->fw_slot = f & 3;
         h->fw_trial = (f & 4) != 0;
         h->fw_ready = (f & 8) != 0;
+        h->fw_staged = (f & 16) != 0;
+        h->fw_reverted = (f & 32) != 0;
         rest = want;   // the want as proto 5 reads it
     }
     if (h->proto == LINK_PROTO_WANT) {   // proto 4: the fetch's crc and size, nothing else

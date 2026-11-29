@@ -99,8 +99,17 @@
  *        into the idle slot on trial (a flash-update reboot) once the answer has been read (or 2 s after, if it never is).
  *        The socket goes quiet for the reboot (~tens of ms) and the image's load: an Amiga running then needs a reset.
  *        The new image answers HELLO with fw bit 2 (trial) set until it has bought itself (at that HELLO).
+ *   0x17 FW_INFO     -> stage u8 (0 none, 1 staged, 2 reverted: fw_slot.h), size u32, sha256[32] of the image staged
+ *        in the idle slot (zeros for none). Read-only, but BUSY under the banner and the menu (~1 K uncached flash
+ *        reads: not beside the bus's follow loop). (proto 7)
+ *   Proto 7: FW_END also stages the image (a marker in the slot's stage sector: the next power-on takes it before
+ *   serving, fw_slot_power_on), 6 if that marker didn't program (the image is there; FW_BOOT still starts it); FW_BOOT
+ *   takes an image staged in an earlier boot too, and marks it taken first; FW_BEGIN drops a ROM upload left open
+ *   instead of answering BUSY (the menu's fetch, the one open upload that matters, is BUSY anyway: the menu is up).
  * HELLO's tail (proto 6): after the want, one byte, fw: bits 0-1 the slot running (0 A, 1 B, 3 none: unpartitioned),
- * bit 2 on trial (not bought yet), bit 3 the idle slot holds an image FW_END checked (FW_BOOT may start it). One byte,
+ * bit 2 on trial (not bought yet), bit 3 the idle slot holds an image FW_END checked (FW_BOOT may start it); proto 7:
+ * bit 4 an image staged in the idle slot (taken at the next power-on), bit 5 the image staged there was taken and the
+ * adapter came back to this slot (it never bought itself: reverted). One byte,
  * so 2 (no want), 10 (kind 1) or 7 (kind 2) bytes follow the fw string's NUL: never 8 (a proto-4 main board's want),
  * nor 9 or 6 (a proto-5 one's): older main boards see no want (the boot menu's fetch and folder need a proto-6 main
  * board; nothing else changes for them).
@@ -163,8 +172,10 @@
 #endif
 
 #define LINK_SPI spi1
-#define PROTO 6   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
-                  // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE); 6: FW_*, HELLO's slot
+#define PROTO 7   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
+                  // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE); 6: FW_*, HELLO's slot;
+                  // 7: a staged image taken at the next power-on (HELLO fw bits 4-5, FW_INFO; FW_BEGIN drops a stale
+                  // ROM upload)
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -386,7 +397,7 @@ static int find_image(uint32_t crc, uint32_t size) { return rom_entry_find(SW->e
 static bool busy_refused(uint8_t cmd) {
     switch (cmd) {
     case 0x03: case 0x04: case 0x05: case 0x07: case 0x08: case 0x0A: case 0x0B: case 0x10: case 0x11: case 0x12:
-    case 0x13: case 0x14: case 0x15: case 0x16: return true;
+    case 0x13: case 0x14: case 0x15: case 0x16: case 0x17: return true;
     default: return false;
     }
 }
@@ -458,7 +469,8 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         uint8_t fwb = 3;   // proto 6: the slot running (3: none), on trial, an image waiting
 #ifndef LINK_NO_FW
         if (F) {
-            fwb = (uint8_t)((F->slot == FW_SLOT_NONE ? 3 : F->slot) | (F->trial ? 4 : 0) | (F->ready ? 8 : 0));
+            fwb = (uint8_t)((F->slot == FW_SLOT_NONE ? 3 : F->slot) | (F->trial ? 4 : 0) | (F->ready ? 8 : 0) |
+                            (F->stage == FW_STAGE_STAGED ? 16 : 0) | (F->stage == FW_STAGE_REVERTED ? 32 : 0));
             F->hello = true;   // a trial's proof: it buys from the main loop (fw_slot_poll), never in here
         }
 #endif
@@ -690,10 +702,15 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         uint32_t size = get32(a);
         if (size == 0) return ST_ARGS;
         if (size > FW_IMAGE_MAX) return ST_SPACE;
-        if (L->writing || F->trial) return ST_BUSY;   // a ROM upload open; or the idle slot is the one to go back to
+        if (F->trial) return ST_BUSY;   // the idle slot is the one to go back to
+        if (L->writing) {   // a ROM upload left open (the main board rebooted, a link error mid-upload): nothing will
+            L->writing = false;   // finish it (the menu's fetch, the one open upload that matters, is BUSY above: handle)
+            printf("link      a ROM upload left open: dropped (a firmware upload starts)\n");
+        }
         F->open = F->ready = false;
         for (int i = 0; i < 32; i++) F->sha[i] = a[4 + i];
         fw_slot_erase_first(slot, L->page);                     // from here the slot holds no image (power-safe)
+        F->stage = FW_STAGE_NONE;                               // (and nothing staged: its marker goes next)
         flash_erase_sector(slot + FW_SLOT_LEN - FW_STAGE_LEN);  // the stage for its first sector
         L->w_off = slot;
         L->w_size = size;
@@ -737,15 +754,36 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
                 return ST_FLASH;
             }
         F->ready = true;
-        printf("link      fw upload: slot %c holds the new firmware (FW_BOOT starts it)\n", "AB"[F->slot ^ 1]);
+        // Staged: the marker in the stage sector (its copy is done), so the next power-on takes it (fw_slot.h)
+        bool staged = fw_slot_stage_mark(slot, L->w_size, F->sha, L->page);
+        F->stage = staged ? FW_STAGE_STAGED : FW_STAGE_NONE;
+        printf("link      fw upload: slot %c holds the new firmware (%s)\n", "AB"[F->slot ^ 1],
+               staged ? "staged: the next power-on or FW_BOOT starts it" : "its marker did NOT program: FW_BOOT only");
+        if (!staged) return ST_FLASH;
         break;
     }
     case 0x16:   // FW_BOOT: answered now, rebooted once the answer is read (link_poll)
         if (!F || F->slot == FW_SLOT_NONE) return ST_UNKNOWN;
-        if (!F->ready) return ST_ORDER;
+        if (!F->ready && F->stage != FW_STAGE_STAGED) return ST_ORDER;   // (staged in an earlier boot: as good)
+        {
+            uint32_t idle;
+            if (fw_slot_idle(F, &idle)) fw_slot_stage_take(idle, L->page);   // taken: a revert doesn't loop
+            F->stage = FW_STAGE_NONE;
+        }
+        F->ready = true;   // HELLO's bit 3 until the reboot: "not gone yet" to the main board (an earlier staging too)
         F->boot_req = true;
         F->boot_req_ms = (uint32_t)(time_us_64() / 1000);   // the clock fw_slot_poll is given (to_ms_since_boot)
         break;
+    case 0x17: {   // FW_INFO -> stage u8, size u32, sha256[32]: the idle slot's marker (proto 7)
+        uint32_t idle, size = 0;
+        if (!F || !fw_slot_idle(F, &idle)) return ST_UNKNOWN;
+        uint8_t sha[32] = {0};
+        int st = fw_slot_stage_state(idle, &size, sha);
+        *(volatile uint8_t *)p++ = (uint8_t)st;
+        p = put32(p, st ? size : 0);
+        for (int i = 0; i < 32; i++) *(volatile uint8_t *)p++ = st ? sha[i] : 0;
+        break;
+    }
 #endif
     default:
         return ST_UNKNOWN;

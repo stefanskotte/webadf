@@ -36,11 +36,12 @@
  * (fw_rom_boot_early buys, main.c), or gives up and the boot ROM goes back to the old slot. The adapters keep serving
  * the Amiga throughout: nothing here touches them.
  *
- * The adapters' own firmware (adapter_update.h): each watch tells it every adapter's version and whether the Amiga is
- * off (ROM reads standing still); an adapter whose version isn't this board's (adapter_fw.h, the image it carries) is
- * updated over the link, before the next poll, while the Amiga is off, else "waiting" until it is, or at once on the
- * web's fwadapter job ("Update now"). Its state goes out as the `rom` object's adapterFwState. A failure for good is
- * saved (the fourth sector from the top) and not tried again by itself.
+ * The adapters' own firmware (adapter_update.h): each watch tells it every adapter's version; an adapter whose version
+ * isn't this board's (adapter_fw.h, the image it carries) gets the new image staged in its idle slot over the link,
+ * before the next poll, whatever the Amiga does (it keeps serving), and takes it by itself at its next power-on; or at
+ * once on the web's fwadapter job ("Update now"). Its state goes out as the `rom` object's adapterFwState, "updating
+ * NN%" during an upload. A failure for good is saved (the fourth sector from the top) and not tried again by itself.
+ * At boot every adapter is asked HELLO first thing (adapters_hello_early): one on trial keeps its new firmware.
  *
  * Why core0: on this board the CYW43 never answers when cyw43_arch_init runs on core1 (ioctl timeouts, "CLM
  * load failed"; bench 2026-11-27, firmware/mainboard/src/radiotest.c), while from core0 it scans at once. The
@@ -527,8 +528,19 @@ static void au_lock(void *ctx) { link_lock(UINT32_MAX); }
 static void au_unlock(void *ctx) { link_unlock(); }
 static void au_sleep(void *ctx, uint32_t ms) { nap(ms); }   // the restart's wait: a reboot asked for is served
 static uint32_t au_now(void *ctx) { return now_ms(); }
+// The upload's progress: logged every 10%, and a status every AU_PROGRESS_STEP% ("updating NN%" on the card). The
+// status is network only (the link stays held meanwhile: the console waits a little longer).
+static rom_client_t *s_au_client;
+static const char *s_au_token;
+static bool report_status_now(void);
 static void au_progress(void *ctx, int port, uint8_t pct) {
     wf_logf(WF_INFO, "adapter %c: firmware %s: %u%%", 'A' + port, adapter_fw_version, pct);
+    static uint8_t last_step = 255;
+    uint8_t step = pct / AU_PROGRESS_STEP;
+    if (pct == 0) last_step = 0;
+    if (step == last_step || pct == 0 || pct == 100) return;   // (0 and 100 go out with the run's own reports)
+    last_step = step;
+    report_status_now();
 }
 static void au_note(void *ctx, const char *msg) { wf_logf(WF_INFO, "%s", msg); }
 static const au_env_t s_au_env = {au_hello, au_call, au_lock, au_unlock, au_sleep, au_now, au_progress, au_note, NULL,
@@ -541,14 +553,17 @@ static au_env_t au_env(void) {
 
 // The fwadapter job ("Update now": the user accepts the Amiga needs a reset).
 static const char *job_fw_adapter(void *ctx, int port) {
+    job_net_t *n = ctx;
+    s_au_client = n->c;
+    s_au_token = n->token;
     au_env_t e = au_env();
     const char *err = au_job(&s_au, &e, port);
     au_rec_save();
     return err;
 }
 
-// The adapters by themselves: due ones while the Amiga is off (au_begin), the states reported first ("updating"),
-// then the update, then the adapters as they are now. True when a status is owed.
+// The adapters by themselves: due ones staged now (au_begin; the adapter takes it at its next power-on), the states
+// reported first ("updating 0%") and on the way, then the adapters as they are now. True when a status is owed.
 static bool run_adapter_update(rom_client_t *c, const char *token);
 
 // The image buffer, if PSRAM is there (NULL: add and fetch answer "no memory").
@@ -651,22 +666,29 @@ static bool run_page(rom_client_t *c, const char *token, rom_page_want_t want) {
     return watch();
 }
 
+// A status now, from inside a run (the progress hook): the rom object rebuilt from the states as they are.
+static bool report_status_now(void) {
+    if (!s_au_client) return false;
+    rom_rebuild();
+    rc_result_t r = report_status(s_au_client, s_au_token);
+    tls_release_if_unreusable();
+    return r == RC_OK;
+}
+
 static bool run_adapter_update(rom_client_t *c, const char *token) {
     int ports[LINK_PORTS];
     int n = au_begin(&s_au, now_ms(), ports);
     if (!n) return false;
-    wf_logf(WF_INFO, "adapter fw: the Amiga is off (no ROM reads for %lu s): updating %d adapter%s to %s",
-            (unsigned long)(AU_QUIET_MS / 1000), n, n == 1 ? "" : "s", adapter_fw_version);
-    rom_rebuild();
-    report_status(c, token);   // "updating 0%" (if it doesn't go, the next one says how it went)
-    tls_release_if_unreusable();
+    wf_logf(WF_INFO, "adapter fw: staging %s on %d adapter%s (taken at the next power-on)", adapter_fw_version, n,
+            n == 1 ? "" : "s");
+    s_au_client = c;
+    s_au_token = token;
+    report_status_now();   // "updating 0%" (if it doesn't go, the next one says how it went)
     au_env_t e = au_env();
     uint32_t t0 = now_ms();
     const char *why = au_run(&s_au, &e, ports, n, false);
     au_rec_save();
-    wf_logf(why && why != AU_AMIGA_ON ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)",
-            !why ? "done" : why == AU_AMIGA_ON ? "the Amiga is running again: waiting" : why,
-            (unsigned long)(now_ms() - t0));
+    wf_logf(why ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)", why ? why : "staged", (unsigned long)(now_ms() - t0));
     memset(s_port_wait, 0, sizeof s_port_wait);
     memset(s_port_miss, 0, sizeof s_port_miss);
     watch_ms(5000, true);
@@ -847,10 +869,9 @@ void net_fw_line(char *out, int cap) {
     char a[ROM_FW_STATE_MAX], b[ROM_FW_STATE_MAX];
     au_state_text(&s_au, LINK_PORT_A, a, sizeof a);
     au_state_text(&s_au, LINK_PORT_B, b, sizeof b);
-    snprintf(out, (size_t)cap, "%s, partition %d, updateProtocol %d, update %s%s%s; adapter image %s (A %s, B %s%s)",
+    snprintf(out, (size_t)cap, "%s, partition %d, updateProtocol %d, update %s%s%s; adapter image %s (A %s, B %s)",
              WIFIROM_FW_VERSION, fw_rom_booted_partition(), s_fw.update_protocol, st ? st : "none",
-             er ? ": " : "", er ? er : "", adapter_fw_version, a[0] ? a : "-", b[0] ? b : "-",
-             s_au.quiet ? ", the Amiga off" : "");
+             er ? ": " : "", er ? er : "", adapter_fw_version, a[0] ? a : "-", b[0] ? b : "-");
 }
 
 // The poll loop. Returns when the board must pair again (its token was refused).
@@ -922,7 +943,31 @@ static void poll_loop(rom_client_t *c, const char *token) {
     }
 }
 
+// Right at boot, before the radio: HELLO every powered adapter until each has answered and is no longer on trial
+// (at most 5 s). An adapter that took a staged update at this power-on is on trial now, and its first HELLO answered
+// is what makes it keep the new firmware (adapter fw_slot.h): not left waiting for the Wi-Fi and the watch, or 60 s
+// of serving (a power-off within them would revert it).
+static void adapters_hello_early(void) {
+    bool done[LINK_PORTS] = {false};
+    for (uint32_t t0 = now_ms(); now_ms() - t0 < 5000;) {
+        bool all = true;
+        for (int p = 0; p < LINK_PORTS; p++) {
+            if (done[p]) continue;
+            if (!link_powered(p)) { done[p] = true; continue; }
+            link_hello_t h;
+            link_status_t st = link_hello_ms(p, &h, 100);
+            done[p] = st == LINK_OK && !(h.fw_known && h.fw_trial);
+            if (st == LINK_OK && h.fw_trial)
+                wf_logf(WF_INFO, "adapter %c: new firmware on trial: HELLO answered (it keeps itself)", 'A' + p);
+            all &= done[p];
+        }
+        if (all) return;
+        sleep_ms(100);
+    }
+}
+
 void net_run(void) {
+    adapters_hello_early();
     g_net_step = 2;
     s_boot_id = get_rand_32();
     if (net_radio_init()) {

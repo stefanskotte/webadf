@@ -4,6 +4,7 @@
 #include "boot/bootrom_constants.h"
 #include "boot/picoboot_constants.h"
 #include "fw_slot.h"
+#include "hardware/structs/powman.h"
 #include "hardware/structs/psm.h"
 #include "hardware/structs/watchdog.h"
 #include "pico/bootrom.h"
@@ -17,8 +18,22 @@ void fw_rp2350_init(fw_slot_t *f) {
         pending = (bi.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     }
     fw_slot_init(f, partition, pending);
+}
+
+void fw_rp2350_report(const fw_slot_t *f) {
     if (f->slot == FW_SLOT_NONE) printf("fw        booted unpartitioned: no update over the link (swd.sh install)\n");
-    else printf("fw        slot %c%s\n", "AB"[f->slot], f->trial ? ", ON TRIAL (buys at the first HELLO or after 60 s serving)" : "");
+    else printf("fw        slot %c%s%s\n", "AB"[f->slot], f->trial ? ", ON TRIAL (buys at the first HELLO or after 60 s serving)" : "",
+                f->stage == FW_STAGE_STAGED ? ", a new image staged in the other (taken at the next power-on)"
+                : f->stage == FW_STAGE_REVERTED ? ", the image staged in the other did not keep itself (reverted)" : "");
+}
+
+// POWMAN's CHIP_RESET names the last reset's source; the watchdog's REASON is 0 only after a hardware reset (rom_reboot
+// and the boot ROM's TBYB revert both go through the watchdog). A power-on: POR or brown-out, and no watchdog reason
+// (a RUN-pin reset, swd.sh's or the main board's, is neither).
+bool fw_hw_power_on(void) {
+    uint32_t r = powman_hw->chip_reset;
+    return (r & (POWMAN_CHIP_RESET_HAD_POR_BITS | POWMAN_CHIP_RESET_HAD_BOR_BITS)) != 0 &&
+           !(r & POWMAN_CHIP_RESET_HAD_RUN_LOW_BITS) && watchdog_hw->reason == 0;
 }
 
 // The watchdog by its registers, as the SDK's watchdog_enable/update/disable do, but without its static load value
@@ -38,11 +53,11 @@ void fw_hw_watchdog_start(uint32_t ms) {
 void fw_hw_watchdog_feed(void) { watchdog_hw->load = WD_LOAD; }
 void fw_hw_watchdog_stop(void) { hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS); }
 
-void fw_hw_reboot_flash_update(uint32_t slot_off) {
+void fw_hw_reboot_flash_update(uint32_t slot_off, uint32_t delay_ms) {
     stdio_flush();
     // A flash-update boot of the slot: the boot ROM starts its TBYB image on trial (buy pending). The address is an XIP
     // one, the start of the updated region. rom_reboot schedules the reset on the watchdog: nothing may feed it now
-    // (NO_RETURN_ON_SUCCESS: it doesn't come back), the 10 ms let the link's last bytes go.
-    int rc = rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, 10, XIP_BASE + slot_off, 0);
+    // (NO_RETURN_ON_SUCCESS: it doesn't come back). FW_BOOT gives 10 ms for the link's last bytes; the power-on switch 1.
+    int rc = rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, delay_ms, XIP_BASE + slot_off, 0);
     printf("fw        reboot into the new slot refused by the boot ROM (%d)\n", rc);
 }

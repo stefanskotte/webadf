@@ -283,7 +283,7 @@ def cmd_hello(l):
     nul = fw.find(b"\0")
     tail = fw[nul + 1:] if nul >= 0 else b""
     fwb = None
-    if proto >= 6 and tail:   # proto 6: the want, then one byte: the slot running (3 none), bit 2 trial, bit 3 waiting
+    if proto >= 6 and tail:   # proto 6: the want, then one byte: the slot running (3 none), bit 2 trial, bit 3 waiting (7: bit 4 staged, 5 reverted)
         fwb, tail = tail[-1], tail[:-1]
     if proto >= 5 and tail:   # proto 5: fw NUL, want_kind, then 1: crc, size; 2: offset, limit
         if tail[0] == 1 and len(tail) == 9:
@@ -299,7 +299,9 @@ def cmd_hello(l):
     print(f"bus {reads} reads, {late} late; {switches} switches; phase {phase} ({PHASES.get(phase, '?')})")
     if fwb is not None:
         slot = "unpartitioned (needs swd.sh install for updates)" if fwb & 3 == 3 else "slot " + "AB"[fwb & 3]
-        print(f"firmware {slot}{', ON TRIAL' if fwb & 4 else ''}{'; a new image waits in the other slot (FW_BOOT)' if fwb & 8 else ''}")
+        print(f"firmware {slot}{', ON TRIAL' if fwb & 4 else ''}{'; a new image waits in the other slot (FW_BOOT)' if fwb & 8 else ''}"
+              f"{'; staged: the next power-on starts it' if fwb & 16 else ''}"
+              f"{'; the image staged in the other slot reverted' if fwb & 32 else ''}")
     if want and want[1]:
         print(f"the boot menu is fetching crc32 {want[0]:08x}, {want[1]} bytes (upload it once while the menu runs)")
     if page:
