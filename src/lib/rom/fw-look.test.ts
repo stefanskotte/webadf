@@ -104,7 +104,7 @@ describe('the adapters\' firmware lines', () => {
     expect(adapterFwWords('due').updatable).toBe(true);
     expect(adapterFwWords('updating 25%')).toEqual({ words: 'copying the new firmware… 25%', tone: 'busy', updatable: false });
     expect(adapterFwWords('staged 0.2.1+gbbb2222')).toEqual({
-      words: '0.2.1 is ready: it starts when the Amiga is next switched on, or Update adapters now', tone: 'busy', updatable: true,
+      words: '0.2.1 is ready and starts the next time the Amiga is switched on', tone: 'busy', updatable: true,
     });
     expect(adapterFwWords('failed: the new firmware did not start')).toEqual({
       words: 'update failed: the new firmware did not start', tone: 'warn', updatable: false,

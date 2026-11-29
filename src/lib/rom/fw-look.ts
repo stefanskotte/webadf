@@ -100,12 +100,12 @@ export interface AdapterFwLine {
 export function adapterFwWords(state: string | null): { words: string; tone: AdapterFwTone; updatable: boolean } {
   if (!state) return { words: '', tone: 'plain', updatable: false };
   if (state === 'current') return { words: 'up to date', tone: 'ok', updatable: false };
-  if (state === 'due') return { words: 'update waiting: Update adapters now installs it', tone: 'warn', updatable: true };
+  if (state === 'due') return { words: 'new firmware found, copying it to the adapter shortly', tone: 'busy', updatable: true };
   const pct = /^updating (\d{1,3})%$/.exec(state);
   if (pct) return { words: `copying the new firmware… ${pct[1]}%`, tone: 'busy', updatable: false };
   const staged = /^staged (\S+)$/.exec(state);
   if (staged) {
-    return { words: `${short(staged[1])} is ready: it starts when the Amiga is next switched on, or Update adapters now`, tone: 'busy', updatable: true };
+    return { words: `${short(staged[1])} is ready and starts the next time the Amiga is switched on`, tone: 'busy', updatable: true };
   }
   const failed = /^failed: (.+)$/.exec(state);
   if (failed) return { words: `update failed: ${failed[1]}`, tone: 'warn', updatable: false };
