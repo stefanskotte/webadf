@@ -16,6 +16,9 @@ export const romImageSchema = z.object({
 export const romStateSchema = z.object({
   bus: z.union([z.literal(16), z.literal(32)]),
   adapters: z.array(z.enum(['ok', 'absent', 'unpowered', 'error'])),
+  // Each adapter's firmware version, in the order of `adapters`; null where the board doesn't know it (the Amiga off, an
+  // adapter from before its HELLO carried one). Absent from a board before the one-version scheme.
+  adapterFw: z.array(z.string().regex(/^\d+\.\d+\.\d+[0-9A-Za-z.+-]*$/).max(32).nullable()).max(2).optional(),
   free: z.number().int().nonnegative(),
   // -1: running not known (no adapter answered), no default (an empty board). An index past the list reads as none.
   running: z.number().int().min(-1),

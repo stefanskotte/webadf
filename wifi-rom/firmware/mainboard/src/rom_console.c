@@ -6,6 +6,7 @@
 #include <string.h>
 #include "adapter_link.h"
 #include "crc32.h"
+#include "fw_version.h"
 #include "menu_config.h"
 #include "pico/time.h"
 
@@ -41,7 +42,9 @@ static void cmd_status(int port) {
     link_hello_t h;
     link_status_t s = link_hello(port, &h);
     if (s) { report(port, s); return; }
-    printf("rom %c: %s (link protocol %u)\n", 'A' + port, h.fw, h.proto);
+    char ver[FW_VERSION_MAX];
+    printf("rom %c: %s (version %s, link protocol %u)\n", 'A' + port, h.fw,
+           fw_adapter_version(h.fw, ver, sizeof ver) ? ver : "unknown", h.proto);
     printf("rom %c: role %s; %u image(s); serving %d (crc32 %08lx); selected %d\n", 'A' + port,
            h.role < 3 ? ROLE_NAMES[h.role] : "?", h.count, h.current, (unsigned long)h.serving_crc, h.selected);
     printf("rom %c: bus %lu reads, %lu late; %lu switches; %lu KB free\n", 'A' + port, (unsigned long)h.reads,

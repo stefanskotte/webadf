@@ -7,6 +7,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include "wifirom_version.h"   // generated: WIFIROM_FW_VERSION (../VERSION + git)
 #include "adapter_link.h"
 #include "net_main.h"
 #include "net_radio.h"

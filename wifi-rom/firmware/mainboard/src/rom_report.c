@@ -1,5 +1,6 @@
 // See rom_report.h.
 #include "rom_report.h"
+#include "fw_version.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -78,7 +79,7 @@ static void put_string(out_t *o, const char *s) {
 int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, const rc_job_result_t *res) {
     if (cap <= 0) return -1;
     int bus = rom_board_bus(b);
-    int st[LINK_PORTS], n = 0;
+    int st[LINK_PORTS], pi[LINK_PORTS], n = 0;   // pi: the port a slot reports
     const rom_port_t *src = NULL;   // whose list is reported
     bool any_powered = false;
     for (int i = 0; i < LINK_PORTS; i++) any_powered |= b->port[i].powered;
@@ -88,14 +89,16 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
         for (int i = 0; i < LINK_PORTS; i++) {
             const rom_port_t *p = &b->port[i];
             if (!p->powered) continue;
+            pi[n] = i;
             st[n++] = usable(p) && p->hello.proto >= LINK_PROTO ? A_OK : A_ERROR;
             if (!src && usable(p)) src = p;
         }
         if (n > 1) for (int i = 0; i < n; i++) st[i] = A_ERROR;
-        if (n == 0) st[n++] = A_UNPOWERED;
+        if (n == 0) { pi[0] = 0; st[n++] = A_UNPOWERED; }
     } else {
         for (int i = 0; i < LINK_PORTS; i++) {
             const rom_port_t *p = &b->port[i];
+            pi[n] = i;
             if (!p->powered) st[n++] = any_powered ? A_ABSENT : A_UNPOWERED;
             else st[n++] = usable(p) && role32(p) && p->hello.proto >= LINK_PROTO ? A_OK : A_ERROR;
             if (!src && usable(p) && role32(p)) src = p;
@@ -119,7 +122,27 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
     out_t o = {out, cap, false};
     put(&o, "{\"bus\":%d,\"adapters\":[", bus);
     for (int i = 0; i < n; i++) put(&o, "%s\"%s\"", i ? "," : "", A_NAME[st[i]]);
-    put(&o, "],\"free\":%lu,\"running\":%d,\"default\":%d,\"images\":[", (unsigned long)free,
+    put(&o, "]");
+    // adapterFw: each slot's firmware version (null when not known: unpowered, no answer, an adapter from before the
+    // version in its HELLO string); the whole key is left out when none is known.
+    char fwv[LINK_PORTS][FW_VERSION_MAX];
+    bool any_fw = false;
+    for (int i = 0; i < n; i++) {
+        const rom_port_t *p = &b->port[pi[i]];
+        bool k = p->powered && p->hello_st == LINK_OK && fw_adapter_version(p->hello.fw, fwv[i], sizeof fwv[i]);
+        if (!k) fwv[i][0] = 0;
+        any_fw |= k;
+    }
+    if (any_fw) {
+        put(&o, ",\"adapterFw\":[");
+        for (int i = 0; i < n; i++) {
+            if (i) put(&o, ",");
+            if (fwv[i][0]) put(&o, "\"%s\"", fwv[i]);   // x.y.z and [0-9A-Za-z.+-] only: nothing to escape
+            else put(&o, "null");
+        }
+        put(&o, "]");
+    }
+    put(&o, ",\"free\":%lu,\"running\":%d,\"default\":%d,\"images\":[", (unsigned long)free,
         src ? rom_reported_index(&src->list, src->list.current) : -1,
         src ? rom_reported_index(&src->list, src->list.selected) : -1);
     if (src) {

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, useTransition, type RefObject } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, useTransition, type RefObject } from 'react';
 import { useRouter } from 'next/navigation';
 import { Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -306,6 +306,14 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
               <dd className="font-mono" style={{ color: 'var(--ink)', overflowWrap: 'anywhere' }} data-testid={`device-firmware-full-${id}`}>
                 {device.firmwareVersion ?? 'Not reported yet'}
               </dd>
+              {device.romState?.adapterFw?.some((v) => v) && device.romState.adapterFw.map((v, i) => (
+                <Fragment key={i}>
+                  <dt style={{ color: 'var(--muted)' }}>{device.romState!.adapterFw!.length > 1 ? `Adapter ${'AB'[i] ?? i + 1}` : 'Adapter'}</dt>
+                  <dd className="font-mono" style={{ color: 'var(--ink)', overflowWrap: 'anywhere' }} data-testid={`device-adapter-firmware-${i}-${id}`}>
+                    {v ?? 'Not reported'}
+                  </dd>
+                </Fragment>
+              ))}
               <dt style={{ color: 'var(--muted)' }}>MAC address</dt>
               <dd className="font-mono" style={{ color: 'var(--ink)', overflowWrap: 'anywhere' }} data-testid={`device-mac-${id}`}>
                 {device.macAddress ?? 'Not reported yet'}

@@ -19,6 +19,13 @@ describe('romStateSchema', () => {
   it('parses a full report', () => {
     expect(romStateSchema.parse(good)).toEqual(good);
   });
+  it('takes the adapters\' firmware versions, null where unknown, and works without them', () => {
+    const fw = ['0.2.0+g1a2b3c4-dirty', null];
+    expect(romStateSchema.parse({ ...good, adapterFw: fw }).adapterFw).toEqual(fw);
+    expect(romStateSchema.parse(good).adapterFw).toBeUndefined();
+    expect(romStateSchema.safeParse({ ...good, adapterFw: ['not a version'] }).success).toBe(false);
+    expect(romStateSchema.safeParse({ ...good, adapterFw: ['0.2.0', '0.2.0', '0.2.0'] }).success).toBe(false);
+  });
   it('accepts no job', () => {
     expect(romStateSchema.parse({ ...good, job: null }).job).toBeNull();
   });

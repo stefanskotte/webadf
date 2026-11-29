@@ -32,6 +32,7 @@
  * load failed"; bench 2026-11-27, firmware/mainboard/src/radiotest.c), while from core0 it scans at once. The
  * floppy firmware runs it on core1; the cause is not known yet.
  */
+#include "wifirom_version.h"   // generated: WIFIROM_FW_VERSION (../VERSION + git)
 #include "net_main.h"
 
 #include <stdio.h>

@@ -295,6 +295,48 @@ static void test_poll_path(void) {
     CHECK(rom_poll_path(p, 20, 0, 0, 0) == -1);
 }
 
+// adapterFw: each reported adapter's version from its HELLO string; null where not known; the key left out when none is.
+static void test_adapter_fw(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 7340032, 1, 0);
+    strcpy(b.port[0].hello.fw, "romserve 0.2.0+g1a2b3c4 Nov 29 2026");
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "{\"bus\":16,\"adapters\":[\"ok\"],\"adapterFw\":[\"0.2.0+g1a2b3c4\"],\"free\":7340032,") == out);
+
+    // a 16-bit adapter on port B: its slot is the one reported
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[1], 0, 100, 0, 0);
+    strcpy(b.port[1].hello.fw, "romserve 0.2.0 Nov 29 2026");
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"ok\"],\"adapterFw\":[\"0.2.0\"],") != NULL);
+
+    // a pair: one old (no version in its string), one new; the key follows the ports, null for the old one
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 1, 4000000, 0, 0);
+    adapter(&b.port[1], 2, 5000000, 0, 0);
+    strcpy(b.port[0].hello.fw, "romserve Nov 29 2026 12:00:00");
+    strcpy(b.port[1].hello.fw, "romserve 0.2.0 Nov 29 2026");
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapters\":[\"ok\",\"ok\"],\"adapterFw\":[null,\"0.2.0\"],") != NULL);
+
+    // none known (old adapters, nothing answered, the Amiga off): no key, the report as before
+    strcpy(b.port[1].hello.fw, "romserve Nov 29 2026 12:00:00");
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "adapterFw") == NULL);
+    memset(&b, 0, sizeof b);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "adapterFw") == NULL);
+    // an unpowered port keeps no version from its last answer
+    adapter(&b.port[0], 1, 1, 0, 0);
+    adapter(&b.port[1], 2, 1, 0, 0);
+    strcpy(b.port[0].hello.fw, "romserve 0.2.0 x");
+    strcpy(b.port[1].hello.fw, "romserve 0.2.0 x");
+    b.port[1].powered = false;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"adapterFw\":[\"0.2.0\",null]") != NULL);
+}
+
 int main(void) {
     test_poll_path();
     test_list_needed();
@@ -309,6 +351,7 @@ int main(void) {
     test_errors();
     test_odd_sizes_left_out();
     test_job_result();
+    test_adapter_fw();
     test_full_board_fits_and_overflow();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");
