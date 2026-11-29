@@ -349,3 +349,10 @@ bytes in 215 ms, longest time off the bus 88 us; the countdown booted the shown 
 3.1; a third reset stepped to "ROM 4 of 7 / Kickstart 1.3" (restore, then a new backup); Esc kept 3.1; Help (Insert) and
 the right mouse button opened the boot menu on the shown ROM. Every run: "restore PASS". The main board, carrying adapter
 0.2.0, staged it into slot B at once (the next power-on switches back) — expected until a release carries the banner.
+
+**Adapter switch from the card (2026-11-29).** The owner pressed "Update adapters now": job 109 `fwadapter` sent 18:44:55,
+done 18:44:56 (1.4 s; result `sentBoot 97e7b3d0`, the image already staged in slot B). The adapter rebooted into slot B on
+trial, answered the main board's HELLO and bought it ("trial over: slot B bought (a HELLO answered)"); it now runs
+romserve 0.2.0+g845364e7 (link protocol 7), serving 3.1 (fc24ae0d), 0 late reads; the main board reports adapter A
+`current`. The A/B switch, the trial and the buy work on hardware. Still to bench: the main board's own OTA (the TEST
+0.2.1 offer, the owner's step) and the staging of a newer adapter image that follows it.
