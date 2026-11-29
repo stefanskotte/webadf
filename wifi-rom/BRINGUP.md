@@ -369,3 +369,15 @@ HELLO and bought it; by 19:50:19 it ran romserve 0.2.1+g9843cc17, the main board
 3.1 again (0 late reads). Both directions of the adapter's A/B switch work (B on job 109, A on job 110). Not yet benched:
 the boot-to-first-read time on a partitioned adapter (needs the sampler), and a link cut mid-upload (needs a newer
 adapter image than the one embedded: the next release).
+
+**Long reset on a real keyboard (2026-11-29, A500+; wifirom#25).** Main board as debugprobe, the adapter's GPIO_IN
+sampled over SWD for 240 s (938346 samples, ~0.26 ms apart; GPIO0-15 D0-D15, 16 /OE, 17-34 A0-A17). The owner held
+Ctrl+Amiga+Amiga for 5 s, then tapped it: /OE stayed high for 5010 ms (the hold) and 564 ms (the tap) -- on a real
+keyboard the reset lasts as long as the keys are held (the PiKVM's converter gives a fixed 500 ms). While the 68000 is
+held in reset the data lines read 0xFF00 almost every sample (the CPU off the bus; D8-D15 high, D0-D7 low), the
+address lines settle (A1-A11 low, A12-A13 high). Outside a reset that pattern never lasts more than ~20 ms in this
+capture: those are the 68000's STOP between vertical-blank interrupts at the insert-disk screen. So a reset held for
+more than ~1.5 s is told apart from a tap (0.5-0.6 s) and from a STOP (<= 20 ms while interrupts run) by the length of
+the CPU-off-the-bus stretch that ends in the reset vector fetch. The only false case: a hung 68000 (STOP with all
+interrupts masked) that is then reset by a tap. Main board restored afterwards from
+/Users/sfs/Devel/wifirom/mainboard-0.2.1-installed-20261129.bin (0.2.1, partition 1).
