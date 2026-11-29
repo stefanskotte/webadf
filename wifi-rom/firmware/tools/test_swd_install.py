@@ -39,7 +39,7 @@ class Install(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cmds = [l.strip()[3:] for l in r.stdout.splitlines() if l.strip().startswith("-c ")]
         self.assertTrue(cmds[0] == "init" and cmds[1] == "reset init")
-        self.assertRegex(cmds[2], r"^flash read_bank 0 \S+backup\.bin 0 0x100000$")   # the backup, before any write
+        self.assertRegex(cmds[2], r"^dump_image \S+backup\.bin 0x1c000000 0x100000$")   # the backup, before any write
         writes = []
         for c in cmds:
             m = re.match(r"flash write_image erase (\S+) (0x[0-9a-f]+) bin", c)

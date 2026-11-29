@@ -339,3 +339,13 @@ booted the default 3.1 and entry 7 stayed. The default answer stays "no" (Return
 - CI `wifirom-firmware.yml` green after: `-D_DEFAULT_SOURCE` for the host tests on glibc, the Arm GNU Toolchain 14.3.rel1,
   and the adapter's heap reservation 0x40 (nothing links malloc; other toolchains' newlib needs ~32 bytes more RAM).
 - Backups: /Users/sfs/Devel/wifirom/adapter-A-before-install-20261129.bin, mainboard-before-install-20261129.bin.
+
+**Hires quick-switch banner on the bench (2026-11-29, A500+; wifirom#23).** Adapter 0.2.1+g17d7ce88 installed with
+`swd.sh install` (its backup now reads through the untranslated window 0x1c000000: on an installed adapter the boot ROM
+maps only the running slot at 0x10000000, and `flash read_bank` failed at 0x10078000); the main board's flash saved with
+`picotool save -a` before loading debugprobe and written back unchanged afterwards (0.2.0, so the pending TEST update
+still applies). Two quick resets -> the hires band ("ROM 3 of 7 / Kickstart 2.04 (A500+) / 37.175 / keys"), backup 6144
+bytes in 215 ms, longest time off the bus 88 us; the countdown booted the shown ROM and saved it as the default; 2 picked
+3.1; a third reset stepped to "ROM 4 of 7 / Kickstart 1.3" (restore, then a new backup); Esc kept 3.1; Help (Insert) and
+the right mouse button opened the boot menu on the shown ROM. Every run: "restore PASS". The main board, carrying adapter
+0.2.0, staged it into slot B at once (the next power-on switches back) — expected until a release carries the banner.

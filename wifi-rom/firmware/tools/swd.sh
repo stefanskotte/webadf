@@ -76,10 +76,11 @@ install)
     backup="${BACKUP:-$PWD/adapter-backup-$(date +%Y%m%d-%H%M%S).bin}"
     echo "backing up flash 0-1 MB to $backup, then: partition table @0, blank @0x1000, $(basename "$img") ($size bytes) @$SLOT_A, blank @$SLOT_B"
     # Every write below is under PROTECT: the table's two sectors, slot A's sectors for the image, slot B's first.
-    # (Writes take physical offsets at 0x10000000 + off; the read-back goes through the untranslated window 0x1c000000,
-    # as romstore.tcl's do.) The reset stops the bus: the Amiga, if on, needs a reset after.
+    # (Writes take physical offsets at 0x10000000 + off; the backup and the read-back go through the untranslated window
+    # 0x1c000000, as romstore.tcl's do: on an installed adapter the boot ROM maps only the running slot at 0x10000000,
+    # so a read_bank past it fails (bench 2026-11-29: "Failed to read memory at 0x10078000").) The reset stops the bus: the Amiga, if on, needs a reset after.
     ocd_run init "reset init" \
-        "flash read_bank 0 $backup 0 0x100000" \
+        "dump_image $backup 0x1c000000 0x100000" \
         "flash write_image erase $pt 0x10000000 bin" \
         "flash erase_address 0x10001000 0x1000" \
         "flash write_image erase $img $(printf 0x%08x $((0x10000000 + SLOT_A))) bin" \
