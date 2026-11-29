@@ -356,3 +356,11 @@ trial, answered the main board's HELLO and bought it ("trial over: slot B bought
 romserve 0.2.0+g845364e7 (link protocol 7), serving 3.1 (fc24ae0d), 0 late reads; the main board reports adapter A
 `current`. The A/B switch, the trial and the buy work on hardware. Still to bench: the main board's own OTA (the TEST
 0.2.1 offer, the owner's step) and the staging of a newer adapter image that follows it.
+
+**Main board OTA on the bench (2026-11-29).** The owner clicked "Update to 0.2.1" on the card: the board showed
+`update applying`, downloaded the TEST release, rebooted into partition 1 on trial, heard its status report and rebooted
+to keep it; by 19:47:37 it ran 0.2.1+g9843cc17 from partition 1, `update none`, the instruction acked (1/1). The adapter
+kept serving the Amiga throughout (0 late reads). Then the main board saw adapter A behind (19:48:01 `due`) and staged its
+embedded 0.2.1 image into the adapter's idle slot A: 114820 bytes, SHA-256 checked, `staged 0.2.1+g9843cc17` at
+19:48:31 (about 30 s), the Amiga still running 3.1 from slot B. The adapter starts it at the next power-on, or at once on
+"Update adapters now".
