@@ -16,6 +16,15 @@ then updates each adapter over the link into the adapter's own A/B slots.
   from the main board. An adapter is flashed only when the Amiga is off, or after the user confirms "Update now" in the
   web app (the Amiga loses its ROM for a moment and needs a reset). Never under a running Amiga without asking.
 
+- 2026-11-29: "a uf2 file for initial install on the mainboard, rest should just be applied automatically". So:
+  the main board installs a newer published rom release by itself (no Update click; the floppy's offer path, but the
+  server offers the latest rom release to every rom board that reports updateProtocol, and the board applies it):
+  safe at any time, the adapters keep serving the Amiga meanwhile. The adapters follow by themselves: at once while the
+  Amiga is off, otherwise the moment it is switched off (the board watches the adapters' state); the card shows
+  "adapter update waiting for the Amiga to be off" and offers "Update now" (with the reset warning) for the impatient.
+  The only manual steps: the main board's first-install UF2, and once per existing adapter an SWD install (adapters
+  made from now on carry the A/B firmware from the factory).
+
 **My calls (stated, not asked):**
 - The adapter image is built into the main board's firmware as data (one signed image, one version covers both;
   INTEGRATION.md §7's "bundled" option). The server and the release registry need nothing adapter-specific: the main
@@ -91,8 +100,8 @@ then updates each adapter over the link into the adapter's own A/B slots.
 ### Task 4: main board updates the adapters
 - After boot (and after each adapter HELLO): an adapter whose version differs from the embedded one is due. If the
   Amiga is off (the adapter's state says so, as the card's "Amiga off"), update it at once; otherwise report it
-  `due` and wait for a job `fwadapter` (the web's "Update now", which the user confirms knowing the Amiga will need a
-  reset). Upload FW_BEGIN/DATA/END, then FW_BOOT, then wait for its HELLO with the new version (90 s), report done or
+  `due` and update it by itself as soon as the Amiga is off, or earlier on a job `fwadapter` (the web's "Update
+  now", which the user confirms knowing the Amiga will need a reset). Upload FW_BEGIN/DATA/END, then FW_BOOT, then wait for its HELLO with the new version (90 s), report done or
   failed (with the reason); a 32-bit pair: both ports, B then A.
 - Status: `rom.adapters[i].fw`, `fwState` (`current` | `due` | `updating` NN% | `failed: <why>`), shown on the card.
 - Tests: the decision (off vs running, consent job, old adapter without the commands), the upload sequence against a
@@ -103,7 +112,12 @@ then updates each adapter over the link into the adapter's own A/B slots.
   product); every reader filters by product (the agent's list: firmware-releases.ts, mount.ts readFirmwareInstruction,
   admin-queries, firmware-import, the device firmware route, promote, devices page, live-state, layout, about
   summary); `firmwareState` for a rom device reads the rom line.
-- The card: main board "Update to X" as the floppy's (password-gated request), adapter versions and their state, and
+- Automatic main board updates: the server offers the latest rom release (product rom, real releases only; TEST
+  releases only to the boards an admin promotes, as the floppy's promote) to every rom board reporting updateProtocol
+  1 whose version is behind, without a user request (the offer rides the existing poll `update` field and instruction
+  version); the floppy's manual flow is unchanged.
+- The card: main board version and update state (no button needed; "Updating to X…" while it runs), adapter versions
+  and their state, and
   "Update adapters now" (a confirm: "The Amiga loses its ROM for a few seconds and needs a reset afterwards.") that
   queues the `fwadapter` job.
 - Publishing: `pnpm firmware:publish --product rom` (reads wifi-rom/firmware/VERSION, the main board .bin, signs as the
