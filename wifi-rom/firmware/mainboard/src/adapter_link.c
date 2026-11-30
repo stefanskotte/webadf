@@ -10,7 +10,6 @@
 #include "pico/sync.h"
 #include "pico/time.h"
 
-#define LINK_BAUD   1000000
 #define FRAME_MAX   1100          // the largest request: WRITE_DATA, 6 + 1024 bytes
 _Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= LINK_ADAPTER_RX_MAX, "a full LIB_PAGE must fit");
 #define RESP_MAX    1100
@@ -42,6 +41,7 @@ static const port_pins_t PORTS[LINK_PORTS] = {
 #define PIN_RESET_IN  21   // the Amiga's /RST, through 10k
 
 static bool pins_on[LINK_PORTS];
+static uint32_t s_sck[LINK_PORTS] = {LINK_SCK_DEFAULT, LINK_SCK_DEFAULT};
 // Both cores use the link (core1's console, core0's adapter watch): one exchange, or one whole upload, at a time.
 // Recursive, so a sequence (link_upload, or a caller's link_lock) can hold it across its exchanges.
 static recursive_mutex_t s_lock;
@@ -109,7 +109,7 @@ static void port_pins(int port, bool on) {
     const port_pins_t *q = &PORTS[port];
     pins_on[port] = on;
     if (on) {
-        spi_init(q->spi, LINK_BAUD);
+        spi_init(q->spi, s_sck[port]);
         spi_set_format(q->spi, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
         gpio_set_function(q->miso, GPIO_FUNC_SPI);
         gpio_set_function(q->sck, GPIO_FUNC_SPI);
@@ -185,6 +185,21 @@ static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *ou
 
 link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     return call_ms(port, req, n, out, max, got, LINK_WAIT_LONG);
+}
+
+link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms) {
+    return call_ms(port, req, n, out, max, got, ready_ms);
+}
+
+uint32_t link_set_sck(int port, uint32_t hz) {
+    if (port < 0 || port >= LINK_PORTS) return 0;
+    if (hz == 0 || hz > LINK_SCK_FAST_MAX) hz = LINK_SCK_DEFAULT;
+    link_lock(UINT32_MAX);
+    s_sck[port] = hz;
+    uint32_t real = hz;
+    if (pins_on[port]) real = spi_set_baudrate(PORTS[port].spi, hz);
+    link_unlock();
+    return real;
 }
 
 // The BUSY retry (link_retry.h) around one exchange: the commands that change the store, the table or the settings

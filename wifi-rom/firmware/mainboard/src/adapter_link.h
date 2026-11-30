@@ -21,21 +21,11 @@
 #define LINK_PROTO_PAGE 5   // ... the want's kind (a fetch, or a page of the ROM: library for the menu's folder: LIB_PAGE)
 #define LINK_PROTO_FW   6   // ... and FW_BEGIN/DATA/END/BOOT (the adapter's own firmware, A/B slots), HELLO's fw byte
 #define LINK_PROTO_STAGE 7  // ... FW_END stages (taken at the adapter's next power-on), FW_INFO, HELLO fw bits 4-5
+#define LINK_PROTO_STREAM 8 // ... LINKTEST (the link's self-test, adapter link_test.h), and SCK up to LINK_SCK_FAST_MAX
 #define LINK_PHASE_MENU 6   // HELLO's phase while the boot menu runs (romswitch.h ROMSWITCH_*)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };
 
-typedef enum {
-    LINK_OK = 0,
-    // the adapter's own status codes (link.c)
-    LINK_E_UNKNOWN = 1, LINK_E_ARGS, LINK_E_SPACE, LINK_E_CRC, LINK_E_ORDER, LINK_E_FLASH,
-    LINK_E_BUSY,             // compacting the store, or the banner/menu is up: ask again (link_retry.h does)
-    // this end's
-    LINK_E_UNPOWERED = 100,  // no 5 V on the port: no adapter, or the Amiga is off
-    LINK_E_TIMEOUT,          // no READY: a busy adapter (mid-restart) or one without link firmware
-    LINK_E_PROTOCOL,         // an answer that doesn't fit (wrong command echoed, bad length)
-    LINK_E_BUSY_LOCAL,       // the other core holds the link (link_lock timed out)
-    LINK_E_BUSY_MENU,        // still BUSY, the banner or boot menu up, after the wait (link_retry.h)
-} link_status_t;
+#include "link_status.h"
 
 const char *link_status_str(link_status_t s);
 
@@ -95,6 +85,15 @@ bool link_powered(int port);
 
 // One raw exchange: req[0..n) out, the answer's payload (after cmd and status) into out[0..max), *got bytes.
 link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+// The same, each wait for READY bounded by ready_ms.
+link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms);
+
+// The port's SCK: LINK_SCK_DEFAULT (1 MHz) unless set; a proto-8 adapter takes up to LINK_SCK_FAST_MAX (adapter link.h
+// LINK_SCK_MAX_HZ). Returns the rate the SPI really runs at (a divisor of clk_peri). For now only `rom linkspeed`
+// raises it, for its run, until the bench has shown the FFC carries a faster clock cleanly.
+#define LINK_SCK_DEFAULT  1000000u
+#define LINK_SCK_FAST_MAX 16000000u
+uint32_t link_set_sck(int port, uint32_t hz);
 
 link_status_t link_hello(int port, link_hello_t *h);
 link_status_t link_list(int port, link_list_t *l);

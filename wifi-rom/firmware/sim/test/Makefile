@@ -23,6 +23,12 @@ test_menu_run: test_menu_run.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SR
 test_netspike: test_netspike.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
+# The link's streaming self-test end to end: the main board's side (mainboard/src/link_stream.c) driving link.c's
+# LINKTEST on the same stand-ins, with faults put in between.
+MB := ../../mainboard/src
+test_linkspeed: test_linkspeed.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(MB)/link_stream.c $(MB)/link_stream.h $(MB)/adapter_link.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
+	$(CC) $(CFLAGS) -Ilinkstub -I$(MB) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(MB)/link_stream.c $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
+
 # The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.
 test_fw: test_fw.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_slot.h $(SRC)/fw_sha256.c $(SRC)/fw_sha256.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c

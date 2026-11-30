@@ -7,6 +7,7 @@
 #include "adapter_link.h"
 #include "crc32.h"
 #include "fw_version.h"
+#include "link_stream.h"
 #include "menu_config.h"
 #include "pico/time.h"
 
@@ -137,6 +138,53 @@ static void cmd_netspike(int port, const char *p) {
     printf("rom %c: netspike: no result in %d s (see rom log)\n", 'A' + port, NETSPIKE_POLLS * NETSPIKE_POLL_MS / 1000);
 }
 
+// rom linkspeed: the link's self-test (LINKTEST, proto 8: no Amiga involved): kb KB to the adapter's sink in 1 KB
+// frames, then kb KB from its source in 580-byte frames, at SCK mhz (default 8), timed; then back to 1 MHz.
+#define LINKSPEED_KB_DEF  256
+#define LINKSPEED_MHZ_DEF 8
+static const char LINKSPEED_USAGE[] = "rom [a|b] linkspeed [kb] [mhz]   (kb 1..4096, default 256; mhz 1..16, default 8)";
+
+static link_status_t console_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    return link_call_ms(*(int *)ctx, req, n, out, max, got, 200);   // (a frame takes a millisecond: a lost one, 200)
+}
+
+static void linkspeed_line(int port, const char *what, link_status_t s, const ls_stats_t *st, uint64_t us) {
+    uint32_t kbs = us ? (uint32_t)((uint64_t)st->bytes * 1000000u / 1024u / us) : 0;
+    printf("rom %c: linkspeed %s: %s, %lu bytes in %lu frames, %lu ms, %lu KB/s; %lu sent, %lu lost, %lu crc, %lu gaps, %lu dups\n",
+           'A' + port, what, s ? link_status_str(s) : "ok", (unsigned long)st->bytes, (unsigned long)st->frames,
+           (unsigned long)(us / 1000), (unsigned long)kbs, (unsigned long)st->sent, (unsigned long)st->lost,
+           (unsigned long)st->crc, (unsigned long)st->gaps, (unsigned long)st->dups);
+}
+
+static void cmd_linkspeed(int port, const char *p) {
+    int kb = LINKSPEED_KB_DEF, mhz = LINKSPEED_MHZ_DEF;
+    while_spaces(&p);
+    bool ok = true;
+    if (*p) ok = number(&p, &kb) && kb >= 1 && kb <= 4096;
+    while_spaces(&p);
+    if (ok && *p) ok = number(&p, &mhz) && mhz >= 1 && mhz <= (int)(LINK_SCK_FAST_MAX / 1000000u);
+    while_spaces(&p);
+    if (!ok || *p) { printf("usage: %s\n", LINKSPEED_USAGE); return; }
+    link_hello_t h;
+    link_status_t s = link_hello(port, &h);
+    if (s) { report(port, s); return; }
+    if (h.proto < LINK_PROTO_STREAM) {
+        printf("rom %c: linkspeed: the adapter's firmware has no LINKTEST (link protocol %u, needs %u)\n", 'A' + port,
+               h.proto, LINK_PROTO_STREAM);
+        return;
+    }
+    uint32_t hz = link_set_sck(port, (uint32_t)mhz * 1000000u);
+    printf("rom %c: linkspeed: %d KB each way at SCK %lu kHz\n", 'A' + port, kb, (unsigned long)(hz / 1000));
+    ls_stats_t st;
+    uint64_t t0 = time_us_64();
+    s = ls_sink(console_xfer, &port, (uint32_t)kb * 1024u, LT_SINK_MAX, &st);
+    linkspeed_line(port, "to the adapter", s, &st, time_us_64() - t0);
+    t0 = time_us_64();
+    s = ls_source(console_xfer, &port, (uint32_t)kb * 1024u, LT_SOURCE_MAX, &st);
+    linkspeed_line(port, "from the adapter", s, &st, time_us_64() - t0);
+    link_set_sck(port, LINK_SCK_DEFAULT);
+}
+
 static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
 
 // rom arrange: the menu order by list index (images not named follow in store order) and, with --default, the
@@ -236,6 +284,7 @@ static const char HELP[] =
     "rom [a|b] restart <n>       restart the running Amiga into image n now (it becomes the default)\n"
     "rom [a|b] menu              restart the running Amiga into the ROM menu\n"
     "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
+    "rom [a|b] linkspeed [kb] [mhz]  the link's self-test: kb KB each way (default 256) at SCK mhz (default 8)\n"
     "rom [a|b] netspike [kb]     romnet's transport spike: kb KB each way (default 64), checked and timed;\n"
     "                            the running Amiga restarts afterwards\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
@@ -292,6 +341,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "log", 3)) cmd_log(port);
     else if (!strncmp(p, "menu-get", 8) && (p[8] == ' ' || p[8] == 0)) cmd_menu_get(port);
     else if (!strncmp(p, "netspike", 8) && (p[8] == ' ' || p[8] == 0)) cmd_netspike(port, p + 8);
+    else if (!strncmp(p, "linkspeed", 9) && (p[9] == ' ' || p[9] == 0)) cmd_linkspeed(port, p + 9);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

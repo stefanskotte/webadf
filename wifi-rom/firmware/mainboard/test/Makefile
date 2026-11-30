@@ -20,8 +20,8 @@ test_jobs: test_jobs.c $(COMMON) $(JOBS) $(DEPS) $(SRC)/rom_jobs.h $(SRC)/link_f
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(JOBS)
 
 # test_console: the console's commands against a fake link (the test defines link_*), pico/time.h stood in.
-test_console: test_console.c $(SRC)/rom_console.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(SRC)/fw_version.c $(SRC)/rom_console.h $(SRC)/adapter_link.h include/pico/time.h
-	$(CC) $(CFLAGS) -Iinclude -o $@ $< $(SRC)/rom_console.c $(SRC)/fw_version.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c
+test_console: test_console.c $(SRC)/rom_console.c $(SRC)/link_stream.c $(SRC)/link_stream.h $(ADAPTER)/link_test.h $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(SRC)/fw_version.c $(SRC)/rom_console.h $(SRC)/adapter_link.h include/pico/time.h
+	$(CC) $(CFLAGS) -Iinclude -o $@ $< $(SRC)/rom_console.c $(SRC)/link_stream.c $(SRC)/fw_version.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c
 
 test_patience: test_patience.c $(SRC)/join_patience.c $(SRC)/join_patience.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/join_patience.c

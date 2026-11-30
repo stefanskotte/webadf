@@ -8,6 +8,7 @@
 #include "crc32.h"
 #include "menu_config.h"
 #include "rom_console.h"
+#include "link_test.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -29,7 +30,40 @@ bool link_lock(uint32_t ms) { (void)ms; return true; }
 void link_unlock(void) {}
 bool link_powered(int port) { (void)port; return true; }
 const char *link_status_str(link_status_t s) { return s == LINK_OK ? "ok" : s == LINK_E_ARGS ? "bad arguments" : "error"; }
-link_status_t link_hello(int port, link_hello_t *h) { (void)port; memset(h, 0, sizeof *h); return LINK_OK; }
+static uint8_t hello_proto;
+link_status_t link_hello(int port, link_hello_t *h) { (void)port; memset(h, 0, sizeof *h); h->proto = hello_proto; return LINK_OK; }
+
+// LINKTEST as the adapter answers it (link_test.h), enough for the console: a sink that takes everything in order, a
+// source, STATS. And the SCK the console asks for.
+static uint32_t lt_expected, lt_bytes, sck_set[8], sck_n;
+static int lt_calls;
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void wr32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> 8 * i); }
+link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ms) {
+    (void)port; (void)ms; (void)max;
+    lt_calls++;
+    *got = 0;
+    if (n < 2 || req[0] != 0x18) return LINK_E_UNKNOWN;
+    if (req[1] == 0) { lt_expected = lt_bytes = 0; return LINK_OK; }
+    if (req[1] == 1) {
+        uint32_t len = req[6] | req[7] << 8;
+        lt_expected++;
+        lt_bytes += len;
+        out[0] = 0; wr32(out + 1, lt_expected); wr32(out + 5, lt_bytes); *got = 9;
+        return LINK_OK;
+    }
+    if (req[1] == 2) {
+        uint32_t seq = rd32(req + 2), len = req[6] | req[7] << 8;
+        memcpy(out, req + 2, 6);
+        for (uint32_t i = 0; i < len; i++) out[6 + i] = lt_byte(seq, i);
+        wr32(out + 6 + len, crc32_update(0, out, 6 + len));
+        *got = 10 + len;
+        return LINK_OK;
+    }
+    memset(out, 0, 24); wr32(out, lt_expected); wr32(out + 4, lt_bytes); *got = 24;
+    return LINK_OK;
+}
+uint32_t link_set_sck(int port, uint32_t hz) { (void)port; if (sck_n < 8) sck_set[sck_n++] = hz; return hz; }
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }
 link_status_t link_list(int port, link_list_t *l) { *l = L[port]; return LINK_OK; }
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ms) { (void)ms; return link_list(port, l); }
@@ -97,6 +131,9 @@ link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len)
 }
 
 static void setup(void) {
+    hello_proto = 8;
+    lt_calls = 0;
+    sck_n = 0;
     log_at = log_n = netspikes = netspike_kb = 0;
     netspike_port = -1;
     netspike_status = LINK_OK;
@@ -269,11 +306,38 @@ static void test_netspike(void) {
     CHECK_HAS(out, "rom [a|b] netspike [kb]");
 }
 
+static void test_linkspeed(void) {
+    setup();
+    run("rom linkspeed");
+    CHECK_HAS(out, "rom A: linkspeed: 256 KB each way at SCK 8000 kHz");
+    CHECK_HAS(out, "rom A: linkspeed to the adapter: ok, 262144 bytes in 256 frames");
+    CHECK_HAS(out, "rom A: linkspeed from the adapter: ok, 262144 bytes in 452 frames");
+    CHECK(sck_n == 2 && sck_set[0] == 8000000u && sck_set[1] == 1000000u);   // back to 1 MHz after
+    setup();
+    run("rom b linkspeed 16 12");
+    CHECK_HAS(out, "rom B: linkspeed: 16 KB each way at SCK 12000 kHz");
+    CHECK_HAS(out, "16384 bytes in 16 frames");
+    static const char *const bad[] = {"rom linkspeed 0", "rom linkspeed 4097", "rom linkspeed 64 0", "rom linkspeed 64 17",
+                                      "rom linkspeed x", "rom linkspeed 64 8 1"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        setup();
+        run(bad[i]);
+        CHECK(lt_calls == 0 && sck_n == 0);
+        CHECK_HAS(out, "usage: rom [a|b] linkspeed");
+    }
+    setup();
+    hello_proto = 7;   // an adapter without LINKTEST: nothing sent, the clock untouched
+    run("rom linkspeed");
+    CHECK(lt_calls == 0 && sck_n == 0);
+    CHECK_HAS(out, "has no LINKTEST (link protocol 7, needs 8)");
+}
+
 int main(void) {
     test_arrange();
     test_read();
     test_menu_get();
     test_netspike();
+    test_linkspeed();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }
