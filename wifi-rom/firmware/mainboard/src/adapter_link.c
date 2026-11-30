@@ -1,7 +1,9 @@
 // The main board's end of the adapter link: see adapter_link.h, and firmware/adapter/src/link.c for the frames.
 #include "adapter_link.h"
 
+#include <stdio.h>
 #include <string.h>
+#include "link_clock.h"
 #include "link_frames.h"
 #include "link_retry.h"
 #include "hardware/adc.h"
@@ -41,7 +43,8 @@ static const port_pins_t PORTS[LINK_PORTS] = {
 #define PIN_RESET_IN  21   // the Amiga's /RST, through 10k
 
 static bool pins_on[LINK_PORTS];
-static uint32_t s_sck[LINK_PORTS] = {LINK_SCK_DEFAULT, LINK_SCK_DEFAULT};
+static link_clock_t s_clock[LINK_PORTS];
+static uint32_t s_sck_now[LINK_PORTS];   // what the port's SPI was set to
 // Both cores use the link (core1's console, core0's adapter watch): one exchange, or one whole upload, at a time.
 // Recursive, so a sequence (link_upload, or a caller's link_lock) can hold it across its exchanges.
 static recursive_mutex_t s_lock;
@@ -109,7 +112,8 @@ static void port_pins(int port, bool on) {
     const port_pins_t *q = &PORTS[port];
     pins_on[port] = on;
     if (on) {
-        spi_init(q->spi, s_sck[port]);
+        s_sck_now[port] = lc_sck(&s_clock[port]);
+        spi_init(q->spi, s_sck_now[port]);
         spi_set_format(q->spi, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
         gpio_set_function(q->miso, GPIO_FUNC_SPI);
         gpio_set_function(q->sck, GPIO_FUNC_SPI);
@@ -147,8 +151,10 @@ static void drain_stale(const port_pins_t *q) {
 static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
                                  uint32_t ready_ms) {
     const port_pins_t *q = &PORTS[port];
-    if (!link_powered(port)) { port_pins(port, false); return LINK_E_UNPOWERED; }
+    if (!link_powered(port)) { port_pins(port, false); lc_unpowered(&s_clock[port]); return LINK_E_UNPOWERED; }
     port_pins(port, true);
+    uint32_t want = lc_sck(&s_clock[port]);
+    if (want != s_sck_now[port]) { spi_set_baudrate(q->spi, want); s_sck_now[port] = want; }
     if (gpio_get(q->ready)) drain_stale(q);
     // Still busy with the last one (a restart).
     if (!wait_ready(q, false, ready_ms < 3000 ? ready_ms : 3000)) return LINK_E_TIMEOUT;
@@ -179,6 +185,9 @@ static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *ou
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
     link_lock(UINT32_MAX);
     link_status_t s = call_locked(port, req, n, out, max, got, ready_ms);
+    if (lc_result(&s_clock[port], s))
+        printf("link %c: %u failures in a row at SCK %u kHz (last: %s): back to %u kHz for this adapter\n", 'A' + port,
+               LC_FALLBACK_AFTER, LINK_SCK_FAST / 1000u, link_status_str(s), LINK_SCK_SLOW / 1000u);
     link_unlock();
     return s;
 }
@@ -193,11 +202,11 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
 
 uint32_t link_set_sck(int port, uint32_t hz) {
     if (port < 0 || port >= LINK_PORTS) return 0;
-    if (hz == 0 || hz > LINK_SCK_FAST_MAX) hz = LINK_SCK_DEFAULT;
+    if (hz > LINK_SCK_FAST_MAX) hz = LINK_SCK_FAST_MAX;
     link_lock(UINT32_MAX);
-    s_sck[port] = hz;
-    uint32_t real = hz;
-    if (pins_on[port]) real = spi_set_baudrate(PORTS[port].spi, hz);
+    lc_override(&s_clock[port], hz);
+    uint32_t want = lc_sck(&s_clock[port]), real = want;
+    if (pins_on[port]) { real = spi_set_baudrate(PORTS[port].spi, want); s_sck_now[port] = want; }
     link_unlock();
     return real;
 }
@@ -255,7 +264,11 @@ link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms) {
     link_status_t s = call_ms(port, &c, 1, b, sizeof b, &n, ready_ms);
     if (s) return s;
     if (n > LINK_HELLO_MAX) return LINK_E_PROTOCOL;
-    return link_parse_hello(b, n, h) ? LINK_OK : LINK_E_PROTOCOL;
+    if (!link_parse_hello(b, n, h)) return LINK_E_PROTOCOL;
+    link_lock(UINT32_MAX);
+    lc_hello(&s_clock[port], h->proto);   // proto 8: the fast clock from the next exchange (link_clock.h)
+    link_unlock();
+    return LINK_OK;
 }
 
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms) {

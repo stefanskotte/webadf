@@ -309,10 +309,10 @@ static void test_netspike(void) {
 static void test_linkspeed(void) {
     setup();
     run("rom linkspeed");
-    CHECK_HAS(out, "rom A: linkspeed: 256 KB each way at SCK 8000 kHz");
+    CHECK_HAS(out, "rom A: linkspeed: 256 KB each way at SCK 4000 kHz");
     CHECK_HAS(out, "rom A: linkspeed to the adapter: ok, 262144 bytes in 256 frames");
     CHECK_HAS(out, "rom A: linkspeed from the adapter: ok, 262144 bytes in 452 frames");
-    CHECK(sck_n == 2 && sck_set[0] == 8000000u && sck_set[1] == 1000000u);   // back to 1 MHz after
+    CHECK(sck_n == 2 && sck_set[0] == 4000000u && sck_set[1] == 0);   // then back to the port's own clock
     setup();
     run("rom b linkspeed 16 12");
     CHECK_HAS(out, "rom B: linkspeed: 16 KB each way at SCK 12000 kHz");

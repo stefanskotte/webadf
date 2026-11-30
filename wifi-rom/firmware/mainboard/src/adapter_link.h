@@ -88,10 +88,9 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
 // The same, each wait for READY bounded by ready_ms.
 link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms);
 
-// The port's SCK: LINK_SCK_DEFAULT (1 MHz) unless set; a proto-8 adapter takes up to LINK_SCK_FAST_MAX (adapter link.h
-// LINK_SCK_MAX_HZ). Returns the rate the SPI really runs at (a divisor of clk_peri). For now only `rom linkspeed`
-// raises it, for its run, until the bench has shown the FFC carries a faster clock cleanly.
-#define LINK_SCK_DEFAULT  1000000u
+// The port's SCK (link_clock.h): 1 MHz until a HELLO says proto 8, then LINK_SCK_FAST (4 MHz), back to 1 MHz for good
+// if the fast clock keeps failing. link_set_sck sets one outright (`rom linkspeed`, up to LINK_SCK_FAST_MAX: adapter
+// link.h LINK_SCK_MAX_HZ), 0 back to that policy. Returns the rate the SPI really runs at (a divisor of clk_peri).
 #define LINK_SCK_FAST_MAX 16000000u
 uint32_t link_set_sck(int port, uint32_t hz);
 

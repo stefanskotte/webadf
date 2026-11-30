@@ -139,10 +139,11 @@ static void cmd_netspike(int port, const char *p) {
 }
 
 // rom linkspeed: the link's self-test (LINKTEST, proto 8: no Amiga involved): kb KB to the adapter's sink in 1 KB
-// frames, then kb KB from its source in 580-byte frames, at SCK mhz (default 8), timed; then back to 1 MHz.
+// frames, then kb KB from its source in 580-byte frames, at SCK mhz (default 4, the link's own: link_clock.h), timed;
+// then back to the port's own clock.
 #define LINKSPEED_KB_DEF  256
-#define LINKSPEED_MHZ_DEF 8
-static const char LINKSPEED_USAGE[] = "rom [a|b] linkspeed [kb] [mhz]   (kb 1..4096, default 256; mhz 1..16, default 8)";
+#define LINKSPEED_MHZ_DEF 4
+static const char LINKSPEED_USAGE[] = "rom [a|b] linkspeed [kb] [mhz]   (kb 1..4096, default 256; mhz 1..16, default 4)";
 
 static link_status_t console_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     return link_call_ms(*(int *)ctx, req, n, out, max, got, 200);   // (a frame takes a millisecond: a lost one, 200)
@@ -182,7 +183,7 @@ static void cmd_linkspeed(int port, const char *p) {
     t0 = time_us_64();
     s = ls_source(console_xfer, &port, (uint32_t)kb * 1024u, LT_SOURCE_MAX, &st);
     linkspeed_line(port, "from the adapter", s, &st, time_us_64() - t0);
-    link_set_sck(port, LINK_SCK_DEFAULT);
+    link_set_sck(port, 0);   // back to the port's own clock (link_clock.h)
 }
 
 static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
@@ -284,7 +285,7 @@ static const char HELP[] =
     "rom [a|b] restart <n>       restart the running Amiga into image n now (it becomes the default)\n"
     "rom [a|b] menu              restart the running Amiga into the ROM menu\n"
     "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
-    "rom [a|b] linkspeed [kb] [mhz]  the link's self-test: kb KB each way (default 256) at SCK mhz (default 8)\n"
+    "rom [a|b] linkspeed [kb] [mhz]  the link's self-test: kb KB each way (default 256) at SCK mhz (default 4)\n"
     "rom [a|b] netspike [kb]     romnet's transport spike: kb KB each way (default 64), checked and timed;\n"
     "                            the running Amiga restarts afterwards\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
