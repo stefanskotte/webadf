@@ -1923,6 +1923,114 @@ static void t_stream_endpoint(void) {
     CHECK((eb & RNS_EV_RESET) && SB.state == RNS_CLOSED && SA.state == RNS_OPEN && SA.conn == 9);
 }
 
+// ===== The file channel's rate on the model (option c): the same link, sessions and A500+ costs as the TCP model ======
+// The board: rn_stream.c fed as the HTTPS half delivers (a 16 KB chunk every https_us, the next prefetched), its frames
+// in the DOWNs no datagram takes (romnet_router.c). The Amiga: romnet.device's turn with the channel's frames in the
+// slots (st_input, rns_unsent: as romnet_device.c), Transfer reading at app_ns a byte on the 68000 the sessions leave
+// (recv's copy and the Write; no CRC: the board checks it), the window's updates acknowledging.
+static rns_t SMB, SMA;
+static uint8_t smb_t[16384], smb_r[8192], sma_t[4096], sma_r[16384];
+static struct { uint32_t file, https_us, app_ns, fed, read; uint64_t t0, next_chunk, cpu_free, cpu_busy, idle; bool done;
+                uint32_t ms, sessions, frames_up, frames_down; } SM;
+static size_t sm_down(void *ctx, uint8_t *d) {
+    size_t n = r_down(ctx, d);
+    return n ? n : rns_frame(&SMB, d, (uint32_t)(now_us / 1000));
+}
+static bool sm_up(void *ctx, const uint8_t *d, size_t n) {
+    if (n && d[0] == RN_STR_TAG) { SM.frames_up++; rns_input(&SMB, d, n, (uint32_t)(now_us / 1000)); return true; }
+    return r_up(ctx, d, n);
+}
+static void sm_board(void) {   // HTTPS: a chunk every https_us (prefetched), written as the channel's buffer takes it
+    while (SM.fed < SM.file && now_us >= SM.next_chunk) {
+        static uint8_t z[1024];
+        uint32_t k = SM.file - SM.fed < sizeof z ? SM.file - SM.fed : sizeof z;
+        uint32_t chunk_end = ((SM.fed / 16384u) + 1u) * 16384u;
+        if (k > chunk_end - SM.fed) k = chunk_end - SM.fed;
+        uint32_t w = rns_write(&SMB, z, k);
+        SM.fed += w;
+        if (SM.fed % 16384u == 0 && w) SM.next_chunk += SM.https_us;
+        if (w < k) break;
+    }
+}
+static void sm_pump(void) { pump_timed(); sm_board(); }
+static void sm_cpu(uint64_t until) {   // Transfer on the 68000 between sessions
+    uint64_t t = SM.cpu_free > now_us ? SM.cpu_free : now_us;
+    (void)until;
+    static uint8_t b[4096];
+    uint32_t k = rns_read(&SMA, b, sizeof b);
+    if (k) { SM.read += k; SM.cpu_free = t + (uint64_t)k * SM.app_ns / 1000u; SM.cpu_busy += (uint64_t)k * SM.app_ns / 1000u; }
+    if (!SM.done && SM.read >= SM.file && now_us >= SM.cpu_free) { SM.done = true; SM.ms = (uint32_t)((SM.cpu_free - SM.t0) / 1000); }
+}
+static void sm_turn(rn_client_t *c) {
+    static uint8_t tx[8][RN_MTU], rx[8][RN_MTU];
+    uint16_t txl[8], rxl[8];
+    bool sent[8];
+    int ntx = 0, nt = 0;
+    for (size_t n; ntx < 8 && (n = rns_frame(&SMA, tx[ntx], SM.frames_down)) != 0; ntx++) txl[ntx] = (uint16_t)n;
+    rnc_knock(c);
+    for (uint64_t w = now_us + RN_KNOCK_WAIT_US; now_us < w;) { sm_pump(); now_us += 20; }
+    c->knocked = true;
+    uint64_t s0 = now_us;
+    int nrx = rnc_turn(c, tx, txl, ntx, sent, rx, rxl, 8, 86, &nt);
+    SM.cpu_free += now_us - s0;   // (Disable(): Transfer stood still)
+    SM.sessions++;
+    for (int i = 0; i < ntx; i++) if (i >= nt || !sent[i]) rns_unsent(&SMA, tx[i]);
+    for (int i = 0; i < (nrx > 0 ? nrx : 0); i++) { SM.frames_down++; rns_input(&SMA, rx[i], rxl[i], SM.frames_down); }
+}
+static uint32_t sm_run(uint32_t file, uint32_t https_us, uint32_t app_ns_byte, unsigned *sessions, unsigned *ups) {
+    static rn_client_t c;
+    ping_setup(&c);
+    echo.up_fn = sm_up; echo.down_fn = sm_down;
+    pump = sm_pump;
+    model = true;
+    model_class[0] = 12; model_class[1] = 22; model_class[2] = 20;
+    memset(&SM, 0, sizeof SM);
+    SM.file = file; SM.https_us = https_us; SM.app_ns = app_ns_byte;
+    rns_init(&SMB, smb_t, sizeof smb_t, smb_r, sizeof smb_r, 5000);
+    rns_init(&SMA, sma_t, sizeof sma_t, sma_r, sizeof sma_r, 25);
+    SMA.lazy_ack = true;
+    rns_listen(&SMA);
+    SM.t0 = now_us; SM.next_chunk = now_us + https_us; SM.cpu_free = now_us;
+    rns_connect(&SMB, 1);
+    uint64_t next_vbl = now_us + 20000, want = now_us;
+    while (!SM.done && now_us - SM.t0 < 60000000u) {
+        if (now_us >= next_vbl) { next_vbl += 20000; if (now_us > want) want = now_us; }
+        if (now_us >= want) {
+            sm_turn(&c);
+            sm_cpu(0);
+            // as the device: work left (frames still coming, frames to send) -> the next turn MORE_US later, else the VBL
+            want = (c.more_down || rns_pending(&SMA) || rns_pending(&SMB) || SMB.t_nxt != SMB.t_end) ? now_us + 1000 + 1300 : next_vbl;
+            continue;
+        }
+        sm_pump();
+        sm_cpu(0);
+        now_us += 20;
+    }
+    model = false;
+    model_class[0] = model_class[1] = model_class[2] = 10;
+    pump = NULL;
+    echo.up_fn = r_up; echo.down_fn = r_down;
+    *sessions = SM.sessions; *ups = SM.frames_up;
+    return SM.ms ? file / SM.ms : 0;
+}
+static void t_stream_rate_model(void) {
+    // Transfer's 68000 time a KB without the CRC: recv's copy and the Write to RAM: (~4 ms a KB on chip RAM), and with
+    // it (the bench's ~60 ms a KB less Roadshow's share: ~30); HTTPS as the bench's (300 ms a 16 KB chunk) and with
+    // none (the link and the Amiga alone).
+    static const struct { const char *what; uint32_t https, app_ms_kb; } R[] = {
+        {"HTTPS 300 ms a chunk, Transfer 4 ms a KB (no CRC)", 300000, 4}, {"no HTTPS limit, Transfer 4 ms a KB (no CRC)", 1, 4},
+        {"HTTPS 300 ms a chunk, Transfer 30 ms a KB (its CRC kept)", 300000, 30},
+    };
+    for (unsigned i = 0; i < sizeof R / sizeof R[0]; i++) {
+        unsigned ses, ups;
+        uint32_t kbs = sm_run(200u * 1024u, R[i].https, R[i].app_ms_kb * 1000000u / 1024u, &ses, &ups);
+        printf("    file channel, %s: %lu KB/s (%lu ms), %u sessions, %u UPs; the 68000 in Transfer %lu ms\n", R[i].what,
+               (unsigned long)kbs, (unsigned long)SM.ms, ses, ups, (unsigned long)(SM.cpu_busy / 1000));
+        CHECK(SM.done && kbs > 0);
+        if (i == 0) CHECK(kbs >= 30 && ups < 150);   // well above TCP's 12-13 on the same model, and few UPs
+    }
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -2020,6 +2128,7 @@ int main(void) {
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
         {"the model calibrated to bench b76a82c7, and the offload options on it", t_tcp_calibrate},
+        {"file channel: a 200 KB file's rate on the model (the same link and A500+ costs as TCP's 12-13 KB/s)", t_stream_rate_model},
         {"file channel: the stream endpoint both ways, UPs lost, a frame not sent, FIN, a new connection, an old one's frame", t_stream_endpoint},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
