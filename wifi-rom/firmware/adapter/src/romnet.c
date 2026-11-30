@@ -26,6 +26,7 @@ void romnet_knock(romnet_t *r, const rom_entry_t *e, uint32_t us) {
     r->ov = romnet_overlay(e, &n);
     r->ovn = (uint16_t)n;
     r->k = 0;
+    if (r->t_end) { uint32_t g = us - r->t_end; r->st_gap[g < 6000 ? 0 : g < 25000 ? 1 : g < 110000 ? 2 : 3]++; }
     r->t_knock = r->t_last = us;
     if (!r->ov) {
         r->end = RN_END_NOWINDOW;
@@ -86,6 +87,7 @@ void romnet_down_arrived(romnet_t *r) {
 // a race, not a fault): refused all the same (the main board sends it again), not counted bad.
 static void down_end_as(romnet_t *r, bool ok, bool late) {
     if (!r->down_in) return;
+    if (!ok) { if (late) r->ref_late++; else r->ref_check++; }
     r->down_done = true;
     r->down_ok = ok;
     if (ok) { r->downs++; r->s_downs++; } else if (!late) { r->downbad++; r->s_downbad++; }
@@ -259,6 +261,14 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     r->state = RS_NONE;
     r->end = (uint8_t)why;
     down_end_as(r, false, late);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
+    if (opened) {
+        uint32_t f = (uint32_t)r->s_ups + r->s_downs;
+        r->st_us += us;
+        if (us > r->st_us_max) r->st_us_max = us;
+        r->st_frames += f;
+        if (f > r->st_frames_max) r->st_frames_max = f;
+    }
+    r->t_end = r->t_last | 1;
     // An UP frame the main board hasn't acked: let go now, so the link's other commands are answered again (their
     // answers go where it is). Dropped only if no answer took it out: the one just sent for a DOWN waiting (down_end
     // above) carries it too (bench 2026-11-30: every ping's UP was logged DROP, yet routed and answered).

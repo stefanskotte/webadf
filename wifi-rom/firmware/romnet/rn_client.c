@@ -116,6 +116,7 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
         c->rd(c, RN_SAY + RN_SAY_DOWNREQ);
         s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
     }
+    c->soon = s == RN_ST_DOWNSOON;   // (none yet, but the main board holds one: rnc_turn's more_down)
     if (s != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
     uint32_t n = 0, total = 0xffffffffu, sum = 0;
     for (unsigned p = 0;; p++) {
@@ -173,11 +174,15 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // the replies it makes at once among them (a ping of the gateway), so DOWNPOLL waits for those ("soon") and they
     // come in this session, not the next turn's (bench 2026-11-30: the reply refused at the LOCK, 31 ms a ping).
     if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
+    int last = RNC_NONE;
     for (int t = 0; nrx < rxmax && t < 32 && !(t && spent(c)); t++) {   // (one DOWNPOLL always: a reply waiting)
-        int d = rnc_down(c, rx[nrx], &l, true);
+        int d = last = rnc_down(c, rx[nrx], &l, true);
         if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;
         else if (d != RNC_DUP) break;
     }
+    // Stopped by the budget (or the room) while frames kept coming: more are likely waiting. The caller turns again
+    // soon, not at the next VBL (model 2026-11-30: two DOWNs a session, then a VBL's wait: 55 KB/s).
+    c->more_down = last == RNC_OK || last == RNC_DUP || (last == RNC_NONE && c->soon);
     rnc_close(c);
     c->budget_on = false;
     return nrx;

@@ -13,6 +13,8 @@
 #include "wf_log.h"
 #include "pico/time.h"
 #include "lwip/tcp.h"
+#include "lwip/stats.h"
+#include "lwip/priv/tcp_priv.h"   // TCP_SLOW_INTERVAL
 #include "lwip/netif.h"
 #include "lwip/ip_addr.h"
 #include <string.h>
@@ -157,6 +159,23 @@ static void t_raw_arm(void *ctx, as_raw_t *w) {
     T.raw = (w && w->got < w->total) ? w : NULL;   // an empty section (a resume at the end) is never armed
     net_radio_unlock();
 }
+void amiga_tcp_stats(amiga_tcp_stats_t *st) {
+    memset(st, 0, sizeof *st);
+    net_radio_lock();
+    struct tcp_pcb *p = T.pcb;
+    if (p && T.state == AS_SOCK_OPEN) {
+        st->open = true;
+        st->snd_wnd = p->snd_wnd; st->cwnd = p->cwnd; st->ssthresh = p->ssthresh; st->sndbuf = tcp_sndbuf(p);
+        st->queuelen = p->snd_queuelen; st->unacked = p->snd_nxt - p->lastack; st->nrtx = p->nrtx;
+        st->rto_ms = (uint32_t)p->rto * TCP_SLOW_INTERVAL; st->mss = p->mss; st->rcv_wnd = p->rcv_wnd;
+    }
+#if LWIP_STATS && TCP_STATS
+    st->xmit_all = lwip_stats.tcp.xmit;
+    st->drop_all = lwip_stats.tcp.drop;
+#endif
+    net_radio_unlock();
+}
+
 // lwIP's TCP_OOSEQ_BYTES_LIMIT hook (pnet_lwip_hooks.h), in lwIP's context: the Amiga's connection may queue
 // AS_UP_OOSEQ_BYTES of out-of-order data in the 16 KB heap; every other pcb (TLS) keeps lwIP's default, no limit.
 uint32_t amiga_tcp_ooseq_limit(const struct tcp_pcb *pcb) { return pcb == T.pcb ? AS_UP_OOSEQ_BYTES : 0xFFFFFFFFu; }

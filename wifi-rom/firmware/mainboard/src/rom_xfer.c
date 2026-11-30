@@ -11,6 +11,7 @@
 #include "pico/rand.h"
 #include "pico/time.h"
 #include "rom_xfer_ops.h"
+#include "rom_console.h"
 #include "net_nat.h"   // RN_NAT_AMIGA
 #include "romnet_router.h"
 #include "wf_log.h"
@@ -25,7 +26,14 @@ static __uninitialized_psram("xr") as_req_t s_req;
 static __uninitialized_psram("xt") uint8_t s_ring[AMIGA_TCP_RING_BYTES];
 
 static amiga_send_t s_send;
-static as_ops_t s_ops;
+static as_ops_t s_ops, s_http;   // s_http: the HTTPS ops untimed (s_ops' are timed: where a transfer's time goes)
+static int w_queue(void *x, char *b, int cap);
+static int w_chunk(void *x, const char *id, uint32_t off, uint32_t len, uint8_t *b);
+static int w_done(void *x, const char *id, const char *j);
+static int w_open(void *x, const char *j, char *r, int cap);
+static int w_upchunk(void *x, const char *id, uint32_t off, const uint8_t *b, uint32_t n, char *r, int cap);
+static int w_close(void *x, const char *id, const char *j, char *r, int cap);
+static void print_stats(void);
 static bool s_on;
 static uint32_t s_xfer_v, s_req_v;
 static bool s_xfer_seen, s_req_seen, s_standby;
@@ -55,9 +63,13 @@ bool rom_xfer_init(rom_client_t *c, const char *const *token) {
     wf_logf(WF_INFO, "transfer: board key %.4s%s", s_key_hex, stored ? "" : " (not stored: a new one next boot)");
     amiga_tcp_sock_ops(&s_ops, s_ring);
     rom_xfer_http_ops(&s_ops, c, token);
+    s_http = s_ops;   // the HTTPS ops, timed (where a transfer's time goes)
+    s_ops.fetch_queue = w_queue; s_ops.fetch_chunk = w_chunk; s_ops.post_done = w_done;
+    s_ops.upload_open = w_open; s_ops.upload_chunk = w_upchunk; s_ops.upload_close = w_close;
     as_init(&s_send, &s_ops, s_queue, s_chunk, &s_up);
     as_set_key(&s_send, s_key_hex);
     as_set_req(&s_send, &s_req);
+    rom_console_xfer_print = print_stats;
     s_on = true;
     return true;
 }
@@ -68,18 +80,39 @@ void rom_xfer_body_take(char *body) {
 
 // Each file's start and end with its rate, in the log (bench 2026-11-30: Transfer said 13-14 KB/s; this says what the
 // board saw): a file down (AS_FILE_SENT .. AS_AWAIT_OK) and up (AS_UP_OPEN .. AS_UP_CLOSE), by the engine's phase.
-static struct { int dir; uint32_t t0, size; char name[AS_ID_MAX + 1]; } s_f;   // dir: 0 none, 1 down, 2 up
+// And where its time went: in HTTPS requests (the web side), the rest the Amiga side; the longest gap between two of
+// the engine's ticks (the poll loop's other work holding it up). The last 8, for `rom xfer stats`.
+static struct { int dir; uint32_t t0, size, https_ms, https_n, tick_gap, t_tick; char name[AS_ID_MAX + 1]; } s_f;
+static rom_xfer_rec_t s_recs[8];
+static unsigned s_nrec;
 static uint32_t ms_now(void) { return to_ms_since_boot(get_absolute_time()); }
+
+// The HTTPS half, timed (each op is one request on the board's one connection).
+#define TIMED(call) do { uint32_t t_ = ms_now(); int r_ = (call); s_f.https_ms += ms_now() - t_; s_f.https_n++; return r_; } while (0)
+static int w_queue(void *x, char *b, int cap) { TIMED(s_http.fetch_queue(x, b, cap)); }
+static int w_chunk(void *x, const char *id, uint32_t off, uint32_t len, uint8_t *b) { TIMED(s_http.fetch_chunk(x, id, off, len, b)); }
+static int w_done(void *x, const char *id, const char *j) { TIMED(s_http.post_done(x, id, j)); }
+static int w_open(void *x, const char *j, char *r, int cap) { TIMED(s_http.upload_open(x, j, r, cap)); }
+static int w_upchunk(void *x, const char *id, uint32_t off, const uint8_t *b, uint32_t n, char *r, int cap) {
+    TIMED(s_http.upload_chunk(x, id, off, b, n, r, cap));
+}
+static int w_close(void *x, const char *id, const char *j, char *r, int cap) { TIMED(s_http.upload_close(x, id, j, r, cap)); }
 static void observe(void) {
     as_phase_t ph = s_send.phase;
     int dir = ph >= AS_FILE_SENT && ph <= AS_AWAIT_OK ? 1 : ph >= AS_UP_OPEN && ph <= AS_UP_CLOSE ? 2 : 0;
     if (dir == s_f.dir) return;
     if (s_f.dir) {
         uint32_t ms = ms_now() - s_f.t0;
-        wf_logf(WF_INFO, "transfer: %s %.12s %lu bytes in %lu ms: %lu KB/s", s_f.dir == 1 ? "to the Amiga" : "from the Amiga",
-                s_f.name, (unsigned long)s_f.size, (unsigned long)ms, (unsigned long)(ms ? s_f.size / ms : 0));
+        wf_logf(WF_INFO, "transfer: %s %.12s %lu bytes in %lu ms: %lu KB/s (HTTPS %lu ms in %lu, the longest tick gap %lu ms)",
+                s_f.dir == 1 ? "to the Amiga" : "from the Amiga", s_f.name, (unsigned long)s_f.size, (unsigned long)ms,
+                (unsigned long)(ms ? s_f.size / ms : 0), (unsigned long)s_f.https_ms, (unsigned long)s_f.https_n,
+                (unsigned long)s_f.tick_gap);
+        rom_xfer_rec_t *r = &s_recs[s_nrec++ % 8];
+        r->dir = s_f.dir; r->bytes = s_f.size; r->ms = ms; r->https_ms = s_f.https_ms; r->https_n = s_f.https_n;
+        r->tick_gap = s_f.tick_gap;
     }
     s_f.dir = dir;
+    s_f.https_ms = s_f.https_n = s_f.tick_gap = 0;
     if (dir) {
         s_f.t0 = ms_now();
         s_f.size = dir == 1 ? s_send.size : s_up.size;
@@ -91,6 +124,9 @@ static void observe(void) {
 
 void rom_xfer_tick(void) {
     if (!s_on) return;
+    uint32_t t = ms_now();
+    if (s_f.dir && t - s_f.t_tick > s_f.tick_gap) s_f.tick_gap = t - s_f.t_tick;
+    s_f.t_tick = t;
     bool net_on = romnet_router_on();
     // The Amiga is always 10.42.0.2 on romnet (romnet_proto.h); Network "on" is the router's `rom net on`.
     as_set_inputs(&s_send, net_on, net_on ? RN_NAT_AMIGA : 0, s_xfer_v);
@@ -130,4 +166,31 @@ const char *rom_xfer_up_key(void) {
     memcpy(k, s_key_hex, 4);
     k[4] = 0;
     return k;
+}
+
+unsigned rom_xfer_recs(rom_xfer_rec_t *out, unsigned max) {
+    unsigned n = s_nrec < 8 ? s_nrec : 8, k = 0;
+    for (unsigned i = 0; i < n && k < max; i++) out[k++] = s_recs[(s_nrec - 1 - i) % 8];   // newest first
+    return k;
+}
+
+// `rom xfer stats`, Transfer's side (rom_console_xfer_print): the last files, newest first, and TCP to the Amiga now.
+static void print_stats(void) {
+    rom_xfer_rec_t r[8];
+    unsigned n = rom_xfer_recs(r, 8);
+    if (!n) printf("transfer: no file yet\n");
+    for (unsigned i = 0; i < n; i++)
+        printf("transfer: %s %lu bytes in %lu ms, %lu KB/s: HTTPS %lu ms in %lu requests, the Amiga side %lu ms; longest tick gap %lu ms\n",
+               r[i].dir == 1 ? "to the Amiga" : "from the Amiga", (unsigned long)r[i].bytes, (unsigned long)r[i].ms,
+               (unsigned long)(r[i].ms ? r[i].bytes / r[i].ms : 0), (unsigned long)r[i].https_ms, (unsigned long)r[i].https_n,
+               (unsigned long)(r[i].ms - (r[i].https_ms < r[i].ms ? r[i].https_ms : r[i].ms)), (unsigned long)r[i].tick_gap);
+    amiga_tcp_stats_t t;
+    amiga_tcp_stats(&t);
+    if (!t.open) printf("transfer: tcp: not connected (rx %c); lwIP TCP %lu sent, %lu dropped\n", as_rx(&s_send),
+                        (unsigned long)t.xmit_all, (unsigned long)t.drop_all);
+    else printf("transfer: tcp: Amiga window %lu, cwnd %lu (ssthresh %lu), %lu unacked, %lu queued segs, send buffer free %lu, "
+                "mss %lu, rto %lu ms, retries now %lu, our window %lu; lwIP TCP %lu sent, %lu dropped\n",
+                (unsigned long)t.snd_wnd, (unsigned long)t.cwnd, (unsigned long)t.ssthresh, (unsigned long)t.unacked,
+                (unsigned long)t.queuelen, (unsigned long)t.sndbuf, (unsigned long)t.mss, (unsigned long)t.rto_ms,
+                (unsigned long)t.nrtx, (unsigned long)t.rcv_wnd, (unsigned long)t.xmit_all, (unsigned long)t.drop_all);
 }

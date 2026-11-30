@@ -1132,7 +1132,7 @@ static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint
         if (us > *max_us) *max_us = us;
         if (k < 0) k = 0;
         bool more;
-        if (down) { done += k; more = k == 8; } else { for (int i = 0; i < nt; i++) done += sent[i]; more = nt < ntx || ntx == 8; }
+        if (down) { done += k; more = k == 8 || c->more_down; } else { for (int i = 0; i < nt; i++) done += sent[i]; more = nt < ntx || ntx == 8; }   // (as the device)
         next = now_us + (more ? 4000 : 20000 - (now_us - s0) % 20000);
     }
     uint32_t ms = (uint32_t)((now_us - t0) / 1000);
@@ -1146,6 +1146,14 @@ static void t_device_session_budget(void) {
     uint32_t down0 = dev_bulk(&c, true, 96, 0, &md0);
     ping_setup(&c); model = true;
     uint32_t down1 = dev_bulk(&c, true, 96, 86, &md1);
+    // the figures `rom xfer stats` shows, on the model (NET STATS: romnet.h)
+    printf("    down, the adapter's figures: %lu sessions, %lu us average (longest %lu), %lu frames (most %lu); gaps %lu/%lu/%lu/%lu; "
+           "refused %lu none, %lu busy, %lu late, %lu check\n", (unsigned long)R->sessions,
+           (unsigned long)(R->sessions ? R->st_us / R->sessions : 0), (unsigned long)R->st_us_max, (unsigned long)R->st_frames,
+           (unsigned long)R->st_frames_max, (unsigned long)R->st_gap[0], (unsigned long)R->st_gap[1], (unsigned long)R->st_gap[2],
+           (unsigned long)R->st_gap[3], (unsigned long)R->ref_none, (unsigned long)R->ref_busy, (unsigned long)R->ref_late,
+           (unsigned long)R->ref_check);
+    CHECK(R->st_frames >= 96 && R->st_us_max > 0 && R->st_gap[0] > 0);   // (follow-on turns: gaps under 6 ms)
     ping_setup(&c); model = true;
     uint32_t up0 = dev_bulk(&c, false, 96, 0, &mu0);
     ping_setup(&c); model = true;

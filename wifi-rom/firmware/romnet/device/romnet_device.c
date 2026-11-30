@@ -257,7 +257,7 @@ static void turn(void) {
     Disable();
     for (int i = ntx - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
     Enable();
-    b->more = ntried < ntx || (room > 0 && nrx == room);   // (all room filled: more may be waiting down)
+    b->more = ntried < ntx || (room > 0 && nrx == room) || b->c.more_down;   // (writes left, or DOWNs still coming)
     ntx = ntried;
     // The results: the writes replied to, the datagrams to the reads waiting.
     for (int i = 0; i < ntx; i++) {

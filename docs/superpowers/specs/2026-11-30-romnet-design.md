@@ -490,7 +490,13 @@ frames of ACKs.
    - The adapter takes a DOWN from the knock on, so the knock wait covers the main board's POLL.
    - Host model: Disable() at most 8.4 ms down and 8.9 ms up a session; 55 KB/s down and 85 KB/s up.
    - What bounds the rate down: about two DOWNs fit a session (~2 ms each on the link). Raising it means more per
-     session (a longer budget) or more sessions (a shorter gap), both against the 68000's time for everything else. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+     session (a longer budget) or more sessions (a shorter gap), both against the 68000's time for everything else.
+7. **Bench of 61b0a9c8: still ~13 KB/s.** The model's own session figures (the adapter's new counters) showed the
+   follow-on turns weren't happening. A session that took two DOWNs and ran out of budget looked like a session with no
+   more work, so the next turn waited for the VBL. rnc_turn now reports `more_down` (its last DOWNPOLL brought a frame,
+   or said the main board holds one), and the device turns again 4 ms later. Model: 89 KB/s down and 85 KB/s up;
+   Disable() at most 8.4 ms. `rom xfer stats` shows on the real system where the time goes: the sessions and their
+   gaps, refusals by why, each file's HTTPS time against its Amiga time, and the TCP connection's state. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
 
 ### Proof
 - Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the

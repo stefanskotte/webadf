@@ -51,6 +51,8 @@ def main():
             pass                        # the port went with the reboot
         print("main board rebooting into BOOTSEL")
         return
+    # Line by line even into a pipe or a file (bench 2026-11-30: `mb.py -f > log` held its lines back).
+    sys.stdout.reconfigure(line_buffering=True)
     fd = open_port()
     drain(fd, 0.2)
     if args == ["-f"]:
@@ -63,6 +65,7 @@ def main():
         # result", linkspeed with its "from the adapter" line)
         quiet = 20.0 if "netspike" in line or "linkspeed" in line else 1.5 if "restart" in line or "menu" in line else 0.6
         sys.stdout.write(drain(fd, quiet=quiet, limit=90.0 if "netspike" in line or "linkspeed" in line else 30.0))
+        sys.stdout.flush()
 
 
 if __name__ == "__main__":

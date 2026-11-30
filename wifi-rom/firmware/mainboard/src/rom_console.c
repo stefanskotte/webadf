@@ -192,6 +192,7 @@ static void cmd_linkspeed(int port, const char *p) {
 static net_echo_t s_echo;
 #define NETECHO_POLL_MS 200   // a POLL with a DOWN frame waits for the Amiga to take it: a few ms
 
+static void cmd_xfer(int port);
 static void cmd_netecho(int port, const char *p) {
     while_spaces(&p);
     if (!strcmp(p, "on")) {
@@ -216,7 +217,7 @@ static void cmd_netecho(int port, const char *p) {
                (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.dups,
                (unsigned long)s_echo.upbad, (unsigned long)s_echo.refused, (unsigned long)s_echo.dropped,
                (unsigned long)s_echo.errors);
-        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[40];
+        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[96];   // (82 bytes from romnet phase 5)
         size_t got;
         link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
         if (s || got < 30) { printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "short answer"); return; }
@@ -270,6 +271,35 @@ static void cmd_net(int port, const char *p) {
     } else {
         printf("usage: rom [a|b] net on|off|stats\n");
     }
+}
+
+void (*rom_console_xfer_print)(void);
+
+// rom xfer stats: where a transfer's time goes (romnet spec phase 5; bench 2026-11-30, Transfer at 13 KB/s). The link
+// (the pump's POLLs, DOWNs delivered and refused), the adapter's sessions (length, frames, the gaps between them, the
+// refusals by why), then Transfer's side (rom_xfer.c: each file's split between HTTPS and the Amiga, TCP's state).
+static void cmd_xfer(int port) {
+    printf("rom %c: link: %lu polls, %lu up, %lu down delivered, %lu refused, %lu link errors\n", 'A' + port,
+           (unsigned long)s_echo.polls, (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.refused,
+           (unsigned long)s_echo.errors);
+    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[96];
+    size_t got;
+    link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
+    if (s || got < 34 + 48) {
+        printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "no session figures (its firmware is older)");
+    } else {
+        uint32_t v[12];
+        for (int i = 0; i < 12; i++) { const uint8_t *b = a + 34 + 4 * i; v[i] = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
+        uint32_t n = a[4] | a[5] << 8 | a[6] << 16 | (uint32_t)a[7] << 24;   // sessions
+        printf("rom %c: sessions: %lu, %lu us on average (longest %lu), %lu.%lu frames on average (most %lu)\n", 'A' + port,
+               (unsigned long)n, (unsigned long)(n ? v[0] / n : 0), (unsigned long)v[1], (unsigned long)(n ? v[2] / n : 0),
+               (unsigned long)(n ? v[2] * 10 / n % 10 : 0), (unsigned long)v[3]);
+        printf("rom %c: gaps between sessions: %lu under 6 ms (follow-on turns), %lu under 25 (a VBL), %lu under 110, %lu more\n",
+               'A' + port, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6], (unsigned long)v[7]);
+        printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (after the last ask), %lu check\n", 'A' + port,
+               (unsigned long)v[8], (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11]);
+    }
+    if (rom_console_xfer_print) rom_console_xfer_print();
 }
 
 static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
@@ -453,6 +483,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "linkspeed", 9) && (p[9] == ' ' || p[9] == 0)) cmd_linkspeed(port, p + 9);
     else if (!strncmp(p, "netecho", 7) && (p[7] == ' ' || p[7] == 0)) cmd_netecho(port, p + 7);
     else if (!strncmp(p, "net", 3) && (p[3] == ' ' || p[3] == 0)) cmd_net(port, p + 3);
+    else if (!strncmp(p, "xfer", 4) && (p[4] == ' ' || p[4] == 0)) cmd_xfer(port);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

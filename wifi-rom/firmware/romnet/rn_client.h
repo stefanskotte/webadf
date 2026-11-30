@@ -30,6 +30,8 @@ typedef struct rn_client {
     unsigned clk_last;
     uint32_t clk, deadline;
     bool budget_on;
+    bool more_down;   // rnc_turn: the budget cut it short while DOWNs kept coming: turn again soon
+    bool soon;        // rnc_down's last answer: none yet, but the main board holds one (DOWNSOON)
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).

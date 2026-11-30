@@ -45,6 +45,12 @@ typedef struct {
     uint32_t knocks, sessions, ups, upbad, downs, downbad, strays, updrop;
     // this session's, for its log line
     uint16_t s_ups, s_upbad, s_downs, s_downbad, s_nodown, s_busy;
+    // Where a transfer's time goes (bench 2026-11-30; NET STATS, `rom xfer stats`): sessions opened, their length
+    // (us: sum, longest), frames moved (sum, most in one), the gap from a session's end to the next knock (< 6 ms: the
+    // driver's 4 ms follow-on turns; < 25: a VBL; < 110: every fifth VBL; more), and the DOWNs refused by why: no
+    // session, another DOWN in, the session locked before it was asked for (late), its check.
+    uint32_t st_us, st_us_max, st_frames, st_frames_max, st_gap[4], t_end;
+    uint32_t ref_none, ref_busy, ref_late, ref_check;
 } romnet_t;
 
 // Where the overlay goes in image e (romnet_proto.h rn_overlay): its first word, *n its length; 0 if none.

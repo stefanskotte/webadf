@@ -838,6 +838,10 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             *(volatile uint8_t *)p++ = r->state;
             *(volatile uint8_t *)p++ = r->end;
             p = put32(p, r->updrop);
+            // (after updrop: where the time goes; romnet.h)
+            const uint32_t w[12] = {r->st_us, r->st_us_max, r->st_frames, r->st_frames_max, r->st_gap[0], r->st_gap[1],
+                                    r->st_gap[2], r->st_gap[3], r->ref_none, r->ref_busy, r->ref_late, r->ref_check};
+            for (int i = 0; i < 12; i++) p = put32(p, w[i]);
             break;
         }
         if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;
@@ -858,6 +862,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             }
             r->down_done = true;   // refused, answered now
             r->down_ok = false;
+            if (!good) r->ref_check++; else if (r->state < RS_UNLOCK) r->ref_none++; else r->ref_busy++;
         }
         *plen = net_answer();
         return ST_OK;

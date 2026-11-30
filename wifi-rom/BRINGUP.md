@@ -544,3 +544,17 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     8.9 ms up (31 ms with no budget, and 60-90 ms on the bench); 55 KB/s down and 85 KB/s up; the gateway ping still 4 ms.
   - "down 8 bad 1" is the DOWN that arrives after a session's last DOWNPOLL, refused at the LOCK and sent again; the
     adapter from 9aa77d03 on doesn't count it bad (the bench adapter was b7262f5d).
+- Bench of 61b0a9c8 (both boards flashed): still 12-13 KB/s both ways; "263 refused" against 440 delivered; 1711
+  sessions for ~700 frames. On the host model the adapter's new session figures showed the reason. With the budget a
+  session takes about two DOWNs, but the driver counted work as left only when a session filled all 8 slots, so every
+  next turn waited for the VBL (gaps all ~20 ms): two frames per 20 ms. Now a session cut short while DOWNs keep
+  coming (the last DOWNPOLL brought one, or said "soon") turns again 4 ms later. Model: 89 KB/s down, 85 KB/s up,
+  Disable() at most 8.4 ms a session, gaps all under 6 ms. The model also refuses one DOWN a session for "no session":
+  the main board still has the session open from the answer before its LOCK and sends a DOWN that arrives between
+  sessions. It is sent again at the next knock, costing idle link time only.
+- Diagnostics for the next bench, in one command: `rom xfer stats` prints the link (POLLs, DOWNs delivered and
+  refused); the adapter's sessions (count, length average and longest, frames average and most, the gaps between
+  sessions in four buckets: under 6 ms are the driver's follow-on turns, under 25 a VBL; DOWNs refused by why: no
+  session, another in, late, check); each of the last 8 files (bytes, ms, KB/s, the ms in HTTPS requests against the
+  Amiga side, the longest gap between Transfer's engine ticks); and TCP to the Amiga now (its window, cwnd, unacked,
+  segments queued, rto, retries; lwIP's TCP sent and dropped). tools/mb.py now writes line by line into a pipe or a file.

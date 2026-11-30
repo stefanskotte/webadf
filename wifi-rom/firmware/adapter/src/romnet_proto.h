@@ -143,7 +143,8 @@ static inline unsigned long rn_overlay(unsigned (*word)(void *ctx, unsigned long
  *      -> flags u8 (RN_NF_*), useq u8, ulen u16, then with RN_NF_UP data[ulen] and crc u32 (CRC-32 of useq and data,
  *         the Amiga's own, checked by the adapter).
  *   0x19 2 STATS -> knocks, sessions, ups, upbad, downs, downbad, strays (u32 each), state u8, end u8, updrop u32 (UP
- *      frames dropped at a session's end, not taken)
+ *      frames dropped at a session's end, not taken), then (romnet phase 5) session us sum, longest, frames sum, most,
+ *      gaps < 6 ms, < 25, < 110, more, DOWNs refused for no session, another in, late, check (u32 each)
  * Other commands answer BUSY only while a session is open (their answers would go where the UP frame is written): a
  * few ms at a time while a driver runs, a second at the most. An UP frame not taken by the session's end is dropped.
  */
