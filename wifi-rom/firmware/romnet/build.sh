@@ -18,6 +18,23 @@ docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
     -o romnet/build/romnettest romnet/romnettest.c romnet/rn_client.c
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -fomit-frame-pointer -nostartfiles -I adapter/src \
     -I romnet -s -o romnet/build/romnet.device romnet/device/romnet_device.c romnet/rn_client.c'
+# Nothing a session runs may be in ROM (session_check.py: a library call, or libnix's 32-bit multiply/divide helpers, which
+# call utility.library; bench 2026-11-30). Each object's listing, checked from the functions its sessions start at.
+docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
+  cd romnet/build
+  for f in romnettest rn_client device/romnet_device; do
+    m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -fomit-frame-pointer -I ../../adapter/src -I .. -c -o check.o ../$f.c
+    m68k-amigaos-objdump -dr check.o > $(basename $f).dis
+  done
+  m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -I ../../adapter/src -I .. -o check ../romnettest.c ../rn_client.c
+  m68k-amigaos-objdump -dr check > romnettest-linked.dis
+  m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -fomit-frame-pointer -nostartfiles -I ../../adapter/src -I .. -o check \
+    ../device/romnet_device.c ../rn_client.c
+  m68k-amigaos-objdump -dr check > romnet_device-linked.dis
+  rm check.o check'
+python3 "$here/session_check.py" "$out/romnettest.dis" "$out/romnettest-linked.dis" '^_(ses_|pc_)'
+python3 "$here/session_check.py" "$out/rn_client.dis" "$out/romnettest-linked.dis" '.'
+python3 "$here/session_check.py" "$out/romnet_device.dis" "$out/romnet_device-linked.dis" '^_(ses_|c_)'
 printf 'romnettest %s\nromnettest %s stream\n' "$frames" "$streamed" > "$out/startup-sequence"
 rm -f "$out/romnettest.adf"
 xdftool "$out/romnettest.adf" create + format romnettest + boot install \

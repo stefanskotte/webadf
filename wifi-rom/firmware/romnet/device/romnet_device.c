@@ -173,6 +173,33 @@ extern void vbl_server(void);
 __asm(".text\n.even\n_vbl_server:\n movem.l d2-d7/a2-a4,-(sp)\n jsr _vbl_c\n movem.l (sp)+,d2-d7/a2-a4\n moveq #0,d0\n rts\n");
 
 // One turn: the writes in, one session, the results out.
+// One session: the writes UP, the waiting datagrams DOWN (up to RX_MAX). Called under Disable(): nothing it reaches may be
+// in ROM (no library call, no libnix 32-bit multiply or divide helper); build.sh checks the code. Returns how many came.
+static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *sent) {
+    int nrx = 0;
+    if (rnc_open(&b->c)) {
+        for (int i = 0; i < ntx; i++) {
+            for (int t = 0; t < 40; t++) {
+                int u = rnc_up(&b->c, b->tx[i], (unsigned)b->tx_ior[i]->ios2_DataLength);
+                if (u == RNC_OK) { sent[i] = TRUE; break; }
+                if (u == RNC_LOST) break;
+                if (u == RNC_BUSY && nrx < RX_MAX) {   // (the last UP on the link: take a DOWN meanwhile)
+                    unsigned l;
+                    if (rnc_down(&b->c, b->rx[nrx], &l, TRUE) == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
+                }
+            }
+        }
+        for (int t = 0; nrx < RX_MAX && t < 32; t++) {
+            unsigned l;
+            int d = rnc_down(&b->c, b->rx[nrx], &l, TRUE);
+            if (d == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
+            else if (d != RNC_DUP) break;
+        }
+        rnc_close(&b->c);
+    }
+    return nrx;
+}
+
 static void turn(void) {
     struct rnbase *b = RB;
     int ntx = 0, nrx = 0;
@@ -198,28 +225,9 @@ static void turn(void) {
         return;
     }
     BOOL sent[TX_MAX] = {0};
-    // The session: nothing in ROM from here to the Enable().
+    // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
     Disable();
-    if (rnc_open(&b->c)) {
-        for (int i = 0; i < ntx; i++) {
-            for (int t = 0; t < 40; t++) {
-                int u = rnc_up(&b->c, b->tx[i], (unsigned)b->tx_ior[i]->ios2_DataLength);
-                if (u == RNC_OK) { sent[i] = TRUE; break; }
-                if (u == RNC_LOST) break;
-                if (u == RNC_BUSY && nrx < RX_MAX) {   // (the last UP on the link: take a DOWN meanwhile)
-                    unsigned l;
-                    if (rnc_down(&b->c, b->rx[nrx], &l, TRUE) == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
-                }
-            }
-        }
-        for (int t = 0; nrx < RX_MAX && t < 32; t++) {
-            unsigned l;
-            int d = rnc_down(&b->c, b->rx[nrx], &l, TRUE);
-            if (d == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
-            else if (d != RNC_DUP) break;
-        }
-        rnc_close(&b->c);
-    }
+    nrx = ses_turn(b, ntx, sent);
     Enable();
     // The results: the writes replied to, the datagrams to the reads waiting.
     for (int i = 0; i < ntx; i++) {

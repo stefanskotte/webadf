@@ -189,11 +189,13 @@ static void make_frame(ULONG k, UWORD len) {
     w_up[1] = len;
 }
 
-static int echo_once(ULONG k, UWORD len) {
-    make_frame(k, len);
+// Each session's body is a function of its own, ses_*, called between the Disable() and the Enable(): build.sh checks that
+// nothing they reach (nor the rn_client callbacks, pc_*) calls a library or a libnix helper (all ROM code; see hsync()).
+#define SESSION __attribute__((noinline))
+
+static SESSION int ses_echo(UWORD len) {
     int r = R_OK;
-    Disable();
-    if (!unlock()) { r = R_NOSESSION; goto out_nolock; }
+    if (!unlock()) return R_NOSESSION;
     int u = 3;
     for (int t = 0; t < 40 && (u == 3 || u == 1); t++) { w_up[0] = useq; u = up(w_up, NULL); if (u == 3) lines(8); }
     if (u != 0) { r = R_UP; goto out; }
@@ -208,7 +210,13 @@ static int echo_once(ULONG k, UWORD len) {
     if (w_down[1] != len || memcmp(w_down + 2, w_up + 2, len)) r = R_WRONG;
 out:
     lock();
-out_nolock:
+    return r;
+}
+
+static int echo_once(ULONG k, UWORD len) {
+    make_frame(k, len);
+    Disable();
+    int r = ses_echo(len);
     Enable();
     return r;
 }
@@ -227,7 +235,11 @@ static ULONG tod(ULONG base) {
 }
 static ULONG hsync(void) { return tod(0xBFD000); }
 static ULONG vsync(void) { return tod(0xBFE001); }
-static ULONG session_ms;   // the time inside the stream's sessions, summed (CIA-B, each one under Disable())
+static ULONG session_ticks;   // the time inside the stream's sessions, summed, in CIA-B ticks (each one under Disable())
+// NOTHING INSIDE A SESSION MAY DIVIDE OR MULTIPLY 32-BIT NUMBERS: the 68000 has no instruction for it, and libnix's
+// helpers (__udivsi3, __umodsi3, __mulsi3) call utility.library, in ROM: a read outside the session's words, which ends
+// it (bench 2026-11-30: every ping's session closed ~1 ms in). Ticks are compared and added inside; ms come after the
+// Enable(). build.sh checks the code for it.
 
 #define WIN 4
 #define MAXN 8192
@@ -239,58 +251,69 @@ static UWORD resend[WIN];
 // first word and checked by its sum: a duplicate (an echo the main board sent again, its "delivered" answer lost) is
 // ignored; a frame whose echo its session ended without goes again in the next. Before its LOCK the driver waits for
 // its last UP to be taken (UPWAIT). Returns the frames echoed right; *wrong, *again, *sessions.
-static ULONG stream(ULONG n, ULONG *wrong, ULONG *again, ULONG *sessions) {
-    ULONG got = 0, next = 0;
-    int nfl = 0, nres = 0;
-    *wrong = *again = 0;
-    if (n > MAXN) n = MAXN;
-    for (ULONG z = 0; got < n && z < n / 8 + 40; z++) {
-        Disable();
-        if (!unlock()) { Enable(); lines(50); continue; }
-        (*sessions)++;
-        ULONG t0 = hsync();
-        for (;;) {
-            ULONG t = (hsync() - t0) & 0xFFFFFF;
-            int sending = t < 7800 && (nres || next < n);   // (7800 lines: 0.5 s)
-            if ((!sending && nfl == 0) || t > 11000) break;  // (well inside the session's 1 s)
-            if (sending && nfl < WIN) {
-                UWORD k = nres ? resend[0] : (UWORD)next;
-                w_up[0] = useq;
-                w_up[2] = k;   // (the frame's number in its first word: its echo is found by it)
-                ULONG ds;
-                if (up(w_up, &ds) == 0) {
-                    fl[nfl].k = k;
-                    fl[nfl].sum = ds;
-                    nfl++;
-                    if (nres) { for (int i = 1; i < nres; i++) resend[i - 1] = resend[i]; nres--; } else next++;
-                    useq++;
-                }
-            }
-            if (down(1) == 0) {
-                UWORD k = w_down[2];
-                int i = 0;
-                while (i < nfl && fl[i].k != k) i++;
-                if (i < nfl) {
-                    if (w_down[1] == RN_MTU && down_dsum == fl[i].sum) { got++; done[k] = 1; } else (*wrong)++;
-                    fl[i] = fl[--nfl];
-                } else {
-                    (*again)++;   // a duplicate, or an echo of a frame since sent again: its number says
-                }
+static ULONG got, next, n_want, wrong_n, again_n;
+static int nfl, nres;
+
+static SESSION int ses_stream(void) {
+    if (!unlock()) return 0;
+    ULONG n = n_want;
+    ULONG t0 = hsync();
+    for (;;) {
+        ULONG t = (hsync() - t0) & 0xFFFFFF;
+        int sending = t < 7800 && (nres || next < n);   // (7800 lines: 0.5 s)
+        if ((!sending && nfl == 0) || t > 11000) break;  // (well inside the session's 1 s)
+        if (sending && nfl < WIN) {
+            UWORD k = nres ? resend[0] : (UWORD)next;
+            w_up[0] = useq;
+            w_up[2] = k;   // (the frame's number in its first word: its echo is found by it)
+            ULONG ds;
+            if (up(w_up, &ds) == 0) {
+                fl[nfl].k = k;
+                fl[nfl].sum = ds;
+                nfl++;
+                if (nres) { for (int i = 1; i < nres; i++) resend[i - 1] = resend[i]; nres--; } else next++;
+                useq++;
             }
         }
-        session_ms += rn_hsync_ms(t0, hsync());
-        rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK (else it would be dropped)
-        poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
-        lock();
+        if (down(1) == 0) {
+            UWORD k = w_down[2];
+            int i = 0;
+            while (i < nfl && fl[i].k != k) i++;
+            if (i < nfl) {
+                if (w_down[1] == RN_MTU && down_dsum == fl[i].sum) { got++; done[k] = 1; } else wrong_n++;
+                fl[i] = fl[--nfl];
+            } else {
+                again_n++;   // a duplicate, or an echo of a frame since sent again: its number says
+            }
+        }
+    }
+    session_ticks += (hsync() - t0) & 0xFFFFFFul;
+    rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK (else it would be dropped)
+    poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
+    lock();
+    return 1;
+}
+
+static ULONG stream(ULONG n, ULONG *wrong, ULONG *again, ULONG *sessions) {
+    got = next = wrong_n = again_n = 0;
+    nfl = nres = 0;
+    if (n > MAXN) n = MAXN;
+    n_want = n;
+    for (ULONG z = 0; got < n && z < n / 8 + 40; z++) {
+        Disable();
+        int open = ses_stream();
         Enable();
+        if (!open) { lines(50); continue; }
+        (*sessions)++;
         for (int i = 0; i < nfl; i++) if (!done[fl[i].k] && nres < WIN) resend[nres++] = fl[i].k;   // again, next session
         nfl = 0;
     }
+    *wrong = wrong_n;
+    *again = again_n;
     return got;
 }
 
-static void tell(ULONG frames, ULONG ok, ULONG bad) {
-    Disable();
+static SESSION void ses_tell(ULONG frames, ULONG ok, ULONG bad) {
     if (unlock()) {
         rd(RN_SAY + RN_SAY_RESULT);
         rd(RN_WIN + (frames > 65535 ? 65535 : frames));
@@ -298,6 +321,11 @@ static void tell(ULONG frames, ULONG ok, ULONG bad) {
         rd(RN_WIN + (bad > 65535 ? 65535 : bad));
         lock();
     }
+}
+
+static void tell(ULONG frames, ULONG ok, ULONG bad) {
+    Disable();
+    ses_tell(frames, ok, bad);
     Enable();
 }
 
@@ -319,6 +347,28 @@ static UWORD ip_sum(const UBYTE *b, ULONG n) {
     return (UWORD)~s;
 }
 
+static rn_client_t pc;
+static UBYTE p[RN_MTU], in[RN_MTU];
+
+// One echo request up and its reply waited for, up to 900 ms: *t0, *t1 the CIA-B ticks it began and ended at (0: no session).
+static SESSION int ses_ping(ULONG k, ULONG *t0, ULONG *t1) {
+    int got = 0;
+    if (!rnc_open(&pc)) return 0;
+    *t0 = hsync();
+    int u = RNC_BUSY;
+    for (int t = 0; t < 50 && (u == RNC_BUSY || u == RNC_BAD); t++) u = rnc_up(&pc, p, 60);
+    while (u == RNC_OK && !got && ((hsync() - *t0) & 0xFFFFFFul) < 14063) {   // (900 ms in 64 us ticks: no division)
+        unsigned len;
+        if (rnc_down(&pc, in, &len, FALSE) == RNC_OK && len >= 28 && in[9] == 1 && in[20] == 0 && in[24] == 0x52 &&
+            in[25] == 0x4E && in[26] == (UBYTE)(k >> 8) && in[27] == (UBYTE)k)
+            got = 1;
+    }
+    *t1 = hsync();
+    rnc_close(&pc);
+    if (!*t0) *t0 = 1;   // (0 means no session)
+    return got;
+}
+
 static int ping(const char *host, ULONG count) {
     unsigned a[4];
     if (sscanf(host, "%u.%u.%u.%u", &a[0], &a[1], &a[2], &a[3]) != 4 || a[0] > 255 || a[1] > 255 || a[2] > 255 || a[3] > 255) {
@@ -326,15 +376,14 @@ static int ping(const char *host, ULONG count) {
         return 20;
     }
     ULONG dst = (ULONG)a[0] << 24 | (ULONG)a[1] << 16 | (ULONG)a[2] << 8 | a[3];
-    static rn_client_t c;
-    memset(&c, 0, sizeof c);
-    c.rd = pc_rd;
-    c.line = pc_line;
-    c.up_words = pc_up;
-    c.down_words = pc_down;
-    if (!rnc_init(&c, rom_is_256())) { printf("romnettest: this Kickstart has no overlay for romnet: it can't run here\n"); return 20; }
+    rn_client_t *c = &pc;
+    memset(c, 0, sizeof *c);
+    c->rd = pc_rd;
+    c->line = pc_line;
+    c->up_words = pc_up;
+    c->down_words = pc_down;
+    if (!rnc_init(c, rom_is_256())) { printf("romnettest: this Kickstart has no overlay for romnet: it can't run here\n"); return 20; }
     printf("romnettest: PING %s from 10.42.0.2 over romnet (the main board's router: rom net on)\n", host);
-    static UBYTE p[RN_MTU], in[RN_MTU];
     ULONG ok = 0;
     for (ULONG k = 0; k < count; k++) {
         memset(p, 0, 60);
@@ -345,23 +394,11 @@ static int ping(const char *host, ULONG count) {
         p[20] = 8; p[24] = 0x52; p[25] = 0x4E; p[26] = (UBYTE)(k >> 8); p[27] = (UBYTE)k;
         for (int i = 28; i < 60; i++) p[i] = (UBYTE)('a' + i % 26);
         UWORD ic = ip_sum(p + 20, 40); p[22] = (UBYTE)(ic >> 8); p[23] = (UBYTE)ic;
-        int got = 0;
-        ULONG ms = 0, t0 = 0;
+        ULONG t0 = 0, t1 = 0;
         Disable();
-        if (rnc_open(&c)) {
-            t0 = hsync();
-            int u = RNC_BUSY;
-            for (int t = 0; t < 50 && (u == RNC_BUSY || u == RNC_BAD); t++) u = rnc_up(&c, p, 60);
-            while (u == RNC_OK && !got && rn_hsync_ms(t0, hsync()) < 900) {
-                unsigned len;
-                if (rnc_down(&c, in, &len, FALSE) == RNC_OK && len >= 28 && in[9] == 1 && in[20] == 0 && in[24] == 0x52 &&
-                    in[25] == 0x4E && in[26] == (UBYTE)(k >> 8) && in[27] == (UBYTE)k)
-                    got = 1;
-            }
-            ms = rn_hsync_ms(t0, hsync());
-            rnc_close(&c);
-        }
+        int got = ses_ping(k, &t0, &t1);
         Enable();
+        ULONG ms = rn_hsync_ms(t0, t1);   // (outside the session: it divides)
         if (got) { ok++; printf("romnettest: reply from %s: seq %lu, %lu ms (inside the session)\n", host, (unsigned long)k, (unsigned long)ms); }
         else printf("romnettest: seq %lu: %s\n", (unsigned long)k, t0 ? "no reply" : "no session (is the adapter's firmware romnet's?)");
         lines(15625);   // (a second apart: 15625 lines of 64 us)
@@ -412,6 +449,8 @@ int main(int argc, char **argv) {
                (unsigned long)why[R_UP], (unsigned long)why[R_DOWN], (unsigned long)why[R_WRONG]);
     if (!clock_ok) printf("romnettest: CIA-A's time-of-day counter went backwards: no time for the run\n");
     else if (!ms) printf("romnettest: CIA-A's time-of-day counter didn't move: no time for the run\n");
+    int sum_ok;
+    ULONG session_ms = rn_tod_ms(0, session_ticks & 0xFFFFFF, 64, &sum_ok);   // (a sum of spans: never backwards)
     if (streaming && session_ms)
         printf("romnettest: inside the sessions %lu ms, %lu bytes/s each way\n", (unsigned long)session_ms,
                (unsigned long)(bytes / session_ms * 1000 + bytes % session_ms * 1000 / session_ms));
