@@ -137,6 +137,7 @@ int nat_out(nat_t *n, uint8_t *p, size_t len, uint32_t now) {
             return NAT_REPLY;
         }
     }
+    if (dst == RN_NAT_GW && !(pr == 17 && rd16(t + 2) == 53)) { n->local++; return NAT_LOCAL; }   // the board's own stack
     if (!n->wan_ip) { n->drops++; return NAT_DROP; }   // no Wi-Fi address yet
     bool udp = pr == 17;
     uint8_t *tc = pr == 6 ? t + 16 : udp ? t + 6 : t + 2;
@@ -147,8 +148,8 @@ int nat_out(nat_t *n, uint8_t *p, size_t len, uint32_t now) {
     if (udp && dst == RN_NAT_GW && oport == 53) {   // DNS: to the Wi-Fi's server
         if (!n->dns_ip) { n->drops++; return NAT_DROP; }
         rip = n->dns_ip;
-    } else if (dst == RN_NAT_GW || (dst >> 24) == 127 || dst >= 0xE0000000u) {
-        n->drops++;   // the gateway's other ports, loopback, multicast and broadcast: not forwarded
+    } else if ((dst >> 24) == 127 || dst >= 0xE0000000u) {
+        n->drops++;   // loopback, multicast and broadcast: not forwarded
         return NAT_DROP;
     }
     nat_entry_t *e = find_out(n, pr, aport, dst, oport, now);

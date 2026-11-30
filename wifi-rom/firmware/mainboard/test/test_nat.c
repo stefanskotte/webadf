@@ -100,7 +100,7 @@ static void test_dns(void) {
     CHECK(nat_out(&n, p, l, 8) == NAT_DROP);
     wr16(q + 2, 80);
     l = ip(p, 17, RN_NAT_AMIGA, RN_NAT_GW, q, 29);
-    CHECK(nat_out(&n, p, l, 8) == NAT_DROP);
+    CHECK(nat_out(&n, p, l, 8) == NAT_LOCAL && rd32(p + 16) == RN_NAT_GW && n.local == 1);   // the board's own stack's
     l = ip(p, 17, RN_NAT_AMIGA, 0xFFFFFFFFu, q, 29);
     CHECK(nat_out(&n, p, l, 8) == NAT_DROP);
 }
@@ -183,6 +183,18 @@ static void test_bad_and_full(void) {
     CHECK(nat_out(&n, p, l, 0) == NAT_DROP);
 }
 
+static void test_local(void) {
+    // TCP to the gateway (the board's own stack: Transfer's connection, phase 4 / webadf#9): NAT_LOCAL, untouched,
+    // with or without a Wi-Fi address
+    setup();
+    n.wan_ip = 0;
+    uint8_t t[64], p[128], before[128];
+    tcp(t, 1025, 5000, 1, 0, 0x02, NULL, 0);
+    size_t l = ip(p, 6, RN_NAT_AMIGA, RN_NAT_GW, t, 20);
+    memcpy(before, p, l);
+    CHECK(nat_out(&n, p, l, 1) == NAT_LOCAL && !memcmp(p, before, l) && n.local == 1 && nat_live(&n, 1) == 0);
+}
+
 static void test_adjust(void) {
     // RFC 1624's own example: HC = 0xDD2F, m = 0x5555 -> m' = 0x3285: HC' = 0x0000
     CHECK(nat_cksum_adjust(0xDD2F, 0x5555, 0x3285) == 0x0000);
@@ -195,6 +207,7 @@ int main(void) {
     test_dns();
     test_tcp();
     test_bad_and_full();
+    test_local();
     printf("%s (%d failures)\n", failures ? "FAILED" : "ok", failures);
     return failures != 0;
 }

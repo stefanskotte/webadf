@@ -23,6 +23,30 @@ static nat_t s_nat;
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;
 static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
 
+// The link as a netif of the board's own stack: 10.42.0.1 on 10.42.0.0/30, no ARP (a point-to-point link). What lwIP
+// sends to 10.42.0.2 goes down the link; what the Amiga sends to 10.42.0.1 (other than DNS and a ping, the router's)
+// comes up into it. So the board's own TCP reaches the Amiga as on PaulaNET: Transfer over romnet (spec "Phase 4",
+// NET:, webadf#9).
+static struct netif s_rn0;
+static bool s_rn0_up;
+static void put(const uint8_t *d, size_t n);
+static err_t rn0_output(struct netif *nif, struct pbuf *p, const ip4_addr_t *dst) {
+    (void)nif; (void)dst;
+    static uint8_t b[RN_MTU];
+    if (p->tot_len > RN_MTU) { s_too_big++; return ERR_OK; }
+    u16_t n = pbuf_copy_partial(p, b, p->tot_len, 0);
+    put(b, n);
+    return ERR_OK;
+}
+static err_t rn0_init(struct netif *nif) {
+    nif->name[0] = 'r';
+    nif->name[1] = 'n';
+    nif->mtu = RN_MTU;
+    nif->output = rn0_output;
+    nif->flags = 0;   // (no ARP, no broadcast: point to point)
+    return ERR_OK;
+}
+
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 static struct netif *sta(void) { return &cyw43_state.netif[CYW43_ITF_STA]; }
 
@@ -50,6 +74,17 @@ void romnet_router_set(bool on) {
     if (!s_cs_up) { critical_section_init(&s_cs); s_cs_up = true; }
     cyw43_arch_lwip_begin();
     if (on && !s_on) { nat_init(&s_nat); s_head = s_n = 0; }
+    if (on && !s_rn0_up) {
+        ip4_addr_t a, m, g;
+        IP4_ADDR(&a, 10, 42, 0, 1);
+        IP4_ADDR(&m, 255, 255, 255, 252);
+        IP4_ADDR(&g, 0, 0, 0, 0);
+        if (netif_add(&s_rn0, &a, &m, &g, NULL, rn0_init, ip4_input)) s_rn0_up = true;
+    }
+    if (s_rn0_up) {
+        if (on) { netif_set_up(&s_rn0); netif_set_link_up(&s_rn0); }
+        else { netif_set_link_down(&s_rn0); netif_set_down(&s_rn0); }
+    }
     s_on = on;
     cyw43_arch_lwip_end();
 }
@@ -63,6 +98,11 @@ bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) {
     cyw43_arch_lwip_begin();
     addresses();
     int r = nat_out(&s_nat, s_buf, n, now_ms());
+    if (r == NAT_LOCAL && s_rn0_up) {   // to the board's own stack, on the link's netif
+        struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_RAM);
+        if (!p) s_no_pbuf++;
+        else { memcpy(p->payload, s_buf, n); if (s_rn0.input(p, &s_rn0) != ERR_OK) pbuf_free(p); }
+    }
     if (r == NAT_SEND) {
         struct netif *nif = sta();
         struct pbuf *p = pbuf_alloc(PBUF_LINK, (u16_t)n, PBUF_RAM);   // (lwIP's heap: none to spare, dropped)

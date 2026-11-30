@@ -25,7 +25,7 @@
 #define NAT_TCP_MS    1800000u
 #define NAT_FIN_MS    10000u
 
-enum { NAT_DROP, NAT_SEND, NAT_REPLY, NAT_NOT_OURS };
+enum { NAT_DROP, NAT_SEND, NAT_REPLY, NAT_NOT_OURS, NAT_LOCAL };
 
 typedef struct {
     uint8_t proto;                // 0: free
@@ -40,12 +40,13 @@ typedef struct {
     nat_entry_t e[NAT_ENTRIES];
     uint32_t wan_ip, dns_ip;      // the board's Wi-Fi address and its DNS server (0: none yet)
     uint16_t next;
-    uint32_t out, in, replies, drops, full, mss_clamped, not_ours;
+    uint32_t out, in, replies, drops, full, mss_clamped, not_ours, local;
 } nat_t;
 
 void nat_init(nat_t *n);
 // A datagram from the Amiga, pkt[0..len): translated in place for the Wi-Fi (NAT_SEND), answered in place for the
-// Amiga (NAT_REPLY), or NAT_DROP.
+// Amiga (NAT_REPLY), for the board itself (NAT_LOCAL, untouched: to RN_NAT_GW other than DNS and its ping, for the
+// board's own stack on the link, the way Transfer talks: spec "Phase 4", NET:), or NAT_DROP.
 int nat_out(nat_t *n, uint8_t *pkt, size_t len, uint32_t now_ms);
 // A datagram from the Wi-Fi: translated in place for the Amiga (NAT_SEND), or NAT_NOT_OURS (lwIP's own: untouched).
 int nat_in(nat_t *n, uint8_t *pkt, size_t len, uint32_t now_ms);
