@@ -56,11 +56,19 @@ menu_lib_entry_t *menu_run_lib(const menu_run_t *r) {
 // The screen inside the table, as the renderer wants it (the table is plain SRAM: the cast drops volatile only).
 static uint16_t *screen(void) { return (uint16_t *)(uintptr_t)ROM_TABLE + MENU_SCREEN / 2; }
 
-// The parameters as at a fresh start: all 0 but the region's length and the mode.
+// The menu's colours (MP_COL0-3) from a look: what menu.S loads into COLOR00-03 as the display goes on.
+static void colours(const menu_look_t *l) {
+    for (int i = 0; i < MENU_COLOURS; i++) put16(MP_COL0 + 2 * (uint32_t)i, menu_look_colour(l, i));
+}
+
+// The parameters as at a fresh start: all 0 but the region's length, the mode and the default colours (start puts
+// the config's in; the program loads them only after the confirm, long after that).
 static void params(int mode) {
+    static const menu_look_t def;   // all zeros: the default look
     for (uint32_t i = 0; i < MP_WORDS; i++) put16(2 * i, 0);
     put16(MP_LEN, mode == MENU_MODE_BANNER ? BANNER_HR_LEN : MENU_LEN);
     put16(MP_MODE, (uint16_t)mode);
+    colours(&def);
 }
 
 void menu_run_install(bool around_final, int mode) {
@@ -86,6 +94,7 @@ static void start(menu_run_t *r, const rom_entry_t *e, int n, int mode) {
     r->f_idx = -1;
     r->runs = 1;
     params(mode);
+    colours(&r->cfg.look);   // the config's (the defaults' without one)
     // The program runs, so it isn't in a FINAL loop: its own FINAL and MAGIC go in (unless they are in already: it
     // came in around a 68000's last loop, menu_run_install(true), or the banner's 68000 left its own: menu_run_rearm).
     for (uint32_t w = BANNER_FINAL / 2; w < (BANNER_FINAL + BANNER_FINAL_SIZE) / 2; w++) rom_table_put(w, block_word(w));

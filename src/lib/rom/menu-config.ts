@@ -59,6 +59,83 @@ export function startupSummary(startup: MenuStartup, hold: number = MENU_RESET_H
   return `Hold ${held.join(' or ')} at start-up${long ? `, or ${long}` : ''}`;
 }
 
+/**
+ * The boot menu's look (wifirom#8, #7): the layout (the list, or a row of ROM chip icons), what it shows (the list's
+ * notes column, the key hints line) and its four colours, the Amiga's 12-bit $RGB (0-4095), by role: Background
+ * (COLOR00), Text (01), Light (02: bevel highlights, highlighted text), Accent (03: the highlight bar, the title bar).
+ * Stored only when not the default; sent as the job's L, S and P only for the parts that aren't (an adapter from
+ * before the look refuses a config that carries one; the main board then builds 'WMN4').
+ */
+export type MenuLayout = 'list' | 'icons';
+export type MenuColours = [number, number, number, number];
+export type MenuLook = { layout: MenuLayout; show: { notes: boolean; hints: boolean }; colours: MenuColours };
+export const MENU_COLOUR_MAX = 0xfff;
+export const MENU_COLOUR_ROLES = ['Background', 'Text', 'Light', 'Accent'] as const;
+export const MENU_LOOK_DEFAULT: MenuLook = {
+  layout: 'list', show: { notes: true, hints: true }, colours: [0xaaa, 0x000, 0xfff, 0x68b],
+};
+/** The colour presets Board settings offers (Custom: four pickers). The first is the default. */
+export const MENU_COLOUR_PRESETS: { id: string; label: string; colours: MenuColours }[] = [
+  { id: 'ks20', label: 'Kickstart 2.0', colours: [0xaaa, 0x000, 0xfff, 0x68b] },
+  { id: 'wb13', label: 'Workbench 1.3', colours: [0x05a, 0xfff, 0x002, 0xf80] },
+  { id: 'dark', label: 'Dark', colours: [0x222, 0xccc, 0xfff, 0x47c] },
+];
+export const validColour = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= MENU_COLOUR_MAX;
+const sameColours = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+/** The preset these colours are, or null (Custom). */
+export const colourPresetOf = (c: readonly number[]) => MENU_COLOUR_PRESETS.find((p) => sameColours(p.colours, c)) ?? null;
+/** "$68B" for 0x68b. */
+export const colourHex = (n: number) => `$${n.toString(16).toUpperCase().padStart(3, '0')}`;
+/** A CSS colour (#6688bb) for a 12-bit $RGB: each 4-bit channel times 17, as the Amiga's DAC shows it. */
+export const colourCss = (n: number) => `#${[8, 4, 0].map((s) => ((n >> s) & 15).toString(16).repeat(2)).join('')}`;
+/** A CSS #rrggbb rounded to the nearest 12-bit $RGB (a colour picker's value). */
+export function colourFromCss(css: string): number | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(css.trim());
+  if (!m) return null;
+  const v = parseInt(m[1], 16);
+  return [16, 8, 0].reduce((acc, s) => (acc << 4) | Math.round(((v >> s) & 255) / 17), 0);
+}
+/** The show bits of a look, as the job's S: bit 0 the notes column, bit 1 the key hints line. */
+export const lookShowBits = (l: MenuLook) => (l.show.notes ? 1 : 0) | (l.show.hints ? 2 : 0);
+export const lookIsDefault = (l: MenuLook) => l.layout === MENU_LOOK_DEFAULT.layout && lookShowBits(l) === 3 &&
+  sameColours(l.colours, MENU_LOOK_DEFAULT.colours);
+/** A look as the web keeps it: undefined for the default one, or anything malformed (parts out of range). */
+export function normaliseLook(l: unknown): MenuLook | undefined {
+  if (!l || typeof l !== 'object') return undefined;
+  const o = l as Partial<MenuLook>;
+  if (o.layout !== 'list' && o.layout !== 'icons') return undefined;
+  if (!o.show || typeof o.show.notes !== 'boolean' || typeof o.show.hints !== 'boolean') return undefined;
+  if (!Array.isArray(o.colours) || o.colours.length !== 4 || !o.colours.every(validColour)) return undefined;
+  const look: MenuLook = { layout: o.layout, show: { notes: o.show.notes, hints: o.show.hints }, colours: [...o.colours] as MenuColours };
+  return lookIsDefault(look) ? undefined : look;
+}
+/** The look of a stored config: its own, else the default. */
+export const lookOf = (c: Pick<RomMenuConfig, 'look'> | null | undefined): MenuLook => c?.look ?? MENU_LOOK_DEFAULT;
+/** The look in the menu job: L, S, P only for the parts that aren't the default (P always all four). */
+export function lookArgs(look: MenuLook | undefined): Pick<MenuJobArgs, 'L' | 'S' | 'P'> {
+  const l = normaliseLook(look);
+  if (!l) return {};
+  const s = lookShowBits(l);
+  return {
+    ...(l.layout === 'icons' ? { L: 1 as const } : {}),
+    ...(s !== 3 ? { S: s } : {}),
+    ...(!sameColours(l.colours, MENU_LOOK_DEFAULT.colours) ? { P: [...l.colours] as MenuColours } : {}),
+  };
+}
+/** The card's words for a look other than the default ("Icons, Dark colours"), null for the default. */
+export function lookSummary(look: MenuLook | undefined): string | null {
+  const l = normaliseLook(look);
+  if (!l) return null;
+  const preset = colourPresetOf(l.colours);
+  const parts = [
+    l.layout === 'icons' ? 'Icons' : 'List',
+    preset ? `${preset.label} colours` : 'custom colours',
+    ...(!l.show.notes && l.layout === 'list' ? ['no notes'] : []),
+    ...(!l.show.hints ? ['no key hints'] : []),
+  ];
+  return parts.join(', ');
+}
+
 /** A ROM's start-up key: 1-10 = F1-F10 (held at power-on or reset, it boots that ROM once). Unique on a board. */
 export const MENU_KEY_MAX = 10;
 export const validKey = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MENU_KEY_MAX;
@@ -70,6 +147,8 @@ export type RomMenuConfig = {
   title: string; countdown: number; startup: MenuStartup;
   /** The long reset's hold, tenths of a second; absent: MENU_RESET_HOLD_DEFAULT. */
   resetHold?: number;
+  /** The look; absent: MENU_LOOK_DEFAULT. */
+  look?: MenuLook;
   items: Record<string, RomMenuItem>;
 };
 
@@ -118,7 +197,8 @@ export function menuName(name: string): string {
 }
 
 /** What the web keeps of a draft: text transliterated and clamped, empty fields and false flags dropped. */
-export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; resetHold?: number; items?: Record<string, RomMenuItem> }): RomMenuConfig {
+export function normaliseMenu(c: { title?: string; countdown?: number; startup?: MenuStartup; resetHold?: number; look?: MenuLook; items?: Record<string, RomMenuItem> }): RomMenuConfig {
+  const look = normaliseLook(c.look);
   const items: Record<string, RomMenuItem> = {};
   for (const [k, v] of Object.entries(c.items ?? {})) {
     const name = clampText((v.name ?? '').trim(), MENU_NAME_MAX);
@@ -133,13 +213,15 @@ export function normaliseMenu(c: { title?: string; countdown?: number; startup?:
     countdown: c.countdown ?? MENU_DEFAULT_COUNTDOWN,
     startup: c.startup ?? MENU_DEFAULT_STARTUP,
     ...(validResetHold(c.resetHold) && c.resetHold !== MENU_RESET_HOLD_DEFAULT ? { resetHold: c.resetHold } : {}),
+    ...(look ? { look } : {}),
     items,
   };
 }
 
 /** The wire form of the `menu` job (poll romJob.args), short keys. */
 export type MenuJobItem = { c: string; s: number; n: string; o: string; h: 0 | 1; f?: number };
-export type MenuJobArgs = { t: string; c: number; k: MenuStartup; r?: number; i: MenuJobItem[] };
+/** L: the layout (1 icons; absent the list), S: the show bits (absent 3), P: the four colours (absent the default). */
+export type MenuJobArgs = { t: string; c: number; k: MenuStartup; r?: number; L?: 1; S?: number; P?: MenuColours; i: MenuJobItem[] };
 
 /** Is this image the board's default (the one the Amiga boots with no choice; it cannot be hidden)? */
 export const isDefaultImage = (st: Pick<RomState, 'images' | 'default'>, im: { crc: string; size: number }) => {
@@ -213,6 +295,8 @@ export function buildMenuArgs(st: Pick<RomState, 'images' | 'default'>, library:
     k: c.startup,
     // r only with the long reset on and a hold other than the default: the job stays as it was otherwise.
     ...(c.startup & 16 && validResetHold(c.resetHold) && c.resetHold !== MENU_RESET_HOLD_DEFAULT ? { r: c.resetHold } : {}),
+    // L, S, P only for a look that isn't the default: the job stays as it was otherwise.
+    ...lookArgs(c.look),
     i: board,
   };
 }

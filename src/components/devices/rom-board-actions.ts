@@ -47,7 +47,7 @@ export async function loadRomJobs(deviceId: string, limit?: number): Promise<Rom
  * Returns the job or null.
  */
 export async function saveRomMenu(
-  deviceId: string, cfg: Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup' | 'resetHold'>>, items: Record<string, RomMenuItem> = {},
+  deviceId: string, cfg: Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup' | 'resetHold' | 'look'>>, items: Record<string, RomMenuItem> = {},
   failTitle = 'The boot menu was not saved',
 ): Promise<RomJobView | null> {
   const list = Object.entries(items).map(([k, v]) => {

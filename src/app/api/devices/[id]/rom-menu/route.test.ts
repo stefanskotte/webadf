@@ -72,6 +72,23 @@ describe('PUT /api/devices/[id]/rom-menu', () => {
       expect(saveRomMenu.mock.lastCall![3].items['abcdef01:524288'].key).toBe(key);
     }
   });
+  it('takes the look whole: layout list or icons, both show flags, four 12-bit colours (2026-11-30)', async () => {
+    const { PUT } = await import('./route');
+    saveRomMenu.mockResolvedValue({ ok: true, job: {}, config: {} });
+    const look = { layout: 'icons', show: { notes: false, hints: true }, colours: [0x222, 0xccc, 0xfff, 0x47c] };
+    expect((await PUT(put({ look }), ctx)).status).toBe(200);
+    expect(saveRomMenu).toHaveBeenLastCalledWith('org-1', 'user-1', 'dev-1', expect.objectContaining({ look }));
+    for (const colours of [[0, 0, 0, 4095], [4095, 4095, 4095, 4095]]) expect((await PUT(put({ look: { ...look, colours } }), ctx)).status).toBe(200);
+    const bad = [
+      { ...look, layout: 'grid' }, { ...look, layout: 1 }, { ...look, show: { notes: true } }, { ...look, show: { notes: 1, hints: true } },
+      { ...look, colours: [0, 0, 0] }, { ...look, colours: [0, 0, 0, 0, 0] }, { ...look, colours: [0, 0, 0, 4096] },
+      { ...look, colours: [0, 0, -1, 0] }, { ...look, colours: [0, 0, 1.5, 0] }, { ...look, colours: ['#fff', 0, 0, 0] },
+      { layout: 'list' }, 'icons',
+    ];
+    saveRomMenu.mockClear();
+    for (const l of bad) expect((await PUT(put({ look: l }), ctx)).status).toBe(400);
+    expect(saveRomMenu).not.toHaveBeenCalled();
+  });
   it('answers a taken start-up key as 409 key_taken', async () => {
     const { PUT } = await import('./route');
     saveRomMenu.mockResolvedValueOnce({ ok: false, reason: 'key_taken' });

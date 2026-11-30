@@ -3,11 +3,15 @@ import type { DeviceListItem } from '@/lib/queries';
 import { HelpTip } from '@/components/help/help-tip';
 import {
   MENU_COUNTDOWN_CHOICES, MENU_DEFAULT_TITLE, MENU_RESET_HOLD_CHOICES, MENU_RESET_HOLD_DEFAULT, MENU_STARTUP_CHOICES,
-  MENU_TITLE_MAX, holdLabel, type MenuStartup,
+  MENU_TITLE_MAX, holdLabel, type MenuLook, type MenuStartup,
 } from '@/lib/rom/menu-config';
+import { RomMenuLook } from './rom-menu-look';
 
-/** resetHold: the long reset's hold, tenths of a second (always set in a draft; the default when none is stored). */
-export type MenuDraft = { title: string; countdown: number; startup: MenuStartup; resetHold: number };
+/**
+ * resetHold: the long reset's hold, tenths of a second; look: the menu's look (both always set in a draft; the
+ * defaults when none is stored).
+ */
+export type MenuDraft = { title: string; countdown: number; startup: MenuStartup; resetHold: number; look: MenuLook };
 
 /** The hold choices, plus a stored hold set some other way. */
 export const holdChoices = (v: number): number[] => (MENU_RESET_HOLD_CHOICES as readonly number[]).includes(v)
@@ -29,8 +33,8 @@ const FIELD = 'min-h-[38px] w-full rounded-[10px] border px-3 text-[13px] disabl
 const FIELD_STYLE = { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' } as const;
 
 /**
- * Board settings, ROM boards: "Boot menu" -- the menu's title, the countdown before the default boots, and what opens
- * it at start-up. A controlled section of the Board settings modal (a draft the modal's Save sends as a `menu` job);
+ * Board settings, ROM boards: "Boot menu" -- the menu's title, the countdown before the default boots, what opens
+ * it at start-up, and its look (rom-menu-look.tsx, with a live preview). A controlled section of the Board settings modal (a draft the modal's Save sends as a `menu` job);
  * the per-ROM names and hiding live in each ROM row's menu on the card.
  */
 export function RomMenuSetting({ device, value, onChange, busy = false }: {
@@ -79,6 +83,8 @@ export function RomMenuSetting({ device, value, onChange, busy = false }: {
         button and Del need the board&apos;s latest firmware. A long reset needs the latest firmware too, and a keyboard
         whose reset lasts as long as the keys are held (a real Amiga keyboard does; a tap is about 0.5 s).
       </span>
+      <RomMenuLook device={device} value={value.look} onChange={(look) => onChange({ ...value, look })}
+                   title={value.title} countdown={value.countdown} busy={busy} />
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
         What the Amiga&apos;s boot menu shows. Names, hiding and start-up keys are set per ROM, from its ⋯ menu on the card.
       </span>

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HELP_TOPICS, HELP_ORDER, HELP_GROUPS, helpGroupOf, type HelpTopicId } from './topics';
 
-const IDS: HelpTopicId[] = ['library', 'boards', 'wifi-networks', 'own-server', 'nfc', 'next-disk', 'write-back', 'write-protect', 'disk-sets', 'hd-hfe', 'display', 'second-drive', 'orig-drive', 'network', 'send', 'from-amiga', 'cover-image', 'about', 'preferences', 'sharing', 'remote', 'files', 'stash-net', 'amiga-disks', 'rom-boards', 'boot-menu', 'rom-files'];
+const IDS: HelpTopicId[] = ['library', 'boards', 'wifi-networks', 'own-server', 'nfc', 'next-disk', 'write-back', 'write-protect', 'disk-sets', 'hd-hfe', 'display', 'second-drive', 'orig-drive', 'network', 'send', 'from-amiga', 'cover-image', 'about', 'preferences', 'sharing', 'remote', 'files', 'stash-net', 'amiga-disks', 'rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files'];
 // Internal words a reader of the help should never meet (spec §5).
 const BANNED = /\b(PSRAM|TBYB|poll|sha256|cursor|WPROT)\b/i;
 
@@ -359,7 +359,7 @@ describe('help groups (C5 spec §3.1, Ruling 14)', () => {
       ['server', 'This server'],
     ]);
     expect(HELP_GROUPS[0].topics).toEqual(['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'next-disk', 'nfc', 'write-protect']);
-    expect(HELP_GROUPS[1].topics).toEqual(['rom-boards', 'boot-menu', 'rom-files']);
+    expect(HELP_GROUPS[1].topics).toEqual(['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files']);
     expect(HELP_GROUPS[2].topics).toEqual(['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image']);
     expect(HELP_GROUPS[3].topics).toEqual(['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga']);
     expect(HELP_GROUPS[4].topics).toEqual(['preferences', 'sharing', 'remote', 'own-server', 'about']);
@@ -367,7 +367,7 @@ describe('help groups (C5 spec §3.1, Ruling 14)', () => {
   it('put every topic in exactly one group, and HELP_ORDER is the groups flattened', () => {
     const all = HELP_GROUPS.flatMap((g) => g.topics);
     expect([...all].sort()).toEqual([...IDS].sort());
-    expect(new Set(all).size).toBe(27);
+    expect(new Set(all).size).toBe(28);
     expect(HELP_ORDER).toEqual(all);
     expect(helpGroupOf('library').name).toBe('Library and disks');
     expect(helpGroupOf('write-protect').id).toBe('drives');
@@ -510,5 +510,15 @@ describe('Files help (increment 4)', () => {
   it('files: a disk copied onto a volume, in the words the person meets (spec 2026-11-02)', () => {
     const text = bodyText('files');
     for (const said of ['folder named like its row', 'Show All Files', 'Replace leaves other files in the folder', 'At most 8 disks at a time', 'damaged directory', 'file over 4 MB', 'cannot be read whole']) expect(text).toContain(said);
+  });
+});
+
+describe('Boot menu look help (2026-11-30)', () => {
+  it('boot-menu-look names where, the layouts, the presets and the four roles, rounding, Show and the firmware needed', () => {
+    const b = bodyText('boot-menu-look').replace(/\s+/g, ' ').replace(/&apos;|’/g, "'");
+    for (const w of ['Board settings', 'Look', 'preview', 'List', 'Icons', 'up to four ROM chips', 'Kickstart version',
+      'The ROM: folder is the last icon', 'opens as a list', 'Kickstart 2.0', 'Workbench 1.3', 'Dark', 'Background', 'Text',
+      'Light', 'Accent', '4 bits a channel', 'notes column', 'key hints line', "latest firmware", 'Amiga is on'])
+      expect(b).toContain(w);
   });
 });

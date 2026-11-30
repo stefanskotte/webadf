@@ -1,7 +1,9 @@
 // Writes what menu_render.c draws as a PPM (colours as the 68000 program will load them) for looking at.
-//   ./menu_png [out.ppm] [topaz|builtin] [many|banner]   topaz: use a font read from a generated image instead of the
-//   built-in one; many: 16 images, scrolled to the middle (both scroll arrows); banner: the quick-switch banner instead
-//   (its strip on the PAL screen, 640x256, in the colours menu.S loads: menu_layout.h BANNER_HR_*)
+//   ./menu_png [out.ppm] [topaz|builtin] [many|banner|icons|icons-wb13]   topaz: use a font read from a generated image
+//   instead of the built-in one; many: 16 images, scrolled to the middle (both scroll arrows); banner: the quick-switch
+//   banner instead (its strip on the PAL screen, 640x256, in the colours menu.S loads: menu_layout.h BANNER_HR_*);
+//   icons: the icon layout (the look's), 7 images and the ROM: folder, scrolled so both arrows show, the sixth
+//   highlighted; icons-wb13: the same in the Workbench 1.3 colours
 // The picture is 640x400: each hires line twice, as a monitor shows 640x200 in 640x400 interlace-like proportions.
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +36,17 @@ int main(int argc, char **argv) {
         strcpy(it->name, items[i % ni].name); strcpy(it->note, items[i % ni].note);
     }
     cfg.countdown = 10;
+    bool icons = argc > 3 && !strncmp(argv[3], "icons", 5);
+    if (icons) {
+        cfg.look.layout = MENU_LAYOUT_ICONS;
+        ent[5].kick = false;   // the diagnostic ROM: "ROM" on its chip
+        ent[1].ver = 37; ent[1].rev = 175; ent[0].ver = 34; ent[0].rev = 5; ent[3].ver = 47; ent[3].rev = 102;
+        ent[4].ver = 47; ent[4].rev = 96; ent[6].ver = 44; ent[6].rev = 2;
+    }
+    if (argc > 3 && !strcmp(argv[3], "icons-wb13")) {
+        static const uint16_t wb13[4] = {0x005a, 0x0fff, 0x0002, 0x0f80};
+        for (int i = 0; i < 4; i++) menu_look_set_colour(&cfg.look, i, wb13[i]);
+    }
     if (argc > 3 && !strcmp(argv[3], "banner")) {   // "ROM 3 of 7", Kickstart 3.1 (its config name), 40.63
         static uint16_t strip[MENU_BANNER_WORDS];
         menu_banner_t b;
@@ -56,12 +69,18 @@ int main(int argc, char **argv) {
         return 0;
     }
     menu_t m;
-    menu_init(&m, ent, n, &cfg, 2, 3, n > ni ? 9 : 3);
+    static menu_lib_entry_t lib[4];
+    menu_init(&m, ent, n, &cfg, 2, 3, icons ? 5 : n > ni ? 9 : 3);
+    if (icons) menu_folder(&m, lib, 4);
     if (n > ni) m.top = 2;
     m.counting = true; m.remaining_ms = 7000;
     menu_render_full(&m, "My Amiga", use_topaz ? &t : NULL, planes);
 
-    static const uint8_t pal[4][3] = {{0xaa, 0xaa, 0xaa}, {0, 0, 0}, {0xff, 0xff, 0xff}, {0x66, 0x88, 0xbb}};
+    uint8_t pal[4][3];   // the look's colours, as menu.S loads them (MP_COL0-3)
+    for (int i = 0; i < 4; i++) {
+        unsigned c = menu_look_colour(&cfg.look, i);
+        pal[i][0] = (uint8_t)((c >> 8 & 15) * 17); pal[i][1] = (uint8_t)((c >> 4 & 15) * 17); pal[i][2] = (uint8_t)((c & 15) * 17);
+    }
     FILE *f = fopen(out, "wb");
     if (!f) { perror(out); return 1; }
     fprintf(f, "P6\n640 400\n255\n");

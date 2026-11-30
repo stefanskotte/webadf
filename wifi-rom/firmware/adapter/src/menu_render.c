@@ -91,6 +91,14 @@ static void mark(ctx_t *c, int x, int y, const uint8_t *bm, int col) {
 
 #define TEXT_DY 1   // an 8 px glyph in a 10 px row
 
+// The config's look (menu_config.h), the default one without a config.
+static const menu_look_t *look_of(const menu_t *m) {
+    static const menu_look_t def;   // all zeros: the default look
+    return m->c ? &m->c->look : &def;
+}
+// What the look shows (MENU_SHOW_*).
+static bool shows(const menu_t *m, uint8_t what) { return (menu_look_shows(look_of(m)) & what) != 0; }
+
 static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     int y = MENU_ROW_Y + r * MENU_ROW_H;
     bool hl = row == m->hl;
@@ -102,6 +110,9 @@ static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     else if (menu_row_is_default(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_default, fg);   // both: the star wins
     else if (menu_row_is_running(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_running, fg);
     const char *name = menu_row_name(m, row), *note = menu_row_note(m, row);
+    // The notes column off (the look): blank at the top level. In the ROM: folder it says what an entry is ("on board",
+    // "Return: retry"), which is the folder's own, not a note: it stays.
+    if (!m->in_folder && !shows(m, MENU_SHOW_NOTES)) note = "";
     int nn = str_len(name, MENU_NAME_MAX), nl = str_len(note, MENU_NOTE_MAX);
     text(c, MENU_NAME_X, y + TEXT_DY, name, nn, fg, MENU_NAME_X, MENU_NOTE_X);
     text(c, MENU_ROW_X + MENU_ROW_W - nl * MENU_CHAR_W, y + TEXT_DY, note, nl, fg, MENU_NOTE_X, MENU_ROW_X + MENU_ROW_W);
@@ -158,8 +169,25 @@ static void draw_fetch(ctx_t *c, const menu_t *m, int x, int y) {
     line_text(c, x, y, " \xb7 Esc cancel", 14, MENU_COL_BLACK);
 }
 
+static int put_dec(char *d, unsigned v);
+
+// The icon layout's status line with no countdown: where the highlight is, "ROM n of m" among the images (the
+// folder icon: "ROM: folder"), as the list's position would be.
+static int draw_position(ctx_t *c, const menu_t *m, int x, int y) {
+    if (!m->nrows) return line_text(c, x, y, "Waiting", 7, MENU_COL_BLACK);
+    if (menu_row_kind(m, m->hl) == MENU_RK_FOLDER) return line_text(c, x, y, "ROM: folder", 11, MENU_COL_BLACK);
+    int images = m->ntop - (m->lib ? 1 : 0);
+    char d[24] = "ROM ";
+    int n = 4;
+    n += put_dec(d + n, (unsigned)m->hl + 1u);
+    memcpy(d + n, " of ", 4); n += 4;
+    n += put_dec(d + n, (unsigned)images);
+    return text(c, x, y, d, n, MENU_COL_BLACK, 0, MENU_SCREEN_W);
+}
+
 static void draw_status(ctx_t *c, const menu_t *m) {
     int x = MENU_STATUS_X, y = MENU_STATUS_Y + TEXT_DY, secs = menu_countdown_secs(m);
+    bool icons = menu_icons(m);
     if (m->fetch >= 0) {
         draw_fetch(c, m, x, y);
         return;
@@ -174,10 +202,13 @@ static void draw_status(ctx_t *c, const menu_t *m) {
         d[n++] = (char)('0' + secs % 10);
         x = text(c, x, y, d, n, MENU_COL_BLACK, 0, MENU_SCREEN_W);
         x = line_text(c, x, y, " s", 2, MENU_COL_BLACK);
+    } else if (icons) {
+        x = draw_position(c, m, x, y);
     } else {
         x = line_text(c, x, y, "Waiting", 7, MENU_COL_BLACK);
     }
-    x = line_text(c, x, y, " \xb7 Up/Down choose \xb7 Return boot", 40, MENU_COL_BLACK);
+    x = line_text(c, x, y, icons ? " \xb7 Left/Right choose \xb7 Return boot" : " \xb7 Up/Down choose \xb7 Return boot", 40,
+                  MENU_COL_BLACK);
     if (menu_row_fetchable(m)) x = line_text(c, x, y, " once \xb7 K keep", 15, MENU_COL_BLACK);   // the choice: once or kept
     if (m->in_folder) line_text(c, x, y, " \xb7 Esc back", 11, MENU_COL_BLACK);
 }
@@ -196,6 +227,127 @@ static void draw_hint(ctx_t *c, const menu_t *m) {
     line_text(c, kx, y, keys, n, MENU_COL_BLACK);
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The icon layout (menu_geometry.h): a row of cells, the buttons under it
+
+// The chip's label: the Kickstart version ("3.1", "3.2.1"; one this file doesn't name: "ver.rev"), "ROM" for an image
+// that isn't a Kickstart. At most 6 characters (the label is 48 px).
+static int chip_label(const rom_entry_t *e, char *d) {
+    if (!e->kick) { memcpy(d, "ROM", 3); return 3; }
+    const char *k = rom_kickstart_name(e->ver, e->rev);
+    int n = 0;
+    if (k) {
+        if (!strncmp(k, "Kickstart ", 10)) k += 10;
+        while (k[n] && n < 6) { d[n] = k[n]; n++; }
+        return n;
+    }
+    char t[12];
+    int tn = put_dec(t, e->ver);
+    t[tn++] = '.';
+    tn += put_dec(t + tn, e->rev);
+    for (n = 0; n < tn && n < 6; n++) d[n] = t[n];
+    return n;
+}
+
+// A DIP chip seen from above, 64x40 at (x, y): eight legs a side (light), the body (text colour) with its notch on the
+// left, the label (background) with the version on it in the text colour: text on the background, which every palette
+// keeps readable.
+static void draw_chip(ctx_t *c, int x, int y, const rom_entry_t *e) {
+    for (int k = 0; k < 8; k++) {
+        fill(c, x + 4 + 8 * k, y, 4, 6, MENU_COL_WHITE);
+        fill(c, x + 4 + 8 * k, y + MENU_CHIP_H - 6, 4, 6, MENU_COL_WHITE);
+    }
+    fill(c, x, y + 6, MENU_CHIP_W, MENU_CHIP_H - 12, MENU_COL_BLACK);
+    fill(c, x, y + 16, 2, 8, MENU_COL_BG);       // the notch: a half circle, roughly
+    fill(c, x + 2, y + 17, 1, 6, MENU_COL_BG);
+    fill(c, x + 3, y + 18, 1, 4, MENU_COL_BG);
+    fill(c, x + 8, y + 13, 48, 14, MENU_COL_BG);
+    char l[8];
+    int n = chip_label(e, l);
+    text(c, x + 8 + (48 - n * MENU_CHAR_W) / 2, y + 16, l, n, MENU_COL_BLACK, x + 8, x + 56);
+}
+
+// The ROM: folder's icon, 64x40 at (x, y): a folder with its tab, outlined in the text colour, filled light.
+static void draw_folder_icon(ctx_t *c, int x, int y) {
+    fill(c, x + 2, y + 4, 24, 8, MENU_COL_BLACK);    // the tab
+    fill(c, x + 4, y + 6, 20, 4, MENU_COL_WHITE);
+    fill(c, x, y + 9, MENU_CHIP_W, MENU_CHIP_H - 9, MENU_COL_BLACK);
+    fill(c, x + 2, y + 11, MENU_CHIP_W - 4, MENU_CHIP_H - 13, MENU_COL_WHITE);
+    fill(c, x + 2, y + 17, MENU_CHIP_W - 4, 2, MENU_COL_BLACK);   // the flap's edge
+}
+
+// A name in up to two lines of MENU_ICON_NAME_CHARS: broken at the last space that fits (else at the limit), the second
+// line cut at the limit. *n1 the first line's length, *s2 / *n2 where the second starts and its length (0: none).
+static void split_name(const char *s, int *n1, int *s2, int *n2) {
+    int n = str_len(s, MENU_NAME_MAX), w = MENU_ICON_NAME_CHARS;
+    *s2 = *n2 = 0;
+    if (n <= w) { *n1 = n; return; }
+    int br = -1;
+    for (int i = w; i > 0; i--) if (s[i] == ' ') { br = i; break; }
+    if (br > 0) { *n1 = br; *s2 = br + 1; }
+    else { *n1 = w; *s2 = w; }
+    while (*s2 < n && s[*s2] == ' ') (*s2)++;
+    *n2 = n - *s2 < w ? n - *s2 : w;
+    while (*n1 > 0 && s[*n1 - 1] == ' ') (*n1)--;
+}
+
+// Cell i on screen, showing row `row`: the icon, its marker, the name; the highlighted one framed in the accent, its
+// name light on the accent.
+static void draw_cell(ctx_t *c, const menu_t *m, int i, int row) {
+    int x = MENU_CELL_X + i * MENU_CELL_W, y = MENU_CELL_Y;
+    bool hl = row == m->hl;
+    int kind = menu_row_kind(m, row);
+    if (hl) {
+        int t = MENU_ICON_FRAME;
+        fill(c, x, y, MENU_CELL_W, t, MENU_COL_BLUE);
+        fill(c, x, y + MENU_CELL_H - t, MENU_CELL_W, t, MENU_COL_BLUE);
+        fill(c, x, y, t, MENU_CELL_H, MENU_COL_BLUE);
+        fill(c, x + MENU_CELL_W - t, y, t, MENU_CELL_H, MENU_COL_BLUE);
+    }
+    if (kind == MENU_RK_FOLDER) draw_folder_icon(c, x + MENU_CHIP_DX, y + MENU_CHIP_DY);
+    else draw_chip(c, x + MENU_CHIP_DX, y + MENU_CHIP_DY, &m->e[m->row[row]]);
+    int mx = x + MENU_ICON_MARK_DX, my = y + MENU_ICON_MARK_DY;
+    if (menu_row_is_default(m, row)) mark(c, mx, my, mark_default, MENU_COL_BLACK);   // both: the star wins
+    else if (menu_row_is_running(m, row)) mark(c, mx, my, mark_running, MENU_COL_BLACK);
+    const char *name = menu_row_name(m, row);
+    int n1, s2, n2;
+    split_name(name, &n1, &s2, &n2);
+    for (int l = 0; l < 2; l++) {
+        const char *s = l ? name + s2 : name;
+        int n = l ? n2 : n1, ly = y + MENU_ICON_NAME_DY + l * MENU_ROW_H;
+        if (!n) continue;
+        int tx = x + (MENU_CELL_W - n * MENU_CHAR_W) / 2;
+        if (hl) fill(c, tx - 2, ly, n * MENU_CHAR_W + 4, MENU_ROW_H, MENU_COL_BLUE);
+        text(c, tx, ly + TEXT_DY, s, n, hl ? MENU_COL_WHITE : MENU_COL_BLACK, x + MENU_ICON_FRAME,
+             x + MENU_CELL_W - MENU_ICON_FRAME);
+    }
+}
+
+// A scroll arrow beside the icons: a raised bevel with a black triangle pointing left (left) or right.
+static void draw_iarrow(ctx_t *c, int x, bool left) {
+    bevel(c, x, MENU_IARROW_Y, MENU_IARROW_W, MENU_IARROW_H, 2);
+    for (int k = 0; k < 5; k++) {   // columns of 2, 4, ... 10 pixels, centred
+        int h = 2 + 2 * k, xx = left ? x + 4 + k : x + MENU_IARROW_W - 5 - k;
+        fill(c, xx, MENU_IARROW_Y + (MENU_IARROW_H - h) / 2, 1, h, MENU_COL_BLACK);
+    }
+}
+
+static void draw_ibutton(ctx_t *c, int x, const char *label) {
+    bevel(c, x, MENU_IBTN_Y, MENU_BTN_W, MENU_BTN_H, 2);
+    int n = str_len(label, 14);
+    text(c, x + (MENU_BTN_W - n * MENU_CHAR_W) / 2, MENU_IBTN_Y + (MENU_BTN_H - 8) / 2, label, n, MENU_COL_BLACK, x + 2,
+         x + MENU_BTN_W - 2);
+}
+
+static void draw_icons(ctx_t *c, const menu_t *m) {
+    for (int i = 0; i < MENU_ICONS_VISIBLE && m->top + i < m->nrows; i++) draw_cell(c, m, i, m->top + i);
+    if (menu_more_above(m)) draw_iarrow(c, MENU_IARROW_LEFT_X, true);
+    if (menu_more_below(m)) draw_iarrow(c, MENU_IARROW_RIGHT_X, false);
+    draw_ibutton(c, MENU_IBTN_BOOT_X, "Boot");
+    draw_ibutton(c, MENU_IBTN_DEFAULT_X, "Set default");
+    draw_ibutton(c, MENU_IBTN_CANCEL_X, "Cancel");
+}
+
 void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, uint16_t *planes) {
     ctx_t cx = {planes, font}, *c = &cx;
     fill(c, 0, 0, MENU_SCREEN_W, MENU_SCREEN_H, MENU_COL_BG);
@@ -208,15 +360,18 @@ void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, u
     line_text(c, MENU_TITLE_W - 8 - (int)(sizeof right - 1) * MENU_CHAR_W, MENU_TITLE_Y + (MENU_TITLE_H - 8) / 2, right,
               (int)sizeof right - 1, MENU_COL_WHITE);
 
-    bevel(c, MENU_LIST_X, MENU_LIST_Y, MENU_LIST_W, MENU_LIST_H, 2);
-    for (int r = 0; r < MENU_ROWS_VISIBLE && m->top + r < m->nrows; r++) draw_row(c, m, r, m->top + r);
-    if (menu_scrollable(m)) draw_scroller(c, m);
-
-    draw_button(c, MENU_BTN_BOOT_Y, "Boot");
-    draw_button(c, MENU_BTN_DEFAULT_Y, "Set default");
-    draw_button(c, MENU_BTN_CANCEL_Y, "Cancel");
+    if (menu_icons(m)) {
+        draw_icons(c, m);
+    } else {
+        bevel(c, MENU_LIST_X, MENU_LIST_Y, MENU_LIST_W, MENU_LIST_H, 2);
+        for (int r = 0; r < MENU_ROWS_VISIBLE && m->top + r < m->nrows; r++) draw_row(c, m, r, m->top + r);
+        if (menu_scrollable(m)) draw_scroller(c, m);
+        draw_button(c, MENU_BTN_BOOT_Y, "Boot");
+        draw_button(c, MENU_BTN_DEFAULT_Y, "Set default");
+        draw_button(c, MENU_BTN_CANCEL_Y, "Cancel");
+    }
     draw_status(c, m);
-    draw_hint(c, m);
+    if (shows(m, MENU_SHOW_HINTS)) draw_hint(c, m);   // off (the look): the line left blank
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -235,6 +390,21 @@ menu_lines_t menu_render_dirty(const menu_t *a, const menu_t *b) {
     menu_lines_t d = {MENU_SCREEN_H, -1};
 #define ADD(y0, h) do { if ((y0) < d.first) d.first = (int16_t)(y0); if ((y0) + (h) - 1 > d.last) d.last = (int16_t)((y0) + (h) - 1); } while (0)
     if (a->e != b->e || a->c != b->c || a->lib != b->lib) return (menu_lines_t){0, MENU_SCREEN_H - 1};   // names or notes may differ
+    // The icons and the folder's list are different screens: one to the other is all of it.
+    if (menu_icons(a) != menu_icons(b)) return (menu_lines_t){0, MENU_SCREEN_H - 1};
+    if (menu_icons(a)) {
+        for (int i = 0; i < MENU_ICONS_VISIBLE; i++)   // the cells share their lines: one changed is all of them
+            if (row_differs(a, b, i)) { ADD(MENU_CELL_Y, MENU_CELL_H); break; }
+        if (menu_more_above(a) != menu_more_above(b) || menu_more_below(a) != menu_more_below(b)) ADD(MENU_IARROW_Y, MENU_IARROW_H);
+        // the status line: the countdown, or the highlight's position; a fetch (none at this level: for safety)
+        if (menu_countdown_secs(a) != menu_countdown_secs(b) || a->hl != b->hl || a->nrows != b->nrows ||
+            a->fetch != b->fetch || a->fetch_pct != b->fetch_pct || a->fetch_failed != b->fetch_failed ||
+            menu_row_fetchable(a) != menu_row_fetchable(b))
+            ADD(MENU_STATUS_Y, MENU_STATUS_H);
+        if (a->running_idx != b->running_idx) ADD(MENU_HINT_Y, MENU_HINT_H);
+        if (d.last < d.first) return (menu_lines_t){0, -1};
+        return d;
+    }
     for (int r = 0; r < MENU_ROWS_VISIBLE; r++)
         if (row_differs(a, b, r)) ADD(MENU_ROW_Y + r * MENU_ROW_H, MENU_ROW_H);
     int ay, ah, by, bh;   // the arrows and the slider come and go together; the knob moves or resizes
