@@ -78,9 +78,11 @@ bool rnc_open(rn_client_t *c) {
 // UPWAIT's answer is the adapter's at the moment it was said (it isn't updated when the main board's ack comes): said
 // again every 16 ticks (1 ms), up to ~20 ms. True: no UP waits.
 static bool upwait(rn_client_t *c) {
-    for (int i = 0; i < 19 && !(i >= 1 && spent(c)); i++) {   // (1 ms more at most once the budget is spent)
+    // In a budgeted session (the driver's, with an adapter that keeps an UP past the LOCK) one look only: it says
+    // whether a DOWN is coming; the UP needn't be waited for with interrupts off (bench 2026-11-30: UP sessions of 9 ms)
+    for (int i = 0; i < (c->budget_on ? 1 : 19) && !(i >= 1 && spent(c)); i++) {   // (1 ms more at most once spent)
         c->rd(c, RN_SAY + RN_SAY_UPWAIT);
-        uint16_t s = poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR_DOWN, 16);
+        uint16_t s = poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR_DOWN, c->budget_on ? 2 : 16);
         // UPCLEAR_DOWN (bench 2026-11-30): no UP waits, but a DOWN is in or the main board holds one: more to come,
         // even if this session stops now (it would otherwise be refused late and the next turn come at the idle pace)
         if (s == RN_ST_UPCLEAR_DOWN) c->more_down = true;
@@ -137,10 +139,13 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     // The piece that comes first: 0, or where a DOWN read in part stopped (the adapter held it: RN_HOLD_US)
     uint16_t first = (uint16_t)(RN_ST_DOWN | (c->dn_part ? c->dn_p : 0));
     if (nowait) {   // DOWNPOLL: none, one, or soon (the main board has one coming: asked again each ms, up to 30 ms)
+        // In a budgeted session (the driver's) "soon" ends the asking at once: the frame comes over the link during the
+        // next turn's knock wait, interrupts on, instead of being waited for with them off (bench 2026-11-30: a DOWN
+        // waited for in a session cost 11.8 ms of interrupts off a KB on the model)
         for (int i = 0;; i++) {
             c->rd(c, RN_SAY + RN_SAY_DOWNPOLL);
-            s = poll_for(c, first, RN_ST_NODOWN, 16);
-            if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c)) break;   // (soon, but not in this budget)
+            s = poll_for(c, first, RN_ST_NODOWN, c->budget_on ? 2 : 16);
+            if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c) || c->budget_on) break;
         }
     } else {
         c->rd(c, RN_SAY + RN_SAY_DOWNREQ);
@@ -229,7 +234,10 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
         // ticks: the hot loop's 52 cycles a word, the handshakes)
         // this frame, at this machine's measured pace: cost x len / 576, as x len / 512 (no 32-bit divide in a session:
         // libnix's is utility.library, ROM; a little over, the safe side)
-        uint32_t need = ((uint32_t)(uint16_t)c->up_cost * (uint16_t)txlen[i] >> 9) + 2;
+        // (twice the average for a later one: the copy's time varies with the bus, bench 2026-11-30, UPs 10.2 ms), and never
+        // past the hard end less the close
+        uint32_t need = (((uint32_t)(uint16_t)c->up_cost * (uint16_t)txlen[i] >> 9) << (i ? 1 : 0)) + 2;
+        if (i && c->hard_on && (int32_t)(c->hard_end - 16 - c->clk) < (int32_t)need) break;
         if (i && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)need))) break;
         *ntried = i + 1;
         int u = RNC_BUSY;
@@ -258,7 +266,7 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // come in this session, not the next turn's (bench 2026-11-30: the reply refused at the LOCK, 31 ms a ping).
     clk(c);
     t_up = c->clk;
-    if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
+    if (ntx && !spent(c) && !c->budget_on) upwait(c);   // (budgeted: the close's look is the one; else before the DOWNs)
     int last = RNC_NONE;
     // (one DOWNPOLL always: a reply waiting); another only if a DOWN fits what is left, at this machine's pace
     // (the budget is the session's, across its phases: none of the DOWN phase once it is spent; bench 2026-11-30, UPs 7.0

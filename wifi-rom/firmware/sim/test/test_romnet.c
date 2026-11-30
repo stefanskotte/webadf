@@ -1016,6 +1016,7 @@ static int dev_pings(rn_client_t *c, int count, uint32_t delay_us, uint32_t step
     bool sent[1];
     uint64_t start = now_us, next_vbl = now_us + 20000, sent_at = 0;
     int vbl = 0, busy = 0, k = -1, got = 0, ntx = 0;
+    uint64_t follow = 0;
     for (int i = 0; i < count; i++) rtt[i] = 0;
     while (now_us - start < (uint64_t)count * 1000000u) {
         int want = 0;
@@ -1028,8 +1029,10 @@ static int dev_pings(rn_client_t *c, int count, uint32_t delay_us, uint32_t step
             want = 1;
         }
         if (now_us >= next_vbl) { next_vbl += 20000; if (++vbl >= (busy ? 1 : 5)) { vbl = 0; want = 1; } }
+        if (follow && now_us >= follow) { follow = 0; want = 1; }   // (MORE_US after a turn that sent: as the device)
         if (!want) { pump(); wait_us(20); continue; }
         int wrote = ntx;
+        follow = 0;
         int nt;
         int n = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, 70, &nt);
         if (ntx && n >= 0 && sent[0]) ntx = 0;
@@ -1039,6 +1042,7 @@ static int dev_pings(rn_client_t *c, int count, uint32_t delay_us, uint32_t step
                 got++;
             }
         if (wrote || n > 0) busy = 10; else if (busy) busy--;   // (as the device: BUSY_TURNS)
+        if (wrote || c->more_down) follow = now_us + 1000 + RN_KNOCK_WAIT_US;   // (the follow-on, after its knock wait)
     }
     return got;
 }
@@ -1054,7 +1058,7 @@ static void t_device_ping_bench(void) {
     for (int i = 0; i < 10; i++) printf(" %lu", (unsigned long)rtt[i]);
     printf(" ms\n");
     CHECK(got == 10 && R->downbad == 0 && R->updrop == 0);
-    for (int i = 0; i < 10; i++) CHECK(rtt[i] <= 5);
+    for (int i = 0; i < 10; i++) CHECK(rtt[i] <= 8);   // (its own session, or the follow-on 1 ms + the knock wait after)
     // The Internet: each reply 20-60 ms later: on a later turn (the VBL's: every frame after a write), none refused
     ping_setup(&c);
     got = dev_pings(&c, 10, 20000, 4000, rtt);
@@ -1116,6 +1120,7 @@ static void t_device_bulk_down_with_few_reads(void) {
 // (MORE_US, 4 ms) while one left work, else at the next VBL; the stack posts reads as fast as they are used. budget:
 // SESSION_TICKS (0: none, as before). Returns KB/s; *max_us the longest session (all of it under Disable()).
 static uint32_t trickle_us;   // the main board's data comes one datagram this often (0: all at once), as TCP paces it
+static uint64_t dev_ses_us, dev_bytes;   // dev_bulk's sessions in all, and the bytes they moved (CPU per KB)
 static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint32_t *max_us) {
     static uint8_t rx[8][RN_MTU], tx[8][RN_MTU], d[RN_MTU];
     uint16_t rxlen[8], txlen[8];
@@ -1143,9 +1148,12 @@ static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint
         int k = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, budget, &nt);
         uint32_t us = (uint32_t)(now_us - s0);
         if (us > *max_us) *max_us = us;
+        dev_ses_us += us;
         if (k < 0) k = 0;
         bool more;
+        int before = done;
         if (down) { done += k; more = k == 8 || c->more_down; } else { for (int i = 0; i < nt; i++) done += sent[i]; more = nt < ntx || ntx == 8; }   // (as the device)
+        dev_bytes += (uint64_t)(done - before) * RN_MTU;
         next = now_us + (more ? 1000 : 20000 - (now_us - s0) % 20000);   // (MORE_US, as the device)
     }
     uint32_t ms = (uint32_t)((now_us - t0) / 1000);
@@ -1209,13 +1217,17 @@ static void t_device_session_budget(void) {
     uint32_t bd, bdm, bu, bum;
     model_class[0] = 12; model_class[1] = 22; model_class[2] = 20;
     ping_setup(&c); model = true;
+    dev_ses_us = dev_bytes = 0;
     bd = dev_bulk(&c, true, 64, 86, &bdm);
+    uint32_t down_us_kb = dev_bytes ? (uint32_t)(dev_ses_us * 1024 / dev_bytes) : 0;
     unsigned dcost = c.down_cost;
     ping_setup(&c); model = true;
     bu = dev_bulk(&c, false, 64, 86, &bum);
     model_class[0] = model_class[1] = model_class[2] = 10; model = false;
     printf("    the A500+'s measured timings: down %lu KB/s (longest session %lu us; a piece %lu us), up %lu KB/s (%lu us; a frame %lu us)\n",
            (unsigned long)bd, (unsigned long)bdm, 64ul * dcost, (unsigned long)bu, (unsigned long)bum, 64ul * c.up_cost);
+    printf("    CPU per KB down, interrupts off: %lu us (at 47 KB/s: %lu%% of the 68000 in sessions alone)\n",
+           (unsigned long)down_us_kb, (unsigned long)(down_us_kb * 47 / 10000));
     CHECK(bdm <= 9500 && bum <= 9500 && bd > 0 && bu > 0);
     // The knock's wait with interrupts on (the driver: rnc_knock, its wait, then the session): the OS's reads between
     // (here a few of Kickstart's) are let by, and the session opens.
@@ -1258,6 +1270,8 @@ static void t_driver_info(void) {
     icmp_echo(tx[0], RN_NAT_GW, 0x4242, 1);
     rnc_turn(&c, tx, txlen, 1, sent, rx, rxlen, 8, 86, &nt);
     CHECK(sent[0] && c.info == NULL && R->drv_infos == 1 && R->strays == 0 && R->drv_n == RN_INFO_WORDS);
+    now_us += RN_HOLD_US + 1;   // (no main board here: the UP kept past the LOCK goes after RN_HOLD_US, the link free)
+    romnet_idle(R, (uint32_t)now_us);
     for (int i = 0; i < RN_INFO_WORDS; i++) CHECK(R->drv[i] == info[i]);
     // NET STATS carries it after the session figures
     memcpy(lb.rx, (const uint8_t[]){RN_LINK_CMD, RN_LINK_STATS}, 2);
@@ -1333,7 +1347,10 @@ static void t_e2e_restart_and_late_poller(void) {
     pump = NULL;
     // No main board at all: the UP taken, no echo, the session ends, the UP dropped; the link's commands answered
     setup(0);
-    CHECK(frames(3, 3) == 0 && R->updrop == 3 && !R->up_held && image_whole());
+    CHECK(frames(3, 3) == 0 && image_whole());
+    now_us += RN_HOLD_US + 1;   // (the UP kept past the LOCK: no POLL takes it, so it goes after RN_HOLD_US)
+    romnet_idle(R, (uint32_t)now_us);
+    CHECK(R->updrop >= 1 && !R->up_held);
     memcpy(lb.rx, (const uint8_t[]){0x06}, 1);   // LOG
     link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 1;
     link_poll();

@@ -330,6 +330,11 @@ static void cmd_xfer(int port) {
                            w[18] ? 64ul * w[17] / w[18] : 0ul, (unsigned long)per, (unsigned long)idle_most,
                            (unsigned long)(idle_most ? 100ul * per / idle_most : 0));
                 }
+                if (dn >= 23 && w[22]) {   // interrupts-off time per KB moved (us), and what that is at PaulaNET's 47 KB/s
+                    uint32_t us_kb = (uint32_t)w[21] * 1024u / w[22];
+                    printf("rom %c: driver: sessions cost %lu us with interrupts off per KB moved lately (%lu%% of the 68000 at "
+                           "47 KB/s)\n", 'A' + port, (unsigned long)us_kb, (unsigned long)(us_kb * 47u / 10000u));
+                }
             }
         }
     }

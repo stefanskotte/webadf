@@ -73,6 +73,8 @@ struct rnbase {
     rn_client_t c;
     BOOL have_overlay;
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
+    volatile BOOL hot;  // the last turn moved a frame or left work: the VBL turns stay every frame (the VBL server)
+    ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
     UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
     struct timerequest *kreq;   // the knock's wait (timer.device, its own port): the task sleeps through it
     volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
@@ -216,7 +218,10 @@ __attribute__((used)) void vbl_c(void) {
     RB->frames++;
     RB->lines_base += 312;
     if (RB->busy && !--RB->busy) RB->n_idle++;
-    UWORD every = RB->busy ? 1 : 5;
+    // Busy: every VBL only while turns move frames or more is coming (RB->hot); else every fourth while busy, every fifth
+    // idle (bench 2026-11-30, 7751ee62: 1321 VBL turns, most of them empty sessions, each paid with interrupts off on a
+    // 68000 with none to spare)
+    UWORD every = RB->busy ? (RB->hot ? 1 : 4) : 5;
     if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; woke(); Signal(RB->task, 1UL << RB->sig_work); }
 }
 // The interrupt server: registers kept, Z set (the chain goes on).
@@ -313,14 +318,19 @@ static void turn(void) {
     // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
     Disable();
     int ntried = 0, room = RX_MAX - b->nrx_wait;
+    unsigned s0 = c_line(&b->c);   // (the session's interrupts-off time, for INFO's CPU per KB: the beam, < a frame)
     nrx = ses_turn(b, ntx, sent, &ntried);
     b->c.knocked = FALSE;
+    { unsigned e = c_line(&b->c); b->ses_lines += e >= s0 ? e - s0 : e + 312 - s0; }   // (the frame turned over: +312)
+    for (int i = 0; i < ntried; i++) if (sent[i]) b->ses_bytes += b->tx_ior[i]->ios2_DataLength;
+    for (int i = 0; i < nrx; i++) b->ses_bytes += b->rx_len[b->nrx_wait + i];
     Enable();
     // Writes the budget left untried: back at the head of the queue, in order, for the next turn (not failed).
     Disable();
     for (int i = ntx - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
     Enable();
-    b->more = ntried < ntx || (room > 0 && nrx == room) || b->c.more_down;   // (writes left, or DOWNs still coming)
+    // (writes left, DOWNs still coming, or UPs sent: their replies come soon, a ping's within a ms or two)
+    b->more = ntried < ntx || (room > 0 && nrx == room) || b->c.more_down || ntried > 0;
     ntx = ntried;
     // The results: the writes replied to, the datagrams to the reads waiting.
     for (int i = 0; i < ntx; i++) {
@@ -332,6 +342,7 @@ static void turn(void) {
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
     if (ntx || nrx || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
+    b->hot = ntried > 0 || nrx > 0 || b->more;
 }
 
 static void task_main(void) {
@@ -392,6 +403,10 @@ static void task_main(void) {
             w[18] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
             w[19] = (uint16_t)(dl > 65535 ? 65535 : dl);
             w[20] = (uint16_t)(df > 65535 ? 65535 : df);
+            // CPU per KB: lines with a session open, and bytes moved (/ 64), since the last INFO (the board divides)
+            w[21] = (uint16_t)(b->ses_lines > 65535 ? 65535 : b->ses_lines);
+            w[22] = (uint16_t)((b->ses_bytes >> 6) > 65535 ? 65535 : b->ses_bytes >> 6);
+            b->ses_lines = b->ses_bytes = 0;
             b->lat_sum = b->lat_n = 0;
             b->c.info = w;
         }

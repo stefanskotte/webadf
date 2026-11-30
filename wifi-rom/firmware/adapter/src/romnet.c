@@ -296,10 +296,13 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     // An UP frame the main board hasn't acked: let go now, so the link's other commands are answered again (their
     // answers go where it is). Dropped only if no answer took it out: the one just sent for a DOWN waiting (down_end
     // above) carries it too (bench 2026-11-30: every ping's UP was logged DROP, yet routed and answered).
-    // (With a DOWN held, its POLL's answer is still to come and carries the UP: kept.)
-    bool dropped = r->up_held && !r->up_out && !hold;
+    // (With a DOWN held, its POLL's answer is still to come and carries the UP: kept. After a LOCK it is kept too, for
+    // the main board's next POLL, which takes it session or not; the link's other commands answer BUSY meanwhile
+    // (link.c), and romnet_idle drops it past RN_HOLD_US. So the driver needn't wait for it with interrupts off.)
+    bool keep = hold || why == RN_END_LOCK;
+    bool dropped = r->up_held && !r->up_out && !keep;
     if (dropped) r->updrop++;
-    if (!hold) r->up_held = false;
+    if (!keep) r->up_held = false;
     static const char *const how[] = {"", "locked", "a stray read", "no read for 50 ms", "over a second",
                                       "a knock without its unlock", "no padding for its overlay"};
     if (unlocking || why == RN_END_NOWINDOW) {
@@ -351,6 +354,11 @@ void romnet_session(const rom_entry_t *e, void (*busy)(void)) {
 #endif
 
 void romnet_idle(romnet_t *r, uint32_t us) {
+    // An UP kept past a LOCK that no POLL has taken (no main board pumping: `rom net off`): dropped, the link free again.
+    if (r->state == RS_NONE && r->up_held && !r->down_in && r->t_end && us - r->t_end > RN_HOLD_US) {
+        if (!r->up_out) r->updrop++;
+        r->up_held = false;
+    }
     // A DOWN held past a session's end that no session has come for: refused now (counted late), its POLL answered.
     if (r->state == RS_NONE && r->down_in && r->t_end && us - r->t_end > RN_HOLD_US) {
         r->piece = 0;

@@ -458,7 +458,8 @@ static int handle(uint32_t n, uint32_t *plen) {
     uint8_t cmd = L->rx[0];
     bool busy = romswitch_banner_up(SW), fetching = busy && fetch_write(cmd, L->rx + 1, n - 1);
     if (busy && busy_refused(cmd) && !fetching) return ST_BUSY;
-    if (L->net.state != RS_NONE && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: a session's ms at most, see the top)
+    // (and while an UP waits in the send buffer for the main board's POLL, a session's or one kept past its LOCK)
+    if ((L->net.state != RS_NONE || L->net.up_held) && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: a session's ms at most, see the top)
     int st = handle_cmd(n, plen, busy);
     if (fetching) {   // the menu's fetch: its progress, its failure, its image
         menu_run_t *r = menu_now();

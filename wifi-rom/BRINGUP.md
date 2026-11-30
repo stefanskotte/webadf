@@ -671,3 +671,19 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Not run in an emulator: vamos runs DOS programs, not devices with tasks and interrupts. A safe first start of a new
     driver: copy it as DEVS:Networks/romnet.device with romnet0 started by hand (AddNetInterface in a Shell), not from
     S:User-Startup, until it has run once.
+- Bench of 7751ee62 (driver 9d847024, started by hand: no crash): 11 KB/s; the 68000 0% idle; wake latency up to
+  218 ms; sessions ~1437 x 4.1 ms with interrupts off for ~784 frames (0.5 a session); an UP phase of 10.2 ms. Now:
+  - No waiting with interrupts off: a DOWN the main board says is coming (DOWNSOON) ends the asking at once, and it
+    crosses the link during the next turn's knock wait (interrupts on). UPWAIT in the driver's sessions is one look
+    (does a DOWN come?): the adapter keeps an UP past the LOCK for the main board's next POLL, which takes it session
+    or not; the link's other commands answer BUSY meanwhile, and romnet_idle drops it past RN_HOLD_US.
+  - Fewer empty sessions: while busy, VBL turns are every frame only while turns move frames (else every fourth); a
+    turn that sent UPs is followed 1 ms later (their replies). A later UP in a session must fit twice its average
+    cost, and none starts past the hard end less the close.
+  - INFO 21-22: lines with a session open and bytes moved; `rom xfer stats` says us with interrupts off per KB, and
+    the share of the 68000 that is at 47 KB/s.
+  - Model at the A500+'s measured timings: down 81 KB/s and up 90 KB/s; sessions at most 3.7 / 3.1 ms; 6.6 ms of
+    interrupts off per KB down (30% of the 68000 at 47 KB/s; 11.8 ms, 55%, before). A gateway ping 8 ms.
+  - Not done: a "DOWN waiting" flag the driver reads with one ROM read and no session. It would live in the overlay's
+    padding, which Kickstart's ROM checksum covers: set during a reset, the boot's checksum would fail. The adapter
+    would have to restore the word on the reset's first reads, which it doesn't watch for outside a session yet.

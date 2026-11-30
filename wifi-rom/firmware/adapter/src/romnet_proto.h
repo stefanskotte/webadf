@@ -73,7 +73,7 @@
 // Past it, refused (the main board sends it again; its POLL waits 200 ms for an answer). Bench 2026-11-30: a full DOWN
 // took 7.3 ms of interrupts off on the A500+; read in parts over sessions it needn't, and none is refused "late".
 #define RN_HOLD_US     100000
-#define RN_INFO_WORDS  21   // (16-20: the driver's wake latency (64 us lines): longest, sum and count since the last
+#define RN_INFO_WORDS  23   // (21-22: lines with a session open, and bytes it moved / 64, since the last INFO)   // (16-20: the driver's wake latency (64 us lines): longest, sum and count since the last
                             //  INFO; the idle task's loops / 16 and the frames since the last INFO)
 // The record's form (bench 2026-11-30: a 20-word adapter waited out a 16-word driver's INFO): RN_SAY_INFO, then its
 // word count (<= RN_INFO_MAX), then the words. A first word over RN_INFO_MAX is an older driver's 16-word record without
