@@ -37,7 +37,9 @@ typedef struct {
     uint32_t last_idx;
     uint16_t res[3];
     // counters (since the adapter started)
-    uint32_t knocks, sessions, ups, upbad, downs, downbad, strays;
+    uint32_t knocks, sessions, ups, upbad, downs, downbad, strays, updrop;
+    // this session's, for its log line
+    uint8_t s_ups, s_upbad, s_downs, s_downbad, s_nodown, s_busy;
 } romnet_t;
 
 // Where the overlay goes in image e (romnet_proto.h rn_overlay): its first word, *n its length; 0 if none.

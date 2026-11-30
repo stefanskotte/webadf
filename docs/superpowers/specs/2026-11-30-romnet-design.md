@@ -183,8 +183,10 @@ interrupt code, and no other bus master reads the ROM (chip DMA never does).
   - A lost answer or a damaged frame is sent again. A repeat is recognised by its sequence number and never doubled.
 - **Nothing is buffered whole on the adapter, and there is no new RAM:**
   - **UP:** the frame is written word by word, as the Amiga reads it out, straight into the link's send buffer, as the
-    payload of the next NET POLL's answer. Meanwhile the other link commands answer BUSY with only the 4-byte head, so
-    the frame isn't overwritten.
+    payload of the next NET POLL's answer. While a session is open (a second at the very most) the other link commands
+    answer BUSY with only the 4-byte head, so the frame isn't overwritten. An UP frame the main board hasn't taken by
+    the session's end is dropped then, and counted. So nothing of romnet ever holds the link outside a session (bench
+    2026-11-30: a held frame nobody acked had locked every other command out).
   - **DOWN:** the frame stays in the link's receive buffer, inside the NET POLL that brought it. That POLL's answer
     waits until the Amiga has the frame (a few ms), and the frame goes to the Amiga a piece at a time.
   - **State:** a session's state is 92 bytes in the link's struct in the USB RAM (3868 of 4096 bytes used now).
@@ -192,8 +194,10 @@ interrupt code, and no other bus master reads the ROM (chip DMA never does).
 
 ### The main board's end, for now
 `rom netecho on|off|stats` returns every UP frame as a DOWN frame (net_echo.c, pumped from the console's loop),
-with counters on both sides. A frame is taken once, echoed once and delivered once, whatever is lost on the way
-(host-tested against a model of the adapter). Phase 4's router takes its place.
+with counters on both sides. Every UP frame is acked at once. One with the last frame's seq and CRC is a repeat; any
+other seq is new, so a driver that starts over at 0, or a main board started late, is in step from its first frame.
+An echo goes back in the same session or is dropped. Host-tested against a model of the adapter, and end to end in
+sim/test against the adapter's own code. Phase 4's router takes its place.
 
 ### Proof (phase 3)
 - Host tests:

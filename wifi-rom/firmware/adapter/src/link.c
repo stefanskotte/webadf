@@ -128,8 +128,10 @@
  *   clk_sys, 200 MHz) at least 12 times SCK. The main board stays at 1 MHz for adapters before proto 8.
  * Proto 9 (romnet phase 3, the transport under a running OS): 0x19 NET, romnet_proto.h has the frames. A NET POLL
  * carrying a DOWN frame for a session that is open is answered only once the Amiga has it (a few ms): the frame stays in
- * the receive buffer meanwhile, and goes to the Amiga a piece at a time. While an UP frame waits in the send buffer, or
- * a session is open, every other command answers BUSY (7), its answer only the 4-byte head: the frame isn't touched.
+ * the receive buffer meanwhile, and goes to the Amiga a piece at a time. While a session is open (RN_SESSION_MAX_US at
+ * the very most: a driver's frame takes a few ms) every other command answers BUSY (7), its answer only the 4-byte head,
+ * so an UP frame in the send buffer isn't touched; an UP frame the main board hasn't taken when the session ends is
+ * dropped then (counted), so nothing of romnet ever holds the link outside a session.
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
  *
@@ -456,7 +458,7 @@ static int handle(uint32_t n, uint32_t *plen) {
     uint8_t cmd = L->rx[0];
     bool busy = romswitch_banner_up(SW), fetching = busy && fetch_write(cmd, L->rx + 1, n - 1);
     if (busy && busy_refused(cmd) && !fetching) return ST_BUSY;
-    if ((L->net.up_held || L->net.state != RS_NONE) && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: see the top)
+    if (L->net.state != RS_NONE && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: a session's ms at most, see the top)
     int st = handle_cmd(n, plen, busy);
     if (fetching) {   // the menu's fetch: its progress, its failure, its image
         menu_run_t *r = menu_now();
@@ -835,6 +837,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             for (int i = 0; i < 7; i++) p = put32(p, v[i]);
             *(volatile uint8_t *)p++ = r->state;
             *(volatile uint8_t *)p++ = r->end;
+            p = put32(p, r->updrop);
             break;
         }
         if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;

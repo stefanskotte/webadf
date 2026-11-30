@@ -14,6 +14,7 @@
 #include "rom_bus.h"
 #include "romnet.h"
 #include "romswitch.h"
+#include "net_echo.h"
 
 static uint16_t table[ROM_TABLE_WORDS];
 uint16_t *wifirom_sim_table = table;
@@ -145,12 +146,14 @@ static uint16_t status(void) {
     return (uint16_t)~c == s ? s : 0;
 }
 // Polls STATUS until it is want (or want2), at most n times, calling tick between; returns what it read last.
+static void (*pump)(void);   // the main board meanwhile (the end-to-end tests: the real net_echo.c)
 static uint16_t poll_for(uint16_t want, uint16_t want2, int n, void (*tick)(void)) {
     uint16_t s = 0;
     for (int t = 0; t < n; t++) {
         s = status();
         if (s == want || s == want2) return s;
         if (tick) tick();
+        if (pump) pump();
         wait_us(2);
     }
     return s;
@@ -446,9 +449,9 @@ static void t_session_up_errors(void) {
     CHECK(link_stub_ready && lb.tx[3] == 7 && !memcmp(keep, lb.tx + 8, 16));
     link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 4;
     link_poll();
-    CHECK(lock());
     CHECK(mb_poll(1, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP) && mb_ans[1] == 1 && !memcmp(mb_ans + 4, pattern, 100));
-    CHECK(mb_poll(2, 0, NULL, 0) == 0 && mb_read() && !R->up_held && image_whole());
+    CHECK(mb_poll(2, 0, NULL, 0) == 0 && mb_read() && !R->up_held);
+    CHECK(lock() && image_whole() && R->updrop == 0);
 }
 
 static void t_session_ends(void) {
@@ -490,6 +493,122 @@ static void t_link_stats(void) {
     link_poll();
 }
 
+// ---- end to end: the driver, the adapter, and the main board's real echo (mainboard/src/net_echo.c)
+
+static net_echo_t echo;
+static bool pump_wait;   // a POLL out, its answer deferred
+static uint8_t preq[NET_ECHO_REQ_MAX];
+static void pump_read(void) {
+    uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+    link_status_t st = (link_status_t)lb.tx[3];
+    static uint8_t a[LINK_TX_MAX];
+    memcpy(a, lb.tx + 4, len - 2);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+    link_poll();
+    pump_wait = false;
+    net_echo_answer(&echo, st, a, len - 2);
+}
+static void pump_step(void) {
+    if (pump_wait) { if (link_stub_ready) pump_read(); return; }
+    size_t n = net_echo_request(&echo, preq);
+    memcpy(lb.rx, preq, n);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (uint32_t)n;
+    link_poll();
+    pump_wait = true;
+    if (link_stub_ready) pump_read();
+}
+
+// romnettest's loop: each frame in a session of its own, UP then its echo DOWN. Returns frames echoed right.
+static uint8_t t_useq, t_last_dseq = 0xff;
+static int frames(int count, unsigned seed) {
+    int ok = 0;
+    for (int k = 0; k < count; k++) {
+        uint16_t len = (uint16_t)(1 + (k * 97 + seed) % RN_MTU);
+        fill(pattern, len, (unsigned)k + seed);
+        if (!open_session()) continue;
+        int u = RN_ST_BUSY;
+        for (int t = 0; t < 40 && (u == RN_ST_BUSY || u == (RN_ST_UPBAD | t_useq)); t++) u = up(t_useq, pattern, len, false);
+        if (u == (RN_ST_UPOK | t_useq)) {
+            t_useq++;
+            uint8_t got[RN_MTU], dseq = 0;
+            int d = -1;
+            for (int t = 0; t < 4 && d < 0; t++) {
+                d = down(got, &dseq, false);
+                if (d >= 0 && dseq == t_last_dseq) d = -1;
+            }
+            if (d == len && !memcmp(got, pattern, len)) { ok++; t_last_dseq = dseq; }
+        }
+        CHECK(lock());
+        for (int i = 0; i < 20 && pump; i++) { pump(); wait_us(5); }   // (time between frames)
+    }
+    return ok;
+}
+
+static void t_e2e_echo(void) {
+    setup(0);
+    net_echo_reset(&echo, 0);
+    pump = pump_step;
+    CHECK(frames(30, 0) == 30);
+    CHECK(echo.ups == 30 && echo.downs == 30 && echo.dropped == 0 && R->updrop == 0 && image_whole());
+    pump = NULL;
+}
+
+static void t_e2e_restart_and_late_poller(void) {
+    // The main board started late (its uack from a run long ago), then romnettest run again (its seq back to 0): in
+    // step from the first frame either way
+    setup(0);
+    net_echo_reset(&echo, 0);
+    echo.uack = 77;
+    echo.next_dseq = 200;
+    pump = pump_step;
+    t_useq = 0;
+    CHECK(frames(10, 1) == 10);
+    t_useq = 0;   // romnettest again
+    CHECK(frames(10, 2) == 10);
+    pump = NULL;
+    // No main board at all: the UP taken, no echo, the session ends, the UP dropped; the link's commands answered
+    setup(0);
+    CHECK(frames(3, 3) == 0 && R->updrop == 3 && !R->up_held && image_whole());
+    memcpy(lb.rx, (const uint8_t[]){0x06}, 1);   // LOG
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 1;
+    link_poll();
+    CHECK(link_stub_ready && lb.tx[3] == 0);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 4;
+    link_poll();
+    // ... then the main board starts: the next frames echo
+    net_echo_reset(&echo, 0);
+    pump = pump_step;
+    CHECK(frames(5, 4) == 5);
+    pump = NULL;
+}
+
+static void t_link_free_after_any_end(void) {
+    // A session ends (LOCK, a stray, silence) with an UP held and a DOWN waiting: both let go, the link answers again
+    for (int how = 0; how < 3; how++) {
+        setup(0);
+        fill(pattern, RN_MTU, 9);
+        CHECK(open_session());
+        CHECK(up(0, pattern, 50, false) == RN_ST_UPOK && R->up_held);
+        CHECK(mb_poll(0, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP));
+        CHECK(mb_poll(0, 1, pattern, 20) == 1 && R->down_in);   // (uack 0: the UP still held)
+        if (how == 0) CHECK(lock());
+        if (how == 1) rd(0x2a000);
+        if (how == 2) wait_us(RN_IDLE_US + 1);
+        CHECK(R->state == RS_NONE && !R->up_held && !R->down_in && image_whole());
+        CHECK(mb_read() && (mb_ans[0] & RN_NF_REFUSED));
+        for (int c = 0; c < 2; c++) {   // HELLO, LOG: answered, not BUSY
+            uint8_t cmd = c ? 0x06 : 0x01;
+            memcpy(lb.rx, &cmd, 1);
+            link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 1;
+            link_poll();
+            CHECK(link_stub_ready && lb.tx[3] == 0);
+            uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+            link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+            link_poll();
+        }
+    }
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"knock: K1 is K0 reversed; the pair, anywhere in a stream", t_knock_words},
@@ -503,6 +622,9 @@ int main(void) {
         {"session: a stray read, a reset, silence, too long: the overlay back at once, a waiting DOWN refused", t_session_ends},
         {"session: romnettest's result to the log", t_result_logged},
         {"link: NET STATS", t_link_stats},
+        {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
+        {"end to end: a main board started late, romnettest run again, no main board then one: in step", t_e2e_restart_and_late_poller},
+        {"link: after LOCK, a stray, silence with an UP held and a DOWN waiting: both let go, HELLO and LOG answered", t_link_free_after_any_end},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

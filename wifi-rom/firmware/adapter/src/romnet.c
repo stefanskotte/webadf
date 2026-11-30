@@ -27,7 +27,12 @@ void romnet_knock(romnet_t *r, const rom_entry_t *e, uint32_t us) {
     r->ovn = (uint16_t)n;
     r->k = 0;
     r->t_knock = r->t_last = us;
-    if (!r->ov) { r->end = RN_END_NOWINDOW; r->state = RS_NONE; return; }
+    if (!r->ov) {
+        r->end = RN_END_NOWINDOW;
+        r->state = RS_NONE;
+        printf("romnet    knock: this image has no padding for the overlay: no session\n");
+        return;
+    }
     r->state = RS_UNLOCK;
 }
 
@@ -69,7 +74,7 @@ static void down_end(romnet_t *r, bool ok) {
     if (!r->down_in) return;
     r->down_done = true;
     r->down_ok = ok;
-    if (ok) r->downs++; else r->downbad++;
+    if (ok) { r->downs++; r->s_downs++; } else { r->downbad++; r->s_downbad++; }
     link_net_answer();   // the main board's NET POLL that brought it: delivered, or not
     r->down_in = false;
 }
@@ -106,8 +111,8 @@ static void up_end(romnet_t *r) {
     uint32_t want = 2 + ((uint32_t)r->up_len + 1) / 2 + 2;
     bool ok = !r->up_bad && r->up_len <= RN_MTU && r->up_w == want && r->up_hi == 0;
     r->state = RS_OPEN;
-    if (ok) { r->up_held = true; r->ups++; status(r, (uint16_t)(RN_ST_UPOK | r->up_seq)); }
-    else { r->upbad++; status(r, (uint16_t)(RN_ST_UPBAD | r->up_seq)); }
+    if (ok) { r->up_held = true; r->ups++; r->s_ups++; status(r, (uint16_t)(RN_ST_UPOK | r->up_seq)); }
+    else { r->upbad++; r->s_upbad++; status(r, (uint16_t)(RN_ST_UPBAD | r->up_seq)); }
 }
 
 void romnet_lost(romnet_t *r, uint32_t n) {
@@ -120,7 +125,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
     switch (code) {
     case RN_SAY_UPREQ:
         if (r->state != RS_OPEN) return;
-        if (r->up_held || link_responding()) { status(r, RN_ST_BUSY); return; }   // the last UP not out yet
+        if (r->up_held || link_responding()) { r->s_busy++; status(r, RN_ST_BUSY); return; }   // the last UP not out yet
         r->state = RS_UP;
         r->up_w = 0;
         r->up_len = 0;
@@ -136,6 +141,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         if (r->down_in) { piece(r, 0); return; }
         r->state = RS_DOWNWAIT;
         r->t_down = us;
+        status(r, RN_ST_OPEN);   // (not the last NODOWN still there: the driver waits for this one's answer)
         return;
     case RN_SAY_NEXT0:
     case RN_SAY_NEXT0 + 1: {
@@ -171,6 +177,7 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
         if (++r->k < 6) return true;
         r->sessions++;
         r->t_open = us;
+        r->s_ups = r->s_upbad = r->s_downs = r->s_downbad = r->s_nodown = r->s_busy = 0;
         r->state = RS_OPEN;
         status(r, RN_ST_OPEN);
         return true;
@@ -208,22 +215,34 @@ bool romnet_poll(romnet_t *r, const rom_entry_t *e, uint32_t us) {
     if (us - r->t_open > RN_SESSION_MAX_US) { romnet_close(r, e, RN_END_MAX); return false; }
     if (r->state == RS_DOWNWAIT && us - r->t_down > RN_DOWN_WAIT_US) {
         r->state = RS_OPEN;
+        r->s_nodown++;
         status(r, RN_ST_NODOWN);
     }
     return true;
 }
 
 void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
-    bool opened = r->state != RS_UNLOCK && r->state != RS_NONE;
+    bool opened = r->state != RS_UNLOCK && r->state != RS_NONE, unlocking = r->state == RS_UNLOCK;
+    uint32_t us = r->t_last - r->t_open;
     if (r->ov && r->state != RS_NONE)
         for (uint32_t i = r->ov; i < r->ov + r->ovn; i++) rom_table_put(i, rom_entry_word(e, i));   // the image's words
     r->state = RS_NONE;
     r->end = (uint8_t)why;
     down_end(r, false);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
-    static const char *const how[] = {"", "locked", "a stray read", "no read for 50 ms", "over a second", "",
-                                      "no padding for its overlay"};
-    if (opened && why != RN_END_LOCK)
-        printf("romnet    session ended: %s (last read %05lx)\n", how[why], (unsigned long)r->last_idx);
+    // An UP frame the main board hasn't taken: dropped now, so the link's other commands are answered again (their
+    // answers go where it is). The driver's protocol has it taken within its session (it waits for its echo there).
+    bool dropped = r->up_held;
+    if (dropped) { r->up_held = false; r->updrop++; }
+    static const char *const how[] = {"", "locked", "a stray read", "no read for 50 ms", "over a second",
+                                      "a knock without its unlock", "no padding for its overlay"};
+    if (unlocking || why == RN_END_NOWINDOW) {
+        printf("romnet    knock: %s (read %05lx)\n", how[why], (unsigned long)r->last_idx);
+    } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || r->s_nodown || dropped || r->s_ups != r->s_downs)) {
+        // Every session that didn't go as romnettest's should (one UP, its echo DOWN, locked): what it did, for the bench.
+        printf("romnet    session: %s after %lu us; up %u (bad %u, busy %u%s), down %u (bad %u, none %u); last read %05lx\n",
+               how[why], (unsigned long)us, r->s_ups, r->s_upbad, r->s_busy, dropped ? ", one DROPPED: not taken" : "",
+               r->s_downs, r->s_downbad, r->s_nodown, (unsigned long)r->last_idx);
+    }
 }
 
 #ifndef WIFIROM_SIM

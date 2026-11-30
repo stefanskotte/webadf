@@ -108,9 +108,10 @@ static inline unsigned long rn_overlay(unsigned (*word)(void *ctx, unsigned long
  *      (RN_NF_DELIVERED) or the session has ended without it (RN_NF_REFUSED): a few ms.
  *      -> flags u8 (RN_NF_*), useq u8, ulen u16, then with RN_NF_UP data[ulen] and crc u32 (CRC-32 of useq and data,
  *         the Amiga's own, checked by the adapter).
- *   0x19 2 STATS -> knocks, sessions, ups, upbad, downs, downbad, strays (u32 each), state u8, end u8
- * Other commands answer BUSY while an UP frame is held or a session is open (their answers would go where the UP frame
- * is being written): a few ms at a time while a driver runs.
+ *   0x19 2 STATS -> knocks, sessions, ups, upbad, downs, downbad, strays (u32 each), state u8, end u8, updrop u32 (UP
+ *      frames dropped at a session's end, not taken)
+ * Other commands answer BUSY only while a session is open (their answers would go where the UP frame is written): a
+ * few ms at a time while a driver runs, a second at the most. An UP frame not taken by the session's end is dropped.
  */
 #define RN_LINK_CMD    0x19
 #define RN_LINK_POLL   1
