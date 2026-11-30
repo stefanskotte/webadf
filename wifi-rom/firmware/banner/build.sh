@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the boot menu and the quick-switch banner (menu.S, 68000: one program, MP_MODE says which) into
-# ../adapter/src/menu_rom.h and the start-up check (peek.S) into ../adapter/src/peek_rom.h.
+# ../adapter/src/menu_rom.h, the start-up check (peek.S) into ../adapter/src/peek_rom.h and romnet's transport spike
+# (netspike.S) into ../adapter/src/netspike_rom.h.
 # Needs m68k-elf-gcc (brew install m68k-elf-gcc). The generated header is committed, so the adapter
 # firmware builds without it.
 set -euo pipefail
@@ -42,12 +43,24 @@ echo "wrote ../adapter/src/$1_rom.h"
 }
 build menu
 build peek
-# The start-up check must write no RAM: no stack at all (no bsr/jsr/rts, no push, no sp).
-m68k-elf-objdump -d -m68000 "$out/peek.o" | awk '/<entry>:/,/<code_end>/' > "$out/peek.dis"
-if grep -Eq '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/peek.dis"; then
-    grep -En '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/peek.dis"
-    echo "peek.S: uses the stack (it must write no RAM)" >&2; exit 1
+build netspike
+# The start-up check and the spike must write no RAM: no stack at all (no bsr/jsr/rts, no push, no sp); and the spike
+# writes nothing but the custom chips' registers (every memory destination is based on a6, $DFF000).
+for p in peek netspike; do
+    m68k-elf-objdump -d -m68000 "$out/$p.o" | awk '/<entry>:/,/<code_end>/' > "$out/$p.dis"
+    if grep -Eq '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/$p.dis"; then
+        grep -En '\b(bsr|jsr|rts|rte|pea|link|unlk|movem)|%sp|-\(' "$out/$p.dis"
+        echo "$p.S: uses the stack (it must write no RAM)" >&2; exit 1
+    fi
+    echo "$p.S: $(grep -c '^ *[0-9a-f]*:' "$out/$p.dis") instructions, no stack"
+done
+# (objdump's syntax: a6 is %fp, memory operands %aN@(...) or an absolute address; tst, cmp and btst only read, a
+# branch's operand is its target)
+if awk -F'\t' 'NF >= 3 { op = $3; sub(/ .*/, "", op); args = $3; sub(/^[^ ]* */, "", args); gsub(/\([^)]*\)/, "()", args);
+        sub(/ <.*/, "", args); n = split(args, a, ","); d = a[n];
+        if (n >= 2 && op !~ /^(tst|cmp|btst|db|b[a-z][a-z]|jmp|lea)/ && ((d ~ /@/ && d !~ /^%fp@/) || d ~ /^[0-9a-f]+$/)) { print; bad = 1 } }
+        END { exit !bad }' "$out/netspike.dis"; then
+    echo "netspike.S: writes memory other than the custom chips (it must write no RAM)" >&2; exit 1
 fi
-echo "peek.S: $(grep -c '^ *[0-9a-f]*:' "$out/peek.dis") instructions, no stack"
 rm -r "$out"
 m68k-elf-objdump -d -m68000 --start-address=0x7e000 --stop-address=0x7ef10 <(true) >/dev/null 2>&1 || true
