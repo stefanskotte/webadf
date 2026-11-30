@@ -70,6 +70,9 @@ static int chipreset_backup_at = -1, chipreset_restore_at = -1, reset_restore_at
 // The restore writes word 10 wrong (a bad RAM cell, a lost write): once, or every time.
 static int corrupt_restores;
 
+// COLOR00-03 as menu.S loads them when the menu's display goes on (MP_COL0-3); all 0 until then.
+static uint16_t palette[4];
+
 // The adapter's menu state lives in the table, which the hand-over fills with the image: the tests look at a copy
 // taken just before (snapshot), with the screen as it was.
 static menu_run_t snap;
@@ -221,6 +224,7 @@ static char restore_and_leave(cpu_t *c) {
 static run_t run(const ev_t *ev, int nev) {
     run_t o = {0};
     cpu_t c = {0};
+    memset(palette, 0, sizeof palette);
     ovl_off();   // the entry clears OVL (the RESET that brought it here turned it on)
     if (P(MP_STATUS) == MENU_ST_LEAVE) {   // started again by a reset before the confirm: leave, RAM untouched
         snapshot();
@@ -260,6 +264,8 @@ static run_t run(const ev_t *ev, int nev) {
     else                 // copper, sprite, vars, stack
         for (uint32_t a = MENU_COPPER - MENU_REGION; a < MENU_STACK - MENU_REGION; a++) wr(a, 0xee);
     copy(&c);   // the whole screen
+    if (!banner_mode())   // the display goes on: the look's colours (the banner has its own)
+        for (int i = 0; i < 4; i++) palette[i] = P(MP_COL0 + 2 * (uint32_t)i);
     bool done = false, lost = false;
     for (int i = 0; i < nev && !done && !lost; i++) {
         bool ok = true;
@@ -465,6 +471,29 @@ static void t_backup_then_draw_then_restore(void) {
     CHECK(r->status == MR_DONE && r->result == MENU_RES_PASS && r->runs == 1);
     CHECK(serving(0));
     menu_run_log(r);
+}
+
+// The config's colours reach the program's parameters, and the 68000 loads them as the display goes on; with no
+// config (or the default look) the Kickstart 2.0 ones it always had.
+static void t_colours_reach_the_program(void) {
+    open_menu(4, -1);
+    ev_t esc[] = {KEY(0x45)};
+    run_t o = run(esc, 1);
+    CHECK(o.result == MENU_RES_PASS && palette[0] == 0x0aaa && palette[1] == 0 && palette[2] == 0x0fff && palette[3] == 0x068b);
+    setup(5, -1);
+    menu_config_t c;
+    menu_config_defaults(&c);
+    static const uint16_t wb13[4] = {0x005a, 0x0fff, 0x0002, 0x0f80};   // Workbench 1.3's
+    for (int i = 0; i < 4; i++) menu_look_set_colour(&c.look, i, wb13[i]);
+    uint8_t blob[MENU_BUF_SIZE];
+    uint32_t len = menu_config_build(&c, blob, sizeof blob);
+    CHECK(len && blob[3] == '4' && menu_config_save(blob, len));
+    CHECK(romswitch_menu(&sw, false, sw.current) && catch_cpu(0x1000));
+    for (int i = 0; i < 4; i++) CHECK(P(MP_COL0 + 2 * (uint32_t)i) == wb13[i]);   // written at the start, before the confirm
+    o = run(esc, 1);
+    CHECK(o.result == MENU_RES_PASS && o.synced && !memcmp(ram, orig, MENU_LEN));
+    CHECK(!memcmp(palette, wb13, sizeof palette));
+    CHECK(serving(0));
 }
 
 static void t_screen_is_the_render(void) {   // what the 68000 shows is what the renderer draws for the model
@@ -3062,6 +3091,7 @@ int main(void) {
         {"menu run: Help on the banner opens the menu on the banner's image", t_help_in_banner_opens_menu_on_banner_rom},
         {"menu run: the right button on the banner opens the menu", t_right_button_opens_menu},
         {"menu run: the link answers while the menu or the banner shows (BUSY for changes)", t_link_answers_while_menu_shows},
+        {"menu run: the config's colours reach MP_COL0-3, loaded as the display goes on", t_colours_reach_the_program},
         {"menu run: a banner key survives a gap in the adapter's sampling, acted on once", t_banner_key_survives_a_gap_in_sampling},
         {"menu run: a reset the adapter didn't see: leave or restore", t_unseen_reset},
         {"banner: keys never re-check the config record (no flush, no CRC)", t_banner_keys_never_recheck_the_config},

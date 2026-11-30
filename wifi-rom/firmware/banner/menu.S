@@ -15,7 +15,7 @@
  * Started again by a reset, it does what the adapter left in MP_STATUS: RESTORE (restore only) or LEAVE (RAM never
  * written: straight to FINAL). A chip reset under it (CIA-A's DDRA cleared) is caught too: menu_layout.h.
  *
- * COLOR00 shows where it is if it hangs: grey $AAA backing up (then the menu; the banner: its blue $036), magenta
+ * COLOR00 shows where it is if it hangs: grey $AAA backing up (then the menu's own, MP_COL0; the banner: its blue $036), magenta
  * $F0F not confirmed (RAM untouched), black $000 restoring.
  *
  * Registers: a6 custom, a5 params, a4 channel, a3 RAM pointer (backup) / variables (menu), a2 return address of
@@ -242,10 +242,10 @@ backup:
     move.w  #0x00d4,0x94(%a6)       | DDFSTOP
     move.w  #0,0x108(%a6)           | BPL1MOD
     move.w  #0,0x10a(%a6)           | BPL2MOD
-    move.w  #0x0aaa,0x180(%a6)      | the colours of menu_render.h
-    move.w  #0x0000,0x182(%a6)
-    move.w  #0x0fff,0x184(%a6)
-    move.w  #0x068b,0x186(%a6)
+    move.w  MP_COL0(%a5),0x180(%a6) | the colours of the config's look (menu_render.h's roles), as the adapter wrote them
+    move.w  MP_COL1(%a5),0x182(%a6)
+    move.w  MP_COL2(%a5),0x184(%a6)
+    move.w  MP_COL3(%a5),0x186(%a6)
     move.w  #0x0e44,0x1a2(%a6)      | the pointer's colours (COLOR17-19), as Kickstart 2.0+ has them
     move.w  #0x0000,0x1a4(%a6)
     move.w  #0x0eec,0x1a6(%a6)
@@ -534,7 +534,7 @@ code_end:
 
     .org BANNER_PARAMS
     .rept MP_WORDS
-    .word 0                         | ACK, STATUS, CNT, CRC, SEQ, FIRST, LAST, TARGET: the adapter writes them
+    .word 0                         | ACK, STATUS, CNT, CRC, SEQ, FIRST, LAST, TARGET, ..., COL0-3: the adapter writes them
     .endr
 
     .org BANNER_FINAL

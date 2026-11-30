@@ -641,6 +641,148 @@ static void test_folder_keep_key(void) {
 
 static menu_banner_t bn;
 
+// ---- the icon layout (the look's MENU_LAYOUT_ICONS)
+
+#define K_LEFT 0x4f
+#define K_RIGHT 0x4e
+static menu_lib_entry_t ilib[8];
+// n images in the icon layout (countdown 10), the folder after them if folder; default 0, running 1, start start.
+static void icons_menu(int n, bool folder, int start) {
+    make_entries(n); make_cfg(10);
+    cfg.look.layout = MENU_LAYOUT_ICONS;
+    menu_init(&m, ent, n, &cfg, 0, 1, start);
+    if (folder) menu_folder(&m, ilib, 8);
+}
+// A click on cell i on screen (on its chip), at time t.
+static menu_action_t click_cell(int i, uint32_t t) {
+    return menu_click(&m, (uint16_t)(MENU_CELL_X + i * MENU_CELL_W + MENU_CHIP_DX + 10), MENU_CELL_Y + MENU_CHIP_DY + 10, t);
+}
+
+static void test_icons_geometry(void) {
+    // the cells, the arrows beside them and the buttons fit the screen and don't overlap; the status and hints as the list
+    CHECK(menu_visible(&m) > 0 && MENU_ICONS_VISIBLE == 4 && MENU_CELL_W == 152);
+    CHECK(MENU_IARROW_LEFT_X >= 0 && MENU_IARROW_LEFT_X + MENU_IARROW_W <= MENU_CELL_X);
+    CHECK(MENU_IARROW_RIGHT_X >= MENU_CELL_X + MENU_ICONS_VISIBLE * MENU_CELL_W && MENU_IARROW_RIGHT_X + MENU_IARROW_W <= MENU_SCREEN_W);
+    CHECK(MENU_IARROW_Y >= MENU_CELL_Y && MENU_IARROW_Y + MENU_IARROW_H <= MENU_CELL_Y + MENU_CELL_H);
+    CHECK(MENU_TITLE_Y + MENU_TITLE_H <= MENU_CELL_Y && MENU_CELL_Y + MENU_CELL_H <= MENU_IBTN_Y);
+    CHECK(MENU_IBTN_Y + MENU_BTN_H <= MENU_STATUS_Y);
+    CHECK(MENU_IBTN_BOOT_X + MENU_BTN_W <= MENU_IBTN_DEFAULT_X && MENU_IBTN_DEFAULT_X + MENU_BTN_W <= MENU_IBTN_CANCEL_X);
+    CHECK(MENU_IBTN_CANCEL_X + MENU_BTN_W <= MENU_SCREEN_W);
+    CHECK(MENU_IBTN_BOOT_X - 0 == MENU_SCREEN_W - (MENU_IBTN_CANCEL_X + MENU_BTN_W));   // centred
+    // inside a cell: the chip, the marker left of it, two name lines of 18, all clear of the highlight's frame
+    CHECK(MENU_ICON_MARK_DX >= MENU_ICON_FRAME && MENU_ICON_MARK_DX + 8 <= MENU_CHIP_DX);
+    CHECK(MENU_CHIP_DY >= MENU_ICON_FRAME && MENU_CHIP_DY + MENU_CHIP_H <= MENU_ICON_NAME_DY);
+    CHECK(MENU_ICON_NAME_DY + 2 * MENU_ROW_H <= MENU_CELL_H - MENU_ICON_FRAME);
+    CHECK(MENU_ICON_NAME_CHARS * MENU_CHAR_W + 4 <= MENU_CELL_W - 2 * MENU_ICON_FRAME);
+}
+
+static void test_icons_keys(void) {
+    icons_menu(7, false, 0);
+    CHECK(menu_icons(&m) && menu_visible(&m) == MENU_ICONS_VISIBLE && m.nrows == 7 && m.hl == 0 && m.top == 0);
+    CHECK(!menu_more_above(&m) && menu_more_below(&m));
+    // Right and Down step on, Left and Up back; the screen follows a cell at a time; no wrapping at the ends
+    CHECK(menu_key(&m, K_RIGHT) == MA_REDRAW && m.hl == 1 && !m.counting);   // (any key stops the countdown)
+    CHECK(menu_key(&m, K_DOWN) == MA_REDRAW && m.hl == 2);
+    CHECK(menu_key(&m, K_RIGHT) == MA_REDRAW && m.hl == 3 && m.top == 0);
+    CHECK(menu_key(&m, K_RIGHT) == MA_REDRAW && m.hl == 4 && m.top == 1 && menu_more_above(&m));
+    CHECK(menu_key(&m, K_RIGHT) == MA_REDRAW && menu_key(&m, K_RIGHT) == MA_REDRAW && m.hl == 6 && m.top == 3);
+    CHECK(!menu_more_below(&m) && menu_key(&m, K_RIGHT) == MA_NONE && m.hl == 6);
+    CHECK(menu_key(&m, K_UP) == MA_REDRAW && m.hl == 5 && m.top == 3);
+    CHECK(menu_key(&m, K_LEFT) == MA_REDRAW && menu_key(&m, K_LEFT) == MA_REDRAW && menu_key(&m, K_LEFT) == MA_REDRAW && m.hl == 2 && m.top == 2);
+    // 1-9 pick by position (scrolling to it), Return boots, D sets the default, Esc cancels
+    CHECK(menu_key(&m, 0x01) == MA_REDRAW && m.hl == 0 && m.top == 0);
+    CHECK(menu_key(&m, 0x07) == MA_REDRAW && m.hl == 6 && m.top == 3);
+    CHECK(menu_key(&m, 0x08) == MA_NONE && m.hl == 6);   // no eighth
+    CHECK(menu_key(&m, K_D) == MA_REDRAW && m.default_idx == 6 && menu_row_is_default(&m, 6));
+    CHECK(menu_key(&m, K_RETURN) == MA_BOOT && menu_chosen(&m) == 6);
+    CHECK(menu_key(&m, K_ESC) == MA_CANCEL);
+    // started on an icon off the first screen: it is on screen
+    icons_menu(7, false, 5);
+    CHECK(m.hl == 5 && m.top == 2);
+    // the countdown boots the highlighted one, as the list's
+    icons_menu(3, false, 2);
+    CHECK(menu_tick(&m, 0) == MA_NONE && menu_tick(&m, 10000) == MA_BOOT && menu_chosen(&m) == 2);
+    // the list layout, the same config otherwise: 12 rows on screen, not 4
+    icons_menu(7, false, 5);
+    cfg.look.layout = MENU_LAYOUT_LIST;
+    menu_init(&m, ent, 7, &cfg, 0, 1, 5);
+    CHECK(!menu_icons(&m) && menu_visible(&m) == MENU_ROWS_VISIBLE && m.top == 0);
+    // no config: the list
+    menu_init(&m, ent, 7, NULL, 0, 1, 5);
+    CHECK(!menu_icons(&m));
+}
+
+static void test_icons_clicks(void) {
+    icons_menu(7, false, 0);
+    // a click on an icon highlights it, a second on it within MENU_DOUBLE_MS boots it
+    CHECK(click_cell(2, 1000) == MA_REDRAW && m.hl == 2 && !m.counting);
+    CHECK(click_cell(2, 1000 + MENU_DOUBLE_MS) == MA_BOOT && menu_chosen(&m) == 2);
+    icons_menu(7, false, 0);
+    CHECK(click_cell(1, 1000) == MA_REDRAW && click_cell(1, 1001 + MENU_DOUBLE_MS) == MA_NONE && m.hl == 1);   // too slow
+    CHECK(click_cell(2, 3000) == MA_REDRAW && click_cell(1, 3100) == MA_REDRAW && m.hl == 1);                 // another icon
+    CHECK(click_cell(1, 3200) == MA_BOOT);
+    // between icons' chips is still the cell: its icon; past the last icon on screen (3 images), nothing
+    icons_menu(3, false, 0);
+    CHECK(menu_click(&m, MENU_CELL_X + MENU_CELL_W + 2, MENU_CELL_Y + MENU_CELL_H - 3, 500) == MA_REDRAW && m.hl == 1);
+    CHECK(click_cell(3, 2000) == MA_NONE && m.hl == 1);
+    CHECK(menu_click(&m, MENU_CELL_X + 5, MENU_CELL_Y + MENU_CELL_H, 2100) == MA_NONE && m.hl == 1);   // below the row
+    // the buttons, in their row: Boot, Set default, Cancel; the list's places do nothing here
+    CHECK(menu_click(&m, MENU_IBTN_DEFAULT_X + 5, MENU_IBTN_Y + 5, 3000) == MA_REDRAW && m.default_idx == 1);
+    CHECK(menu_click(&m, MENU_IBTN_BOOT_X + 5, MENU_IBTN_Y + 5, 3100) == MA_BOOT && menu_chosen(&m) == 1);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 3200) == MA_NONE);
+    CHECK(menu_click(&m, MENU_IBTN_CANCEL_X + MENU_BTN_W - 1, MENU_IBTN_Y + MENU_BTN_H - 1, 3300) == MA_CANCEL);
+    // the scroll arrows: a click scrolls a cell, the highlight pushed along; only while icons are off screen that way
+    icons_menu(7, false, 0);
+    menu_action_t a = menu_click(&m, MENU_IARROW_LEFT_X + 3, MENU_IARROW_Y + 3, 100);
+    CHECK(a == MA_REDRAW && m.top == 0 && m.hl == 0);   // nothing to the left: only the countdown stopped
+    CHECK(menu_click(&m, MENU_IARROW_LEFT_X + 3, MENU_IARROW_Y + 3, 200) == MA_NONE);
+    CHECK(menu_click(&m, MENU_IARROW_RIGHT_X + 3, MENU_IARROW_Y + 3, 300) == MA_REDRAW && m.top == 1 && m.hl == 1);
+    CHECK(menu_click(&m, MENU_IARROW_RIGHT_X + 3, MENU_IARROW_Y + 30, 400) == MA_REDRAW && m.top == 2 && m.hl == 2);
+    CHECK(menu_click(&m, MENU_IARROW_RIGHT_X + 3, MENU_IARROW_Y + 3, 500) == MA_REDRAW && m.top == 3 && m.hl == 3);
+    CHECK(!menu_more_below(&m) && menu_click(&m, MENU_IARROW_RIGHT_X + 3, MENU_IARROW_Y + 3, 600) == MA_NONE && m.top == 3);
+    CHECK(menu_key(&m, 0x07) == MA_REDRAW && m.hl == 6);
+    CHECK(menu_click(&m, MENU_IARROW_LEFT_X + 3, MENU_IARROW_Y + 3, 700) == MA_REDRAW && m.top == 2 && m.hl == 5);
+    // a scroll breaks a double click
+    CHECK(click_cell(0, 800) == MA_REDRAW && m.hl == 2);
+    CHECK(menu_click(&m, MENU_IARROW_LEFT_X + 3, MENU_IARROW_Y + 3, 850) == MA_REDRAW && m.top == 1);
+    CHECK(click_cell(1, 900) == MA_NONE && m.hl == 2 && m.click_row == 2);   // the same icon, now cell 1: a first click
+    CHECK(click_cell(1, 950) == MA_BOOT && menu_chosen(&m) == 2);
+}
+
+static void test_icons_folder(void) {
+    icons_menu(5, true, 0);
+    CHECK(m.nrows == 6 && menu_row_kind(&m, 5) == MENU_RK_FOLDER && menu_icons(&m));
+    // the folder icon is the last; the countdown run out on it only stops
+    CHECK(menu_key(&m, 0x06) == MA_REDRAW && m.hl == 5 && m.top == 2);
+    icons_menu(5, true, 0);
+    m.hl = 5; m.top = 2;
+    CHECK(menu_tick(&m, 0) == MA_NONE && menu_tick(&m, 10000) == MA_REDRAW && !m.counting);
+    // Return on it enters the folder: shown as the list (12 rows a screen)
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.in_folder && !menu_icons(&m) && menu_visible(&m) == MENU_ROWS_VISIBLE);
+    menu_lib_update(&m, 8, false);
+    CHECK(m.nrows == 9 && m.hl == 0 && m.top == 0);   // (nothing loaded as it entered: Back)
+    // in the folder, the list's clicks (a row), not the icons'
+    menu_action_t a;
+    click_row(3, 100, &a);
+    CHECK(a == MA_REDRAW && m.hl == 3);
+    // Back returns to the icons, the folder icon highlighted and on screen
+    CHECK(menu_key(&m, 0x01) == MA_REDRAW && menu_key(&m, K_RETURN) == MA_REDRAW);
+    CHECK(!m.in_folder && menu_icons(&m) && m.hl == 5 && m.top == 2 && menu_row_kind(&m, m.hl) == MENU_RK_FOLDER);
+    // Esc in the folder too; then Esc cancels the menu
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.in_folder);
+    CHECK(menu_key(&m, K_ESC) == MA_REDRAW && menu_icons(&m) && m.hl == 5);
+    // the Cancel button in the folder is the list's (it goes back), in the icons the icons' (it cancels)
+    CHECK(menu_key(&m, K_RETURN) == MA_REDRAW && m.in_folder);
+    CHECK(menu_click(&m, MENU_BTN_X + 5, MENU_BTN_CANCEL_Y + 5, 2000) == MA_REDRAW && menu_icons(&m));
+    CHECK(menu_click(&m, MENU_IBTN_CANCEL_X + 5, MENU_IBTN_Y + 5, 3000) == MA_CANCEL);
+    // a double click on the folder icon enters it
+    icons_menu(2, true, 0);
+    CHECK(click_cell(2, 100) == MA_REDRAW && click_cell(2, 200) == MA_REDRAW && m.in_folder && m.top == 0);
+    // only the folder: its icon, no countdown
+    icons_menu(0, true, 0);
+    CHECK(m.nrows == 1 && menu_icons(&m) && menu_countdown_secs(&m) == 0 && menu_row_kind(&m, 0) == MENU_RK_FOLDER);
+}
+
 static void test_banner_keys(void) {
     make_entries(5);
     make_cfg(0);
@@ -741,6 +883,10 @@ int main(void) {
         {"menu_config_blob_hidden reads in place", test_blob_hidden},
         {"banner filter: listed, count, position, nth, stepping, default never hidden", test_banner_filter},
         {"the running image is never hidden (model and banner agree)", test_running_never_hidden},
+        {"icons: the geometry fits and nothing overlaps", test_icons_geometry},
+        {"icons: Left/Right (Up/Down) step, 1-9, Return, D, Esc; the countdown; 4 on screen", test_icons_keys},
+        {"icons: a click highlights, a double click boots; buttons; scroll arrows scroll a cell", test_icons_clicks},
+        {"icons: the folder icon, its folder a list, Back to the icons", test_icons_folder},
         {"banner: arrows, 1-9 and the keypad over the listed, chosable ones; Return, Enter, Esc, Help, the right button", test_banner_keys},
         {"banner: the 8 s countdown, started again by a key-down", test_banner_countdown},
         {"banner: names (the config's first), ROM n of m", test_banner_names},

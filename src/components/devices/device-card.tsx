@@ -23,7 +23,7 @@ import { romHeaderLine } from '@/lib/rom/card-look';
 import { romMainFirmwareText } from '@/lib/rom/fw-look';
 import type { RomOffer } from '@/lib/rom/fw-offer-rules';
 import type { ReleaseRef } from '@/lib/firmware-state';
-import { DEFAULT_MENU, startupSummary } from '@/lib/rom/menu-config';
+import { DEFAULT_MENU, lookSummary, startupSummary } from '@/lib/rom/menu-config';
 
 /**
  * The Devices card (spec §2, simplified 2026-11-12 so a new user grasps it at once): the drive tile and the info
@@ -204,6 +204,12 @@ export function DeviceCard(
                 <dd className="text-[13px]" style={{ color: 'var(--ink)' }} data-testid={`rom-startup-${device.id}`}>
                   {/* What opens the Amiga's boot menu at start-up (Board settings sets it). */}
                   {startupSummary((device.romMenu ?? DEFAULT_MENU).startup, device.romMenu?.resetHold)}
+                  {/* A look other than the default (Board settings › Boot menu › Look), in a word or two. */}
+                  {lookSummary(device.romMenu?.look) && (
+                    <span className="block text-[12px]" style={{ color: 'var(--muted)' }} data-testid={`rom-look-${device.id}`}>
+                      {lookSummary(device.romMenu?.look)}
+                    </span>
+                  )}
                 </dd>
               </div>
             )}

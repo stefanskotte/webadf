@@ -324,6 +324,11 @@ static void cmd_menu_get(int port) {
     if (m.countdown) printf("rom %c: countdown %u s\n", 'A' + port, m.countdown);
     if (m.trigger & MENU_TRIGGER_LONG)
         printf("rom %c: long reset: Ctrl+Amiga+Amiga held at least %u.%u s\n", 'A' + port, m.hold / 10, m.hold % 10);
+    uint8_t show = menu_look_shows(&m.look);
+    printf("rom %c: look: %s layout, notes %s, key hints %s, colours $%03X $%03X $%03X $%03X%s\n", 'A' + port,
+           m.look.layout == MENU_LAYOUT_ICONS ? "icon" : "list", show & MENU_SHOW_NOTES ? "on" : "off",
+           show & MENU_SHOW_HINTS ? "on" : "off", menu_look_colour(&m.look, 0), menu_look_colour(&m.look, 1),
+           menu_look_colour(&m.look, 2), menu_look_colour(&m.look, 3), menu_look_is_default(&m.look) ? " (the default)" : "");
     for (int i = 0; i < m.n; i++)
         printf("rom %c: crc32 %08lx %4lu KB%s%s%s  \"%s\"  \"%s\"\n", 'A' + port, (unsigned long)m.item[i].crc,
                (unsigned long)(m.item[i].size / 1024), m.item[i].flags & MENU_FLAG_HIDDEN ? "  hidden" : "",

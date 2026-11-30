@@ -38,11 +38,15 @@ static bool hidden(const menu_t *m, int idx) {
     return it && (it->flags & MENU_FLAG_HIDDEN) && idx != m->default_idx && idx != m->running_idx;
 }
 
+bool menu_icons(const menu_t *m) { return m->layout == MENU_LAYOUT_ICONS && !m->in_folder; }
+int menu_visible(const menu_t *m) { return menu_icons(m) ? MENU_ICONS_VISIBLE : MENU_ROWS_VISIBLE; }
+
 void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, int default_idx, int running_idx,
                int start_idx) {
     memset(m, 0, sizeof *m);
     m->e = e;
     m->c = c;
+    m->layout = c && c->look.layout <= MENU_LAYOUT_MAX ? c->look.layout : MENU_LAYOUT_LIST;
     if (n > ROM_STORE_MAX) n = ROM_STORE_MAX;
     if (n < 0) n = 0;
     m->ne = (uint8_t)n;
@@ -60,7 +64,8 @@ void menu_init(menu_t *m, const rom_entry_t *e, int n, const menu_config_t *c, i
         if (m->row[r] == m->default_idx) def = r;
     }
     m->hl = (uint16_t)(hl >= 0 ? hl : def >= 0 ? def : 0);
-    m->top = m->hl >= MENU_ROWS_VISIBLE ? (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1) : 0;
+    int vis = menu_visible(m);
+    m->top = m->hl >= vis ? (uint16_t)(m->hl - vis + 1) : 0;
     unsigned secs = c ? c->countdown : MENU_COUNTDOWN_DEF;
     m->remaining_ms = (uint16_t)(secs * 1000u);
     m->counting = secs > 0 && m->nrows > 0;   // the countdown only boots a board image: with none there is no countdown
@@ -132,11 +137,12 @@ int menu_chosen(const menu_t *m) { return row_entry(m, m->hl); }
 
 // The highlight stays on a selectable row (the tail's kind may change under it) and on screen.
 static void settle(menu_t *m) {
+    int vis = menu_visible(m);
     if (m->hl >= m->nrows) m->hl = m->nrows ? (uint16_t)(m->nrows - 1) : 0;
     while (m->hl > 0 && !selectable(m, m->hl)) m->hl--;
-    if (m->top + MENU_ROWS_VISIBLE > m->nrows) m->top = m->nrows > MENU_ROWS_VISIBLE ? (uint16_t)(m->nrows - MENU_ROWS_VISIBLE) : 0;
+    if (m->top + vis > m->nrows) m->top = m->nrows > vis ? (uint16_t)(m->nrows - vis) : 0;
     if (m->hl < m->top) m->top = m->hl;
-    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1);
+    else if (m->hl >= m->top + vis) m->top = (uint16_t)(m->hl - vis + 1);
 }
 
 void menu_lib_total(menu_t *m, int total) {
@@ -195,7 +201,7 @@ bool menu_row_is_default(const menu_t *m, int row) { int i = row_entry(m, row); 
 bool menu_row_is_running(const menu_t *m, int row) { int i = row_entry(m, row); return i >= 0 && i == m->running_idx; }
 
 bool menu_more_above(const menu_t *m) { return m->top > 0; }
-bool menu_more_below(const menu_t *m) { return m->top + MENU_ROWS_VISIBLE < m->nrows; }
+bool menu_more_below(const menu_t *m) { return m->top + menu_visible(m) < m->nrows; }
 
 int menu_extent(const menu_t *m) {
     // In the folder while pages are still coming: Back plus the whole library (an entry this adapter can't serve is
@@ -230,8 +236,9 @@ static bool stop(menu_t *m) {
 }
 
 static void show_hl(menu_t *m) {
+    int vis = menu_visible(m);
     if (m->hl < m->top) m->top = m->hl;
-    else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->top = (uint16_t)(m->hl - MENU_ROWS_VISIBLE + 1);
+    else if (m->hl >= m->top + vis) m->top = (uint16_t)(m->hl - vis + 1);
 }
 
 // Highlights row r: REDRAW if that changed anything on screen.
@@ -350,8 +357,48 @@ menu_action_t menu_key(menu_t *m, uint8_t raw) {
     return nothing(stopped);
 }
 
+// Rows (or icons) up or down; the highlight stays on screen (and on a row it can be on).
+static menu_action_t scroll_by(menu_t *m, int scroll) {
+    int vis = menu_visible(m);
+    m->click_row = -1;
+    m->top = (uint16_t)(m->top + scroll);
+    if (m->hl < m->top) m->hl = m->top;
+    else if (m->hl >= m->top + vis) m->hl = (uint16_t)(m->top + vis - 1);
+    while (m->hl > 0 && !selectable(m, m->hl)) m->hl--;
+    return MA_REDRAW;
+}
+
+// A click on row (or icon) r: it is highlighted; a second click on it within MENU_DOUBLE_MS boots it.
+static menu_action_t pick(menu_t *m, int r, uint32_t now_ms, bool stopped) {
+    if (!selectable(m, r)) { m->click_row = -1; return nothing(stopped); }
+    bool dbl = m->click_row == r && now_ms - m->click_ms <= MENU_DOUBLE_MS;   // uint32 arithmetic: wraps right
+    m->click_row = -1;
+    if (dbl) {
+        if (m->fetch >= 0) return go(m, r, stopped);   // a fetch runs: no second Boot
+        m->hl = (uint16_t)r;
+        return boot(m, true);
+    }
+    m->click_row = (int16_t)r;
+    m->click_ms = now_ms;
+    return go(m, r, stopped);
+}
+
+// The icon layout's click: the buttons in their row, the arrows beside the icons, an icon.
+static menu_action_t icon_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms, bool stopped) {
+    if (MENU_IN(x, y, MENU_IBTN_BOOT_X, MENU_IBTN_Y, MENU_BTN_W, MENU_BTN_H)) return boot(m, stopped);
+    if (MENU_IN(x, y, MENU_IBTN_DEFAULT_X, MENU_IBTN_Y, MENU_BTN_W, MENU_BTN_H)) return set_default(m, stopped);
+    if (MENU_IN(x, y, MENU_IBTN_CANCEL_X, MENU_IBTN_Y, MENU_BTN_W, MENU_BTN_H)) return cancel(m);
+    if (MENU_IN(x, y, MENU_IARROW_LEFT_X, MENU_IARROW_Y, MENU_IARROW_W, MENU_IARROW_H) && menu_more_above(m)) return scroll_by(m, -1);
+    if (MENU_IN(x, y, MENU_IARROW_RIGHT_X, MENU_IARROW_Y, MENU_IARROW_W, MENU_IARROW_H) && menu_more_below(m)) return scroll_by(m, 1);
+    if (MENU_IN(x, y, MENU_CELL_X, MENU_CELL_Y, MENU_ICONS_VISIBLE * MENU_CELL_W, MENU_CELL_H))
+        return pick(m, m->top + (x - MENU_CELL_X) / MENU_CELL_W, now_ms, stopped);
+    m->click_row = -1;   // a click elsewhere breaks a double click
+    return nothing(stopped);
+}
+
 menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
     bool stopped = stop(m);
+    if (menu_icons(m)) return icon_click(m, x, y, now_ms, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_BOOT_Y, MENU_BTN_W, MENU_BTN_H)) return boot(m, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_DEFAULT_Y, MENU_BTN_W, MENU_BTN_H)) return set_default(m, stopped);
     if (MENU_IN(x, y, MENU_BTN_X, MENU_BTN_CANCEL_Y, MENU_BTN_W, MENU_BTN_H)) return cancel(m);
@@ -367,29 +414,9 @@ menu_action_t menu_click(menu_t *m, uint16_t x, uint16_t y, uint32_t now_ms) {
         }
         if (!scroll) return nothing(stopped);
     }
-    if (scroll) {   // rows up or down; the highlight stays on screen (and on a row it can be on)
-        m->click_row = -1;
-        m->top = (uint16_t)(m->top + scroll);
-        if (m->hl < m->top) m->hl = m->top;
-        else if (m->hl >= m->top + MENU_ROWS_VISIBLE) m->hl = (uint16_t)(m->top + MENU_ROWS_VISIBLE - 1);
-        while (m->hl > 0 && !selectable(m, m->hl)) m->hl--;
-        return MA_REDRAW;
-    }
-    if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H)) {
-        int r = m->top + (y - MENU_ROW_Y) / MENU_ROW_H;
-        if (selectable(m, r)) {
-            bool dbl = m->click_row == r && now_ms - m->click_ms <= MENU_DOUBLE_MS;   // uint32 arithmetic: wraps right
-            m->click_row = -1;
-            if (dbl) {
-                if (m->fetch >= 0) return go(m, r, stopped);   // a fetch runs: no second Boot
-                m->hl = (uint16_t)r;
-                return boot(m, true);
-            }
-            m->click_row = (int16_t)r;
-            m->click_ms = now_ms;
-            return go(m, r, stopped);
-        }
-    }
+    if (scroll) return scroll_by(m, scroll);
+    if (MENU_IN(x, y, MENU_ROW_X, MENU_ROW_Y, MENU_ROW_W, MENU_ROWS_VISIBLE * MENU_ROW_H))
+        return pick(m, m->top + (y - MENU_ROW_Y) / MENU_ROW_H, now_ms, stopped);
     m->click_row = -1;   // a click elsewhere breaks a double click
     return nothing(stopped);
 }

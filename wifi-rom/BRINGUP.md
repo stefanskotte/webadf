@@ -433,3 +433,12 @@ frame, and `rom linkspeed [kb] [mhz]`. 1 MB each way:
   for that adapter after 3 failures in a row. Real traffic at 4 MHz: the adapter's own update image copied and
   SHA-256 checked, `rom list`, `rom menu-get`, `rom readtest` 512 KB in 1438 ms (~356 KB/s, was ~66 KB/s), a boot
   menu run (32 KB backup confirmed, restore PASS), late 0, no fallback.
+
+## 2026-11-30: the boot menu's look on the A500+ (wifirom#7, #8; webadf 35f012a2)
+Both boards on 0.2.2+g35f012a2 (main board by picotool, adapter staged and switched from the card). Board settings →
+Boot menu → Look: Icons, colours "Workbench 1.3"; the live preview on the page and the Amiga's screen match. `rom
+menu-get`: "look: icon layout, notes on, key hints on, colours $05A $FFF $002 $F80" (config 'WMN4', 323 bytes).
+`rom menu` from the console: the icon row with the chips' versions (2.05, 3.1, 2.04, 1.3 ...), the default framed,
+the running one starred. Right x4 scrolled the row (arrows both sides, "ROM 6 of 7": the hidden 3.2 left out), the
+countdown stopped at the first key; Esc: "cancel, restore PASS, 1 run", Kickstart 3.1 came back. Longest render 3380 us,
+longest time off the bus 97 us; late reads 2, both from the adapter switch before the run (as in the cut test).

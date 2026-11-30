@@ -125,7 +125,8 @@ static bool parse_arrange(const char *args, rom_job_args_t *a) {
     return take_object(d, obj, sizeof obj, &d) && parse_ref(obj, &a->def);
 }
 
-// --- the menu job: {t, c, k, i:[{c, s, n, o, h, l, f}]} -> a menu_config_t (the limits are the blob's: menu_config.h) ---
+// --- the menu job: {t, c, k, r, L, S, P, i:[{c, s, n, o, h, l, f}]} -> a menu_config_t (the limits are the blob's:
+// menu_config.h) ---
 
 // The value of `key` among the members of the object obj itself (depth 1: the items' own c, n, ... aren't seen from
 // the top), NULL if absent.
@@ -244,6 +245,29 @@ static bool parse_menu(const char *args, menu_config_t *m) {
     if ((p = find_top(args, "r"))) {
         if (!read_u32(p, &v) || v < MENU_HOLD_MIN || v > MENU_HOLD_MAX) return false;
         m->hold = (uint8_t)v;
+    }
+    // The look (optional, each part; absent: the default's): L the layout (0 the list, 1 the icons), S the show bits
+    // (bit 0 the notes column, bit 1 the key hints line), P the four colours [background, text, light, accent], each
+    // the Amiga's 12-bit $RGB as a number 0-4095.
+    if ((p = find_top(args, "L"))) {
+        if (!read_u32(p, &v) || v > MENU_LAYOUT_MAX) return false;
+        m->look.layout = (uint8_t)v;
+    }
+    if ((p = find_top(args, "S"))) {
+        if (!read_u32(p, &v) || v > MENU_SHOW_ALL) return false;
+        menu_look_set_shows(&m->look, (uint8_t)v);
+    }
+    if ((p = find_top(args, "P"))) {
+        if (*p != '[') return false;
+        p = skip_ws(p + 1);
+        for (int i = 0; i < MENU_COLOURS; i++) {
+            if (!read_u32(p, &v) || v > MENU_COLOUR_MAX) return false;
+            menu_look_set_colour(&m->look, i, (uint16_t)v);
+            while (*p >= '0' && *p <= '9') p++;
+            p = skip_ws(p);
+            if (*p != (i < MENU_COLOURS - 1 ? ',' : ']')) return false;
+            p = skip_ws(p + 1);
+        }
     }
     if (!(p = find_top(args, "i")) || *p != '[') return false;
     static char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest

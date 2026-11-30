@@ -5,6 +5,8 @@ import type { RomJobKind } from './types';
 const crc = z.string().transform((s) => s.toLowerCase()).pipe(z.string().regex(/^[0-9a-f]{8}$/));
 const size = z.union([z.literal(262144), z.literal(524288)]);
 /** An image on a board: identified by crc + size (indices shift). */
+/** An Amiga 12-bit colour, $RGB as a number. */
+const rgb12 = z.number().int().min(0).max(4095);
 export const romImageRef = z.object({ crc, size });
 export type RomImageRef = z.infer<typeof romImageRef>;
 
@@ -27,6 +29,11 @@ export const romJobArgsSchemas = {
     c: z.number().int().refine((n) => n === 0 || (n >= 3 && n <= 60)),
     k: z.number().int().min(0).max(31),
     r: z.number().int().min(10).max(100).optional(),   // the long reset's hold, tenths of a second (menu-config.ts)
+    // The look (2026-11-30, menu-config.ts MenuLook): L the layout (1 icons), S the show bits (bit 0 notes, bit 1 key
+    // hints), P the four colours (background, text, light, accent), 12-bit $RGB; each absent for the default.
+    L: z.literal(1).optional(),
+    S: z.number().int().min(0).max(3).optional(),
+    P: z.tuple([rgb12, rgb12, rgb12, rgb12]).optional(),
     i: z.array(z.object({
       c: crc, s: size, n: z.string().max(32), o: z.string().max(24), h: z.union([z.literal(0), z.literal(1)]), l: z.literal(1).optional(),
       f: z.number().int().min(0).max(10).optional(),

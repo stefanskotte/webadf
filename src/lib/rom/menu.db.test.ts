@@ -261,3 +261,25 @@ describe('an add job done', () => {
     expect(pending).toHaveLength(1);
   });
 });
+
+describe('the look (2026-11-30)', () => {
+  const dark = { layout: 'icons' as const, show: { notes: true, hints: false }, colours: [0x222, 0xccc, 0xfff, 0x47c] as [number, number, number, number] };
+  beforeAll(async () => { await getDb().insert(devices).values(dev('mlook')); });
+  it('stores a look other than the default and sends L, S and P; other saves keep it; the default clears it', async () => {
+    expect((await saveRomMenu('mo1', 'u1', 'mlook', { title: 'T', look: dark })).ok).toBe(true);
+    expect((await getRomMenu('mo1', 'mlook'))?.look).toEqual(dark);
+    let js = await jobsOf('mlook');
+    expect(js.at(-1)!.args).toMatchObject({ t: 'T', L: 1, S: 1, P: [0x222, 0xccc, 0xfff, 0x47c] });
+    // A board-settings save without a look, and an item save, keep it.
+    expect((await saveRomMenu('mo1', 'u1', 'mlook', { title: 'U' })).ok).toBe(true);
+    expect((await saveRomMenu('mo1', 'u1', 'mlook', { items: { 'aaaaaaaa:524288': { name: 'N' } } })).ok).toBe(true);
+    expect((await getRomMenu('mo1', 'mlook'))?.look).toEqual(dark);
+    js = await jobsOf('mlook');
+    expect(js.at(-1)!.args).toMatchObject({ t: 'U', L: 1, S: 1, P: [0x222, 0xccc, 0xfff, 0x47c] });
+    // The default look sent: nothing stored, nothing sent.
+    expect((await saveRomMenu('mo1', 'u1', 'mlook', { look: { layout: 'list', show: { notes: true, hints: true }, colours: [0xaaa, 0, 0xfff, 0x68b] } })).ok).toBe(true);
+    expect(await getRomMenu('mo1', 'mlook')).not.toHaveProperty('look');
+    const last = (await jobsOf('mlook')).at(-1)!.args as Record<string, unknown>;
+    for (const k of ['L', 'S', 'P']) expect(last).not.toHaveProperty(k);
+  });
+});

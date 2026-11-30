@@ -4,3 +4,4 @@ test_*
 menu_png
 *.ppm
 *.dSYM
+menu_fixtures

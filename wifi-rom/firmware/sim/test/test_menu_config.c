@@ -38,6 +38,7 @@ static void make_small(menu_config_t *c, const char *title, uint8_t countdown) {
 
 static bool same(const menu_config_t *a, const menu_config_t *b) {
     if (a->countdown != b->countdown || a->trigger != b->trigger || a->hold != b->hold || strcmp(a->title, b->title) || a->n != b->n) return false;
+    if (memcmp(&a->look, &b->look, sizeof a->look)) return false;
     for (int i = 0; i < a->n; i++) {
         const menu_item_t *x = &a->item[i], *y = &b->item[i];
         if (x->crc != y->crc || x->size != y->size || x->flags != y->flags || strcmp(x->name, y->name) ||
@@ -48,12 +49,14 @@ static bool same(const menu_config_t *a, const menu_config_t *b) {
 }
 
 static uint8_t blob[MENU_BUF_SIZE], blob2[MENU_BUF_SIZE];
+// The largest 'WMN3' (MENU_BLOB_MAX is the largest 'WMN4': the look's bytes more).
+#define BLOB_MAX_V3 (MENU_BLOB_MAX - MENU_LOOK_BYTES)
 static menu_config_t cfg, got;
 
 static void test_roundtrip(void) {
     make_max(&cfg);
     uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
+    CHECK(n == BLOB_MAX_V3 - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
     CHECK(blob[0] == 'W' && blob[1] == 'M' && blob[2] == 'N' && blob[3] == '2');
     CHECK(blob[6] == 60 && blob[7] == MENU_TRIGGER_EITHER);   // countdown, then the start-up trigger
     CHECK((uint32_t)(blob[4] | blob[5] << 8) == n);
@@ -268,7 +271,7 @@ static void test_wmn1_still_parses(void) {
     // The largest WMN1 blob (one byte under WMN2's largest) parses too.
     make_max(&cfg);
     n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
+    CHECK(n == BLOB_MAX_V3 - 1);   // (WMN2: the default hold; WMN3 is a byte longer)
     memcpy(blob2, blob, 7);
     memcpy(blob2 + 7, blob + 8, n - 8);   // the trigger byte out
     blob2[3] = '1'; blob2[4] = (uint8_t)(n - 1); blob2[5] = (uint8_t)((n - 1) >> 8);
@@ -496,7 +499,7 @@ static void test_library_items(void) {
     make_max(&cfg);   // 32 in all, the second half library items
     for (int i = 16; i < MENU_ITEMS_MAX; i++) cfg.item[i].flags = MENU_FLAG_LIBRARY;
     n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX - 1 && menu_config_parse(blob, n, &got) && same(&got, &cfg));
+    CHECK(n == BLOB_MAX_V3 - 1 && menu_config_parse(blob, n, &got) && same(&got, &cfg));
 }
 
 // WMN3: the long reset's hold. Written only for a hold other than the default (else WMN2, as older adapters read).
@@ -504,12 +507,12 @@ static void test_hold(void) {
     make_max(&cfg);
     cfg.trigger = MENU_TRIGGER_LONG | MENU_TRIGGER_RMB;
     uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
-    CHECK(n == MENU_BLOB_MAX - 1 && blob[3] == '2' && menu_config_blob_hold(blob, n) == MENU_HOLD_DEF);
+    CHECK(n == BLOB_MAX_V3 - 1 && blob[3] == '2' && menu_config_blob_hold(blob, n) == MENU_HOLD_DEF);
     for (uint8_t h = MENU_HOLD_MIN; h <= MENU_HOLD_MAX; h++) {
         if (h == MENU_HOLD_DEF) continue;
         cfg.hold = h;
         n = menu_config_build(&cfg, blob, sizeof blob);
-        CHECK(n == MENU_BLOB_MAX && blob[3] == '3' && blob[8] == h);   // the largest blob of all
+        CHECK(n == BLOB_MAX_V3 && blob[3] == '3' && blob[8] == h);   // the largest blob before the look
         CHECK(menu_config_parse(blob, n, &got) && same(&got, &cfg) && got.hold == h);
         CHECK(menu_config_blob_hold(blob, n) == h && menu_config_blob_trigger(blob, n) == cfg.trigger);
         CHECK(menu_config_blob_hidden(blob, n, cfg.item[0].crc, cfg.item[0].size));   // the body past the hold byte
@@ -532,6 +535,118 @@ static void test_hold(void) {
     CHECK(got.hold == MENU_HOLD_DEF);
 }
 
+// WMN4: the look (layout, show bits, 4 colours) after the hold byte. Written only when the look isn't the default (the
+// lowest version that holds the config: WMN2, WMN3 for a hold alone), read back whole and in place.
+static void test_look(void) {
+    make_max(&cfg);   // memset: the default look
+    uint32_t n = menu_config_build(&cfg, blob, sizeof blob);
+    CHECK(n == BLOB_MAX_V3 - 1 && blob[3] == '2');
+    menu_look_t lk;
+    memset(&lk, 0x5a, sizeof lk);
+    menu_config_blob_look(blob, n, &lk);
+    CHECK(menu_look_is_default(&lk) && lk.layout == 0 && lk.hide == 0 && !lk.colour[0] && !lk.colour[3]);
+    menu_config_defaults(&got);
+    CHECK(menu_look_is_default(&got.look) && menu_look_colour(&got.look, 0) == 0x0aaa && menu_look_colour(&got.look, 1) == 0 &&
+          menu_look_colour(&got.look, 2) == 0x0fff && menu_look_colour(&got.look, 3) == 0x068b &&
+          menu_look_shows(&got.look) == MENU_SHOW_ALL);
+    // The defaults given as colours: still the default look, still WMN2 (set_colour keeps them 0; so does a SET bit with
+    // the default's value, which build resolves).
+    for (int i = 0; i < 4; i++) menu_look_set_colour(&cfg.look, i, menu_look_colour(&got.look, i));
+    CHECK(!cfg.look.colour[0] && !cfg.look.colour[1] && !cfg.look.colour[2] && !cfg.look.colour[3]);
+    cfg.look.colour[2] = MENU_COLOUR_SET | 0x0fff;
+    CHECK(menu_look_is_default(&cfg.look) && menu_config_build(&cfg, blob, sizeof blob) == n && blob[3] == '2');
+    cfg.look.colour[2] = 0;
+    // A hold alone: WMN3.
+    cfg.hold = 30;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) == BLOB_MAX_V3 && blob[3] == '3');
+    cfg.hold = MENU_HOLD_DEF;
+    // Each part of the look on its own makes it WMN4, the hold byte there (the default's), the largest blob of all.
+    for (int part = 0; part < 7; part++) {
+        make_max(&cfg);
+        cfg.trigger = MENU_TRIGGER_LONG | MENU_TRIGGER_HELP;
+        switch (part) {
+        case 0: cfg.look.layout = MENU_LAYOUT_ICONS; break;
+        case 1: menu_look_set_shows(&cfg.look, MENU_SHOW_HINTS); break;      // the notes off
+        case 2: menu_look_set_shows(&cfg.look, 0); break;                     // both off
+        case 3: menu_look_set_colour(&cfg.look, 0, 0x005a); break;            // Workbench 1.3's background
+        case 4: menu_look_set_colour(&cfg.look, 1, 0x0fff); break;
+        case 5: menu_look_set_colour(&cfg.look, 3, 0x0000); break;            // the accent black
+        default:   // all of it: icons, hints only, Workbench 1.3's colours
+            cfg.look.layout = MENU_LAYOUT_ICONS;
+            menu_look_set_shows(&cfg.look, MENU_SHOW_HINTS);
+            menu_look_set_colour(&cfg.look, 0, 0x005a); menu_look_set_colour(&cfg.look, 1, 0x0fff);
+            menu_look_set_colour(&cfg.look, 2, 0x0002); menu_look_set_colour(&cfg.look, 3, 0x0f80);
+            cfg.hold = 100;
+        }
+        CHECK(!menu_look_is_default(&cfg.look));
+        n = menu_config_build(&cfg, blob, sizeof blob);
+        CHECK(n == MENU_BLOB_MAX && blob[3] == '4' && (uint32_t)(blob[4] | blob[5] << 8) == n);
+        CHECK(blob[6] == 60 && blob[7] == cfg.trigger && blob[8] == cfg.hold);   // countdown, trigger, the hold always
+        CHECK(blob[9] == cfg.look.layout && blob[10] == menu_look_shows(&cfg.look));
+        for (int i = 0; i < 4; i++) CHECK((blob[11 + 2 * i] | blob[12 + 2 * i] << 8) == menu_look_colour(&cfg.look, i));
+        CHECK(blob[19] == MENU_TITLE_MAX);   // the title follows the look
+        CHECK(menu_config_parse(blob, n, &got) && same(&got, &cfg));
+        menu_config_blob_look(blob, n, &lk);
+        CHECK(!memcmp(&lk, &cfg.look, sizeof lk));
+        // the readers in place see past the look
+        CHECK(menu_config_blob_trigger(blob, n) == cfg.trigger && menu_config_blob_hold(blob, n) == cfg.hold);
+        CHECK(menu_config_blob_hidden(blob, n, cfg.item[0].crc, cfg.item[0].size) &&
+              !menu_config_blob_hidden(blob, n, cfg.item[1].crc, cfg.item[1].size));
+        // and it builds back byte for byte
+        CHECK(menu_config_build(&got, blob2, sizeof blob2) == n && !memcmp(blob, blob2, n));
+    }
+    CHECK(menu_config_build(&cfg, blob, n - 1) == 0);   // one byte short of room: refused
+    // A WMN4 whose look is the default's values (another writer's): parses to the default look, builds back as WMN2.
+    make_small(&cfg, "t", 10);
+    cfg.look.layout = MENU_LAYOUT_ICONS;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    blob[9] = 0; recrc(blob, n);
+    CHECK(menu_config_parse(blob, n, &got) && menu_look_is_default(&got.look) && !got.look.layout);
+    CHECK(menu_config_build(&got, blob2, sizeof blob2) == n - MENU_LOOK_BYTES - 1 && blob2[3] == '2');
+    // Bytes out of range: the blob is refused, and read in place the look is the default.
+    static const struct { int at; uint8_t v; } bad[] = {
+        {9, 2}, {9, 0xff},                 // layout 2
+        {10, 4}, {10, 0x80},               // a show bit unknown
+        {12, 0x10}, {18, 0xf0},            // a colour over $FFF (its high byte)
+        {8, 9}, {8, 101},                  // the hold, as in WMN3
+    };
+    make_small(&cfg, "t", 10);
+    cfg.look.layout = MENU_LAYOUT_ICONS;
+    menu_look_set_colour(&cfg.look, 3, 0x0f80);
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        memcpy(blob2, blob, n); blob2[bad[i].at] = bad[i].v; recrc(blob2, n);
+        CHECK(!menu_config_parse(blob2, n, &got) && !menu_config_parse(blob2, n, NULL));
+        if (bad[i].at != 8) {
+            menu_config_blob_look(blob2, n, &lk);
+            CHECK(menu_look_is_default(&lk));
+        }
+    }
+    for (uint32_t k = 0; k < n; k++) CHECK(!menu_config_parse(blob, k, NULL));   // every truncation
+    memcpy(blob2, blob, n); blob2[3] = '5'; recrc(blob2, n);
+    CHECK(!menu_config_parse(blob2, n, NULL));                                   // 'WMN5': unknown
+    menu_config_blob_look(blob2, n, &lk);
+    CHECK(menu_look_is_default(&lk));
+    menu_config_blob_look(NULL, 0, &lk);
+    CHECK(menu_look_is_default(&lk));
+    // An older version's blob, its magic changed to WMN4 without the look's bytes: not a WMN4 (the body is short).
+    cfg.look = (menu_look_t){0};
+    cfg.hold = 30;
+    n = menu_config_build(&cfg, blob, sizeof blob);
+    memcpy(blob2, blob, n); blob2[3] = '4'; recrc(blob2, n);
+    CHECK(!menu_config_parse(blob2, n, NULL));
+    // Build refuses a look out of range: a layout, a hide bit, a colour's stray bit.
+    make_small(&cfg, "t", 10);
+    cfg.look.layout = 2;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+    cfg.look.layout = 0; cfg.look.hide = 4;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+    cfg.look.hide = 0; cfg.look.colour[1] = 0x1000;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) == 0);
+    cfg.look.colour[1] = MENU_COLOUR_SET | 0x0123;
+    CHECK(menu_config_build(&cfg, blob, sizeof blob) > 0 && blob[3] == '4');
+}
+
 int main(void) {
     harness_test_t t[] = {
         {"parse_roundtrip: build then parse, at the limits", test_roundtrip},
@@ -540,6 +655,7 @@ int main(void) {
         {"a WMN1 blob (older main boards, webadf) still parses: trigger = the right button", test_wmn1_still_parses},
         {"the start-up trigger read in place", test_blob_trigger},
         {"WMN3: the long reset's hold (1-10 s), only when not the default", test_hold},
+        {"WMN4: the look (layout, show, colours), only when not the default; lowest version; refusals", test_look},
         {"text bytes: 0x20-0x7E and 0xA0-0xFF only (parse and build)", test_charset},
         {"find by {crc, size}", test_find},
         {"start-up keys (flags bits 4-7) build, parse and read in place; the first on the board counts", test_start_keys},
