@@ -477,3 +477,7 @@ Both boards on e2cd31f9, `rom netecho on`, romnettest.adf from the WiFiFloppy (K
   (2^24 - 140) x 64 us is 1073732 ms. The rate above comes from the adapter's log, not from those lines.
 - **Clock fixed in the next commit:** the whole run is timed by CIA-A's VSYNC count, the time inside sessions by CIA-B
   (sessions run under Disable()), and a counter that goes backwards is reported, never printed as a time.
+Re-bench with the clock fix (bede2076, same firmware): echo mode 100/100 PASS; stream "500 of 500 frames echoed right,
+0 wrong, 8 duplicates ignored, in 6 sessions", "inside the sessions 2841 ms, 101372 bytes/s each way", PASS: the
+Amiga's own count agrees with the adapter's log. CIA-A's time-of-day counter didn't move on this A500+ during the run
+(romnettest says so rather than print a time), so the whole run's length, gaps between sessions included, isn't measured.
