@@ -879,3 +879,23 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     - Handshakes and the sessions' overhead: down by the frames a session now takes after a "soon".
     - So ~35-40 -> ~20 ms a KB in all: ~50 KB/s of CPU, HTTPS's ~50 the other bound; ~30 KB/s expected on the A500+
       with Workbench and Transfer's window.
+- Bench of 731bba27's breakdown, then driver ef107b7a (driver disk 4a86541d, 586e51c0 the previous), owner's A500+:
+  - The 36 ms/KB "session overhead" was one window's: the copy's tail (16 sessions, 1.3 KB). Diffed over a whole 200 KB
+    copy the sessions cost ~10-12 ms/KB with interrupts off and took ~0.55 frames each: the next DOWN was still on the
+    link when the driver's ~0.6 ms of DOWNSOON looks gave up, and a new session for it costs ~3 ms (wake, knock, open).
+    INFO 17-22 and 28-33 are now summed over the transfer (every 16-turn window that moved 1 KB or more since the driver
+    last went idle), not its last window.
+  - A DOWN said coming is waited for up to 2 ms (RN_SOON_TICKS) in a budgeted session: 0.84 frames a session; the
+    200 KB file over the file channel in 8.6 s, 23 KB/s (20 before), 0 TCP; sessions 12.3 ms/KB, copies 2.0 ms/KB, the
+    68000 2% idle: the rest is Transfer, RAM:, Workbench (wake latency ~4 ms).
+  - Two stalls found on the way, both in code before this change:
+    - A full receive queue with nothing to send ended the turn without a session but kept `more`: the follow-on timer
+      fired ~400 times a second, the 68000 0% idle, keys dropped (fixed: no follow-on then).
+    - romnet0 not configured (DEVS:NetInterfaces/romnet0.off) and Transfer alone on unit 1: the board's datagrams for
+      10.42.0.2 had no reader, filled the 8-slot queue, and no session opened for 26 minutes, the file channel stalled
+      with them. Fixed as a NIC does: with no opener on unit 0 datagrams are dropped on arrival, and a full queue drops
+      its oldest half (counted: `rom xfer stats` "datagrams dropped").
+  - With romnet0 up at boot too: ping 10.42.0.1 7/7, 54-93 ms. The board reached Transfer over TCP first (romnet IP)
+    and kept it: 200 KB in 23.6 s, 8 KB/s, RTT 529 ms. The same with 1d0a6c7d: 24.1 s, 8 KB/s, RTT 530 ms: no change
+    from this driver; the 68000 bounds TCP here (Transfer 2.16 checks CRCs itself on TCP). Open: when both reach
+    Transfer, the board should prefer the file channel (23 KB/s) over TCP (8).
