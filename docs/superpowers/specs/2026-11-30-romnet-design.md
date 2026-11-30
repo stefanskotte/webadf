@@ -274,3 +274,75 @@ prints frames echoed right and wrong, the sessions used and bytes/s each way, an
 - **Host tests:** the stream with the main board stopping mid-session (an UP not taken by the LOCK, dropped, sent
   again); with every 7th answer to an echo-carrying POLL lost (duplicates, all ignored); the clock's arithmetic. The
   model's rate is unchanged: 109 and 111 KB/s each way.
+
+## Phase 4: the network itself
+
+The Amiga gets IPv4 over romnet: a point-to-point link with no ARP and no Ethernet header. Each romnet frame is one
+IP datagram, up to RN_MTU = 576 bytes, so the link's MTU is 576 and TCP's MSS 536. The main board routes it onto
+its Wi-Fi with NAT.
+
+### Addresses
+The link is 10.42.0.0/30: the Amiga is **10.42.0.2**, the main board **10.42.0.1** (the Amiga's gateway and its DNS
+server). The addresses are fixed. NAT makes the Wi-Fi's network, and any change of it, invisible to the Amiga, whose
+AmiTCP config never changes.
+- Phase 3's floppy (PaulaNET) shares the board's one IP at layer 2. A raw-IP point-to-point link has no MACs and
+  should not have to learn a new address on every network, hence NAT.
+- **Risk:** a Wi-Fi network that is itself 10.42.0.0/30 would clash. That is rare; the address plan is a constant to
+  change if it ever matters.
+
+### The router (main board; net_nat.c pure, romnet_router.c the lwIP glue)
+- **NAPT, pure and host-tested:** TCP and UDP by port, ICMP echo by its id, onto the board's Wi-Fi address.
+  - **Outside ports:** 0x6000-0x7FFF, clear of lwIP's own ephemeral 0xC000-0xFFFF. The board's DNS client is kept out
+    of that range too (lwipopts.h `DNS_PORT_ALLOWED`), so an answer meant for the board can never match the Amiga's
+    mapping.
+  - **Mappings:** symmetric (an answer must come from the address and port the Amiga sent to). At most NAT_ENTRIES 128;
+    UDP and ICMP go after 60 s idle, TCP 30 min, 10 s after a FIN or RST; when the table is full the oldest goes.
+  - **Checksums:** updated incrementally (RFC 1624).
+  - **TCP SYNs** have their MSS clamped to 536, so no segment is ever too big for the link.
+  - **Not translated:** fragments, IP options other than plain headers, and ICMP errors (dropped, counted).
+- **DNS:** a datagram to 10.42.0.1:53 goes to the Wi-Fi's DNS server (lwIP `dns_getserver(0)`); the answer comes back
+  as from 10.42.0.1:53.
+- **Ping 10.42.0.1:** the router answers it itself (an echo reply, never on the Wi-Fi), so the link can be tested
+  with no Internet.
+- **Inbound:** an lwIP hook (`LWIP_HOOK_IP4_INPUT` on the Wi-Fi netif) takes a datagram only if a mapping matches it,
+  translated, into a ring for the Amiga. Everything else is lwIP's own, so the cloud poll, OTA and the ROM jobs are
+  untouched.
+- **Outbound:** the Amiga's datagrams are translated and handed to the Wi-Fi netif's output, with ARP resolving the
+  next hop.
+- **Bounds:**
+  - RAM: the ring (16 x 580 bytes), the table (128 entries) and one pbuf per datagram, from lwIP's heap (none when it's
+    short: dropped).
+  - CPU: core1 only, the console's core, which already pumps the link (`rom netecho`). The cloud poll and OTA run on
+    core0; the ROM jobs share the link lock exchange by exchange.
+- **Pump:** net_echo.c's pump with a router behind it instead of the echo. Inbound datagrams are queued (8) while no
+  session is open, and not dropped as an echo is: they don't belong to a session.
+- **Console:** `rom [a|b] net on|off|stats`. Off at every boot.
+  - **Owner's decision:** a persistent per-board setting needs a flash sector of its own (and a place in the web UI).
+    Until that is decided, the conservative choice is not to persist it.
+
+### romnet.device (SANA-II; firmware/romnet/device/)
+- **Interface:** raw IP (S2WireType_SLIP, no hardware address, packet type 2048 only), so AmiTCP configures it as a
+  point-to-point interface with NOARP. Commands: CMD_READ, CMD_WRITE, CMD_FLUSH, S2_DEVICEQUERY,
+  S2_GETSTATIONADDRESS, S2_CONFIGINTERFACE, S2_ONLINE, S2_OFFLINE, S2_ONEVENT, S2_GETGLOBALSTATS, S2_READORPHAN;
+  everything else is NOCMDSUPPORT. Buffers through the stack's CopyToBuff and CopyFromBuff.
+- **Polling:** a unit task, woken by a vertical-blank interrupt server. Each turn it copies the pending writes into its
+  own buffers (outside the session: no ROM code may run inside one), then runs one phase-3b session: Disable(), knock,
+  unlock, every write UP, every waiting datagram DOWN (DOWNPOLL until NODOWN), UPWAIT, LOCK, Enable(). Then it replies
+  to the writes and copies the datagrams to the stack's reads.
+- **Rate:** every frame (20 ms) while there is traffic, every fifth (100 ms) when idle.
+- **CPU cost:** about 2.5 ms a session with interrupts off, mostly the knock's 2 ms wait. Under 3 % idle, ~12 % busy.
+- The session code is one C library, rn_client.c, shared by the device and the host test that runs it against the
+  adapter's own code.
+- **The install ADF:** the device (DEVS:Networks/romnet.device), the AmiTCP_NG interface and route settings for the
+  fixed link, a ReadMe, and romnettest (which also pings over raw romnet frames, with no stack at all:
+  `romnettest ping 10.42.0.1`).
+
+### Proof (phase 4)
+- **Host tests:**
+  - mainboard/test/test_nat.c: an ICMP echo out and its reply in, a DNS query to 10.42.0.1 and its answer, a TCP
+    handshake and data both ways with the MSS clamped, every checksum recomputed from scratch and compared, unknown
+    inbound left to lwIP, the table full, timeouts, a ping to the gateway answered locally.
+  - sim/test/test_romnet.c: rn_client.c against the adapter's code, through the main board's pump and the router
+    (a ping of 10.42.0.1 end to end).
+- **Bench:** the install ADF in the drive, `rom net on`, then `romnettest ping 10.42.0.1`, `ping 8.8.8.8`, and DNS and
+  HTTP from AmiTCP.
