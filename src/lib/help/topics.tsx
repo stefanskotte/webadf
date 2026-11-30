@@ -795,9 +795,9 @@ export const HELP_TOPICS = {
           setting refuses to switch on; once you have removed that drive, override it with <em>Switch on anyway…</em>.
         </p>
         <p>
-          <strong>Three steps.</strong> Open DF1 and double-click <em>Install</em>. Then, in a Shell, type{' '}
-          <code>AddNetInterface eth0</code>. To go online at every start, add that line to S:User-Startup. The
-          card&apos;s checklist shows each part: the driver disk, the driver, and the Amiga&apos;s address.
+          <strong>Two steps.</strong> Open DF1 and double-click <em>Install</em>: it finds your boards (a WiFi floppy, a wifirom,
+          or both) and adds each network to S:User-Startup. Then type <code>AddNetInterface eth0</code> in a Shell. The card&apos;s
+          checklist shows the driver disk, the driver, and the Amiga&apos;s address.
         </p>
         <GoodToKnow items={[
           'The Amiga shares the board’s IP address; a Wi-Fi network change takes it offline briefly. A fixed address on the board’s network is kept.',

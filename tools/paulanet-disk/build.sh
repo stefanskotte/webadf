@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the PaulaNET driver disk (spec docs/superpowers/specs/2026-10-12-paulanet-phase3-network-setting-design.md §2).
+# Builds the network driver disk, PaulaNET: (PaulaNET and, since webadf#9, romnet too) (spec docs/superpowers/specs/2026-10-12-paulanet-phase3-network-setting-design.md §2).
 # PaulaNET.device is webadf's LZ4 build of Rob's driver (tools/paulanet-driver/).
 # Built from Rob Smith's own disk (third-party/paulanet/, pinned): his PaulaNET.device is replaced by the LZ4 build,
 # his PaulaNET Config stays, and our Install script, ReadMe, Transfer and their icons are added.
@@ -28,6 +28,15 @@ cp "$repo/tools/receive/dist/Transfer" "$tmp/Transfer"
 cp "$repo/tools/paulanet-driver/dist/PaulaNET.device" "$tmp/PaulaNET.device"
 [ "$(sha256 "$tmp/PaulaNET.device")" = "$(cat "$repo/tools/paulanet-driver/driver.sha256")" ] \
   || { echo "FAIL: tools/paulanet-driver/dist/PaulaNET.device is not the binary pinned in tools/paulanet-driver/driver.sha256"; exit 1; }
+# romnet.device (webadf#9: one driver disk for both boards): the committed pinned build of wifi-rom's driver.
+rn="$repo/wifi-rom/firmware/romnet"
+cp "$rn/dist/romnet.device" "$tmp/romnet.device"
+[ "$(sha256 "$tmp/romnet.device")" = "$(cat "$rn/dist/romnet.sha256")" ] \
+  || { echo "FAIL: wifi-rom/firmware/romnet/dist/romnet.device is not the binary pinned in dist/romnet.sha256"; exit 1; }
+# NetProbe (Install's detection: a wifirom answering, DF1 holding this disk), the committed pinned build.
+cp "$rn/dist/NetProbe" "$tmp/NetProbe"
+[ "$(sha256 "$tmp/NetProbe")" = "$(cat "$rn/dist/NetProbe.sha256")" ] \
+  || { echo "FAIL: wifi-rom/firmware/romnet/dist/NetProbe is not the binary pinned in dist/NetProbe.sha256"; exit 1; }
 xdftool "$tmp/disk.adf" read "PaulaNET Config.info" "$tmp/tool.info"
 python3 -I "$here/make_icon.py" "$tmp/tool.info" "C:IconX" "$tmp/Install.info"
 python3 -I "$here/make_icon.py" "$tmp/tool.info" "SYS:Utilities/MultiView" "$tmp/ReadMe.info"
@@ -36,9 +45,10 @@ python3 -I "$here/make_icon.py" "$tmp/tool.info" "SYS:Utilities/MultiView" "$tmp
 python3 -I "$repo/tools/receive/icon/make_transfer_icon.py" "$repo/tools/receive/icon/transfer-icon.txt" "$tmp/Transfer.info"
 cmp -s "$tmp/Transfer.info" "$repo/tools/receive/dist/Transfer.info" \
   || { echo "FAIL: tools/receive/dist/Transfer.info is not what tools/receive/icon/ makes -- regenerate it"; exit 1; }
-cp "$here/Install" "$here/ReadMe" "$tmp/"
+cp "$here/Install" "$here/ReadMe" "$here/eth0" "$rn/install/romnet0" "$tmp/"
 ( cd "$tmp" && xdf disk.adf delete PaulaNET.device + write PaulaNET.device + write Install + write Install.info + write ReadMe + write ReadMe.info \
-                + write Transfer + write Transfer.info + protect Install srwed + protect Transfer rwed )
+                + write Transfer + write Transfer.info + protect Install srwed + protect Transfer rwed \
+                + write romnet.device + write eth0 + write romnet0 + write NetProbe + protect NetProbe rwed )
 xdftool "$tmp/disk.adf" list > "$tmp/list.txt"
 python3 -I "$here/check.py" "$tmp/disk.adf" "$tmp/list.txt"
 xdftool "$tmp/disk.adf" read PaulaNET.device "$tmp/driver"
@@ -48,6 +58,9 @@ cmp -s "$tmp/driver" "$repo/tools/paulanet-driver/dist/PaulaNET.device" \
 xdftool "$tmp/disk.adf" read Transfer "$tmp/transfer.back"
 cmp -s "$tmp/transfer.back" "$tmp/Transfer" \
   && echo "PASS Transfer is the pinned binary" || { echo "FAIL: Transfer on the disk differs from tools/receive/dist/"; exit 1; }
+xdftool "$tmp/disk.adf" read romnet.device "$tmp/rn.back"
+cmp -s "$tmp/rn.back" "$rn/dist/romnet.device" \
+  && echo "PASS romnet.device is the pinned build (wifi-rom/firmware/romnet/dist)" || { echo "FAIL: romnet.device differs"; exit 1; }
 cp "$tmp/disk.adf" "$out"
 got="$(sha256 "$out")"
 echo "$got  $out"

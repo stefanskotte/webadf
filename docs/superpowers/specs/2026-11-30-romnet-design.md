@@ -602,3 +602,34 @@ person can prefer either).**
   this firmware) lets Transfer go within a few seconds. Prefer the floppy: they swap. Switch the wifirom off: the floppy
   serves. With an older floppy firmware: whichever holds Transfer serves, and its row says so.
 - A floppy-only Amiga: a send, an upload and a NET: browse, as before.
+
+### One network driver disk, three setups (owner 2026-11-30: "just make everything work when the user has both
+wifirom and wififloppy, or either")
+The PaulaNET: disk carries both drivers (PaulaNET.device, romnet.device), both interface files (eth0, romnet0),
+Transfer and NetProbe. Install copies them, writes each interface file only if missing, and starts at boot (a line
+each in S:User-Startup, once) the networks of the boards it finds. NetProbe ROMNET knocks as the driver does (a loaded
+romnet.device counts as found); NetProbe PAULANET checks that DF1's handler holds the PaulaNET: volume, touching no
+disk. It asks only when it finds neither. romnet0 adds no route or name server unless romnet alone starts at boot (and
+then only if none is set). The acceptance checklist:
+
+1. **WiFi floppy only.** Install: PaulaNET.device, Transfer, eth0 at boot, nothing asked, no route written. NET:, send,
+   browse and write over PaulaNET as before.
+   - Host: uae-test.sh 31|204 netinstall, scenario 6 (PaulaNET found); the existing install scenarios (WBStartup).
+   - Bench: Network mode, Install from DF1 on a clean Workbench. `AddNetInterface eth0` from S:User-Startup after a
+     reboot, then a file sent and an upload.
+2. **wifirom only.** The same disk, downloaded (`/api/paulanet-disk`) to a floppy or emulator. Install: romnet.device,
+   Transfer, romnet0 at boot, the default route and name server through 10.42.0.1 if none was set, nothing asked.
+   Everything over romnet.
+   - Host: netinstall scenario 4 (romnet found), scenario 5 (an existing route kept); NetProbe built with the session
+     check (no ROM code under Disable()).
+   - Bench: Install with the wifirom fitted, `rom net on`, a reboot, then a send, an upload, browse and write.
+3. **Both.** Both drivers, both interfaces up at boot without fighting: PaulaNET's DHCP owns the default route and
+   name server, romnet0 is point-to-point only. Transfer trusts both boards (2.15). The web serves through the faster
+   link by default (the link/prefer settings, phase 5 rule 2). Uploads land once.
+   - Host: netinstall scenarios 2 and 3 (both found; run twice: each line once; the owner's eth0, romnet0 and
+     User-Startup kept; no route); the pair rules' tests (same_amiga_as, link_prefer, standby).
+   - Bench: Install with both boards; after a reboot both interfaces up (ShowNetStatus), a ping of 10.42.0.1 and of the
+     LAN; a file sent (it goes through the serving board), an upload (in STASH: once).
+   - Neither found (scenarios 1 and 7: NetProbe run on an emulated 68000 under Kickstart 3.1 and 2.04, finding
+     neither): Install asks for each.
+

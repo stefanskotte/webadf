@@ -21,6 +21,8 @@ echo "romnet.device build id $id"
 docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -I adapter/src -I romnet -s \
     -o romnet/build/romnettest romnet/romnettest.c romnet/rn_client.c
+  m68k-amigaos-gcc -noixemul -m68000 -Os -std=gnu11 -Wall -Werror -Wcast-align -I adapter/src -I romnet -s \
+    -o romnet/build/NetProbe romnet/netprobe.c romnet/rn_client.c
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -Wcast-align -fomit-frame-pointer -nostartfiles \
     -I adapter/src -I romnet -s -DRN_BUILD_ID=0x$id -o romnet/build/romnet.device romnet/device/romnet_device.c \
     romnet/rn_client.c'
@@ -28,7 +30,7 @@ docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
 # call utility.library; bench 2026-11-30). Each object's listing, checked from the functions its sessions start at.
 docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
   cd romnet/build
-  for f in romnettest rn_client device/romnet_device; do
+  for f in romnettest rn_client device/romnet_device netprobe; do
     m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -fomit-frame-pointer -I ../../adapter/src -I .. -c -o check.o ../$f.c
     m68k-amigaos-objdump -dr check.o > $(basename $f).dis
   done
@@ -37,10 +39,13 @@ docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -fomit-frame-pointer -nostartfiles -I ../../adapter/src -I .. -o check \
     ../device/romnet_device.c ../rn_client.c
   m68k-amigaos-objdump -dr check > romnet_device-linked.dis
+  m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -I ../../adapter/src -I .. -o check ../netprobe.c ../rn_client.c
+  m68k-amigaos-objdump -dr check > netprobe-linked.dis
   rm check.o check'
 python3 "$here/session_check.py" "$out/romnettest.dis" "$out/romnettest-linked.dis" '^_(ses_|pc_)'
 python3 "$here/session_check.py" "$out/rn_client.dis" "$out/romnettest-linked.dis" '.'
 python3 "$here/session_check.py" "$out/romnet_device.dis" "$out/romnet_device-linked.dis" '^_(ses_|c_)'
+python3 "$here/session_check.py" "$out/netprobe.dis" "$out/netprobe-linked.dis" '^_(ses_|pc_)'
 # romnet.device has no startup code (-nostartfiles): nothing opens utility.library, and libnix's 32-bit multiply and
 # divide go through it. None anywhere in the device, sessions or not (bench 2026-11-30, 945b55d8: a multiply in the VBL
 # server crashed the Amiga at AddNetInterface, 8000 0003). And no packed structure in the driver (a misaligned word is an
@@ -74,5 +79,6 @@ xdftool "$out/romnet-install.adf" create + format romnet \
   + write "$out/romnettest" romnettest + protect romnettest rwed \
   + write "$transfer" Transfer + protect Transfer rwed + write "$repo/tools/receive/dist/Transfer.info" Transfer.info >/dev/null
 xdftool "$out/romnet-install.adf" list
+cmp -s "$out/romnet.device" "$here/dist/romnet.device" || echo "note: build/romnet.device differs from dist/romnet.device, which the network driver disk (tools/paulanet-disk) pins: to ship it, copy it to dist/ and update dist/romnet.sha256"
 echo "built $out/romnet-install.adf ($(wc -c < "$out/romnet.device" | tr -d ' ') bytes of romnet.device)"
 echo "built $out/romnettest.adf ($(wc -c < "$out/romnettest" | tr -d ' ') bytes of romnettest; it runs: romnettest $frames, then romnettest $streamed stream)"

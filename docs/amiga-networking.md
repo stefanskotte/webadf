@@ -24,11 +24,31 @@ with it. The same text, shorter, is in the web app's help (the **?** beside each
 
 ## Setting up the network
 
-1. With the board in Network mode, DF1 holds the **PaulaNET driver disk**, whatever is in DF0. (For a real floppy or
-   an emulator, download it from the web app: `/api/paulanet-disk`.)
-2. Open DF1 and double-click **Install**. It copies the driver to `DEVS:Networks`, writes `DEVS:NetInterfaces/eth0`
-   (unless one is there already), and copies **Transfer** to `SYS:Tools` (with its icon) and `C:`.
-3. In a Shell, type `AddNetInterface eth0`. To go online at every start, add that line to `S:User-Startup`.
+One disk, the **network driver disk** (`PaulaNET:`), sets up either board or both:
+
+- **A WiFi floppy board only:** PaulaNET (eth0), started at boot; everything goes over it, as before.
+- **A wifirom board only:** romnet (romnet0), started at boot, with the default route and name server through it.
+  Download the disk from the web app (`/api/paulanet-disk`) and write it to a floppy, or put it in a floppy emulator.
+- **Both:** both drivers, both interfaces up at boot. PaulaNET owns the default route and name server; romnet0 is
+  point-to-point only (10.42.0.2 to 10.42.0.1). Transfer trusts each board once; the web uses the faster link by default
+  (the link settings on the board cards), and an upload lands once.
+
+Install finds the boards itself (a wifirom answering in the Kickstart socket, DF1 holding this disk from a WiFi floppy
+board) and asks only when it finds neither.
+
+1. With the board in Network mode, DF1 holds the **network driver disk** (volume `PaulaNET:`), whatever is in DF0.
+   (For a real floppy or an emulator, download it from the web app: `/api/paulanet-disk`.) The same disk serves a
+   wifirom board's network, romnet (see below).
+2. Open DF1 and double-click **Install**. It copies both drivers (PaulaNET.device and romnet.device) to
+   `DEVS:Networks`, writes `DEVS:NetInterfaces/eth0` and `DEVS:NetInterfaces/romnet0` (each unless one is there
+   already), and copies **Transfer** to `SYS:Tools` (with its icon) and `C:`. Then it asks which network(s) start at
+   every boot and adds a line for each to `S:User-Startup`, once: `AddNetInterface eth0` (PaulaNET) and
+   `AddNetInterface DEVS:NetInterfaces/romnet0` (romnet).
+3. To go online now, type the same line in a Shell.
+
+The default route and name server belong to one network: with PaulaNET they are PaulaNET's (DHCP) and romnet0 adds none,
+so both run side by side. Only when romnet alone starts at boot does Install set them to 10.42.0.1, and only if none are
+set yet.
 
 The board's card shows a checklist for each part: the driver disk, the driver, and the Amiga's own address. Expect about
 45 KB/s, about half that during a DF0 copy. With firmware 1.16.0 or newer the driver compresses with LZ4: what the Amiga

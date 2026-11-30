@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boots FS-UAE with Transfer and runs the shared scenarios against it through bsdsocket emulation (the Amiga's
-# listen on 6800 is the Mac's port 6800). Usage: uae-test.sh 204|31|32 [shell|gui|space|ram|send|browse|write|flip|icon|cx|install]
+# listen on 6800 is the Mac's port 6800). Usage: uae-test.sh 204|31|32 [shell|gui|space|ram|send|browse|write|flip|icon|cx|install|netinstall]
 # flip, icon and cx (Transfer 2.7) drive the Amiga with poke (uae/poke.c) and save screenshots in WEBADF_SHOTS (default:
 # the run's folder).
 # Never pattern-kills: stops only the FS-UAE PID it started.
@@ -143,12 +143,28 @@ if [ "$mode" = install ]; then
   # WEBADF_INSTALL=<file>: run that Install script (an older one, say) instead of this tree's.
   cp "${WEBADF_INSTALL:-$repo/tools/paulanet-disk/Install}" "$work/hd/Disk/Install"
   cp "$tools_out" "$repo/tools/receive/dist/Transfer.info" "$work/hd/Disk/"
-  printf 'driver' > "$work/hd/Disk/PaulaNET.device"
+  printf 'driver' > "$work/hd/Disk/PaulaNET.device"; printf 'driver' > "$work/hd/Disk/romnet.device"
+  cp "$repo/tools/paulanet-disk/eth0" "$repo/wifi-rom/firmware/romnet/install/romnet0" "$repo/wifi-rom/firmware/romnet/dist/NetProbe" "$work/hd/Disk/"
   printf 'old' > "$work/hd/WBStartup/Transfer"; printf 'old' > "$work/hd/fixB/Transfer"
   python3 -I "$repo/tools/receive/icon/make_transfer_icon.py" "$repo/tools/receive/icon/transfer-icon.txt" "$work/hd/WBStartup/Transfer.info" \
     --tooltypes 'CX_POPUP=YES'
   python3 -I "$repo/tools/receive/icon/make_transfer_icon.py" "$repo/tools/receive/icon/transfer-icon.txt" "$work/hd/fixB/Transfer.info" \
     --tooltypes 'DONOTWAIT|CX_POPUP=NO'
+fi
+if [ "$mode" = netinstall ]; then
+  # The network driver disk's Install (webadf#9), the real files from the built disk (WEBADF_NETDISK, or built now), on
+  # five fresh systems (SYS:, DEVS:, S: and C: assigned to Work:sN), its questions answered from a file (a CLI of its
+  # own whose input is that file: Ask reads it). See the netinstall checks below for what each must leave.
+  nd="${WEBADF_NETDISK:-$work/net.adf}"
+  [ -f "$nd" ] || bash "$repo/tools/paulanet-disk/build.sh" "$nd" >/dev/null 2>&1 || true
+  [ -f "$nd" ] || { echo "FAIL: no network driver disk"; exit 1; }
+  mkdir -p "$work/unpack"; xdftool "$nd" unpack "$work/unpack" >/dev/null; mv "$work/unpack/PaulaNET" "$work/hd/Disk"
+  for n in 1 2 4 5 6 7; do mkdir -p "$work/hd/s$n/Devs" "$work/hd/s$n/S" "$work/hd/s$n/C"; done
+  printf 'x\n' > "$work/hd/a1"
+  # s2: an eth0 and a romnet0 of the owner's own, and a User-Startup with lines; s5: routes already set
+  mkdir -p "$work/hd/s2/Devs/NetInterfaces" "$work/hd/s5/Devs/Internet"
+  printf 'mine\n' > "$work/hd/s2/Devs/NetInterfaces/eth0"; printf 'mine\n' > "$work/hd/s2/Devs/NetInterfaces/romnet0"
+  printf 'Echo owner\n' > "$work/hd/s2/S/User-Startup"; printf 'DEFAULT 1.2.3.4\n' > "$work/hd/s5/Devs/Internet/routes"
 fi
 W='"WebFloppy - Receive & Send"'
 case "$mode" in
@@ -274,6 +290,43 @@ EOS
 DF1:C/Assign >NIL: PaulaNET: Work:Disk
 DF1:C/Assign >NIL: DEVS: Work:Devs
 Run >NIL: <NIL: Execute Work:steps";;
+  netinstall)
+    # Ask reads the CLI's own input, which a test can't type into (a Run's redirection is Run's own, measured), and this
+    # emulated Amiga has neither board. So each run uses the disk's Install with its probes and questions replaced where
+    # the scenario says, by commands that leave the same return code (NetProbe and Ask: WARN for present/y, which Search
+    # for a string that isn't there leaves too; 0 for absent/n), every other line as it is. A question replaced also
+    # leaves a mark (Work:asked-<variant>). "real" keeps NetProbe itself: run on this 68000, it finds neither board.
+    variant() {   # $1 = the name; $2 = PAULANET probe, $3 = ROMNET probe (real|yes|no); $4 = the two answers (yy|nn|..)
+      python3 -I - "$work/hd/Disk/Install" "$work/hd/Install-$1" "$1" "$2" "$3" "$4" <<'PY'
+import sys
+src, dst, name, pp, pr, ans = sys.argv[1:7]
+WARN, ZERO = 'Search >NIL: Work:a1 NOSUCHANSWER QUIET', 'Echo >NIL: x'
+out, k = [], 0
+for line in open(src, encoding='latin-1').read().split('\n'):
+    if line.startswith('PaulaNET:NetProbe '):
+        what = pp if line.endswith('PAULANET') else pr
+        out.append(line if what == 'real' else (ZERO if what == 'yes' else WARN))
+    elif line.strip().startswith('Ask "Start '):
+        ind = line[:len(line) - len(line.lstrip())]
+        out.append(ind + 'Echo >>Work:asked-' + name + ' x')
+        out.append(ind + (WARN if ans[k] == 'y' else ZERO))
+        k += 1
+    else:
+        out.append(line)
+assert k == 2, k
+open(dst, 'w', encoding='latin-1').write('\n'.join(out))
+PY
+    }
+    variant realnn real real nn; variant realyy real real yy; variant both yes yes nn; variant rn no yes nn; variant pn yes no nn
+    one() {   # scenario $1 (its system: Work:s$2) with Install-$3
+      # (DF1:C/Assign: once C: is Work:sN/C alone, a bare Assign is not found)
+      printf 'DF1:C/Assign >NIL: SYS: Work:s%s\nDF1:C/Assign >NIL: DEVS: Work:s%s/Devs\nDF1:C/Assign >NIL: S: Work:s%s/S\nDF1:C/Assign >NIL: C: Work:s%s/C\nDF1:C/Assign >NIL: C: DF1:C ADD\n' "$2" "$2" "$2" "$2"
+      printf 'Execute Work:Install-%s\nEcho >Work:d%s x\n' "$3" "$1"
+    }
+    { echo "FailAt 21"; one 1 1 realnn; one 2 2 both; one 3 2 both; one 4 4 rn; one 5 5 rn; one 6 6 pn; one 7 7 realyy
+      echo "Echo >Work:done done"; } > "$work/hd/steps"
+    run_line="DF1:C/Assign >NIL: PaulaNET: Work:Disk
+Run >NIL: <NIL: Execute Work:steps";;
   gui) run_line="DF1:C/Assign >NIL: SYS: DF1:
 DF1:C/LoadWB
 Run >NIL: Work:Transfer TO $target GUI BROWSE WRITE SEND Work:Up/Lemmings.adf Work:Up/Notes.txt";;
@@ -345,7 +398,7 @@ EOF
 pid=$!
 echo "fs-uae pid $pid, folder $work"
 rc=0
-if [ "$mode" != icon ] && [ "$mode" != cx ] && [ "$mode" != install ]; then   # icon and cx start Transfer later; install never
+if [ "$mode" != icon ] && [ "$mode" != cx ] && [ "$mode" != install ] && [ "$mode" != netinstall ]; then   # icon and cx start Transfer later; install never
 for _ in $(seq 1 90); do nc -z 127.0.0.1 6800 2>/dev/null && break; sleep 1; done
 nc -z 127.0.0.1 6800 || { echo "FAIL: Transfer never listened on 6800"; tail -20 "$work/fs-uae.log"; exit 1; }
 fi
@@ -417,6 +470,27 @@ case "$mode" in
              || { echo "FAIL (B) the owner's icon was changed"; rc=1; }
            [ "$(say resC)" = none ] && echo "PASS (C) no WBStartup/Transfer: none is made" || { echo "FAIL (C) got '$(say resC)'"; rc=1; }
            cmp -s "$work/hd/Tools/Transfer" "$tools_out" && echo "PASS SYS:Tools/Transfer installed" || { echo "FAIL SYS:Tools/Transfer"; rc=1; };;
+  netinstall)
+    for _ in $(seq 1 300); do [ -e "$work/hd/done" ] && break; sleep 1; done
+    [ -e "$work/hd/done" ] || { echo "FAIL: the Install runs never finished"; rc=1; }
+    has() { tr -d '\r' < "$work/hd/$1" 2>/dev/null | grep -cx "$2"; }
+    ok() { if eval "$1"; then echo "PASS $2"; else echo "FAIL $2"; rc=1; fi; }
+    d="$work/hd/Disk"
+    ok 'cmp -s "$work/hd/s1/Devs/Networks/PaulaNET.device" "$d/PaulaNET.device" && cmp -s "$work/hd/s1/Devs/Networks/romnet.device" "$d/romnet.device"' "1: both drivers in DEVS:Networks"
+    ok 'cmp -s "$work/hd/s1/Tools/Transfer" "$d/Transfer" && cmp -s "$work/hd/s1/C/Transfer" "$d/Transfer" && [ -e "$work/hd/s1/Tools/Transfer.info" ]' "1: Transfer in SYS:Tools (with its icon) and C:"
+    ok 'cmp -s "$work/hd/s1/Devs/NetInterfaces/eth0" "$d/eth0" && cmp -s "$work/hd/s1/Devs/NetInterfaces/romnet0" "$d/romnet0"' "1: eth0 and romnet0 written"
+    ok '[ "$(has s1/S/User-Startup "AddNetInterface.*")" = 0 ] && [ -e "$work/hd/asked-realnn" ]' "1: NetProbe (on this 68000) finds neither board, so Install asks; no, no: nothing at boot"
+    ok '[ ! -e "$work/hd/s1/Devs/Internet/routes" ]' "1: no route set"
+    ok '[ "$(tr -d "\r" < "$work/hd/s2/Devs/NetInterfaces/eth0")" = mine ] && [ "$(tr -d "\r" < "$work/hd/s2/Devs/NetInterfaces/romnet0")" = mine ]' "2: the owner's eth0 and romnet0 kept"
+    ok '[ "$(has s2/S/User-Startup "AddNetInterface eth0")" = 1 ] && [ "$(has s2/S/User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0")" = 1 ] && [ "$(has s2/S/User-Startup "Echo owner")" = 1 ]' "2+3: both boards found, twice: each line once, the owner's kept"
+    ok '[ ! -e "$work/hd/asked-both" ]' "2: both found: nothing asked"
+    ok '[ ! -e "$work/hd/s2/Devs/Internet/routes" ] && [ ! -e "$work/hd/s2/Devs/Internet/name_resolution" ]' "2: both: romnet0 adds no route or name server (PaulaNET's DHCP owns them)"
+    ok '[ "$(has s4/S/User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0")" = 1 ] && [ "$(has s4/S/User-Startup "AddNetInterface eth0")" = 0 ] && [ ! -e "$work/hd/asked-rn" ]' "4: a wifirom only: romnet at boot, nothing asked"
+    ok '[ "$(has s4/Devs/Internet/routes "DEFAULT 10.42.0.1")" = 1 ] && [ "$(has s4/Devs/Internet/name_resolution "NAMESERVER 10.42.0.1")" = 1 ]' "4: romnet alone: default route and name server through it"
+    ok '[ "$(has s5/Devs/Internet/routes "DEFAULT 1.2.3.4")" = 1 ] && [ "$(has s5/Devs/Internet/routes "DEFAULT 10.42.0.1")" = 0 ]' "5: a route already set is kept"
+    ok '[ "$(has s6/S/User-Startup "AddNetInterface eth0")" = 1 ] && [ "$(has s6/S/User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0")" = 0 ] && [ ! -e "$work/hd/asked-pn" ] && [ ! -e "$work/hd/s6/Devs/Internet/routes" ]' "6: a WiFi floppy only: PaulaNET at boot, nothing asked, no route written"
+    ok '[ "$(has s7/S/User-Startup "AddNetInterface eth0")" = 1 ] && [ "$(has s7/S/User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0")" = 1 ] && [ -e "$work/hd/asked-realyy" ] && [ ! -e "$work/hd/s7/Devs/Internet/routes" ]' "7: neither found, yes, yes: both at boot, no route for romnet"
+    ok '[ -e "$work/hd/d1" ] && [ -e "$work/hd/d7" ]' "every run reached its end";;
   write) echo "--- Delete Full:Hold.txt (held by Wait's own redirection): $(tr -d '\r' < "$work/hd/holddel.log" 2>/dev/null)"
          echo "--- Delete Full:Hold2.txt (Run's redirection): $(tr -d '\r' < "$work/hd/hold2del.log" 2>/dev/null)"
          # 3.2's Delete says "No file to delete" (its pattern match cannot Lock a file open for writing); older ones may

@@ -1,10 +1,15 @@
-; Install -- puts PaulaNET.device (webadf's LZ4 build of Rob Smith's
-; driver) in place for a TCP/IP stack, and webadf's Transfer in SYS:Tools
-; (with its icon) and C:. An older Receive (Transfer's former name) is
-; removed from SYS:Tools and C:.
+; Install -- the network driver disk for both of webadf's boards:
+;  - PaulaNET.device (webadf's LZ4 build of Rob Smith's driver), for a
+;    WiFi floppy board in Network mode (DF1), interface eth0;
+;  - romnet.device, for a wifirom board in the Kickstart ROM socket,
+;    interface romnet0;
+;  - webadf's Transfer, in SYS:Tools (with its icon) and C:.
 ; From webadf (https://github.com/stefanskotte/webadf). Safe to run more
-; than once: the driver and Transfer are copied again, and an existing eth0
-; is never changed.
+; than once: the drivers and Transfer are copied again, an existing eth0 or
+; romnet0 is never changed, and S:User-Startup gets each line once.
+; The default route and name server: exactly one network owns them. With
+; PaulaNET it is PaulaNET's (DHCP); romnet0 adds none. Only when romnet
+; alone starts at boot does it set them, and only if none are set yet.
 FailAt 21
 If NOT EXISTS DEVS:Networks
   MakeDir DEVS:Networks
@@ -12,10 +17,16 @@ EndIf
 Copy PaulaNET:PaulaNET.device DEVS:Networks/ CLONE QUIET
 If WARN
   Echo "Could not copy PaulaNET.device to DEVS:Networks."
-  Echo "The driver was not copied; eth0 was not touched."
+  Echo "Nothing else was changed."
   Skip DONE
 EndIf
-Echo "Copied PaulaNET.device to DEVS:Networks."
+Copy PaulaNET:romnet.device DEVS:Networks/ CLONE QUIET
+If WARN
+  Echo "Could not copy romnet.device to DEVS:Networks."
+  Echo "Nothing else was changed."
+  Skip DONE
+EndIf
+Echo "Copied PaulaNET.device and romnet.device to DEVS:Networks."
 If NOT EXISTS SYS:Tools
   MakeDir SYS:Tools
 EndIf
@@ -57,11 +68,14 @@ EndIf
 If EXISTS C:Receive
   Delete C:Receive QUIET
 EndIf
-Skip ETH
+Skip IFACES
 Lab NOTRANSFER
 Echo "Could not copy Transfer to SYS:Tools and C:."
-Echo "The driver is in place; Transfer also runs from this disk."
-Lab ETH
+Echo "The drivers are in place; Transfer also runs from this disk."
+Lab IFACES
+If NOT EXISTS DEVS:NetInterfaces
+  MakeDir DEVS:NetInterfaces
+EndIf
 If EXISTS DEVS:NetInterfaces/eth0
   Echo "DEVS:NetInterfaces/eth0 already exists: left as it is."
   Echo "For PaulaNET it needs these three lines:"
@@ -69,22 +83,93 @@ If EXISTS DEVS:NetInterfaces/eth0
   Echo "  unit=0"
   Echo "  configure=dhcp"
 Else
-  If NOT EXISTS DEVS:NetInterfaces
-    MakeDir DEVS:NetInterfaces
-  EndIf
-  Echo >DEVS:NetInterfaces/eth0 "device=PaulaNET.device"
-  Echo >>DEVS:NetInterfaces/eth0 "unit=0"
-  Echo >>DEVS:NetInterfaces/eth0 "configure=dhcp"
+  Copy PaulaNET:eth0 DEVS:NetInterfaces/ QUIET
   If WARN
-    Delete DEVS:NetInterfaces/eth0 QUIET
-    Echo "Could not write DEVS:NetInterfaces/eth0; it was removed."
-    Skip DONE
+    Echo "Could not write DEVS:NetInterfaces/eth0."
+  Else
+    Echo "Wrote DEVS:NetInterfaces/eth0 (PaulaNET)."
   EndIf
-  Echo "Wrote DEVS:NetInterfaces/eth0."
 EndIf
+If EXISTS DEVS:NetInterfaces/romnet0
+  Echo "DEVS:NetInterfaces/romnet0 already exists: left as it is."
+Else
+  Copy PaulaNET:romnet0 DEVS:NetInterfaces/ QUIET
+  If WARN
+    Echo "Could not write DEVS:NetInterfaces/romnet0."
+  Else
+    Echo "Wrote DEVS:NetInterfaces/romnet0 (romnet)."
+  EndIf
+EndIf
+; Which network(s) start at boot: the boards found here (NetProbe), asked
+; only when neither answers. A line each in S:User-Startup, once.
 Echo ""
-Echo "Next, in a Shell:  AddNetInterface eth0"
-Echo "To go online at every start, add that line to S:User-Startup."
+; (the answers as files in T:, not shell variables: a plain CLI has none)
+Delete >NIL: T:webadf-pnet T:webadf-rn QUIET
+PaulaNET:NetProbe PAULANET
+If NOT WARN
+  Echo >T:webadf-pnet x
+EndIf
+PaulaNET:NetProbe ROMNET
+If NOT WARN
+  Echo >T:webadf-rn x
+EndIf
+If NOT EXISTS T:webadf-pnet
+  If NOT EXISTS T:webadf-rn
+    Echo "No board found from here. A WiFi floppy board (in DF1) is"
+    Echo "PaulaNET; a wifirom board (in the Kickstart socket) is romnet."
+    Ask "Start PaulaNET (eth0) at every boot? (y/N)"
+    If WARN
+      Echo >T:webadf-pnet x
+    EndIf
+    Ask "Start romnet (romnet0) at every boot? (y/N)"
+    If WARN
+      Echo >T:webadf-rn x
+    EndIf
+  EndIf
+EndIf
+If NOT EXISTS S:User-Startup
+  Echo "" >S:User-Startup
+EndIf
+If EXISTS T:webadf-pnet
+  Search >NIL: S:User-Startup "AddNetInterface eth0" QUIET
+  If WARN
+    Echo "AddNetInterface eth0" >>S:User-Startup
+    Echo "PaulaNET starts at boot: added AddNetInterface eth0 to S:User-Startup."
+  Else
+    Echo "S:User-Startup already starts PaulaNET (eth0)."
+  EndIf
+EndIf
+If EXISTS T:webadf-rn
+  Search >NIL: S:User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0" QUIET
+  If WARN
+    Echo "AddNetInterface DEVS:NetInterfaces/romnet0" >>S:User-Startup
+    Echo "romnet starts at boot: added AddNetInterface DEVS:NetInterfaces/romnet0"
+    Echo "to S:User-Startup."
+  Else
+    Echo "S:User-Startup already starts romnet (romnet0)."
+  EndIf
+  ; romnet alone: it owns the default route and name server, if none is set
+  ; (with PaulaNET too, PaulaNET's DHCP owns them: romnet0 is point-to-point)
+  If NOT EXISTS T:webadf-pnet
+    If NOT EXISTS DEVS:Internet
+      MakeDir DEVS:Internet
+    EndIf
+    If NOT EXISTS DEVS:Internet/routes
+      Echo "DEFAULT 10.42.0.1" >DEVS:Internet/routes
+      Echo "Wrote DEVS:Internet/routes (default route through romnet)."
+    EndIf
+    If NOT EXISTS DEVS:Internet/name_resolution
+      Echo "NAMESERVER 10.42.0.1" >DEVS:Internet/name_resolution
+      Echo "Wrote DEVS:Internet/name_resolution (name server through romnet)."
+    EndIf
+  EndIf
+EndIf
+Delete >NIL: T:webadf-pnet T:webadf-rn QUIET
+Echo ""
+Echo "To start a network now, in a Shell:"
+Echo "  AddNetInterface eth0                        (PaulaNET)"
+Echo "  AddNetInterface DEVS:NetInterfaces/romnet0  (romnet; on the"
+Echo "  wifirom's main board the router must be on: rom net on)"
 Lab DONE
 Echo ""
 Ask "Press Return to close this window."

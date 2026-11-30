@@ -1,8 +1,13 @@
-PaulaNET driver disk
-====================
+Network driver disk
+===================
 
-This disk puts your Amiga on the network through the WiFi floppy
-board's Wi-Fi, using the board as drive DF1.
+This disk puts your Amiga on the network through either of
+webadf's boards, or both:
+
+- PaulaNET: a WiFi floppy board in Network mode, as drive DF1.
+  Interface eth0.
+- romnet: a wifirom board in the Kickstart ROM socket.
+  Interface romnet0 (the Amiga is 10.42.0.2, the board 10.42.0.1).
 
 PaulaNET and its driver, PaulaNET.device, are by Rob Smith
 (RobSmithDev): https://github.com/RobSmithDev/PaulaNET
@@ -15,20 +20,34 @@ travels compressed on every Amiga, and data it sends on a
 are on this disk with his permission, under his terms; they
 are not covered by webadf's MIT licence.
 
-The Install script and this ReadMe are from webadf.
+romnet.device, the Install script and this ReadMe are from
+webadf.
 
-You need a TCP/IP stack, such as AmiTCP_NG or Roadshow, and no
-other drive answering as DF1.
+You need a TCP/IP stack, such as AmiTCP_NG or Roadshow. For
+PaulaNET, no other drive may answer as DF1.
 
 1. Double-click Install (or type: Execute PaulaNET:Install).
-   It copies PaulaNET.device to DEVS:Networks and, unless one is
-   already there, writes DEVS:NetInterfaces/eth0.
-2. In a Shell, type:  AddNetInterface eth0
-3. To go online at every start, add that line to S:User-Startup.
+   It copies PaulaNET.device and romnet.device to
+   DEVS:Networks, and Transfer to SYS:Tools and C:. Unless they
+   are already there, it writes DEVS:NetInterfaces/eth0 and
+   DEVS:NetInterfaces/romnet0. Then it asks which network(s)
+   start at every boot, and adds a line for each to
+   S:User-Startup (once):
+     AddNetInterface eth0
+     AddNetInterface DEVS:NetInterfaces/romnet0
+2. To go online now, in a Shell, type the line for your board.
+   For romnet, the wifirom's router must be on (on its main
+   board: rom net on).
 
-Keep this disk in DF1 while you are online: the driver checks for
-it when it starts. PaulaNET Config is not needed with the WiFi
-floppy board; its Wi-Fi is set on the board's web page.
+The default route and name server belong to one network. With
+PaulaNET they are PaulaNET's (DHCP), and romnet0 adds none: the
+two run side by side. Only when romnet alone starts at boot does
+Install set them to 10.42.0.1, and only if none are set yet.
+
+Keep this disk in DF1 while PaulaNET is online: its driver
+checks for it when it starts. PaulaNET Config is not needed
+with the WiFi floppy board; its Wi-Fi is set on the board's web
+page.
 
 Transfer
 ========

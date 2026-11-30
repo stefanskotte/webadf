@@ -5,7 +5,8 @@ ever land on the network cylinders. Usage: check.py <disk.adf> <listing.txt>
 import struct, sys
 
 WANT = {'PaulaNET.device': None, 'PaulaNET Config': 55536, 'Install': None, 'Install.info': None,
-        'ReadMe': None, 'ReadMe.info': None, 'Transfer': None, 'Transfer.info': None, 'disk.info': 364}
+        'ReadMe': None, 'ReadMe.info': None, 'Transfer': None, 'Transfer.info': None, 'disk.info': 364,
+        'romnet.device': None, 'eth0': None, 'romnet0': None, 'NetProbe': None}
 
 disk = open(sys.argv[1], 'rb').read()
 listing = open(sys.argv[2]).read().splitlines()
