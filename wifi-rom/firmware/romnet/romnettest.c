@@ -1,12 +1,13 @@
 /*
- * romnettest: romnet phase 3's bench program (docs/superpowers/specs/2026-11-30-romnet-design.md, "Phase 3"). Sends N
- * frames through the ROM socket to the main board, which (with `rom netecho on`) sends each one back, and checks every
- * echo. The transport is the one a SANA-II driver will use (../adapter/src/romnet_proto.h): each frame in a session of
- * its own, under Disable(), from this program's code in RAM.
+ * romnettest: romnet's bench program (docs/superpowers/specs/2026-11-30-romnet-design.md, "Phase 3" and "Phase 3b").
+ * Sends frames through the ROM socket to the main board, which (with `rom netecho on`) sends each one back, and checks
+ * every echo. The transport is the one a SANA-II driver will use (../adapter/src/romnet_proto.h), under Disable(), from
+ * this program's code in RAM.
  *
- *   romnettest [frames]      (default 100)
+ *   romnettest [frames]            each frame in a session of its own, sizes 1..576 (phase 3)
+ *   romnettest [frames] stream     576-byte frames, many a session (up to 0.5 s), UP and DOWN interleaved: the rate
  *
- * Prints a line per failure and a summary, and tells the adapter the result (it lands in `rom log`).
+ * Prints a line per failure (the first ten) and a summary, and tells the adapter the result (it lands in `rom log`).
  * AmigaOS 1.3 and up, any 68k. Built by build.sh with the m68k-amigaos toolchain the repo pins.
  */
 #include <exec/types.h>
@@ -29,19 +30,42 @@ static void lines(ULONG n) {
     while (n) { UBYTE m = VHPOSR; if (m != l) { l = m; n--; } }
 }
 
-// ---- CRC-32 (IEEE, zlib's), table in RAM
-static ULONG crctab[256];
-static void crc_init(void) {
-    for (ULONG i = 0; i < 256; i++) {
-        ULONG c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xEDB88320UL : c >> 1;
-        crctab[i] = c;
-    }
+// ---- the hot loops (68000 cycles in the comments: the rate rests on them)
+
+// UP: n words from src as send-window reads, rn_sum carried in s. 52 cycles a word.
+static ULONG up_words(const UWORD *src, UWORD n, ULONG s) {
+    if (!n) return s;
+    register const UWORD *a1 __asm("a1") = src;
+    register volatile UWORD *a0 __asm("a0") = ROM + RN_WIN;
+    register ULONG d2 __asm("d2") = s & 0xffff, d3 __asm("d3") = s >> 16;
+    register ULONG d7 __asm("d7") = (ULONG)n - 1;
+    __asm volatile(
+        "1: moveq #0,%%d0\n"          //  4
+        "   move.w (%0)+,%%d0\n"      //  8  the word
+        "   add.w %%d0,%2\n"          //  4  a += w
+        "   add.w %2,%3\n"            //  4  b += a
+        "   add.l %%d0,%%d0\n"        //  8  2w (17 bits)
+        "   tst.w 0(%1,%%d0.l)\n"     // 14  the read that carries it
+        "   dbf %4,1b\n"              // 10
+        : "+a"(a1), "+a"(a0), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
+    return (d3 & 0xffff) << 16 | (d2 & 0xffff);
 }
-static ULONG crc(ULONG c, const UBYTE *p, ULONG n) {
-    c = ~c;
-    while (n--) c = crctab[(c ^ *p++) & 0xff] ^ (c >> 8);
-    return ~c;
+
+// DOWN: n words from the overlay at src into dst, rn_sum carried in s. 34 cycles a word.
+static ULONG down_words(volatile UWORD *src, UWORD *dst, UWORD n, ULONG s) {
+    if (!n) return s;
+    register volatile UWORD *a0 __asm("a0") = src;
+    register UWORD *a1 __asm("a1") = dst;
+    register ULONG d2 __asm("d2") = s & 0xffff, d3 __asm("d3") = s >> 16;
+    register ULONG d7 __asm("d7") = (ULONG)n - 1;
+    __asm volatile(
+        "1: move.w (%0)+,%%d0\n"      //  8
+        "   move.w %%d0,(%1)+\n"      //  8
+        "   add.w %%d0,%2\n"          //  4
+        "   add.w %2,%3\n"            //  4
+        "   dbf %4,1b\n"              // 10
+        : "+a"(a0), "+a"(a1), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
+    return (d3 & 0xffff) << 16 | (d2 & 0xffff);
 }
 
 // ---- the overlay, found as the adapter finds it
@@ -87,81 +111,149 @@ static void lock(void) {
     poll_for(ov_image0, ov_image0, 50);
 }
 
-// UP: 0 taken, 1 refused (send again), 2 no answer, 3 busy (the last one isn't out yet)
-static int up(UBYTE seq, const UBYTE *d, UWORD len) {
+// rn_sum arithmetic, so the stream needn't sum a frame twice: a word w first of n changes a by w and b by n * w; the
+// last two words t1, t2 changed a by t1 + t2 and b by 2 a' + 2 t1 + t2 (a' the a before them). All mod 2^16.
+static ULONG sum_first_zero(ULONG s, UWORD w0, ULONG n) {
+    UWORD a = (UWORD)(s - w0), b = (UWORD)((s >> 16) - n * w0);
+    return (ULONG)b << 16 | a;
+}
+static ULONG sum_drop_last2(ULONG s, UWORD t1, UWORD t2) {
+    UWORD a = (UWORD)(s - t1 - t2), b = (UWORD)((s >> 16) - 2u * a - 2u * t1 - t2);
+    return (ULONG)b << 16 | a;
+}
+
+// UP: the frame w[0..] = useq, len, data words (the caller fills them). 0 taken, 1 refused (send again), 2 no answer,
+// 3 busy (the last one isn't out on the link yet). *dsum: the frame's rn_sum with useq taken as 0 (its echo's, with
+// dseq taken as 0, must be the same).
+static int up(UWORD *w, ULONG *dsum) {
+    UBYTE seq = (UBYTE)w[0];
+    UWORD len = w[1], n = 2 + (len + 1) / 2;
     rd(RN_SAY + RN_SAY_UPREQ);
     UWORD s = poll_for(RN_ST_UPGO, RN_ST_BUSY, 100);
     if (s == RN_ST_BUSY) return 3;
     if (s != RN_ST_UPGO) return 2;
-    ULONG c = crc(crc(0, &seq, 1), d, len);
-    rd(RN_WIN + seq);
-    rd(RN_WIN + len);
-    for (ULONG i = 0; i < (len + 1u) / 2; i++) rd(RN_WIN + (UWORD)(d[2 * i] << 8 | (2 * i + 1 < len ? d[2 * i + 1] : 0)));
-    rd(RN_WIN + (c >> 16));
-    rd(RN_WIN + (c & 0xffff));
+    ULONG sum = up_words(w, n, 0);
+    if (dsum) *dsum = sum_first_zero(sum, seq, n);
+    rd(RN_WIN + (sum >> 16));
+    rd(RN_WIN + (sum & 0xffff));
     rd(RN_SAY + RN_SAY_UPEND);
     s = poll_for((UWORD)(RN_ST_UPOK | seq), (UWORD)(RN_ST_UPBAD | seq), 100);
     return s == (RN_ST_UPOK | seq) ? 0 : s == (RN_ST_UPBAD | seq) ? 1 : 2;
 }
 
-// DOWN: the frame's length into *len and its data into out; 0 ok, 1 none came, 2 its CRC failed, 3 lost mid-way
-static UWORD w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];
-static int down(UBYTE *out, UBYTE *seq, UWORD *len) {
-    rd(RN_SAY + RN_SAY_DOWNREQ);
-    UWORD s = poll_for(RN_ST_DOWN, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
+// DOWN (DOWNREQ, or DOWNPOLL when nowait): its words into w (dseq, dlen, data); 0 ok, 1 none, 2 its sum failed, 3
+// lost mid-way.
+static UWORD w_down[2 + RN_MTU / 2 + 2 + RN_OV_MAX];
+static ULONG down_dsum;   // the DOWN frame's rn_sum with dseq taken as 0
+static int down(int nowait) {
+    rd(RN_SAY + (nowait ? RN_SAY_DOWNPOLL : RN_SAY_DOWNREQ));
+    UWORD s = poll_for(RN_ST_DOWN, RN_ST_NODOWN, nowait ? 20 : (RN_DOWN_WAIT_US + 20000) / 64);
     if (s != RN_ST_DOWN) return 1;
-    ULONG n = 0, total = 0xffffffffUL;
+    ULONG n = 0, total = 0xffffffffUL, sum = 0;
     for (UBYTE p = 0;; p++) {
         if (p && poll_for((UWORD)(RN_ST_DOWN | p), 0xffff, 50) != (UWORD)(RN_ST_DOWN | p)) return 3;
         UWORD c = rd(OV + RN_OV_COUNT);
-        for (UWORD i = 0; i < c && n < sizeof w / 2; i++) w[n++] = rd(OV + RN_OV_DATA + i);
-        if (n >= 2) total = 2 + (w[1] + 1u) / 2 + 2;
-        if (n >= total || w[1] > RN_MTU) break;
+        if (n + c > sizeof w_down / 2) return 3;
+        sum = down_words(ROM + OV + RN_OV_DATA, w_down + n, c, sum);
+        n += c;
+        if (n >= 2) total = 2 + (w_down[1] + 1u) / 2 + 2;
+        if (n >= total || w_down[1] > RN_MTU) break;
         rd(RN_SAY + RN_SAY_NEXT0 + (p & 1));
     }
-    if (w[1] > RN_MTU) { rd(RN_SAY + RN_SAY_DOWNBAD); return 2; }
-    *len = w[1];
-    *seq = (UBYTE)w[0];
-    for (ULONG i = 0; i < *len; i++) out[i] = (UBYTE)(i & 1 ? w[2 + i / 2] : w[2 + i / 2] >> 8);
-    ULONG got = (ULONG)w[2 + (*len + 1) / 2] << 16 | w[2 + (*len + 1) / 2 + 1];
-    int ok = crc(crc(0, seq, 1), out, *len) == got;
+    if (w_down[1] > RN_MTU || n < total) { rd(RN_SAY + RN_SAY_DOWNBAD); return 2; }
+    ULONG D = (w_down[1] + 1u) / 2;
+    if (n != total) { rd(RN_SAY + RN_SAY_DOWNBAD); return 2; }
+    sum = sum_drop_last2(sum, w_down[2 + D], w_down[3 + D]);   // (the words before the sum's own)
+    int ok = sum == ((ULONG)w_down[2 + D] << 16 | w_down[3 + D]);
+    down_dsum = sum_first_zero(sum, w_down[0], 2 + D);
     rd(RN_SAY + (ok ? RN_SAY_DOWNOK : RN_SAY_DOWNBAD));
-    poll_for(RN_ST_OPEN, RN_ST_OPEN, 20);
     return ok ? 0 : 2;
 }
 
-// ---- the test
+// ---- echo mode: a session a frame, sizes 1..576 (phase 3)
 
 enum { R_OK, R_NOSESSION, R_UP, R_DOWN, R_WRONG };
 static const char *const WHAT[] = {"ok", "no session (is the adapter's firmware 0.3+ with romnet?)", "the UP frame wasn't taken",
                                    "no echo came back (is `rom netecho on`?)", "the echo differs"};
-static UBYTE sendbuf[RN_MTU], recvbuf[RN_MTU];
+static UWORD w_up[2 + RN_MTU / 2];
 static UBYTE useq, last_dseq = 0xff;
 
+static void make_frame(ULONG k, UWORD len) {
+    UBYTE *d = (UBYTE *)(w_up + 2);
+    for (UWORD i = 0; i < len; i++) d[i] = (UBYTE)(k * 31 + i * 7 + (i >> 5));
+    if (len & 1) d[len] = 0;
+    w_up[1] = len;
+}
+
 static int echo_once(ULONG k, UWORD len) {
-    for (UWORD i = 0; i < len; i++) sendbuf[i] = (UBYTE)(k * 31 + i * 7 + (i >> 5));
+    make_frame(k, len);
     int r = R_OK;
     Disable();
-    if (!unlock()) { r = R_NOSESSION; goto out_noLock; }
+    if (!unlock()) { r = R_NOSESSION; goto out_nolock; }
     int u = 3;
-    for (int t = 0; t < 40 && (u == 3 || u == 1); t++) { u = up(useq, sendbuf, len); if (u == 3) lines(8); }
+    for (int t = 0; t < 40 && (u == 3 || u == 1); t++) { w_up[0] = useq; u = up(w_up, NULL); if (u == 3) lines(8); }
     if (u != 0) { r = R_UP; goto out; }
     useq++;
-    UBYTE dseq;
-    UWORD dlen = 0;
     int d = 1;
     for (int t = 0; t < 4 && d != 0; t++) {
-        d = down(recvbuf, &dseq, &dlen);
-        if (d == 0 && dseq == last_dseq) d = 1;   // an echo had before (its DOWNOK lost): wait for the next
+        d = down(0);
+        if (d == 0 && (UBYTE)w_down[0] == last_dseq) d = 1;   // an echo had before (its DOWNOK lost): the next
     }
     if (d != 0) { r = R_DOWN; goto out; }
-    last_dseq = dseq;
-    if (dlen != len || memcmp(recvbuf, sendbuf, len)) r = R_WRONG;
+    last_dseq = (UBYTE)w_down[0];
+    if (w_down[1] != len || memcmp(w_down + 2, w_up + 2, len)) r = R_WRONG;
 out:
     lock();
-out_noLock:
+out_nolock:
     Enable();
     return r;
+}
+
+// ---- stream mode: 576-byte frames, many a session, UP and DOWN interleaved (phase 3b)
+
+#define WIN 4
+static ULONG sums[WIN];
+
+// Frames [*sent..n) up and their echoes down, in sessions of up to 0.5 s. Returns the frames echoed right; *bad the
+// wrong ones; *sessions how many it took.
+static ULONG stream(ULONG n, ULONG *bad, ULONG *sessions) {
+    ULONG sent = 0, got = 0;
+    *bad = 0;
+    for (ULONG z = 0; got + *bad < n && z < n + 20; z++) {
+        Disable();
+        if (!unlock()) { Enable(); lines(50); continue; }
+        (*sessions)++;
+        ULONG lines_used = 0, idle = 0;
+        UBYTE l = VHPOSR;
+        while (got + *bad < sent || (sent < n && lines_used < 7800)) {   // (7800 lines: 0.5 s)
+            int did = 0;
+            if (sent < n && sent - (got + *bad) < WIN && lines_used < 7800) {
+                w_up[0] = useq;
+                w_up[2] = (UWORD)sent;   // (the frame's number in its first word: its echo is found by it)
+                ULONG ds;
+                if (up(w_up, &ds) == 0) {
+                    sums[sent % WIN] = ds;
+                    useq++;
+                    sent++;
+                    did = 1;
+                }
+            }
+            if (down(1) == 0) {
+                ULONG k = w_down[2];
+                if (w_down[1] == RN_MTU && k == got + *bad && down_dsum == sums[k % WIN]) got++;
+                else (*bad)++;
+                did = 1;
+            }
+            UBYTE m = VHPOSR;
+            if (m != l) { lines_used += (UBYTE)(m - l); l = m; }
+            idle = did ? 0 : idle + 1;
+            if (idle > 2000 || lines_used > 10000) break;   // (an echo that isn't coming; well inside the 1 s cap)
+        }
+        lock();
+        Enable();
+        sent = got + *bad;   // (frames whose echoes the session ended without: sent again)
+    }
+    return got;
 }
 
 static void tell(ULONG frames, ULONG ok, ULONG bad) {
@@ -176,12 +268,20 @@ static void tell(ULONG frames, ULONG ok, ULONG bad) {
     Enable();
 }
 
+static ULONG ms_since(struct DateStamp *t0) {
+    struct DateStamp t1;
+    DateStamp(&t1);
+    return (ULONG)((t1.ds_Days - t0->ds_Days) * 24 * 60 * 3000 + (t1.ds_Minute - t0->ds_Minute) * 3000 +
+                   (t1.ds_Tick - t0->ds_Tick)) * 20;
+}
+
 int main(int argc, char **argv) {
     ULONG n = argc > 1 ? (ULONG)atol(argv[1]) : 100;
-    crc_init();
+    int streaming = argc > 2 && !strcmp(argv[2], "stream");
     int is256 = rom_is_256();
     OV = rn_overlay(rom_word, NULL, is256, &OVN);
-    printf("romnettest: %lu frames through the ROM socket and back (romnet phase 3)\n", (unsigned long)n);
+    printf("romnettest: %lu frames through the ROM socket and back (romnet phase 3%s)\n", (unsigned long)n,
+           streaming ? "b, streaming 576-byte frames" : "");
     printf("romnettest: Kickstart %s KB, overlay %s", is256 ? "256" : "512", OV ? "" : "none\n");
     if (!OV) {
         printf("romnettest: this Kickstart has no padding before its checksum for romnet's overlay: it can't run here\n");
@@ -189,27 +289,34 @@ int main(int argc, char **argv) {
     }
     printf("at $%06lx, %u words\n", (unsigned long)(0xF80000UL + 2 * OV), OVN);
     ov_image0 = rd(OV + RN_OV_STATUS);
-    ULONG ok = 0, bad = 0, why[5] = {0}, bytes = 0;
-    struct DateStamp t0, t1;
+    ULONG ok = 0, bad = 0, why[5] = {0}, bytes = 0, sessions = 0;
+    struct DateStamp t0;
     DateStamp(&t0);
-    for (ULONG k = 0; k < n; k++) {
-        UWORD len = (UWORD)(1 + (k * 97) % RN_MTU);
-        int r = echo_once(k, len);
-        why[r]++;
-        if (r == R_OK) { ok++; bytes += len; }
-        else { bad++; if (bad <= 10) printf("romnettest: frame %lu (%u bytes): %s\n", (unsigned long)k, len, WHAT[r]); }
-        if (r == R_NOSESSION && why[R_NOSESSION] >= 5 && ok == 0) { printf("romnettest: giving up\n"); break; }
+    if (streaming) {
+        make_frame(0, RN_MTU);
+        ok = stream(n, &bad, &sessions);
+        bytes = ok * RN_MTU;
+    } else {
+        for (ULONG k = 0; k < n; k++) {
+            UWORD len = (UWORD)(1 + (k * 97) % RN_MTU);
+            int r = echo_once(k, len);
+            why[r]++;
+            if (r == R_OK) { ok++; bytes += len; }
+            else { bad++; if (bad <= 10) printf("romnettest: frame %lu (%u bytes): %s\n", (unsigned long)k, len, WHAT[r]); }
+            if (r == R_NOSESSION && why[R_NOSESSION] >= 5 && ok == 0) { printf("romnettest: giving up\n"); break; }
+        }
     }
-    DateStamp(&t1);
-    ULONG ticks = (ULONG)((t1.ds_Days - t0.ds_Days) * 24 * 60 * 3000 + (t1.ds_Minute - t0.ds_Minute) * 3000 +
-                          (t1.ds_Tick - t0.ds_Tick));
-    ULONG ms = ticks * 20;
-    printf("romnettest: %lu of %lu frames echoed right, %lu wrong (no session %lu, UP %lu, no echo %lu, differs %lu)\n",
-           (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)why[R_NOSESSION], (unsigned long)why[R_UP],
-           (unsigned long)why[R_DOWN], (unsigned long)why[R_WRONG]);
-    if (ms) printf("romnettest: %lu ms, %lu bytes each way, %lu bytes/s each way\n", (unsigned long)ms, (unsigned long)bytes,
-                   (unsigned long)(bytes * 1000 / ms));
+    ULONG ms = ms_since(&t0);
+    if (streaming)
+        printf("romnettest: %lu of %lu frames echoed right, %lu wrong, in %lu sessions\n", (unsigned long)ok,
+               (unsigned long)n, (unsigned long)bad, (unsigned long)sessions);
+    else
+        printf("romnettest: %lu of %lu frames echoed right, %lu wrong (no session %lu, UP %lu, no echo %lu, differs %lu)\n",
+               (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)why[R_NOSESSION],
+               (unsigned long)why[R_UP], (unsigned long)why[R_DOWN], (unsigned long)why[R_WRONG]);
+    if (ms) printf("romnettest: %lu ms, %lu bytes each way, %lu bytes/s each way\n", (unsigned long)ms,
+                   (unsigned long)bytes, (unsigned long)(bytes / ms * 1000 + bytes % ms * 1000 / ms));
     tell(ok + bad, ok, bad);
-    printf("romnettest: %s\n", bad ? "FAIL" : "PASS");
-    return bad ? 10 : 0;
+    printf("romnettest: %s\n", bad || ok < n ? "FAIL" : "PASS");
+    return bad || ok < n ? 10 : 0;
 }

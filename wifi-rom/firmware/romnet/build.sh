@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 # Builds romnettest (romnet phase 3's bench program, romnettest.c) with the m68k-amigaos toolchain the repo pins
 # (tools/paulanet-driver/test.sh's image), and a bootable ADF that runs it: romnettest in its root, s/startup-sequence
-# running `romnettest 200`. Boots on any Kickstart from 1.3 (OFS); needs no Workbench.
-# Usage: wifi-rom/firmware/romnet/build.sh [frames]     -> build/romnettest, build/romnettest.adf
+# running `romnettest <frames>` (a session a frame) then `romnettest <stream> stream` (the rate). Boots on any
+# Kickstart from 1.3 (OFS); needs no Workbench.
+# Usage: wifi-rom/firmware/romnet/build.sh [frames] [stream frames]   (100, 500)  -> build/romnettest, build/romnettest.adf
 # Needs Docker and xdftool (amitools).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 fw="$(cd "$here/.." && pwd)"
-frames="${1:-200}"
+frames="${1:-100}"
+streamed="${2:-500}"
 img='amigadev/crosstools@sha256:bf5c0e37d2b60cf2aca93225558a7b6357e4598f8c82d04cdcb6a8268c9035d1'
 out="$here/build"
 mkdir -p "$out"
 docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -I adapter/src -s \
     -o romnet/build/romnettest romnet/romnettest.c'
-printf 'romnettest %s\n' "$frames" > "$out/startup-sequence"
+printf 'romnettest %s\nromnettest %s stream\n' "$frames" "$streamed" > "$out/startup-sequence"
 rm -f "$out/romnettest.adf"
 xdftool "$out/romnettest.adf" create + format romnettest + boot install \
   + write "$out/romnettest" romnettest + protect romnettest rwed \
   + makedir s + write "$out/startup-sequence" s/startup-sequence >/dev/null
 xdftool "$out/romnettest.adf" list
-echo "built $out/romnettest.adf ($(wc -c < "$out/romnettest" | tr -d ' ') bytes of romnettest; it runs: romnettest $frames)"
+echo "built $out/romnettest.adf ($(wc -c < "$out/romnettest" | tr -d ' ') bytes of romnettest; it runs: romnettest $frames, then romnettest $streamed stream)"
