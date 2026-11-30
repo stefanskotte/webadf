@@ -213,13 +213,13 @@ static void t_image_type(void) {
     CHECK(fw_image_type(FW_SLOT_A + FW_SLOT_LEN - FW_STAGE_LEN, FW_STAGE_LEN, NULL) == -1);   // erased
 }
 
-// HELLO: proto 7; every field before as in proto 5 (same offsets); after the want, the slot and the fw flags.
+// HELLO: proto 8 (7 added nothing to it); every field before as in proto 5 (same offsets); after the want, the slot and the fw flags.
 static void t_hello(void) {
     setup();
     uint32_t n;
     CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0);
     const uint8_t *h = lb.tx + 4;
-    CHECK(h[0] == 7 && h[1] == ROM_ROLE_16 && h[2] == 0 && (int8_t)h[3] == -1 && (int8_t)h[4] == -1 && h[5] == ROMSWITCH_IDLE);
+    CHECK(h[0] == 8 && h[1] == ROM_ROLE_16 && h[2] == 0 && (int8_t)h[3] == -1 && (int8_t)h[4] == -1 && h[5] == ROMSWITCH_IDLE);
     CHECK(!memcmp(h + 26, "romserve ", 9));
     size_t fl = strlen((const char *)h + 26);
     CHECK(n == 26 + fl + 1 + 1 + 1);           // fw string, NUL, want kind 0, the fw byte: 2 after the NUL, never 8
@@ -648,7 +648,7 @@ int main(void) {
         {"fw: SHA-256 test vectors", t_sha256},
         {"fw: partitions.json matches fw_slot.h (A 32K, B 512K, 480K each, below the config)", t_partitions_json},
         {"fw: IMAGE_DEF's IMAGE_TYPE flags found (and not, in a broken block)", t_image_type},
-        {"fw: HELLO proto 7, old fields unchanged, slot and flags after the want; no slots: unknown", t_hello},
+        {"fw: HELLO proto 8, old fields unchanged, slot and flags after the want; no slots: unknown", t_hello},
         {"fw: upload into B, FW_BOOT reboots into it on trial, HELLO buys it (a ROM upload open or not), then A is idle", t_update_then_buy},
         {"fw: a trial buys after 60 s serving; fed until then; a bought image is no trial", t_trial_60s_and_feeding},
         {"fw: a buy that fails stops feeding the watchdog (the old slot comes back)", t_buy_fails_reverts},

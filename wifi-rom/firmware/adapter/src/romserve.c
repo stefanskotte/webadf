@@ -109,7 +109,10 @@ int main(void) {
             ready_ms = to_ms_since_boot(get_absolute_time());
         }
         led_update(!serving ? LED_NO_IMAGE : romswitch_banner_up(&sw) ? LED_BANNER : LED_SERVING, now / 1000);
-        sleep_us(500);
+        // The loop's idle half-millisecond, with the link polled all through it: a frame is answered within
+        // microseconds, not up to 0.5 ms later (twice per exchange: the request, then the read of the answer), which
+        // was most of the link's time per frame (romnet phase 2).
+        for (uint32_t t0 = time_us_32(); time_us_32() - t0 < 500;) link_poll();
         if (now - report_at < 2000000u) continue;
         report_at = now;
         link_log_quiet(true);

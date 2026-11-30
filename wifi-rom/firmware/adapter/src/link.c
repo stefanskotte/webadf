@@ -119,6 +119,13 @@
  * so 2 (no want), 10 (kind 1) or 7 (kind 2) bytes follow the fw string's NUL: never 8 (a proto-4 main board's want),
  * nor 9 or 6 (a proto-5 one's): older main boards see no want (the boot menu's fetch and folder need a proto-6 main
  * board; nothing else changes for them).
+ * Proto 8 (romnet phase 2, the link for streaming):
+ *   0x18 LINKTEST     the link's throughput self-test, a sink and a source with no Amiga involved: link_test.h has the
+ *                     frames (sequence numbers and a CRC-32 on each, so a lost or damaged frame is found and sent
+ *                     again). Answered in any phase (it touches neither the store nor the table).
+ *   A proto-8 adapter answers in tens of microseconds between frames (romserve's main loop polls the link all through
+ *   its idle half-millisecond), and takes the link's clock up to LINK_SCK_MAX_HZ: the SPI slave needs clk_peri (here
+ *   clk_sys, 200 MHz) at least 12 times SCK. The main board stays at 1 MHz for adapters before proto 8.
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
  *
@@ -159,6 +166,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "crc32.h"
+#include "link_test.h"
 #include "hardware/dma.h"
 #include "hardware/flash.h"
 #include "hardware/gpio.h"
@@ -179,10 +187,10 @@
 #endif
 
 #define LINK_SPI spi1
-#define PROTO 7   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
+#define PROTO 8   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
                   // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE); 6: FW_*, HELLO's slot;
                   // 7: a staged image taken at the next power-on (HELLO fw bits 4-5, FW_INFO; FW_BEGIN drops a stale
-                  // ROM upload)
+                  // ROM upload); 8: LINKTEST, and the link taken up to LINK_SCK_MAX_HZ
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
 
@@ -193,6 +201,8 @@ _Static_assert(TX_HEAD + ROM_READ_MAX <= LINK_TX_MAX, "a READ answer of ROM_READ
 #define MENU_PIECE 512u   // MENU_SET's and MENU_GET's data per frame
 _Static_assert(TX_HEAD + 2 + MENU_PIECE <= LINK_TX_MAX, "a MENU_GET answer must fit in LINK_TX_MAX");
 _Static_assert(1 + 4 + MENU_PIECE <= LINK_RX_MAX, "a MENU_SET request must fit in LINK_RX_MAX");
+_Static_assert(LT_SINK_FRAME(LT_SINK_MAX) <= LINK_RX_MAX && TX_HEAD + LT_SOURCE_ANSWER(LT_SOURCE_MAX) <= LINK_TX_MAX,
+               "LINKTEST's largest frames must fit the link's buffers");
 
 // WRITE_BEGIN compacts for at most this long, then answers "busy" (the main board waits 30 s for READY: adapter_link.h LINK_WAIT_WRITE_BEGIN). A step is
 // started only if its estimate fits in what is left: COMPACT_US_PER_64K per 64 KB copied (a block erase ~150 ms and
@@ -300,6 +310,15 @@ static uint32_t get32(const uint8_t *p) {
     return q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24;
 }
 static uint32_t get16(const uint8_t *p) { const volatile uint8_t *q = p; return (uint32_t)(q[0] | q[1] << 8); }
+
+// CRC-32 of n bytes of a frame in the USB RAM, read byte by byte (get32: never a merged, unaligned load), four at a time.
+static uint32_t frame_crc(const uint8_t *p, uint32_t n) {
+    uint32_t c = 0xffffffffu, i = 0;
+    for (; i + 4 <= n; i += 4) c = crc32_step_word(c, get32(p + i));
+    c = ~c;
+    for (; i < n; i++) { uint8_t b = *(const volatile uint8_t *)(p + i); c = crc32_update(c, &b, 1); }
+    return c;
+}
 
 static void flash_program_page(uint32_t addr, const uint8_t *page) {
     uint32_t irq = save_and_disable_interrupts();
@@ -798,6 +817,44 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         break;
     }
 #endif
+    case LT_CMD: {   // LINKTEST op ... (link_test.h; proto 8)
+        if (na < 1) return ST_ARGS;
+        if (a[0] == LT_RESET) {
+            L->lt_expected = L->lt_bytes = L->lt_crc = L->lt_gaps = L->lt_dups = L->lt_sourced = 0;
+        } else if (a[0] == LT_SINK) {
+            if (na < 1 + 6 + 4) return ST_ARGS;
+            uint32_t seq = get32(a + 1), len = get16(a + 5);
+            if (len > LT_SINK_MAX || na != 1 + 6 + len + 4) return ST_ARGS;
+            uint8_t res;
+            if (frame_crc(a + 1, 6 + len) != get32(a + 7 + len)) { res = LT_CRC; L->lt_crc++; }
+            else if (seq == L->lt_expected) { res = LT_TAKEN; L->lt_expected++; L->lt_bytes += len; }
+            else if (seq < L->lt_expected) { res = LT_DUP; L->lt_dups++; }
+            else { res = LT_GAP; L->lt_gaps++; }
+            *(volatile uint8_t *)p++ = res;
+            p = put32(p, L->lt_expected);
+            p = put32(p, L->lt_bytes);
+        } else if (a[0] == LT_SOURCE) {
+            if (na != 1 + 6) return ST_ARGS;
+            uint32_t seq = get32(a + 1), len = get16(a + 5);
+            if (len > LT_SOURCE_MAX) return ST_ARGS;
+            uint8_t *f = p;
+            p = put32(p, seq);
+            p = put16(p, (uint16_t)len);
+            for (uint32_t i = 0; i < len; i++) *(volatile uint8_t *)p++ = lt_byte(seq, i);
+            p = put32(p, frame_crc(f, 6 + len));
+            L->lt_sourced++;
+        } else if (a[0] == LT_STATS) {
+            p = put32(p, L->lt_expected);
+            p = put32(p, L->lt_bytes);
+            p = put32(p, L->lt_crc);
+            p = put32(p, L->lt_gaps);
+            p = put32(p, L->lt_dups);
+            p = put32(p, L->lt_sourced);
+        } else {
+            return ST_ARGS;
+        }
+        break;
+    }
     default:
         return ST_UNKNOWN;
     }

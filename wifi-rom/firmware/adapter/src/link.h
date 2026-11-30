@@ -13,6 +13,9 @@ struct fw_slot;   // fw_slot.h
 #define LINK_RX_MAX 1040   // a WRITE_DATA frame: 1 + 1 + 4 + 1024 bytes, with room
 #define LINK_TX_MAX 600    // the largest response is LIST: 7 + 17 x 32 bytes (READ at 512 + 4 fits)
 #define LINK_LOG_SIZE 600  // the adapter's printf output, kept for the LOG command
+// The fastest SCK the main board may clock (proto 8): the RP2350's SPI slave wants clk_peri >= 12 x SCK, and clk_peri is
+// clk_sys here (200 MHz: 16.7 MHz). Whether the FFC carries it cleanly is the bench's question (LINKTEST).
+#define LINK_SCK_MAX_HZ 16000000u
 
 typedef struct {
     uint8_t rx[LINK_RX_MAX], tx[LINK_TX_MAX];
@@ -27,6 +30,8 @@ typedef struct {
     uint8_t log[LINK_LOG_SIZE];   // ring of recent printf output
     uint32_t log_head, log_tail;  // write and read positions (free-running)
     struct fw_slot *fw;           // link_fw_init: the firmware slots (FW_*, HELLO's slot), or NULL
+    // LINKTEST (link_test.h): the sink's next sequence number and its counters since RESET
+    uint32_t lt_expected, lt_bytes, lt_crc, lt_gaps, lt_dups, lt_sourced;
 } link_buf_t;
 
 void link_init(link_buf_t *b, romswitch_t *sw);
