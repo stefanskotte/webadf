@@ -48,5 +48,11 @@ size_t rs_down(rom_stream_t *r, uint8_t *out);
 bool rs_pending(rom_stream_t *r);
 
 // The stream when a listener is there, else TCP (tcp: amiga_tcp's socket ops). ops->ctx = d.
-typedef struct { rom_stream_t *rs; as_ops_t tcp; bool on_stream; } rs_dual_t;
+typedef struct { rom_stream_t *rs; as_ops_t tcp; bool on_stream, moving; uint32_t moved_ms; } rs_dual_t;
 void rs_dual_ops(rs_dual_t *d, rom_stream_t *rs, const as_ops_t *tcp, as_ops_t *ops);
+// Connected over TCP (rx 'c') while a listener says the file channel is there (Transfer 2.16 on a romnet.device with
+// it; bench a0b09286: with romnet0 up at boot TCP connected first and kept Transfer, 8 KB/s against the stream's 23):
+// true while the board should stand by (amiga_send.c lets go once nothing moves), false once it has let go, and the next
+// connect takes the stream. At most once a minute (RS_MOVE_MS), so a stream that fails can't make it flap.
+#define RS_MOVE_MS 60000u
+bool rs_move_to_stream(rs_dual_t *d, char rx);

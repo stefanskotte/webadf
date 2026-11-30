@@ -193,7 +193,9 @@ void rom_xfer_tick(void) {
     as_set_req_version(&s_send, s_req_v);
     uint32_t up = romnet_router_last_up_ms(), now = to_ms_since_boot(get_absolute_time());
     as_set_amiga_live(&s_send, net_on && up && now - up < AMIGA_LIVE_MS);
-    as_set_standby(&s_send, s_standby);   // one Amiga, two boards: the other board serves it (romnet spec phase 5, rule 2)
+    // one Amiga, two boards: the other board serves it (romnet spec phase 5, rule 2); or, on TCP while the file channel
+    // is there, briefly, to move Transfer over to it (rs_move_to_stream)
+    as_set_standby(&s_send, s_standby || rs_move_to_stream(&s_dual, as_rx(&s_send)));
     as_tick(&s_send);
     observe();
 }

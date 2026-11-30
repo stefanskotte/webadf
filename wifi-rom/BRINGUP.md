@@ -899,3 +899,10 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     and kept it: 200 KB in 23.6 s, 8 KB/s, RTT 529 ms. The same with 1d0a6c7d: 24.1 s, 8 KB/s, RTT 530 ms: no change
     from this driver; the 68000 bounds TCP here (Transfer 2.16 checks CRCs itself on TCP). Open: when both reach
     Transfer, the board should prefer the file channel (23 KB/s) over TCP (8).
+- Main board: Transfer moved to the file channel when both reach it (rom_stream.c rs_move_to_stream). On TCP (rx c)
+  while a listener is heard, the engine stands by (as_set_standby: it lets go only once no file moves), and the next
+  connect takes the stream; at most once a minute (RS_MOVE_MS). The server's standby is reported as before (the move
+  isn't). Also: rs_listener said no in the millisecond a LISTEN came on an even ms (heard_ms = now | 1, unsigned
+  difference wrapped); signed now. Host: test_stream_e2e step 4; all main-board tests; the firmware builds. Not yet
+  flashed or benched: expected with romnet0 up at boot, `rom xfer stats` "Transfer reached over it" within ~10 s of
+  TCP connecting, and the 200 KB copy at the stream's ~23 KB/s.

@@ -17,7 +17,8 @@ void rs_init(rom_stream_t *r, uint8_t *ring, int ring_bytes, uint32_t (*now)(voi
 
 bool rs_listener(rom_stream_t *r) {
     lock(r);
-    bool yes = r->heard_ms && r->now() - r->heard_ms < RS_LISTEN_MS;
+    // (signed: heard_ms is now | 1, a ms ahead of an even now, whose unsigned difference wrapped: no listener that ms)
+    bool yes = r->heard_ms && (int32_t)(r->now() - r->heard_ms) < (int32_t)RS_LISTEN_MS;
     unlock(r);
     return yes;
 }
@@ -171,10 +172,25 @@ static void d_close(void *ctx) { rs_dual_t *d = ctx; if (d->on_stream) s_close(d
 static int d_board_checks(void *ctx) { rs_dual_t *d = ctx; return d->on_stream; }
 static void d_raw_arm(void *ctx, as_raw_t *w) { rs_dual_t *d = ctx; if (d->on_stream) s_raw_arm(d->rs, w); else d->tcp.raw_arm(d->tcp.ctx, w); }
 
+bool rs_move_to_stream(rs_dual_t *d, char rx) {
+    if (d->moving) {
+        if (rx != 'c') d->moving = false;   // let go: the next connect (d_connect) takes the stream
+        return d->moving;
+    }
+    if (d->on_stream || rx != 'c' || !rs_listener(d->rs)) return false;
+    uint32_t now = d->rs->now();
+    if (d->moved_ms && (int32_t)(now - d->moved_ms) < (int32_t)RS_MOVE_MS) return false;
+    d->moving = true;
+    d->moved_ms = now | 1u;
+    return true;
+}
+
 void rs_dual_ops(rs_dual_t *d, rom_stream_t *rs, const as_ops_t *tcp, as_ops_t *ops) {
     d->rs = rs;
     d->tcp = *tcp;
     d->on_stream = false;
+    d->moving = false;
+    d->moved_ms = 0;
     *ops = *tcp;   // (the HTTPS half and the clock stay as given)
     ops->ctx = d;
     ops->connect = d_connect;

@@ -146,6 +146,39 @@ int main(void) {
     as_set_inputs(&A, true, 0x0A2A0002u, 1);
     for (int i = 0; i < 3000; i++) { as_tick(&A); if (as_has_work(&A)) as_step(&A); link_tick(); }
     CHECK(ff_find(&F, "Big") < 0);
+    // 4. On TCP while a listener is heard (romnet0 up at boot: TCP connected first): stand by until the engine lets go,
+    // then the next connect takes the stream; not again within RS_MOVE_MS (no flapping)
+    {
+        static rom_stream_t R2;
+        static uint8_t ring2[4096];
+        rs_init(&R2, ring2, sizeof ring2, now_fn, NULL, NULL);
+        static rs_dual_t D2;
+        static as_ops_t ops2;
+        rs_dual_ops(&D2, &R2, &tcp, &ops2);
+        CHECK(!rs_move_to_stream(&D2, 'c'));              // no listener: stay on TCP
+        static uint8_t lf[RN_STR_HDR];
+        static rns_t L;
+        static uint8_t lt[256], lr[256];
+        rns_init(&L, lt, sizeof lt, lr, sizeof lr, 25);
+        rns_listen(&L);
+        size_t ln = rns_frame(&L, lf, 0);
+        CHECK(ln > 0 && lf[1] == RN_STR_LISTEN);
+        rs_up(&R2, lf, ln);                                // the Amiga says LISTEN
+        CHECK(!rs_move_to_stream(&D2, '-'));             // not connected: nothing to move
+        CHECK(rs_move_to_stream(&D2, 'c'));              // on TCP with a listener: stand by
+        CHECK(rs_move_to_stream(&D2, 'c'));              // ... until the engine lets go (a file may still be moving)
+        CHECK(!rs_move_to_stream(&D2, '-'));             // let go: serve again
+        ops2.connect(ops2.ctx, 0x0A2A0002u, 6800);
+        CHECK(D2.on_stream);                              // ... and the connect takes the stream
+        CHECK(!rs_move_to_stream(&D2, 'c'));             // on the stream: nothing to move
+        D2.on_stream = false;                             // (back on TCP, say the stream failed)
+        NOW += 1000;
+        rs_up(&R2, lf, ln);
+        CHECK(!rs_move_to_stream(&D2, 'c'));             // within a minute: not again
+        NOW += RS_MOVE_MS;
+        rs_up(&R2, lf, ln);
+        CHECK(rs_move_to_stream(&D2, 'c'));              // after it: again
+    }
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
