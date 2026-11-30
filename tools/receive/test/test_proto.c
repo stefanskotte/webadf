@@ -301,6 +301,17 @@ static void trust_next_waits_for_an_unknown_board_while_a_known_one_connects(voi
     hello2(KEY2); out(); CHECK(strcmp(trust_code(), "new") == 0, "the unknown one: added"); CHECK_EQ_INT(Q.trust_next, 0);
     CHECK(rx_key_trusted(&Q, KEY) && rx_key_trusted(&Q, KEY2), "both");
 }
+static void forget_removes_a_trusted_board_by_its_digits(void) {
+    char l[200], list[RX_TRUST_LIST], want[120];
+    snprintf(l, sizeof l, "%s %s %s", KEY3, KEY2, KEY); setup2(l);
+    CHECK_EQ_INT(rx_trust_forget(&Q, "FEDC"), 1);   /* KEY2, by the four digits the web app shows, upper case */
+    rx_trust_list(&Q, list); snprintf(want, sizeof want, "%s %s", KEY3, KEY); CHECK(strcmp(list, want) == 0, "the rest, in order");
+    CHECK_EQ_INT(rx_trust_forget(&Q, "0011"), 1);   /* the newest: the next becomes the newest */
+    CHECK(strcmp(Q.trusted, KEY) == 0 && Q.n_others == 0, "one left");
+    again(); hello2(KEY2); out(); CHECK(strcmp(trust_code(), "other") == 0, "a forgotten board asks again");
+    CHECK_EQ_INT(rx_trust_forget(&Q, "abc"), 0); CHECK_EQ_INT(rx_trust_forget(&Q, "9999"), 0);   /* too short; none */
+    CHECK_EQ_INT(rx_trust_forget(&Q, "all"), 1); CHECK(Q.trusted[0] == 0, "none: the next board is trusted on first use");
+}
 static void the_queue_takes_64_good_names(void) {
     char nm[20];
     rx_upq_init(&Q, "");
@@ -666,7 +677,7 @@ int main(void) {
     RUN(a_malformed_key_is_never_saved); RUN(a_protocol_1_board_is_old_and_uploads_stay_off);
     RUN(trust_now_and_trust_next_make_the_key_the_newest); RUN(a_second_board_trusted_joins_the_first);
     RUN(trusting_again_moves_a_key_to_the_front_and_the_oldest_goes_past_four); RUN(the_saved_text_parses_as_an_older_transfers_single_key_too);
-    RUN(trust_next_waits_for_an_unknown_board_while_a_known_one_connects); RUN(the_queue_takes_64_good_names);
+    RUN(trust_next_waits_for_an_unknown_board_while_a_known_one_connects); RUN(forget_removes_a_trusted_board_by_its_digits); RUN(the_queue_takes_64_good_names);
     RUN(a_dropped_drawer_is_walked_and_icons_skipped); RUN(a_volume_root_joins_without_a_slash_and_a_walk_stops_at_64);
     RUN(put_goes_out_once_the_board_is_trusted); RUN(no_put_while_a_file_comes_down);
     RUN(no_put_to_a_protocol_1_board_or_another_key); RUN(bytes_never_pass_the_credit_then_end);

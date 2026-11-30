@@ -9,7 +9,7 @@ describe('browseBlock', () => {
     expect(browseBlock({ ...ok, firmware: '1.21.1+gabc' })).toBe('Firmware 1.22 or newer is needed');
     expect(browseBlock({ ...ok, rx: 'u' })).toBe('Transfer is not running on A500');
     expect(browseBlock({ ...ok, rxProto: 2 })).toBe('Transfer 2.3 or newer is needed on A500');
-    expect(browseBlock({ ...ok, browseOn: false })).toBe('Tick Read in Transfer on A500');
+    expect(browseBlock({ ...ok, browseOn: false })).toBe('Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)');
   });
 });
 describe('browseMark', () => {
@@ -22,12 +22,12 @@ describe('browseMark', () => {
     expect(browseMark({ ...mark, firmware: '1.21.1+gabc' })).toBe('needs firmware 1.22');
     expect(browseMark({ ...mark, running: false })).toBeNull();
     expect(browseMark({ ...mark, rxProto: 2 })).toBe('needs Transfer 2.3');
-    expect(browseMark({ ...mark, browseOn: false })).toBe('Read is off in Transfer');
+    expect(browseMark({ ...mark, browseOn: false })).toBe("Read is off, or this board isn't trusted, in Transfer");
   });
 });
 describe('errorWords', () => {
   it('maps codes to the pane words', () => {
-    expect(errorWords('off', '', 'A500')).toBe('Tick Read in Transfer on A500');
+    expect(errorWords('off', '', 'A500')).toBe('Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)');
     expect(errorWords('notfound', 'object not found', 'A500')).toBe('Object not found');
     expect(errorWords('timeout', '', 'A500')).toBe("A500 didn't answer — Refresh to try again");
     expect(errorWords('busy', 'object in use', 'A500')).toBe('object in use');
@@ -44,7 +44,7 @@ describe('writing', () => {
   });
   it('writeBlock is null when the board can write, else the missing thing', () => {
     expect(writeBlock(w)).toBeNull();
-    expect(writeBlock({ ...w, browseOn: false })).toBe('Tick Read in Transfer on A500');
+    expect(writeBlock({ ...w, browseOn: false })).toBe('Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)');
     expect(writeBlock({ ...w, online: false })).toBe('offline 3 h');
     expect(writeBlock({ ...w, firmware: '1.22.0+gabc' })).toBe('Board firmware 1.23.0 or newer writes to the Amiga');
     expect(writeBlock({ ...w, rxProto: 3 })).toBe('Transfer 2.5 or newer writes to the Amiga');
@@ -84,10 +84,10 @@ describe('a wifirom main board (kind rom, romnet phase 5): the floppy\'s firmwar
   it('is still held by Transfer: not running, too old, Read or Write off', () => {
     expect(browseBlock({ ...rom, rx: 'u' })).toBe('Transfer is not running on wifirom');
     expect(browseBlock({ ...rom, rxProto: 2 })).toBe('Transfer 2.3 or newer is needed on wifirom');
-    expect(browseBlock({ ...rom, browseOn: false })).toBe('Tick Read in Transfer on wifirom');
+    expect(browseBlock({ ...rom, browseOn: false })).toBe('Tick Read in Transfer on wifirom, and trust this board there (a Transfer before 2.15 trusts one board only)');
     expect(writeBlock({ ...rom, rxProto: 3, writeOn: true })).toBe('Transfer 2.5 or newer writes to the Amiga');
     expect(writeBlock({ ...rom, writeOn: false })).toBe('Writing is off in Transfer');
-    expect(browseMark({ online: true, firmware: rom.firmware, running: true, rxProto: 5, browseOn: false, kind: 'rom' })).toBe('Read is off in Transfer');
+    expect(browseMark({ online: true, firmware: rom.firmware, running: true, rxProto: 5, browseOn: false, kind: 'rom' })).toBe("Read is off, or this board isn't trusted, in Transfer");
   });
   it('boardWriteWords: the rom board\'s reason is never the firmware', () => {
     const d = { firmwareVersion: '0.2.2', sendRx: 'c', rxProto: 5, browseOn: true, writeOn: false, name: 'wifirom' };

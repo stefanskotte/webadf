@@ -6,7 +6,7 @@
  * (tools/paulanet-driver/, plan 2026-10-18) and its PaulaNET Config is his, unmodified: both used by his permission
  * under his terms (third-party/paulanet/); they are not MIT.
  */
-export const PAULANET_DISK_SHA256 = '219ce59ddef9387f6bbc9ddf8f07feb06b1433d11320197d8afd1a33bd6a7c09';
+export const PAULANET_DISK_SHA256 = '0256185b5b834a8b308da4c715bf442649e702e84b37335fca3a59f71a1d572f';
 export const PAULANET_DISK_BYTES = 901_120;
 /**
  * The driver disk before Transfer 2.15 (2026-11-30: several boards trusted at once, a WiFiFloppy and a wifirom on one

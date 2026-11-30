@@ -1,5 +1,5 @@
 /* Transfer (was Receive until 2.1): files from webadf, through the board, into a folder (spec 2026-10-16 §5), and
-   files from the Amiga to the web app (spec 2026-10-18 §2). Template TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S:
+   files from the Amiga to the web app (spec 2026-10-18 §2). Template TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S,WRITE/S,BOARDS/S,FORGET/K:
    RECEIVE (the default, so a plain `Transfer` still receives) and SEND name the direction; both together is an error.
    Started from Workbench it opens the window, with any shift-clicked project icons queued to send; GUI with SEND does
    the same from a Shell. BROWSE lets the web app browse the Amiga's disks, read-only, for this run; with SAVE it is
@@ -15,6 +15,7 @@
 #include "version.h"
 #include "config.h"
 #include "ui.h"
+#include "rx_proto.h"
 
 static const char version[] = "$VER: Transfer " TRANSFER_VERSION " (" TRANSFER_DATE ") webadf";
 
@@ -60,8 +61,30 @@ static int run_with_stack(void) {
     return rc_swapped;
 }
 
+/* BOARDS and FORGET (2.15): the trusted boards, by the four digits the web app shows ("key AB12"), newest first; FORGET
+   <digits> (or ALL) stops trusting one. The board asks again (Trust this board) when it next connects. */
+static rx_upq kq;
+static int boards(const char *forget) {
+    char keys[RX_TRUST_LIST + 8], k4[5]; LONG a[1]; unsigned i;
+    cfg_key_load(keys, sizeof keys);
+    rx_upq_init(&kq, keys);
+    if (forget) {
+        int n = rx_trust_forget(&kq, forget);
+        a[0] = n;
+        if (!n) { PutStr((STRPTR)"Transfer: no trusted board has that key (four or more hex digits, or ALL)\n"); return RETURN_WARN; }
+        rx_trust_list(&kq, keys);
+        if (cfg_key_save(keys, kq.trusted) != 0) { PutStr((STRPTR)"Could not save the board keys to ENVARC:\n"); return RETURN_ERROR; }
+        VPrintf((STRPTR)"Forgot %ld board(s)\n", a);
+    }
+    if (!kq.trusted[0]) { PutStr((STRPTR)"No board is trusted: the next one to connect will be\n"); return RETURN_OK; }
+    PutStr((STRPTR)"Trusted boards, newest first:\n");
+    rx_key4(kq.trusted, k4); a[0] = (LONG)k4; VPrintf((STRPTR)"  %s\n", a);
+    for (i = 0; i < kq.n_others; i++) { rx_key4(kq.others[i], k4); a[0] = (LONG)k4; VPrintf((STRPTR)"  %s\n", a); }
+    return RETURN_OK;
+}
+
 int main(int argc, char **argv) {
-    LONG args[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    LONG args[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     struct RDArgs *rd;
     int rc, want_receive, want_browse, want_write;
     (void)version;
@@ -75,8 +98,9 @@ int main(int argc, char **argv) {
         if (wb && wb->sm_NumArgs > 1) { wb_args = wb->sm_ArgList + 1; wb_n = wb->sm_NumArgs - 1; }   /* [0] is Transfer */
         return run_with_stack();
     }
-    rd = ReadArgs((STRPTR)"TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S,WRITE/S", args, NULL);
+    rd = ReadArgs((STRPTR)"TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S,WRITE/S,BOARDS/S,FORGET/K", args, NULL);
     if (!rd) { PrintFault(IoErr(), (STRPTR)"Transfer"); return RETURN_FAIL; }
+    if (args[8] || args[9]) { rc = boards((const char *)args[9]); FreeArgs(rd); return rc; }
     if (args[0]) { strncpy(dir, (const char *)args[0], sizeof dir - 1); } else cfg_load(dir, sizeof dir);
     want_gui = args[2] != 0;
     cxo.shell = 1;

@@ -409,7 +409,7 @@ describe('NET: volumes in the pane (spec 2026-10-30 §5)', () => {
   const boardRoot: Listing = {
     path: 'NET:/b', crumbs: [{ label: 'NET:', path: 'NET:' }, { label: 'A500', path: 'NET:/b' }],
     entries: [entry('Queue', 'dir', { path: 'NET:/b/Queue' })], writable: false, readOnlyReason: 'Open a volume or Queue', disk: null,
-    meta: 'Tick Read in Transfer on A500', net: { ...net, volume: null, amigaPath: null, readAt: null, browse: 'Tick Read in Transfer on A500' },
+    meta: 'Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)', net: { ...net, volume: null, amigaPath: null, readAt: null, browse: 'Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)' },
   };
   it('a volume\'s title bar names the board and the Amiga path; its rows drag; its read-only line says so', () => {
     const html = render({ listing: volume });

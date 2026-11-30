@@ -3,7 +3,10 @@
 import { firmwareAtLeast } from '@/lib/firmware-version';
 import { BROWSE_FW, BROWSE_PROTO, WRITE_FW, WRITE_PROTO } from './remote-limits';
 
-const switchOn = (name: string) => `Tick Read in Transfer on ${name}`;
+// Transfer says browsing is off both when Read is unticked and when it doesn't trust this board (another board's key):
+// the words name both, and the older Transfer's limit (romnet spec phase 5: one Amiga, two boards).
+export const TRUST_HINT = ', and trust this board there (a Transfer before 2.15 trusts one board only)';
+const switchOn = (name: string) => `Tick Read in Transfer on ${name}${TRUST_HINT}`;
 const oldWords = (name: string) => `Transfer 2.3 or newer is needed on ${name}`;
 const notRunning = (name: string) => `Transfer is not running on ${name}`;
 /** Spec 2026-10-31 §4.2: the reason line and the greyed write buttons' tooltip. */
@@ -89,7 +92,7 @@ export function browseMark(b: { online: boolean; firmware: string | null; runnin
   if (!floppyFwAtLeast(b.kind, b.firmware, BROWSE_FW)) return 'needs firmware 1.22';
   if (!b.running) return null;
   if ((b.rxProto ?? 0) < BROWSE_PROTO) return 'needs Transfer 2.3';
-  if (!b.browseOn) return 'Read is off in Transfer';
+  if (!b.browseOn) return "Read is off, or this board isn't trusted, in Transfer";
   return 'browsable';
 }
 

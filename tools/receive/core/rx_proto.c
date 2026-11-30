@@ -172,6 +172,21 @@ static void trust_add(rx_upq *q, const char *key) {
     }
     strcpy(q->trusted, key);
 }
+int rx_trust_forget(rx_upq *q, const char *which) {
+    char keys[RX_TRUST_MAX][RX_KEY_HEX + 1]; unsigned n = 0, i, k, w = (unsigned)strlen(which); int gone = 0, all;
+    all = w == 3 && (which[0] | 32) == 'a' && (which[1] | 32) == 'l' && (which[2] | 32) == 'l';
+    if (!all && (w < 4 || w > RX_KEY_HEX)) return 0;
+    if (q->trusted[0]) strcpy(keys[n++], q->trusted);
+    for (i = 0; i < q->n_others; i++) strcpy(keys[n++], q->others[i]);
+    q->trusted[0] = 0; q->n_others = 0;
+    for (i = 0; i < n; i++) {
+        int match = all;
+        if (!all) { match = 1; for (k = 0; k < w; k++) { char a = which[k]; if (a >= 'A' && a <= 'F') a = (char)(a + 32); if (a != keys[i][k]) { match = 0; break; } } }
+        if (match) { gone++; continue; }
+        if (!q->trusted[0]) strcpy(q->trusted, keys[i]); else strcpy(q->others[q->n_others++], keys[i]);
+    }
+    return gone;
+}
 void rx_trust_list(const rx_upq *q, char *out) {
     unsigned i;
     out[0] = 0;

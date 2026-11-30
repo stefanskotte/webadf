@@ -36,8 +36,9 @@ status line during a copy to a volume (`Web: copying to Work:a.adf`). All of it 
 Transfer 2.15 trusts up to four boards at once (a WiFiFloppy and a wifirom on one Amiga, romnet spec phase 5): **Trust this
 board** adds the connected board's key instead of replacing the one trusted before, so the boards never take turns. The keys
 are kept in `ENVARC:webadf/BoardKeys`, newest first; `ENVARC:webadf/BoardKey` still holds the newest alone, which is all an
-older Transfer reads (it trusts that one board, never a stranger). A fifth board accepted drops the oldest. The binary is
-63,976 B.
+older Transfer reads (it trusts that one board, never a stranger). A fifth board accepted drops the oldest. `Transfer BOARDS`
+lists the trusted boards by the four digits the web app shows; `Transfer FORGET <digits>` (or `ALL`) stops trusting one. The
+binary is 65,028 B.
 
 ## Using it
 
@@ -66,8 +67,8 @@ older Transfer reads (it trusts that one board, never a stranger). A fifth board
   `icon/make_transfer_icon.py` from `icon/transfer-icon.txt` (the two images as text), deterministically;
   `icon/check_transfer_icon.py` reads it back. Change the text, regenerate, commit both; the driver disk build fails
   if the committed icon is not what the source makes.
-- **From a Shell:** `Transfer [RECEIVE] [TO <folder>] [SAVE] [GUI] [SEND <files>] [TRUST] [BROWSE] [WRITE]` (template
-  `TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S,WRITE/S`)
+- **From a Shell:** `Transfer [RECEIVE] [TO <folder>] [SAVE] [GUI] [SEND <files>] [TRUST] [BROWSE] [WRITE] [BOARDS] [FORGET <digits>|ALL]`
+  (template `TO/K,SAVE/S,GUI/S,SEND/M,TRUST/S,RECEIVE/S,BROWSE/S,WRITE/S,BOARDS/S,FORGET/K`)
   - `Transfer RECEIVE` receives; so does a plain `Transfer` (RECEIVE is the default), using the saved folder;
   - `Transfer SEND <files>` sends; `RECEIVE` and `SEND` together is refused with `Transfer: RECEIVE or SEND, not both`
     and return code 10;

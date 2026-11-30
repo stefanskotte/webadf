@@ -208,6 +208,9 @@ void rx_upq_init(rx_upq *q, const char *trusted);
 /* The trusted keys as rx_upq_init takes them (out: RX_TRUST_LIST bytes): newest first, space-separated. */
 void rx_trust_list(const rx_upq *q, char *out);
 int rx_key_trusted(const rx_upq *q, const char *key);   /* 1: one of the trusted keys */
+/* FORGET (2.15): the trusted keys whose first digits are `which` (hex, any case, at least 4; "ALL": every one) are no
+   longer trusted. Returns how many went. */
+int rx_trust_forget(rx_upq *q, const char *which);
 void rx_upq_clear(rx_upq *q);                                  /* frees every waiting file */
 unsigned rx_up_add(rx_upq *q, const char *local, const char *name);  /* tag, or 0: full, no memory, or a bad name */
 /* A GET's file (spec 2026-10-30 §2.2): first in the queue; rid ties its PUT to the request. Tag, or 0. */
