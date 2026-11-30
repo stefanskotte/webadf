@@ -132,6 +132,7 @@ typedef struct amiga_send {
     const as_ops_t *ops;
     bool net_on;
     bool amiga_live;   // the driver read the status cylinder lately (as_set_amiga_live)
+    bool standby;      // the other board on this Amiga serves it (as_set_standby): no connection to Transfer
     uint32_t ip;
     uint32_t want_version, have_version;
     bool fetched_once, force_fetch;
@@ -169,6 +170,10 @@ void as_set_key(amiga_send_t *s, const char *hex32);
 void as_set_inputs(amiga_send_t *s, bool net_on, uint32_t amiga_ip, uint32_t queue_version);
 // The Amiga's driver is running (core1, every pass). Going live brings a slower retry forward.
 void as_set_amiga_live(amiga_send_t *s, bool live);
+// One Amiga, two boards (romnet spec phase 5, rule 2; the poll's xfer.standby): the other board serves this Amiga.
+// Transfer answers one board at a time, so this one starts no connection and lets go of an open one once nothing moves
+// on it (a file in flight, an upload or a request answer finishes first). rx reads '-' meanwhile.
+void as_set_standby(amiga_send_t *s, bool standby);
 // A reconnect is due now and the Amiga's driver runs: worth cutting the long poll for, because Transfer may have started
 // and the site says so only once the board has reconnected. Never with the Amiga off. Loads only: safe from tls_read's wait.
 bool as_reconnect_due(const amiga_send_t *s);

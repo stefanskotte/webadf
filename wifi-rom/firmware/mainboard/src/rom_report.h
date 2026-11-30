@@ -75,8 +75,9 @@ typedef struct {
     uint32_t req_ack;    // as_req_acked
     unsigned proto;      // as_rx_proto (0: not connected, or protocol 1)
     bool browse, write;  // as_browse, as_write
+    bool standby;        // standing by (xfer.standby): echoed as &xferStandby=0|1, so a change is news to the server
 } rom_poll_xfer_t;
-#define ROM_POLL_PATH_MAX 192   // the worst: 68 + &xferAck=4294967295&rx=u (25) + &reqAck=4294967295 (18) + &rxv=255&browse=1&write=1 (25) = 136
+#define ROM_POLL_PATH_MAX 192   // the worst: 68 + &xferAck=4294967295&rx=u (25) + &xferStandby=1 (14) + &reqAck=4294967295 (18) + &rxv=255&browse=1&write=1 (25) = 150
 int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot, const rom_poll_xfer_t *x);
 
 // Writes the `rom` object (JSON, NUL-terminated) to out; res NULL: "job":null. Returns its length, -1 if it

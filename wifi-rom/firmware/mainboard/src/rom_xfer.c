@@ -27,7 +27,7 @@ static amiga_send_t s_send;
 static as_ops_t s_ops;
 static bool s_on;
 static uint32_t s_xfer_v, s_req_v;
-static bool s_xfer_seen, s_req_seen;
+static bool s_xfer_seen, s_req_seen, s_standby;
 static rom_poll_xfer_t s_poll;
 static char s_key_hex[2 * KEY_STORE_BYTES + 1];
 
@@ -62,7 +62,7 @@ bool rom_xfer_init(rom_client_t *c, const char *const *token) {
 }
 
 void rom_xfer_body_take(char *body) {
-    if (s_on) rom_xfer_body(body, &s_xfer_v, &s_xfer_seen, &s_req_v, &s_req_seen);
+    if (s_on) rom_xfer_body(body, &s_xfer_v, &s_xfer_seen, &s_req_v, &s_req_seen, &s_standby);
 }
 
 void rom_xfer_tick(void) {
@@ -73,6 +73,7 @@ void rom_xfer_tick(void) {
     as_set_req_version(&s_send, s_req_v);
     uint32_t up = romnet_router_last_up_ms(), now = to_ms_since_boot(get_absolute_time());
     as_set_amiga_live(&s_send, net_on && up && now - up < AMIGA_LIVE_MS);
+    as_set_standby(&s_send, s_standby);   // one Amiga, two boards: the other board serves it (romnet spec phase 5, rule 2)
     as_tick(&s_send);
 }
 
@@ -89,6 +90,7 @@ const rom_poll_xfer_t *rom_xfer_poll(void) {
     s_poll.proto = (unsigned)as_rx_proto(&s_send);
     s_poll.browse = as_browse(&s_send);
     s_poll.write = as_write(&s_send);
+    s_poll.standby = s_standby;
     return &s_poll;
 }
 

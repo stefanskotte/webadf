@@ -3090,6 +3090,7 @@ static void core1_main(void) {
                 const uint32_t seen = g_pnet_status_last_ms;
                 as_set_amiga_live(&g_send, seen != 0 && clock_ms() - seen < 10000u);
             }
+            as_set_standby(&g_send, c.send_standby);   // one Amiga, two boards: the wifirom serves it (romnet spec phase 5)
             as_tick(&g_send);
             dc_set_send(&c, as_acked_version(&g_send), as_rx(&g_send));
             if (as_req_capable(&g_send))

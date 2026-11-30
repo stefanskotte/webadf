@@ -67,12 +67,13 @@ void rom_xfer_http_ops(as_ops_t *ops, rom_client_t *c, const char *const *token)
     ops->post_req = h_req_post;
 }
 
-bool rom_xfer_body(char *body, uint32_t *xfer_v, bool *xfer_seen, uint32_t *req_v, bool *req_seen) {
+bool rom_xfer_body(char *body, uint32_t *xfer_v, bool *xfer_seen, uint32_t *req_v, bool *req_seen, bool *standby) {
     static char obj[96];
     bool any = false;
-    uint32_t v;
+    uint32_t v, sb;
     if (json_object(body, "xfer", obj, sizeof obj, false) && json_u32_strict(obj, "v", &v)) {
         *xfer_v = v; *xfer_seen = true; any = true;
+        *standby = json_u32_strict(obj, "standby", &sb) && sb == 1;
     }
     if (json_object(body, "req", obj, sizeof obj, false) && json_u32_strict(obj, "v", &v)) {
         *req_v = v; *req_seen = true; any = true;

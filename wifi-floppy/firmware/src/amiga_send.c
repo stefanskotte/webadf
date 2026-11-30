@@ -366,13 +366,27 @@ void as_set_amiga_live(amiga_send_t *s, bool live) {
     s->amiga_live = live;
 }
 
+void as_set_standby(amiga_send_t *s, bool standby) {
+    if (standby != s->standby) wf_logf(WF_INFO, "send: %s", standby ? "standing by: the other board on this Amiga serves it" : "serving this Amiga again");
+    if (!standby && s->standby && s->phase == AS_IDLE) s->t_retry = now(s);   // serve at once
+    s->standby = standby;
+}
+
+static bool up_busy(const amiga_send_t *s);
+// Standing by, with nothing moving on the connection: it can go now.
+static bool standby_idle(const amiga_send_t *s) {
+    return s->standby && s->phase == AS_READY && !file_moving(s) && !up_busy(s) && s->out_n == 0 && !s->done_owed
+        && !(s->req && (s->req->active || s->req->post_owed));
+}
+
 bool as_reconnect_due(const amiga_send_t *s) {
-    return s->amiga_live && usable(s) && s->net_on && s->ip != 0 && !in_backoff(s) && s->fetched_once
+    return !s->standby && s->amiga_live && usable(s) && s->net_on && s->ip != 0 && !in_backoff(s) && s->fetched_once
         && s->phase == AS_IDLE && (int32_t)(now(s) - s->t_retry) >= 0;
 }
 
 bool as_has_work(const amiga_send_t *s) {
     if (!usable(s) || !s->net_on || s->ip == 0 || in_backoff(s)) return false;
+    if (s->standby && s->phase == AS_IDLE) return s->done_owed;   // standing by: only an outcome still owed
     // The handshake too: a 25 s long poll in the middle would time it out.
     // And a ready receiver with a LIST to forward or the next file to offer: otherwise the loop starts a long poll
     // between two files, and each file of a folder waits it out (bench 2026-10-18: ~28 s apiece).
@@ -842,6 +856,7 @@ static bool run(amiga_send_t *s, bool http) {
     }
     bool moved = false;
     uint32_t t = now(s);
+    if (standby_idle(s)) { drop(s, '-', "standing by"); return true; }
 
     // A PUT not yet answered with TAKE: its AS_UP_OPEN_GIVEUP_MS give-up (spec §8) runs from the PUT, paused only while a download
     // moves, and is checked here, before a failing outcome post can end the pass -- so nothing holds it longer.
@@ -897,6 +912,7 @@ static bool run(amiga_send_t *s, bool http) {
     int sock = s->ops->sock_state(s->ops->ctx);
     switch (s->phase) {
     case AS_IDLE:
+        if (s->standby) { s->rx = '-'; return false; }   // the other board serves this Amiga (as_set_standby)
         if (!s->fetched_once) return false;   // know the queue first: it sets the retry cadence
         if ((int32_t)(t - s->t_retry) < 0) return false;
         if (s->req) s->req->quick = false;   // the quick reconnect is made (final review I1)

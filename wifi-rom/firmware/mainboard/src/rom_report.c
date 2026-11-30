@@ -194,7 +194,8 @@ int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t
     if (n < 0 || n >= cap) return -1;
     if (x) {
         char rx = x->rx == 'c' || x->rx == 'r' || x->rx == 'u' ? x->rx : '-';
-        n += snprintf(out + n, (size_t)(cap - n), "&xferAck=%lu&rx=%c", (unsigned long)x->xfer_ack, rx);
+        n += snprintf(out + n, (size_t)(cap - n), "&xferAck=%lu&rx=%c&xferStandby=%u", (unsigned long)x->xfer_ack, rx,
+                      x->standby ? 1u : 0u);
         if (n < cap && x->req_on) {
             n += snprintf(out + n, (size_t)(cap - n), "&reqAck=%lu", (unsigned long)x->req_ack);
             if (n < cap && x->proto >= 2)

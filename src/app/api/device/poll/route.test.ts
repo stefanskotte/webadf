@@ -780,8 +780,12 @@ describe('GET /api/device/poll -- xfer (PaulaNET Phase 4: files sent to the Amig
     const { GET } = await import('./route');
     readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, sameAmigaAs: 'dev-2' }));
     standbyOf.mockResolvedValueOnce({ standby: true, other: null });
-    expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3, standby: 1 });
+    expect((await (await GET(get('?since=1&xferAck=0&xferStandby=0'))).json()).xfer).toEqual({ v: 3, standby: 1 });
     expect(standbyOf).toHaveBeenCalledWith(expect.anything(), 'dev-1');
+    // a board that doesn't echo xferStandby (an older floppy: a 48-byte xfer buffer) is never sent it, nor looked up
+    standbyOf.mockClear();
+    expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3 });
+    expect(standbyOf).not.toHaveBeenCalled();
     // the cursor caught up but the standing changed (the other board went offline): a body says so at once
     readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, sameAmigaAs: 'dev-2' }));
     standbyOf.mockResolvedValueOnce({ standby: false, other: null });

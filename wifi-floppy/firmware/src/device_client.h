@@ -554,6 +554,9 @@ typedef struct {
     // The server's last-known Amiga address (xfer.ip, fw 1.16.0, host order; 0 = none): main.c seeds the PaulaNET
     // sorter with it when the sorter knows none (plan 2026-10-17 R17).
     uint32_t send_ip_hint;
+    // One Amiga, two boards (romnet spec phase 5, rule 2): xfer.standby, the other board serves this Amiga (main.c:
+    // as_set_standby). Echoed on every poll as &xferStandby=, which is what makes the server send it at all.
+    bool     send_standby;
     // What the next poll reports (dc_set_send): &xferAck= (the queue version last fetched) and &rx= (the receiver
     // state). Absent from the poll until dc_set_send is first called, so a board that never sends polls as 1.13.
     bool     _send_on;

@@ -120,17 +120,20 @@ static void t_poll(void) {
     char p[ROM_POLL_PATH_MAX];
     rom_poll_xfer_t x = {.xfer_ack = 7, .rx = 'c'};
     CHECK(rom_poll_path(p, sizeof p, 1, 2, 3, &x) > 0 &&
-          !strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c"));
+          !strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&xferStandby=0"));
     x.req_on = true; x.req_ack = 9;
     rom_poll_path(p, sizeof p, 1, 2, 3, &x);
-    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&reqAck=9"));
+    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&xferStandby=0&reqAck=9"));
     x.proto = 5; x.browse = true; x.write = false;
     rom_poll_path(p, sizeof p, 1, 2, 3, &x);
-    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&reqAck=9&rxv=5&browse=1&write=0"));
+    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&xferStandby=0&reqAck=9&rxv=5&browse=1&write=0"));
     x.rx = 'x';   // (anything else is unknown)
     rom_poll_path(p, sizeof p, 1, 2, 3, &x);
     CHECK(strstr(p, "&rx=-&") != NULL);
-    rom_poll_xfer_t w = {.xfer_ack = 4294967295u, .rx = 'u', .req_on = true, .req_ack = 4294967295u, .proto = 255, .browse = true, .write = true};
+    x.rx = 'c'; x.standby = true;
+    rom_poll_path(p, sizeof p, 1, 2, 3, &x);
+    CHECK(strstr(p, "&rx=c&xferStandby=1&reqAck=9") != NULL);   // standing by, echoed
+    rom_poll_xfer_t w = {.xfer_ack = 4294967295u, .rx = 'u', .req_on = true, .req_ack = 4294967295u, .proto = 255, .browse = true, .write = true, .standby = true};
     int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967295u, 0xffffffffu, &w);
     CHECK(n > 0 && n < ROM_POLL_PATH_MAX);
     CHECK(rom_poll_path(p, 80, 1, 2, 3, &w) == -1);
@@ -139,11 +142,13 @@ static void t_poll(void) {
 static void t_body(void) {
     char body[] = "{\"version\":12,\"xfer\":{\"v\":34,\"ip\":\"10.42.0.2\"},\"req\":{\"v\":5}}";
     uint32_t xv = 0, rv = 0;
-    bool xs = false, rs = false;
-    CHECK(rom_xfer_body(body, &xv, &xs, &rv, &rs) && xs && xv == 34 && rs && rv == 5);
+    bool xs = false, rs = false, sb = true;
+    CHECK(rom_xfer_body(body, &xv, &xs, &rv, &rs, &sb) && xs && xv == 34 && rs && rv == 5 && !sb);
+    char stand[] = "{\"version\":12,\"xfer\":{\"v\":35,\"standby\":1}}";   // one Amiga, two boards: the other serves
+    CHECK(rom_xfer_body(stand, &xv, &xs, &rv, &rs, &sb) && xv == 35 && sb);
     char none[] = "{\"version\":12}";
     xs = rs = false;
-    CHECK(!rom_xfer_body(none, &xv, &xs, &rv, &rs) && !xs && !rs && xv == 34);
+    CHECK(!rom_xfer_body(none, &xv, &xs, &rv, &rs, &sb) && !xs && !rs && xv == 35 && sb);   // (no xfer: standing unchanged)
 }
 
 int main(void) {

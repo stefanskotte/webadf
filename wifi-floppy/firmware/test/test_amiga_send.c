@@ -124,6 +124,37 @@ static void ready_with(const char *queue) {
 }
 
 // --- tests --------------------------------------------------------------
+// One Amiga, two boards (romnet spec phase 5, rule 2): the other board serves it; this one lets Transfer go.
+static void standing_by_lets_go_of_an_idle_transfer_and_connects_again_when_it_serves(void) {
+    ready_with("NEXT -\nLIST 0\n");
+    CHECK(as_rx(&S) == 'c', "connected");
+    int connects = F.connects;
+    as_set_standby(&S, true); run(2);
+    CHECK(as_rx(&S) == '-', "let go: rx -"); CHECK(F.sock == AS_SOCK_CLOSED, "closed"); CHECK(!as_has_work(&S), "no work while standing by");
+    F.now += 600000; run(5);
+    CHECK_EQ_INT(F.connects, connects);   // no connection while standing by, however long
+    CHECK(!as_reconnect_due(&S), "never cuts the poll for it");
+    as_set_standby(&S, false); run(2);
+    CHECK_EQ_INT(F.connects, connects + 1);   // serving again: at once
+}
+static void standing_by_lets_a_file_in_flight_finish_first(void) {
+    char q[600];
+    snprintf(q, sizeof q, "NEXT %s 5 3610a686 40 9:Hello.txt 4:note\nLIST 1\n%s 5 9:Hello.txt\n", ID, ID);
+    ready_with(q);
+    memcpy(F.file, "hello", 5); F.file_len = 5;
+    CHECK(strstr(F.out, "FILE ") != NULL, "a file offered");
+    as_set_standby(&S, true); run(2);
+    CHECK(as_rx(&S) == 'c' && F.sock == AS_SOCK_OPEN, "kept while the file waits for GO");
+    char go[80]; snprintf(go, sizeof go, "GO %s", ID); reply(go); clear_out();
+    run(3);
+    CHECK(strcmp(F.out, "hello") == 0, "the bytes still go");
+    char ok[120]; snprintf(ok, sizeof ok, "OK %s 9:Hello.txt", ID); reply(ok);
+    snprintf(F.queue, sizeof F.queue, "NEXT -\nLIST 0\n");
+    run(6);
+    CHECK(F.posts == 1, "its outcome posted");
+    CHECK(as_rx(&S) == '-' && F.sock == AS_SOCK_CLOSED, "then let go");
+}
+
 static void off_or_no_address_does_nothing(void) {
     fresh();
     as_set_inputs(&S, false, 0xAC100AEDu, 1); run(3);
@@ -2188,5 +2219,7 @@ int main(void) {
     RUN(a_running_driver_retries_every_15_s_and_cuts_the_poll_when_due);
     RUN(a_driver_starting_brings_a_slow_retry_forward);
     RUN(a_connected_transfer_is_not_a_reconnect);
+    RUN(standing_by_lets_go_of_an_idle_transfer_and_connects_again_when_it_serves);
+    RUN(standing_by_lets_a_file_in_flight_finish_first);
     return REPORT();
 }

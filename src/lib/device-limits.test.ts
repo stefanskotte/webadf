@@ -130,6 +130,14 @@ describe('the firmware bounds the server respects', () => {
     expect(buildXfer(3, null)).toEqual({ v: 3 });
   });
 
+  // One Amiga, two boards (romnet spec phase 5): xfer.standby goes only to a board that echoes xferStandby (the poll
+  // route): the floppy that does reads xfer into 64 bytes, the main board into 96.
+  it('keeps the worst xfer object with standby inside the 64 bytes of a board that reads it, never the 48 of one that does not', () => {
+    const obj = JSON.stringify(buildXfer(4294967295, '255.255.255.255', true));
+    expect(Buffer.byteLength(obj, 'utf8') + 1).toBeLessThanOrEqual(64);
+    expect(Buffer.byteLength(obj, 'utf8') + 1).toBeGreaterThan(48);   // why the route sends it only on an echo
+  });
+
   // ROM boards (2026-11-27): `romJob` rides the poll of a board that sends romAck. The main board's poll buffer is
   // 4096 bytes (rom_client.c BODY_MAX); an arrange of 32 images, each {crc, size}, plus the default and the cursor
   // fields every ROM board body carries must fit it.

@@ -3859,7 +3859,7 @@ static void send_poll_params_only_once_set(void) {
     boot(); dc_set_send(&c, 4, 'c');
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&xferAck=4&rx=c ") != NULL, "xferAck and rx ride the poll");
+    CHECK(strstr(fake_last_request(), "&xferAck=4&rx=c&xferStandby=0 ") != NULL, "xferAck and rx ride the poll");
     // Worst case: every cursor at its maximum, DF1-capable, and xferAck at 10 digits.
     boot(); dc_set_df1(&c, DF1_MODE_OFF, false);
     c.since = 4294967295u; c.nfc_ack = 4294967295u; c.display_ack = 4294967295u;
@@ -3867,7 +3867,7 @@ static void send_poll_params_only_once_set(void) {
     dc_set_send(&c, 4294967295u, 'u');
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&df1Ack=4294967295&netPick=1&xferAck=4294967295&rx=u HTTP/1.1\r\n") != NULL,
+    CHECK(strstr(fake_last_request(), "&df1Ack=4294967295&netPick=1&xferAck=4294967295&rx=u&xferStandby=0 HTTP/1.1\r\n") != NULL,
           "the worst-case path is sent whole");
 }
 
@@ -3950,11 +3950,11 @@ static void req_poll_params_only_once_set(void) {
     boot(); dc_set_send(&c, 4, 'u'); dc_set_req(&c, 5, 0, false, false);
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&xferAck=4&rx=u&reqAck=5 HTTP/1.1\r\n") != NULL, "reqAck after rx, no rxv while unconnected");
+    CHECK(strstr(fake_last_request(), "&xferAck=4&rx=u&xferStandby=0&reqAck=5 HTTP/1.1\r\n") != NULL, "reqAck after rx, no rxv while unconnected");
     boot(); dc_set_send(&c, 4, 'c'); dc_set_req(&c, 5, 3, true, false);
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&rx=c&reqAck=5&rxv=3&browse=1&write=0 HTTP/1.1\r\n") != NULL, "rxv and browse while connected");
+    CHECK(strstr(fake_last_request(), "&rx=c&xferStandby=0&reqAck=5&rxv=3&browse=1&write=0 HTTP/1.1\r\n") != NULL, "rxv and browse while connected");
     boot(); dc_set_send(&c, 4, 'c'); dc_set_req(&c, 5, 2, false, false);
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
@@ -4008,8 +4008,25 @@ static void the_worst_case_poll_with_req_is_sent_whole(void) {
     dc_set_orig(&c, true, true, ORIG_MODE_AUTO); c.orig_ack = 4294967295u;   // rev C (2026-11-19): path 256
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&origAck=4294967295&xferAck=4294967295&rx=u&reqAck=4294967295&rxv=4&browse=1&write=1&wifiAck=4294967295&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL,
+    CHECK(strstr(fake_last_request(), "&origAck=4294967295&xferAck=4294967295&rx=u&xferStandby=0&reqAck=4294967295&rxv=4&browse=1&write=1&wifiAck=4294967295&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL,
           "every parameter, in order");
+    c.send_standby = true;
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&rx=u&xferStandby=1&reqAck=4294967295&rxv=4&browse=1&write=1&wifiAck=4294967295&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL,
+          "standing by, the worst case still whole");
+}
+
+// One Amiga, two boards (romnet spec phase 5, rule 2): xfer.standby, with the worst xfer object (51 bytes).
+static void xfer_standby_is_read_from_the_poll(void) {
+    boot(); dc_set_send(&c, 0, 'c');
+    push_ok_json("{\"version\":3,\"desired\":null,\"xfer\":{\"v\":4294967295,\"ip\":\"255.255.255.255\",\"standby\":1}}");
+    dc_step(&c);
+    CHECK(c.send_standby, "standing by"); CHECK(c.send_version == 4294967295u, "the cursor still read");
+    CHECK(c.send_ip_hint == 0xFFFFFFFFu, "the ip still read");
+    push_ok_json("{\"version\":4,\"desired\":null,\"xfer\":{\"v\":5}}");
+    dc_step(&c);
+    CHECK(!c.send_standby, "serving again: absent is serving");
 }
 
 static void req_version_is_read_from_the_poll(void) {
@@ -4333,7 +4350,7 @@ static void an_update_boot_says_so(void) {
     dc_set_send(&c, 4294967295u, 'u');
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     dc_step(&c);
-    CHECK(strstr(fake_last_request(), "&xferAck=4294967295&rx=u&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL,
+    CHECK(strstr(fake_last_request(), "&xferAck=4294967295&rx=u&xferStandby=0&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL,
           "the worst-case path is sent whole");
 }
 
@@ -4403,7 +4420,7 @@ int main(void) {
     RUN(an_update_boot_says_so);
     RUN(send_poll_params_only_once_set); RUN(send_version_is_read_from_the_poll); RUN(send_ip_hint_is_read_from_xfer); RUN(parse_ipv4_is_strict); RUN(send_queue_fetch);
     RUN(send_chunk_fetch); RUN(send_done_post);
-    RUN(req_poll_params_only_once_set); RUN(the_worst_case_poll_with_req_is_sent_whole); RUN(req_version_is_read_from_the_poll); RUN(req_with_a_future_field_still_wakes);
+    RUN(req_poll_params_only_once_set); RUN(the_worst_case_poll_with_req_is_sent_whole); RUN(xfer_standby_is_read_from_the_poll); RUN(req_version_is_read_from_the_poll); RUN(req_with_a_future_field_still_wakes);
     RUN(fetch_req_gets_the_lines); RUN(post_req_sends_the_piece); RUN(post_req_takes_a_32k_body);
     // Only test_successful_image_fetch_publishes_and_reflects_write_protected
     // needs real PSRAM backing (everything else in this file either never

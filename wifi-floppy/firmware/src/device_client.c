@@ -1247,12 +1247,14 @@ static void dc_take_df1(device_client_t *c, char *json) {
 // PaulaNET Phase 4: lifts `xfer` ({"v":N}) out of a 200 poll body and BLANKS it before any flat lookup (its `v` must
 // never be read as anything else's). The server sends it on every body to a board that sends xferAck.
 static void dc_take_xfer(device_client_t *c, char *json) {
-    static char obj[48];   // {"v":4294967295,"ip":"255.255.255.255"} is 39; 1.14.0/1.15.0 have the same 48 (device-limits test); static: see the STACK note
+    static char obj[64];   // {"v":4294967295,"ip":"255.255.255.255","standby":1} is 51 (device-limits test; 48 before standby); static: see the STACK note
     if (!json_object(json, "xfer", obj, sizeof obj, true)) return;
     uint32_t v;
     if (!json_u32_strict(obj, "v", &v)) return;
     c->send_version = v;
     c->send_seen = true;
+    uint32_t sb;
+    c->send_standby = json_u32_strict(obj, "standby", &sb) && sb == 1;   // (absent: serving)
     // json_str truncates silently: 20 bytes, so a cut value is at least 19 characters and never parses (a quad is <= 15).
     char ip[20];
     uint32_t hint;
@@ -2320,8 +2322,9 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     // &write=1 (fw 1.23.0, NET: volumes writes) adds 8: 207, so 216 (ruling N6; the_worst_case_poll_with_req_is_sent_whole).
     // &wifiAck=4294967295 (Wi-Fi networks, 2026-11-15) adds 19: 226, so 240.
     // &origAck=4294967295 (rev C's original drive, 2026-11-19) adds 19: 245, so 256.
+    // &xferStandby=1 (one Amiga, two boards, romnet spec phase 5) adds 14: 259, so 272.
     // test_poll_url_carries_display_ack / _drive_ack / poll_url_carries_df1_ack / send_poll_params_only_once_set send them.
-    static char path[256];
+    static char path[272];
     int plen = snprintf(path, sizeof path, "/api/device/poll?since=%lu&nfcAck=%lu&displayAck=%lu",
              (unsigned long)c->since, (unsigned long)c->nfc_ack, (unsigned long)c->display_ack);
     if (c->_df1_capable && plen > 0 && plen < (int)sizeof path)
@@ -2332,8 +2335,8 @@ static dc_state_t dc_step_inner(device_client_t *c) {
         snprintf(path + plen, sizeof path - (size_t)plen, "&origAck=%lu", (unsigned long)c->orig_ack);
     plen = (int)strnlen(path, sizeof path);
     if (c->_send_on && plen > 0 && plen < (int)sizeof path)
-        snprintf(path + plen, sizeof path - (size_t)plen, "&xferAck=%lu&rx=%c",
-                 (unsigned long)c->_send_ack, c->_send_rx);
+        snprintf(path + plen, sizeof path - (size_t)plen, "&xferAck=%lu&rx=%c&xferStandby=%u",
+                 (unsigned long)c->_send_ack, c->_send_rx, c->send_standby ? 1u : 0u);
     // NET: volumes (fw 1.22.0): reqAck after rx; rxv and browse only while Transfer is connected at protocol 2-6, and
     // write beside them (fw 1.23.0, ruling N3: 0 below protocol 4, so the server is told when a 2.5 gives way to a 2.4).
     plen = (int)strnlen(path, sizeof path);

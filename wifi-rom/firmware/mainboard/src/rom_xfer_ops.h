@@ -16,4 +16,5 @@ void rom_xfer_http_ops(as_ops_t *ops, rom_client_t *c, const char *const *token)
 
 // A poll body's Transfer cursors: xfer.v (the send queue) and req.v (the requests), as the server sends them to a board
 // whose poll says xferAck / reqAck. False for one that isn't there (the value is left alone).
-bool rom_xfer_body(char *body, uint32_t *xfer_v, bool *xfer_seen, uint32_t *req_v, bool *req_seen);
+// standby: xfer.standby (one Amiga, two boards: the other board serves it), set with xfer.v (false when absent).
+bool rom_xfer_body(char *body, uint32_t *xfer_v, bool *xfer_seen, uint32_t *req_v, bool *req_seen, bool *standby);

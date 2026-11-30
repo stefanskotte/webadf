@@ -247,8 +247,11 @@ export async function GET(request: Request) {
     // INEQUALITY again: a re-paired board's higher ack is reset by the body that carries xfer.v.
     // One Amiga, two boards (romnet spec phase 5, rule 2): a linked board stands back while the other serves. It says
     // its standing (xferStandby, from boards that know it); a different one is news, as a moved cursor is.
-    const standby = xferAck !== null && tick.sameAmigaAs !== null ? (await standbyOf(getDb(), device.deviceId)).standby : false;
+    // Only to a board that echoes xferStandby: it reads standby. An older floppy (1.14+) copies xfer into a 48-byte
+    // buffer and drops the whole object when it doesn't fit (device-limits test): it is never sent one.
     const standbyRaw = new URL(request.url).searchParams.get('xferStandby');
+    const standby = xferAck !== null && standbyRaw !== null && tick.sameAmigaAs !== null
+      ? (await standbyOf(getDb(), device.deviceId)).standby : false;
     const standbyMoved = standbyRaw !== null && (standbyRaw === '1') !== standby;
     const xferMoved = xferAck !== null && (tick.sendVersion !== xferAck || standbyMoved);
     // INEQUALITY, as above: the board fetches GET /api/device/req when req.v moves past what it fetched.

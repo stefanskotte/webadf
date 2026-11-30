@@ -497,20 +497,32 @@ NET: browse and write, trust, install and settings must work in all three cases.
 - ENVARC:webadf/BoardKey still holds the newest key alone. A Transfer before 2.15 reads only that file, so it trusts
   that one board and never a stranger. With two boards it behaves as it always did: the other board connects as
   "other" (downloads still work; uploads and NET: are off for it) until TRUST, which then replaces the first.
-- Transfer 2.15 goes out on the PaulaNET disk (219ce59d) and romnet's install disk.
+- Seeing and removing them: `Transfer BOARDS` lists the trusted boards by the four digits the web app shows;
+  `Transfer FORGET <digits>|ALL` stops trusting one, which then asks again.
+- The web: Transfer answers "browse off" both when Read is unticked and when it doesn't trust the board, so the pane
+  says "Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)".
+- Transfer 2.15 goes out on the PaulaNET disk (0256185b) and romnet's install disk.
 
-**2. Which board serves an Amiga that has both (designed; needs Transfer, both firmwares and the server).**
-- The constraint: Transfer answers one board at a time. A second board connecting while the first holds the
-  connection hears "ERR - busy". Each board holds its connection while idle (pings), so today the first board to connect
-  keeps Transfer; the other reads Transfer as busy.
-- Identity: Transfer 2.16 says an Amiga id in its READY line (random, made once, ENVARC:webadf/AmigaId); a board passes
-  it on the poll (`amiga=`). Boards reporting the same id serve the same Amiga. Until then, two boards are two rows.
-- One serving board per Amiga: the live board with the faster link (wifirom over romnet, ~100 KB/s against PaulaNET's
-  ~47 KB/s) serves NET: browse and write; the server tells the other board to stand back (`xfer.standby` in its poll).
-  A board standing back drops its idle connection and doesn't reconnect, so Transfer is free for the serving one.
-- The web shows one row per Amiga under NET: ("A500, via wifirom; WiFiFloppy standing by"), never the same volumes
-  twice. Sends go to the board the person picks, by default the serving one. A file queued on the standing-back board
-  moves to the serving one when it goes live.
+**2. Which board serves an Amiga that has both (built; owner's decision 2026-11-30: the fastest link by default, the
+person can prefer either).**
+- The constraint: Transfer answers one board at a time. A second board connecting while the first holds the connection
+  hears "ERR - busy". Each board holds its connection while idle (pings).
+- Knowing the two reach one Amiga: the person says so. Boards aren't grouped into machines yet, so this is the minimal
+  form: on the wifirom's card, "Same Amiga as <WiFiFloppy>", and "Files go through: the faster link (this board) /
+  this board / the floppy". It's stored on both rows (devices.same_amiga_as, .link_prefer; migration 0066;
+  POST /api/devices/[id]/amiga-link). No firmware or Transfer change is needed for the link itself. A stable per-Amiga
+  id from Transfer could find the pair by itself later; it isn't needed for this.
+- The serving board (amiga-link.ts servingBoard): the preferred one ('auto': the wifirom; romnet ~100 KB/s against
+  PaulaNET's ~47), unless it is offline, or Transfer isn't connected to it while it is to the other. The second case
+  covers a board that doesn't stand back yet, which holds Transfer's one connection.
+- The web: of a linked pair only the serving board is a target. NET: shows the Amiga once ("<other> standing by" on its
+  row), and sends, browsing and writing go through it. Unlinked boards are two rows, as before.
+- Standing back: the poll sends the other board `xfer.standby: 1`. It starts no connection to Transfer, and lets go of
+  an open one once nothing moves on it (a file in flight, an upload or a request answer finishes first), so Transfer is
+  free for the serving board. A board echoes its standing (`xferStandby=0|1`), and the server answers with a body
+  whenever that differs, so a change (the serving board going offline) arrives at once. standby goes only to boards
+  that echo it: a floppy before this reads `xfer` into 48 bytes and would drop an object that doesn't fit. Such a floppy
+  doesn't stand back, and the serving rule's second case covers it.
 - Uploads (Transfer SEND) land in STASH: exactly once, whichever board carries them. Transfer has one upload queue; a
   file leaves it only after the board's DONE. A file cut off on one board starts again, whole, on the other as a new
   upload. The cut one never closes, so it never reaches STASH: (it expires in 24 h, as any abandoned upload).
@@ -536,6 +548,7 @@ NET: browse and write, trust, install and settings must work in all three cases.
 - Trust: with both boards, trust each once (2.15) and check both stay trusted across a reboot. With 2.14 on the same
   Amiga, check that the second board asks again.
 - The romnet install disk: Install puts Transfer in place; a wifirom-only Amiga sends, uploads, browses and writes.
-- Both boards live, one Transfer: which board holds the connection, and what the other's row shows (rule 2's starting
-  point).
+- Both boards live and linked on the wifirom's card: NET: shows the Amiga once, through the wifirom; the floppy (with
+  this firmware) lets Transfer go within a few seconds. Prefer the floppy: they swap. Switch the wifirom off: the floppy
+  serves. With an older floppy firmware: whichever holds Transfer serves, and its row says so.
 - A floppy-only Amiga: a send, an upload and a NET: browse, as before.
