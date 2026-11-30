@@ -4,6 +4,8 @@ import { describe, it, expect } from 'vitest';
 import {
   buildMenuArgs, clampText, menuName, normaliseMenu, transliterate, validCountdown, DEFAULT_MENU, menuKey, type RomMenuConfig,
   MENU_STARTUP_CHOICES, boardKeys, keyLabel, settleKeys, validStartup,
+  MENU_COLOUR_PRESETS, MENU_LOOK_DEFAULT, colourCss, colourFromCss, colourHex, colourPresetOf, lookArgs, lookOf, lookSummary,
+  normaliseLook, type MenuLook,
 } from './menu-config';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomState } from './state';
@@ -214,5 +216,68 @@ describe('start-up triggers and ROM keys (2026-11-28)', () => {
     for (const k of [32, -1, 1.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k, i: [] }).success).toBe(false);
     for (const f of [0, 1, 10]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(true);
     for (const f of [11, -1, '1', 2.5]) expect(romJobArgsSchemas.menu.safeParse({ t: 'x', c: 10, k: 1, i: [{ ...it0, f }] }).success).toBe(false);
+  });
+});
+
+describe('the look (wifirom#8, #7, 2026-11-30)', () => {
+  const look = (over: Partial<MenuLook> = {}): MenuLook => ({ ...MENU_LOOK_DEFAULT, show: { ...MENU_LOOK_DEFAULT.show }, ...over });
+  it('the default is the list, both shown, Kickstart 2.0\'s colours; the presets name theirs', () => {
+    expect(MENU_LOOK_DEFAULT).toEqual({ layout: 'list', show: { notes: true, hints: true }, colours: [0xaaa, 0x000, 0xfff, 0x68b] });
+    expect(MENU_COLOUR_PRESETS.map((p) => [p.label, p.colours])).toEqual([
+      ['Kickstart 2.0', [0xaaa, 0x000, 0xfff, 0x68b]], ['Workbench 1.3', [0x05a, 0xfff, 0x002, 0xf80]], ['Dark', [0x222, 0xccc, 0xfff, 0x47c]],
+    ]);
+    expect(colourPresetOf([0x05a, 0xfff, 0x002, 0xf80])?.label).toBe('Workbench 1.3');
+    expect(colourPresetOf([0x05a, 0xfff, 0x002, 0xf81])).toBeNull();
+  });
+  it('normalises: the default look and anything malformed are dropped, a copy is kept otherwise', () => {
+    expect(normaliseLook(look())).toBeUndefined();
+    expect(normaliseLook({ layout: 'list', show: { notes: true, hints: true }, colours: [0xaaa, 0, 0xfff, 0x68b] })).toBeUndefined();
+    for (const bad of [null, 'icons', { ...look(), layout: 'grid' }, { ...look(), show: { notes: true } }, { ...look(), colours: [1, 2, 3] },
+      { ...look(), colours: [0, 0, 0, 4096] }, { ...look(), colours: [0, 0, 0.5, 0] }]) expect(normaliseLook(bad)).toBeUndefined();
+    const icons = look({ layout: 'icons' });
+    expect(normaliseLook(icons)).toEqual(icons);
+    expect(normaliseLook(icons)).not.toBe(icons);
+    expect(normaliseMenu({ look: look() })).not.toHaveProperty('look');
+    expect(normaliseMenu({ look: icons }).look).toEqual(icons);
+    expect(lookOf(null)).toEqual(MENU_LOOK_DEFAULT);
+    expect(lookOf({ look: icons })).toBe(icons);
+  });
+  it('sends L, S and P only for the parts that aren\'t the default, P always whole', () => {
+    expect(buildMenuArgs(st(), lib, null)).not.toHaveProperty('L');
+    const plain = buildMenuArgs(st(), lib, { ...DEFAULT_MENU, look: look() });
+    for (const k of ['L', 'S', 'P']) expect(plain).not.toHaveProperty(k);
+    expect(lookArgs(look({ layout: 'icons' }))).toEqual({ L: 1 });
+    expect(lookArgs(look({ show: { notes: false, hints: true } }))).toEqual({ S: 2 });
+    expect(lookArgs(look({ show: { notes: true, hints: false } }))).toEqual({ S: 1 });
+    expect(lookArgs(look({ show: { notes: false, hints: false } }))).toEqual({ S: 0 });
+    expect(lookArgs(look({ colours: [0x222, 0x000, 0xfff, 0x68b] }))).toEqual({ P: [0x222, 0x000, 0xfff, 0x68b] });
+    const all = buildMenuArgs(st(), lib, { ...DEFAULT_MENU, look: { layout: 'icons', show: { notes: false, hints: false }, colours: [0x222, 0xccc, 0xfff, 0x47c] } });
+    expect(all).toMatchObject({ L: 1, S: 0, P: [0x222, 0xccc, 0xfff, 0x47c] });
+    expect(romJobArgsSchemas.menu.safeParse(all).success).toBe(true);
+  });
+  it('the job schema takes L 1, S 0-3, P four 0-4095, and refuses the rest', () => {
+    const ok = { t: 'x', c: 10, k: 1, i: [] };
+    for (const good of [{ L: 1 }, { S: 0 }, { S: 3 }, { P: [0, 4095, 0, 1] }]) expect(romJobArgsSchemas.menu.safeParse({ ...ok, ...good }).success).toBe(true);
+    for (const bad of [{ L: 0 }, { L: 2 }, { S: 4 }, { S: -1 }, { P: [0, 0, 0] }, { P: [0, 0, 0, 0, 0] }, { P: [0, 0, 0, 4096] }, { P: [0, 0, 0, 1.5] }])
+      expect(romJobArgsSchemas.menu.safeParse({ ...ok, ...bad }).success).toBe(false);
+  });
+  it('colours: $RGB words, CSS and back (rounded to 4 bits a channel)', () => {
+    expect(colourHex(0x68b)).toBe('$68B');
+    expect(colourHex(0x02)).toBe('$002');
+    expect(colourCss(0x68b)).toBe('#6688bb');
+    expect(colourFromCss('#6688bb')).toBe(0x68b);
+    expect(colourFromCss('#6a8cb9')).toBe(0x68b);
+    expect(colourFromCss('#6a99b9')).toBe(0x69b);
+    expect(colourFromCss('#ffffff')).toBe(0xfff);
+    expect(colourFromCss('#070707')).toBe(0x000);
+    expect(colourFromCss('#090909')).toBe(0x111);
+    expect(colourFromCss('red')).toBeNull();
+  });
+  it('the card\'s words: none for the default, else layout and colours (and what is hidden)', () => {
+    expect(lookSummary(undefined)).toBeNull();
+    expect(lookSummary(look())).toBeNull();
+    expect(lookSummary(look({ layout: 'icons' }))).toBe('Icons, Kickstart 2.0 colours');
+    expect(lookSummary(look({ colours: [0x222, 0xccc, 0xfff, 0x47c] }))).toBe('List, Dark colours');
+    expect(lookSummary(look({ colours: [0x222, 0xccc, 0xfff, 0x47d], show: { notes: false, hints: false } }))).toBe('List, custom colours, no notes, no key hints');
   });
 });

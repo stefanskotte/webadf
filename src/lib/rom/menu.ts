@@ -36,7 +36,7 @@ export type SaveMenuResult =
   | { ok: false; reason: RomJobRefusal };
 
 /** What a save sends: only the fields it changes. Board settings (title, countdown, startup) and per-ROM items. */
-export type MenuInput = Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup' | 'resetHold'>> & { items?: Record<string, RomMenuItem> };
+export type MenuInput = Partial<Pick<RomMenuConfig, 'title' | 'countdown' | 'startup' | 'resetHold' | 'look'>> & { items?: Record<string, RomMenuItem> };
 
 /** `input` over `stored`: a board field not sent keeps its stored value; items merge (an entry replaces its key). */
 function mergeMenu(stored: RomMenuConfig | null, input: MenuInput): RomMenuConfig {
@@ -45,6 +45,8 @@ function mergeMenu(stored: RomMenuConfig | null, input: MenuInput): RomMenuConfi
     countdown: input.countdown ?? stored?.countdown,
     startup: input.startup ?? stored?.startup,
     resetHold: input.resetHold ?? stored?.resetHold,
+    // A look sent replaces the stored one (the default one clears it: normaliseMenu drops it).
+    look: input.look ?? stored?.look,
     items: { ...(stored?.items ?? {}), ...(input.items ?? {}) },
   });
 }
