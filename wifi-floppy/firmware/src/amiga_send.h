@@ -118,6 +118,10 @@ typedef struct as_ops {
     int  (*upload_close)(void *ctx, const char *id, const char *json, char *resp, int cap);
     // The raw section starts with the next byte from the Amiga (NULL: none). Armed before the TAKE goes out.
     void (*raw_arm)(void *ctx, as_raw_t *w);
+    // romnet's file channel (option c, wifirom): 1 = this transport's files are checked by the board itself (a CRC-32
+    // of the bytes fetched, against the queue's), and Transfer is told to skip its own ("-" for the CRC in FILE: Transfer
+    // 2.16 on the channel). NULL or 0: Transfer checks, as always (PaulaNET, TCP).
+    int  (*board_checks)(void *ctx);
     // NET: volumes (fw 1.22.0). Each is one HTTPS request.
     int  (*fetch_req)(void *ctx, char *buf, int cap);                       // body length, <0 = failed
     int  (*post_req)(void *ctx, const char *rid, const char *json, int n);  // http status, <0 = failed
@@ -153,6 +157,8 @@ typedef struct amiga_send {
     uint32_t pre_len;
     uint8_t cur_half;
     uint32_t prefetches, pumped;   // counters (never reset): chunks prefetched; bytes as_pump pushed
+    bool crc_board;                // this file's CRC-32 is the board's to check (ops->board_checks), not Transfer's
+    uint32_t crc_want, crc_run;    // the queue's, and the bytes fetched so far (zlib's CRC-32)
     uint8_t *chunk;                  // AS_UP_RING_BYTES, the caller's (sends use the first AS_CHUNK_BYTES)
     char done_id[AS_ID_MAX + 1];
     char done_json[480];

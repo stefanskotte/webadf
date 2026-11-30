@@ -37,6 +37,20 @@ static uint32_t retry_ms(const amiga_send_t *s) {
 // The next chunk prefetched into the second half of the chunk buffer, when it has one (AS_UP_WINDOW_CHUNKS >= 2).
 #define PREFETCH (AS_UP_RING_BYTES >= 2 * AS_CHUNK_BYTES)
 static void push(amiga_send_t *s, const uint8_t *p, int n) { s->out_p = p; s->out_n = n; }
+// zlib's CRC-32 (Transfer's rx_crc.c, the server's), for a file the board checks itself (crc_board)
+static uint32_t crc32z(uint32_t crc, const uint8_t *p, uint32_t n) {
+    static uint32_t t[256];
+    if (!t[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[i] = c; }
+    crc = ~crc;
+    while (n--) crc = t[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+// A chunk fetched: into the board's CRC; false if this was the last and the file doesn't match (it is not sent).
+static bool crc_chunk(amiga_send_t *s, const uint8_t *p, uint32_t n) {
+    if (!s->crc_board) return true;
+    s->crc_run = crc32z(s->crc_run, p, n);
+    return s->off < s->size || s->crc_run == s->crc_want;
+}
 // Pushes what the socket takes now. false: the socket is broken.
 static bool flush(amiga_send_t *s) {
     while (s->out_n > 0) {
@@ -229,6 +243,7 @@ static void take_err(amiga_send_t *s, const char *line) {
 // The queue's NEXT entry after "NEXT " (ruling N1): "<id> <size> <crc> <prot> <len>:<path> <len>:<comment>", then
 // optionally "<len>:<dest>" and a mode. A path with a ':' is absolute: the destination itself. Pointers into the line.
 typedef struct nf {
+    int crc_at, crc_n;          // the CRC's word ("-": the board checks the file, Transfer doesn't: board_checks)
     int head_n;                 // "<id> <size> <crc> <prot>"
     int rel_n;                  // up to the end of the comment: today's FILE tail
     const char *comment, *dest, *mode;
@@ -257,7 +272,8 @@ static bool next_parse(const char *line, nf_t *f) {
     memset(f, 0, sizeof *f);
     t = word(&p, &n); if (n < 1) return false;
     t = word(&p, &n); if (!dec32(t, n, &v)) return false;
-    t = word(&p, &n); if (!hex32(t, n, &v)) return false;
+    t = word(&p, &n); if (!hex32(t, n, &v) && !(n == 1 && *t == '-')) return false;
+    f->crc_at = (int)(t - line); f->crc_n = n;
     t = word(&p, &n); if (!hex32(t, n, &v)) return false;
     f->head_n = (int)(t + n - line);
     if (!lenfield(&p, &path, &path_n) || path_n < 1 || path_n > 255) return false;
@@ -300,7 +316,18 @@ static void start_file(amiga_send_t *s) {
     memcpy(s->line, rest, (size_t)(len - 5));
     s->line[len - 5] = 0;
     nf_t f;
-    if (!next_parse(s->line, &f)) {
+    bool ok = next_parse(s->line, &f);
+    // romnet's file channel: the board checks the file's CRC-32 itself (each chunk as fetched; the last one isn't sent
+    // if it doesn't match), and FILE says "-" for it, so Transfer skips its own (68000 time: ~15-30 ms a KB)
+    s->crc_board = ok && s->ops->board_checks && s->ops->board_checks(s->ops->ctx) &&
+                   hex32(s->line + f.crc_at, f.crc_n, &s->crc_want);
+    s->crc_run = 0;
+    if (s->crc_board) {
+        memmove(s->line + f.crc_at + 1, s->line + f.crc_at + f.crc_n, strlen(s->line + f.crc_at + f.crc_n) + 1);
+        s->line[f.crc_at] = '-';
+        ok = next_parse(s->line, &f);
+    }
+    if (!ok) {
         wf_logf(WF_WARN, "send: %.8s entry unreadable", s->id);
         set_failure(s, "name", "the board could not read this file's entry");
         return;
@@ -1109,6 +1136,7 @@ static bool run(amiga_send_t *s, bool http) {
             if (n != (int)len) { char why[24]; snprintf(why, sizeof why, "chunk %d", n); drop(s, s->rx, why); return true; }
             s->pre_len = (uint32_t)n;
             s->off += (uint32_t)n;
+            if (!crc_chunk(s, into, (uint32_t)n)) { drop(s, s->rx, "crc"); return true; }
             s->prefetches++;
             return true;
         }
@@ -1134,6 +1162,7 @@ static bool run(amiga_send_t *s, bool http) {
             }
             s->chunk_len = (uint32_t)n;
             s->off += (uint32_t)n;
+            if (!crc_chunk(s, into, (uint32_t)n)) { drop(s, s->rx, "crc"); return true; }
             push(s, into, n);
             if (!flush(s)) { drop(s, 'u', "send"); return true; }
             return true;

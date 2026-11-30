@@ -29,6 +29,8 @@
 #include <proto/exec.h>
 #include <string.h>
 #include "rn_client.h"
+#include "rn_stream.h"
+#include "rn_stream_dev.h"
 
 #define NAME    "romnet.device"
 #define VERSION 1
@@ -50,6 +52,7 @@ struct ExecBase *SysBase;
 #define WHY_VBL 1
 #define WHY_WRITE 2
 #define WHY_READ 4
+#define WHY_STREAM 8
 #ifndef RN_BUILD_ID
 #define RN_BUILD_ID 0   // build.sh: the first 32 bits of a SHA-256 of the driver's sources
 #endif
@@ -103,12 +106,23 @@ struct rnbase {
     uint16_t rx_len[RX_MAX];
     int nrx_wait;
     UBYTE tx[TX_MAX][RN_MTU];
-    struct IOSana2Req *tx_ior[TX_MAX];
+    struct IOSana2Req *tx_ior[TX_MAX];   // (NULL: a file-channel frame, no write behind it)
+    uint16_t txl[TX_MAX];
+    // The file channel (option c, rn_stream.h; unit 1): its endpoint and buffers (allocated at the first LISTEN),
+    // Transfer's commands waiting for the task, and those waiting for data, a connection or room.
+    struct rnstream *st;
+    struct MinList scmds, sreads, saccepts, swrites;
+    BOOL st_told;          // the open connection was told to an ACCEPT
+    ULONG st_listen_at;    // (frames) LISTEN said last
     struct Sana2DeviceStats stats;
     ULONG dropped;
 };
 
 static struct rnbase *RB;   // (the one device base: the task and the interrupt find it here)
+
+// The file channel's state (allocated once, at the first LISTEN: not in the device base, which every opener of a
+// network interface pays for)
+struct rnstream { rns_t s; UBYTE tbuf[4096], rbuf[16384]; };
 
 // ---- the stack's buffer functions: called with to in a0, from in a1, n in d0 (SANA-II)
 static BOOL call_copy(APTR fn, APTR to, APTR from, ULONG n) {
@@ -237,12 +251,10 @@ __asm(".text\n.even\n_vbl_server:\n movem.l d2-d7/a2-a4,-(sp)\n jsr _vbl_c\n mov
 // One session: the writes UP, the waiting datagrams DOWN (up to RX_MAX). Called under Disable(): nothing it reaches may be
 // in ROM (no library call, no libnix 32-bit multiply or divide helper); build.sh checks the code. Returns how many came.
 static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *sent, int *ntried) {
-    uint16_t txlen[TX_MAX];
-    bool ok[TX_MAX];
-    for (int i = 0; i < ntx; i++) txlen[i] = (uint16_t)b->tx_ior[i]->ios2_DataLength;
+    bool ok[TX_MAX];   // (b->txl as it is: a loop copying it compiles to memcpy, exec's CopyMem: ROM)
     // Down only as many as there is room for beside those still waiting for a read (each one taken is acknowledged to
     // the main board: one with nowhere to go would be lost, and TCP waits out a retransmission for it).
-    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait,
+    int nrx = rnc_turn(&b->c, b->tx, b->txl, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait,
                        SESSION_TICKS, ntried);
     if (nrx < 0 && b->open_fails < 255) b->open_fails++;   // (counted for INFO only)
     for (int i = 0; i < ntx; i++) sent[i] = ok[i];
@@ -274,9 +286,110 @@ static void deliver(struct rnbase *b) {
     b->nrx_wait -= i;
 }
 
+// ---- the file channel (unit 1: Transfer's commands, rn_stream_dev.h)
+
+static void st_reply(struct IOStdReq *io, BYTE err) {
+    io->io_Error = err;
+    if (!(io->io_Flags & IOF_QUICK)) ReplyMsg(&io->io_Message);
+}
+static struct IOStdReq *st_take(struct MinList *l) {
+    Disable();
+    struct IOStdReq *io = (struct IOStdReq *)RemHead((struct List *)l);
+    Enable();
+    return io;
+}
+static void st_abort(struct MinList *l, BYTE err) { for (struct IOStdReq *io; (io = st_take(l));) st_reply(io, err); }
+
+// The connection's news to Transfer's requests: data to READs, the connection to an ACCEPT, room to WRITEs; a READ
+// once the connection is over (and all of it read) ends with RNS_ERR_CLOSED.
+static void st_serve(struct rnbase *b) {
+    struct rnstream *st = b->st;
+    if (!st) return;
+    rns_t *s = &st->s;
+    if (s->state == RNS_OPEN && !b->st_told) {
+        struct IOStdReq *io = st_take(&b->saccepts);
+        if (io) { io->io_Actual = s->conn; b->st_told = TRUE; st_reply(io, 0); }
+    }
+    for (struct IOStdReq *io; (io = (struct IOStdReq *)b->swrites.mlh_Head)->io_Message.mn_Node.ln_Succ;) {
+        if (s->state != RNS_OPEN || !b->st_told) { st_take(&b->swrites); st_reply(io, RNS_ERR_CLOSED); continue; }
+        io->io_Actual += rns_write(s, (const uint8_t *)io->io_Data + io->io_Actual, io->io_Length - io->io_Actual);
+        if (io->io_Actual < io->io_Length) break;
+        st_take(&b->swrites);
+        st_reply(io, 0);
+    }
+    for (struct IOStdReq *io; (io = (struct IOStdReq *)b->sreads.mlh_Head)->io_Message.mn_Node.ln_Succ;) {
+        ULONG k = b->st_told ? rns_read(s, io->io_Data, io->io_Length) : 0;
+        if (k) { st_take(&b->sreads); io->io_Actual = k; st_reply(io, 0); continue; }
+        if (b->st_told && (s->state != RNS_OPEN || s->fin_rcvd)) { st_take(&b->sreads); io->io_Actual = 0; st_reply(io, RNS_ERR_CLOSED); continue; }
+        break;
+    }
+    if (s->state != RNS_OPEN && b->st_told && !b->sreads.mlh_Head->mln_Succ) b->st_told = FALSE;   // (told it ended: next)
+}
+
+// Transfer's commands, in the task (BeginIO queued them): LISTEN allocates the channel; the rest wait in their lists.
+static void st_commands(struct rnbase *b) {
+    for (struct IOStdReq *io; (io = st_take(&b->scmds));) {
+        switch (io->io_Command) {
+        case RNS_CMD_LISTEN:
+            if (!b->have_overlay) { st_reply(io, RNS_ERR_NOLINK); break; }
+            if (!b->st) {
+                b->st = AllocMem(sizeof *b->st, MEMF_PUBLIC | MEMF_CLEAR);
+                if (!b->st) { st_reply(io, IOERR_OPENFAIL); break; }
+                rns_init(&b->st->s, b->st->tbuf, sizeof b->st->tbuf, b->st->rbuf, sizeof b->st->rbuf, 25);   // (rto: VBLs)
+                b->st->s.lazy_ack = TRUE;   // (every UP costs the 68000: the window's updates acknowledge)
+            }
+            rns_listen(&b->st->s);
+            b->st_listen_at = b->frames;
+            st_reply(io, 0);
+            break;
+        case RNS_CMD_UNLISTEN:
+            if (b->st) { rns_unlisten(&b->st->s); rns_reset(&b->st->s); }
+            b->st_told = FALSE;
+            st_abort(&b->sreads, IOERR_ABORTED); st_abort(&b->saccepts, IOERR_ABORTED); st_abort(&b->swrites, IOERR_ABORTED);
+            st_reply(io, 0);
+            break;
+        case RNS_CMD_CLOSE:
+            if (b->st) rns_close(&b->st->s);
+            st_reply(io, 0);
+            break;
+        case RNS_CMD_ACCEPT: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->saccepts, (struct Node *)io); Enable(); break;
+        case RNS_CMD_READ: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->sreads, (struct Node *)io); Enable(); break;
+        case RNS_CMD_WRITE: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->swrites, (struct Node *)io); Enable(); break;
+        default: st_reply(io, IOERR_NOCMD); break;
+        }
+    }
+    if (b->st && b->st->s.listening && b->st->s.state != RNS_OPEN && b->frames - b->st_listen_at >= 500) {   // (every 10 s)
+        rns_listen(&b->st->s);
+        b->st_listen_at = b->frames;
+    }
+    st_serve(b);
+}
+
+// The file channel's frames that came down, out of rx[] (the datagrams stay, in order): to the endpoint.
+static int st_input(struct rnbase *b, int first, int n) {
+    int k = first;
+    for (int i = first; i < first + n; i++) {
+        if (b->rx_len[i] >= RN_STR_HDR && b->rx[i][0] == RN_STR_TAG) {
+            if (b->st) {
+                int ev = rns_input(&b->st->s, b->rx[i], b->rx_len[i], b->frames);
+                if (ev & RNS_EV_RESET) {   // the old connection is gone: its reads end (a new one may follow at once)
+                    for (struct IOStdReq *io; (io = st_take(&b->sreads));) { io->io_Actual = 0; st_reply(io, RNS_ERR_CLOSED); }
+                    st_abort(&b->swrites, RNS_ERR_CLOSED);
+                    b->st_told = FALSE;
+                }
+            }
+            continue;
+        }
+        if (k != i) { memcpy(b->rx[k], b->rx[i], b->rx_len[i]); b->rx_len[k] = b->rx_len[i]; }
+        k++;
+    }
+    return k - first;
+}
+
 static void turn(void) {
     struct rnbase *b = RB;
-    int ntx = 0, nrx = 0;
+    int ntx = 0, nrx = 0, nip;
+    st_commands(b);
     // The writes: their data copied in here, outside the session (CopyFromBuff is the stack's code).
     Disable();
     while (ntx < TX_MAX) {
@@ -290,15 +403,23 @@ static void turn(void) {
             if (b->n_txfail != 0xffff) b->n_txfail++;
             reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
         } else {
+            b->txl[ntx] = (uint16_t)ior->ios2_DataLength;
             b->tx_ior[ntx++] = ior;
         }
         Disable();
     }
     Enable();
+    nip = ntx;
     if (!b->online || !b->have_overlay) {
         for (int i = 0; i < ntx; i++) reply(b->tx_ior[i], S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
         return;
     }
+    // The file channel's frames after the datagrams, in the slots left (none if it has nothing to say)
+    if (b->st)
+        for (size_t n; ntx < TX_MAX && (n = rns_frame(&b->st->s, b->tx[ntx], b->frames)) != 0; ntx++) {
+            b->txl[ntx] = (uint16_t)n;
+            b->tx_ior[ntx] = NULL;
+        }
     BOOL sent[TX_MAX] = {0};
     deliver(b);   // what waits, to reads posted since (a CMD_READ woke this turn, perhaps)
     if (!ntx && b->nrx_wait == RX_MAX) return;   // no room to take more down, nothing to send: no session
@@ -328,27 +449,33 @@ static void turn(void) {
     nrx = ses_turn(b, ntx, sent, &ntried);
     b->c.knocked = FALSE;
     { unsigned e = c_line(&b->c); b->ses_lines += e >= s0 ? e - s0 : e + 312 - s0; }   // (the frame turned over: +312)
-    for (int i = 0; i < ntried; i++) if (sent[i]) b->ses_bytes += b->tx_ior[i]->ios2_DataLength;
+    for (int i = 0; i < ntried; i++) if (sent[i]) b->ses_bytes += b->txl[i];
     for (int i = 0; i < nrx; i++) b->ses_bytes += b->rx_len[b->nrx_wait + i];
     Enable();
+    // The file channel's frames that didn't go (untried, or not taken): owed again (rn_stream.c rns_unsent)
+    for (int i = nip; i < ntx; i++) if (i >= ntried || !sent[i]) rns_unsent(&b->st->s, b->tx[i]);
     // Writes the budget left untried: back at the head of the queue, in order, for the next turn (not failed).
     Disable();
-    for (int i = ntx - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
+    for (int i = (ntried < nip ? nip : ntried) - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
     Enable();
     // (writes left, DOWNs still coming, or UPs sent: their replies come soon, a ping's within a ms or two)
     b->more = ntried < ntx || (room > 0 && nrx == room) || b->c.more_down || ntried > 0;
-    ntx = ntried;
+    int nsent = ntried < nip ? ntried : nip;
     // The results: the writes replied to, the datagrams to the reads waiting.
-    for (int i = 0; i < ntx; i++) {
+    for (int i = 0; i < nsent; i++) {
         if (sent[i]) { b->stats.PacketsSent++; reply(b->tx_ior[i], 0, 0); }
         else { if (b->n_txfail != 0xffff) b->n_txfail++; reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES); }
     }
+    int moved = nrx;
+    nrx = st_input(b, b->nrx_wait, nrx);   // (the file channel's frames out; the datagrams stay)
     b->nrx_wait += nrx;
     deliver(b);
+    st_serve(b);
+    if (b->st && rns_pending(&b->st->s)) b->more = TRUE;
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
-    if (ntx || nrx || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
-    b->hot = ntried > 0 || nrx > 0 || b->more;
+    if (ntx || moved || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
+    b->hot = ntried > 0 || moved > 0 || b->more;
 }
 
 static void task_main(void) {
@@ -530,6 +657,10 @@ static struct rnbase *dev_init(register struct rnbase *b __asm("d0"), register B
     new_list((struct List *)&b->writes);
     new_list((struct List *)&b->events);
     new_list((struct List *)&b->orphans);
+    new_list((struct List *)&b->scmds);
+    new_list((struct List *)&b->sreads);
+    new_list((struct List *)&b->saccepts);
+    new_list((struct List *)&b->swrites);
     b->c.rd = c_rd;
     b->c.line = c_line;
     b->c.up_words = c_up;
@@ -556,7 +687,16 @@ static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG
                      register ULONG flags __asm("d1"), register struct rnbase *b __asm("a6")) {
     (void)flags;
     ior->ios2_Req.io_Error = IOERR_OPENFAIL;
-    if (unit != 0 || ior->ios2_Req.io_Message.mn_Length < sizeof *ior) return;
+    if (unit > RNS_UNIT || ior->ios2_Req.io_Message.mn_Length < sizeof *ior) return;
+    if (unit == RNS_UNIT) {   // the file channel (Transfer): no buffer management, its commands only
+        if (!b->task && !start_task()) return;
+        ior->ios2_BufferManagement = NULL;
+        ior->ios2_Req.io_Unit = (struct Unit *)b;
+        ior->ios2_Req.io_Error = 0;
+        b->dev.dd_Library.lib_OpenCnt++;
+        b->dev.dd_Library.lib_Flags &= ~LIBF_DELEXP;
+        return;
+    }
     struct opener *o = AllocMem(sizeof *o, MEMF_PUBLIC | MEMF_CLEAR);
     if (!o) return;
     struct TagItem *tags = ior->ios2_BufferManagement;
@@ -587,6 +727,10 @@ static BPTR dev_close(register struct IOSana2Req *ior __asm("a1"), register stru
     ior->ios2_Req.io_Unit = (struct Unit *)-1;
     if (--b->dev.dd_Library.lib_OpenCnt == 0) {
         stop_task();
+        st_abort(&b->scmds, IOERR_ABORTED); st_abort(&b->sreads, IOERR_ABORTED);
+        st_abort(&b->saccepts, IOERR_ABORTED); st_abort(&b->swrites, IOERR_ABORTED);
+        if (b->st) { FreeMem(b->st, sizeof *b->st); b->st = NULL; }
+        b->st_told = FALSE;
         abort_list(&b->reads, IOERR_ABORTED, 0);
         abort_list(&b->writes, IOERR_ABORTED, 0);
         abort_list(&b->events, IOERR_ABORTED, 0);
@@ -611,6 +755,11 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     ior->ios2_Error = 0;
     ior->ios2_WireError = 0;
     switch (ior->ios2_Command) {
+    case RNS_CMD_LISTEN: case RNS_CMD_ACCEPT: case RNS_CMD_READ: case RNS_CMD_WRITE: case RNS_CMD_CLOSE: case RNS_CMD_UNLISTEN:
+        // the file channel's (rn_stream_dev.h): the task takes them (st_commands)
+        queue(&b->scmds, ior);
+        if (b->task) { b->why |= WHY_STREAM; woke(); Signal(b->task, 1UL << b->sig_work); }
+        return;
     case CMD_READ:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->reads, ior);

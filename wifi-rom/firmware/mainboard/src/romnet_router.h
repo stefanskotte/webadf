@@ -24,3 +24,6 @@ typedef struct { nat_t nat; uint32_t ring_drops, too_big, no_pbuf, sent, queued;
 void romnet_router_stats(romnet_router_stats_t *s);
 // The board's TCP to the Amiga as the link sees it (tcp_watch.h): its counters now; mark: a file starts (rom_xfer.c).
 void romnet_router_tcp(tw_counts_t *out, bool mark);
+// romnet's file channel (rom_stream.h): its frames from the Amiga go to it, and it fills the DOWNs no datagram takes.
+struct rom_stream_s;
+void romnet_router_set_stream(struct rom_stream_s *r);

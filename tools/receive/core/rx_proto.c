@@ -1052,7 +1052,7 @@ static void finish_file(rx_session *s) {
         else fail_file(s, "write", "cannot write");
         return;
     }
-    if (s->cur_crc != s->cur_crc_want) { fail_file(s, "crc", "checksum mismatch"); return; }
+    if (!s->cur_crc_skip && s->cur_crc != s->cur_crc_want) { fail_file(s, "crc", "checksum mismatch"); return; }
     if (s->cur_mode == RX_MODE_REPLACE) {   /* spec §2.2: the old file goes only now, after the CRC matched */
         strcpy(saved, s->cur_path);
         if (s->fs->exists(s->fs->ctx, saved) && s->fs->remove(s->fs->ctx, saved) != 0) { fail_file_err(s, rx_ferr(s), "cannot delete"); return; }
@@ -1130,13 +1130,16 @@ static void on_file(rx_session *s, cur *c) {
     const char *t; unsigned n;
     unsigned long size, crc, prot;
     char id[RX_ID_MAX + 1];
-    int mode = RX_MODE_NONE;
+    int mode = RX_MODE_NONE, skip;
     id[0] = 0;
     if (!tok(c, &t, &n) || !id_ok(t, n)) { refuse(s, "", "", "name", "bad request"); return; }
     memcpy(id, t, n); id[n] = 0;
     if (!tok(c, &t, &n) || !num(t, n, 10, &size)) { refuse(s, id, "", "name", "bad request"); return; }
     if (size > RX_FILE_MAX) { refuse(s, id, "", "size", "file too large"); return; }
-    if (!tok(c, &t, &n) || !num(t, n, 16, &crc)) { refuse(s, id, "", "name", "bad request"); return; }
+    if (!tok(c, &t, &n)) { refuse(s, id, "", "name", "bad request"); return; }
+    skip = n == 1 && *t == '-';   /* the board checked it (romnet's file channel): no CRC here */
+    if (!skip && !num(t, n, 16, &crc)) { refuse(s, id, "", "name", "bad request"); return; }
+    if (skip) crc = 0;
     if (!tok(c, &t, &n) || !num(t, n, 16, &prot)) { refuse(s, id, "", "name", "bad request"); return; }
     if (!lenstr(c, s->cur_path, sizeof s->cur_path, 0) || !lenstr(c, s->cur_comment, sizeof s->cur_comment, 1)) {
         refuse(s, id, "", "name", "bad request"); return;
@@ -1154,7 +1157,7 @@ static void on_file(rx_session *s, cur *c) {
     s->cur_mode = mode;
     if (done_repeat(s, id, size, crc)) {   /* the same file again (its OK was lost): GO, its bytes read and dropped */
         strcpy(s->cur_id, id);
-        s->cur_size = s->cur_left = size; s->cur_crc_want = crc; s->cur_crc = 0; s->cur_prot = prot;
+        s->cur_size = s->cur_left = size; s->cur_crc_want = crc; s->cur_crc = 0; s->cur_prot = prot; s->cur_crc_skip = skip;
         s->cur_mark = 0; s->cur_open = 0; s->cur_write_failed = 0; s->cur_off = 0; s->cur_dup = 1; s->in_data = 1;
         puts_(s, "GO "); puts_(s, id); puts_(s, "\n");
         emit(s, RX_EV_BEGIN, s->cur_id, s->cur_path, size, 0, 0);
@@ -1176,7 +1179,7 @@ static void on_file(rx_session *s, cur *c) {
     if (s->fs->open_w(s->fs->ctx, s->cur_tmp) != 0) { refuse(s, id, s->cur_path, "write", "cannot write"); return; }
     }
     strcpy(s->cur_id, id);
-    s->cur_size = s->cur_left = size; s->cur_crc_want = crc; s->cur_crc = 0; s->cur_prot = prot;
+    s->cur_size = s->cur_left = size; s->cur_crc_want = crc; s->cur_crc = 0; s->cur_prot = prot; s->cur_crc_skip = skip;
     s->cur_mark = 0; s->cur_open = 1; s->cur_write_failed = 0; s->cur_off = 0; s->cur_dup = 0; s->in_data = 1;
     puts_(s, "GO "); puts_(s, id); puts_(s, "\n");
     emit(s, RX_EV_BEGIN, s->cur_id, s->cur_path, size, 0, 0);
@@ -1239,7 +1242,7 @@ int rx_feed(rx_session *s, const unsigned char *data, unsigned long n) {
             if (take > room) take = room;
             rx_switch_changed(s);
             if (!s->cur_off && !s->cur_dup && !s->cur_write_failed && s->fs->write(s->fs->ctx, data, take) != 0) { s->cur_write_failed = 1; s->cur_err = rx_ferr(s); }
-            s->cur_crc = rx_crc32_update(s->cur_crc, data, take);
+            if (!s->cur_crc_skip) s->cur_crc = rx_crc32_update(s->cur_crc, data, take);
             s->cur_left -= take; data += take; n -= take;
             {
                 unsigned long done = s->cur_size - s->cur_left;

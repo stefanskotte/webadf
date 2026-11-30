@@ -159,6 +159,7 @@ typedef struct rx_session { /* fields private to rx_proto.c except list/list_n *
     char cur_id[RX_ID_MAX + 1], cur_path[RX_PATH_MAX + 1], cur_comment[RX_COMMENT_MAX + 1];
     char cur_tmp[RX_PATH_MAX + sizeof RX_TMP_NAME];   /* the path's folder (< 255 bytes) + the temp name */
     unsigned long cur_size, cur_left, cur_crc_want, cur_crc, cur_prot, cur_mark;
+    int cur_crc_skip;   /* FILE's CRC was "-": the board checked it (romnet's file channel, Transfer 2.16) */
     int cur_open, cur_write_failed;
     int cur_mode; long cur_err;   /* protocol 4: RX_MODE_* (an absolute path), and the DOS error of a failed write */
     int cur_off;   /* Transfer 2.7: writing went off mid absolute FILE: the temp is gone, the rest is read and dropped */

@@ -81,3 +81,10 @@ clean:
 	rm -rf $(TESTS) *.dSYM *.o
 
 .PHONY: test clean
+
+# test_stream_e2e: romnet's file channel end to end: the engine and this board's stream ops, rn_stream.c both sides,
+# Transfer's core (tools/receive/core) on its test disk.
+RN := ../../romnet
+RXC := ../../../../tools/receive/core
+test_stream_e2e: test_stream_e2e.c $(SRC)/rom_stream.c $(SRC)/rom_stream.h $(RN)/rn_stream.c $(RN)/rn_stream.h $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c
+	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -I$(RN) -I$(RXC) -I$(RXC)/../test -Wno-unused-function -Wno-deprecated-declarations -o $@ $< $(SRC)/rom_stream.c $(RN)/rn_stream.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c $(RXC)/rx_crc.c $(RXC)/rx_names.c

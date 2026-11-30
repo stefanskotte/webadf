@@ -11,6 +11,7 @@
 #include "pico/time.h"
 #include "romnet_proto.h"
 #include "tcp_watch.h"
+#include "rom_stream.h"
 
 // The datagrams for the Amiga: the lwIP input hook (core0's network context) and the gateway's own echo replies
 // (core1) put them in, core1's pump takes them out. A spin lock, as two put.
@@ -23,7 +24,9 @@ static bool s_cs_up, s_on;
 static nat_t s_nat;
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;
 static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
-static tcp_watch_t s_tw;        // the board's own TCP to the Amiga, as the link sees it (tcp_watch.h; the lwIP lock held)
+static tcp_watch_t s_tw;
+static rom_stream_t *volatile s_stream;   // romnet's file channel (rom_xfer.c), its frames beside the datagrams
+void romnet_router_set_stream(rom_stream_t *r) { s_stream = r; }        // the board's own TCP to the Amiga, as the link sees it (tcp_watch.h; the lwIP lock held)
 
 // The link as a netif of the board's own stack: 10.42.0.1 on 10.42.0.0/30, no ARP (a point-to-point link). What lwIP
 // sends to 10.42.0.2 goes down the link; what the Amiga sends to 10.42.0.1 (other than DNS and a ping, the router's)
@@ -106,6 +109,7 @@ bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) {
     (void)ctx;
     if (!s_on || n > RN_MTU) return true;   // (taken: dropped)
     s_last_up_ms = now_ms() | 1;   // (0: never)
+    if (n && d[0] == RN_STR_TAG) { if (s_stream) rs_up(s_stream, d, n); return true; }   // the file channel's
     memcpy(s_buf, d, n);
     cyw43_arch_lwip_begin();
     addresses();
@@ -145,6 +149,7 @@ size_t romnet_router_down(void *ctx, uint8_t *d) {
         s_n--;
     }
     critical_section_exit(&s_cs);
+    if (!n && s_stream && s_on) n = rs_down(s_stream, d);   // the file channel's frames when no datagram waits
     return n;
 }
 

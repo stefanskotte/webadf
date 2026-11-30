@@ -83,6 +83,14 @@ static void bad_crc(void) {
     CHECK(!has("Bad.bin") && !has(RX_TMP_NAME), "nothing left");
     CHECK_EQ_INT(last_ev[n_ev - 1].kind, RX_EV_FAILED);
 }
+/* Transfer 2.16, romnet's file channel: a FILE whose CRC is "-" was checked by the board: no CRC here, any bytes kept */
+static void board_checked_crc(void) {
+    setup(); feed("FILE c2 3 - 0 6:Bd.bin 0:\n"); feed("abc");
+    CHECK(strstr(out(), "OK c2 6:Bd.bin\n") != NULL, "saved without a CRC");
+    CHECK(has("Bd.bin"), "the file");
+    setup(); feed("FILE c3 3 -x 0 6:Bd.bin 0:\n");
+    CHECK(strstr(out(), "ERR c3 name bad request") != NULL, "only a lone - means checked");
+}
 static void refusals(void) {
     char l[600];
     setup(); file_line(l, "d1", "x", 1, 0, "../x", "", 0); feed(l);
@@ -669,7 +677,7 @@ static void without_a_queue_nothing_is_remembered(void) {
 }
 int main(void) {
     RUN(hello_and_ping); RUN(list_items); RUN(list_split_across_feeds_and_bad_line_skipped); RUN(one_file);
-    RUN(line_and_data_in_one_feed_then_next_line); RUN(collision); RUN(subfolder_made); RUN(bad_crc);
+    RUN(line_and_data_in_one_feed_then_next_line); RUN(collision); RUN(subfolder_made); RUN(bad_crc); RUN(board_checked_crc);
     RUN(refusals); RUN(write_failure_consumes_data); RUN(zero_length); RUN(meta_and_comment);
     RUN(disconnect_mid_file); RUN(garbage_ignored_overflow_closes); RUN(progress_every_16k);
     RUN(long_path_keeps_comment); RUN(refusals_are_events); RUN(huge_decimal_refused);

@@ -14,6 +14,8 @@
 #include "rom_console.h"
 #include "net_nat.h"   // RN_NAT_AMIGA
 #include "romnet_router.h"
+#include "rom_stream.h"
+#include "pico/critical_section.h"
 #include "wf_log.h"
 
 #define AMIGA_LIVE_MS 10000u   // the Amiga sent a datagram this lately: its driver runs (the floppy's 10 s)
@@ -24,6 +26,16 @@ static __uninitialized_psram("xc") uint8_t s_chunk[AS_UP_RING_BYTES];
 static __uninitialized_psram("xu") as_up_t s_up;
 static __uninitialized_psram("xr") as_req_t s_req;
 static __uninitialized_psram("xt") uint8_t s_ring[AMIGA_TCP_RING_BYTES];
+static __uninitialized_psram("xs") uint8_t s_sring[AMIGA_TCP_RING_BYTES];   // the file channel's line ring
+
+// romnet's file channel (option c): Transfer's protocol over rn_stream.c when a listener answers, else over TCP
+// (rom_stream.h). core0 (the engine) and core1 (the pump: romnet_router.c) share it under a spin lock.
+static rom_stream_t s_stream;
+static rs_dual_t s_dual;
+static critical_section_t s_scs;
+static void s_lock(void) { critical_section_enter_blocking(&s_scs); }
+static void s_unlock(void) { critical_section_exit(&s_scs); }
+static uint32_t s_now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 static amiga_send_t s_send;
 static rom_client_t *s_client;   // its transport's wait hook pumps the chunk going out (pump_hook)
@@ -46,7 +58,7 @@ static bool backed(void *p, size_t n) { return psram_check_address((uint8_t *)p 
 bool rom_xfer_init(rom_client_t *c, const char *const *token) {
     if (s_on) return true;
     if (!psram_is_available() || !backed(s_queue, sizeof s_queue) || !backed(s_chunk, sizeof s_chunk) ||
-        !backed(&s_up, sizeof s_up) || !backed(&s_req, sizeof s_req) || !backed(s_ring, sizeof s_ring)) {
+        !backed(&s_up, sizeof s_up) || !backed(&s_req, sizeof s_req) || !backed(s_ring, sizeof s_ring) || !backed(s_sring, sizeof s_sring)) {
         wf_logf(WF_ERR, "transfer: no PSRAM for its buffers: Transfer over romnet is off");
         return false;
     }
@@ -63,7 +75,13 @@ bool rom_xfer_init(rom_client_t *c, const char *const *token) {
     key_store_hex(raw, s_key_hex);
     wf_logf(WF_INFO, "transfer: board key %.4s%s", s_key_hex, stored ? "" : " (not stored: a new one next boot)");
     s_client = c;
-    amiga_tcp_sock_ops(&s_ops, s_ring);
+    as_ops_t tcp;
+    memset(&tcp, 0, sizeof tcp);
+    amiga_tcp_sock_ops(&tcp, s_ring);
+    critical_section_init(&s_scs);
+    rs_init(&s_stream, s_sring, sizeof s_sring, s_now_ms, s_lock, s_unlock);
+    rs_dual_ops(&s_dual, &s_stream, &tcp, &s_ops);
+    romnet_router_set_stream(&s_stream);
     rom_xfer_http_ops(&s_ops, c, token);
     s_http = s_ops;   // the HTTPS ops, timed (where a transfer's time goes)
     s_ops.fetch_queue = w_queue; s_ops.fetch_chunk = w_chunk; s_ops.post_done = w_done;

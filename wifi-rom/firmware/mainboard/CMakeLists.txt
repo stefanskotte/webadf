@@ -98,14 +98,14 @@ set_source_files_properties(${FLOPPY_SRC}/vendor/monocypher/monocypher.c
 function(wifirom_main_target TGT)
   add_executable(${TGT}
     src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c src/rom_fw.c
-    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/net_nat.c src/tcp_watch.c src/romnet_router.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
+    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/net_nat.c src/tcp_watch.c src/rom_stream.c ${CMAKE_CURRENT_LIST_DIR}/../romnet/rn_stream.c src/romnet_router.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
     src/rom_xfer.c src/rom_xfer_ops.c ${SHARED_XFER}
     ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
     ${SHARED_NET} ${FLOPPY_FW_UPDATE} ${ADAPTER_FW_C}
   )
   add_dependencies(${TGT} wifirom_version adapter_fw)
   # src first: the floppy's directory is searched after this board's own headers.
-  target_include_directories(${TGT} PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated ${ADAPTER_SRC} ${FLOPPY_SRC} ${FLOPPY_FW}
+  target_include_directories(${TGT} PRIVATE src ${CMAKE_CURRENT_LIST_DIR}/../romnet ${CMAKE_CURRENT_BINARY_DIR}/generated ${ADAPTER_SRC} ${FLOPPY_SRC} ${FLOPPY_FW}
                              ${FLOPPY_SRC}/vendor/monocypher)
   target_compile_definitions(${TGT} PRIVATE
     MENU_CONFIG_NO_FLASH   # the adapter's menu_config.c without its flash: the one encoder of the boot menu's blob
