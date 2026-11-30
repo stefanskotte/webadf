@@ -587,6 +587,7 @@ static size_t pump_n;
 static uint8_t pump_a[LINK_TX_MAX];
 static uint32_t pump_alen;
 static link_status_t pump_st;
+static uint32_t pump_gap_us = 120;   // the main board's loop between POLLs (its console loop, the log drain)
 static void pump_timed(void) {
     if (pump_phase == 0) {
         if (now_us < pump_free_at) return;
@@ -618,7 +619,7 @@ static void pump_timed(void) {
         static int deferred_answers;
         bool lose = lose_answer_every && echo.sent && ++deferred_answers % lose_answer_every == 0;
         net_echo_answer(&echo, lose ? LINK_E_TIMEOUT : pump_st, pump_a, pump_alen);
-        pump_free_at = now_us + 120;
+        pump_free_at = now_us + pump_gap_us;
         pump_phase = 0;
     }
 }
@@ -1356,6 +1357,8 @@ typedef struct {
     int ack_drop_every; // the Amiga's ACK lost on the way up every n-th
     uint32_t tf_ns;     // Transfer's 68000 time a byte read (recv, CRC-32, Write), ns (0: none)
     uint32_t ss0;       // ssthresh at the start (0: lwIP's, TCP_SND_BUF)
+    uint32_t poll_gap_us;   // the main board between POLLs (0: the model's 120 us)
+    bool coalesce;      // the driver keeps only the newest pure ACK of those waiting to go up (option a)
     uint32_t cap;       // amiga_tcp's queued bytes at most (0: 4 x 1460)
     uint32_t app_sleep_us;   // net_main's sleep when nothing moved (0: 20 ms)
 } tm_param_t;
@@ -1552,6 +1555,7 @@ static bool tm_up(void *ctx, const uint8_t *d, size_t n) {   // the Amiga's ACK,
 // The receiver (Roadshow)
 static void tm_send_ack(void) {
     TM.pend = 0;
+    if (TP.coalesce && TM.ntxq) TM.ntxq--;   // (option a: the waiting pure ACK replaced by this, cumulative, newer one)
     if (TM.ntxq == 8) return;   // (the driver's queue: never this deep here)
     uint8_t *a = TM.txq[TM.ntxq];
     memset(a, 0, 40);
@@ -1684,6 +1688,7 @@ static void tm_run(const tm_param_t *p) {
     model_class[0] = 12; model_class[1] = 22; model_class[2] = 20;   // the A500+'s measured timings
     r_drops = 0;
     TP = *p;
+    pump_gap_us = TP.poll_gap_us ? TP.poll_gap_us : 120;
     memset(&TR, 0, sizeof TR);
     memset(&TM, 0, sizeof TM);
     tw_reset(&TW);
@@ -1720,6 +1725,7 @@ static void tm_run(const tm_param_t *p) {
     model = false;
     model_class[0] = model_class[1] = model_class[2] = 10;
     pump = NULL;
+    pump_gap_us = 120;
     echo.up_fn = r_up;
 }
 static void tm_print(const char *what) {
@@ -1791,6 +1797,39 @@ static void t_tcp_transfer_model(void) {
     printf("    KB/s: A %lu, B %lu; Transfer at 10/20/30/40/50/60 ms a KB: %lu/%lu/%lu/%lu/%lu/%lu\n", (unsigned long)kb_a,
            (unsigned long)kb_b, (unsigned long)kb_tf[0], (unsigned long)kb_tf[1], (unsigned long)kb_tf[2], (unsigned long)kb_tf[3],
            (unsigned long)kb_tf[4], (unsigned long)kb_tf[5]);
+}
+
+// Bench of b76a82c7 (driver 7e41fa0c): 200 KB in 16385 ms; 1491 sessions of 3759 us average, 0.5 frames each; the
+// sessions 22 ms of interrupts off a KB; the 68000 0% idle; TCP clean (no retransmission), RTT 368 ms average, the
+// Amiga's window never below 65535; 267 ACKs. The model calibrated to it, then the offload options on it.
+static void tm_line(const char *what) {
+    uint32_t all = TR.cpu_us + TR.idle_us + TR.ses_us;
+    printf("    %-44s %3lu KB/s %6lu ms  %4lu sessions %4lu us avg %4lu frames  %5lu us/KB in sessions  idle %2lu%%  RTT %3lu ms  "
+           "ACKs %3lu  win>=%lu\n", what, (unsigned long)TR.kbs, (unsigned long)TR.ms, (unsigned long)TR.sessions,
+           (unsigned long)(TR.sessions ? TR.ses_us / TR.sessions : 0), (unsigned long)TR.frames,
+           (unsigned long)(TR.ses_us / 200u), (unsigned long)(all ? 100ull * TR.idle_us / all : 0),
+           (unsigned long)(TW.n.rtt_n ? TW.n.rtt_sum_ms / TW.n.rtt_n : 0), (unsigned long)TW.n.acks, (unsigned long)TW.n.wnd_min);
+}
+static void t_tcp_calibrate(void) {
+    static const uint32_t gaps[] = {120, 1000, 2000};
+    static const uint32_t rs[] = {20000, 30000};
+    for (int g = 0; g < 3; g++)
+        for (int r = 0; r < 2; r++) {
+            tm_param_t p = {.file = 200u * 1024u, .https_us = 300000, .rs_us = rs[r], .wake_us = 1300, .wnd = 65535,
+                            .ack_every = -1, .ss0 = 1072, .poll_gap_us = gaps[g]};
+            tm_run(&p);
+            char w[64];
+            snprintf(w, sizeof w, "POLL gap %lu us, Roadshow %lu ms a seg", (unsigned long)gaps[g], (unsigned long)rs[r] / 1000);
+            tm_line(w);
+        }
+    // Options on the same footing (POLL gap 1 ms, Roadshow and Transfer 30 ms a segment ~ 57 ms a KB: the bench's
+    // 54 ms a KB outside the sessions)
+    tm_param_t q = {.file = 200u * 1024u, .https_us = 300000, .rs_us = 30000, .wake_us = 1300, .wnd = 65535, .ack_every = -1,
+                    .ss0 = 1072, .poll_gap_us = 1000};
+    tm_run(&q); tm_line("as the bench");
+    q.coalesce = true; tm_run(&q); tm_line("(a) the driver coalesces pure ACKs");
+    q.coalesce = false; q.rs_us = 30000 - 25u * 536u; tm_run(&q); tm_line("(b) no CRC-32 on the Amiga (25 ms a KB less)");
+    q.coalesce = true; tm_run(&q); tm_line("(a) + (b)");
 }
 
 static void t_e2e_echo(void) {
@@ -1889,6 +1928,7 @@ int main(void) {
         {"a session ends by its hard end (9 ms) even with the main board answering nothing; its phases kept for INFO", t_session_hard_end},
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
+        {"the model calibrated to bench b76a82c7, and the offload options on it", t_tcp_calibrate},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
