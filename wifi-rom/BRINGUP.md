@@ -903,6 +903,8 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   while a listener is heard, the engine stands by (as_set_standby: it lets go only once no file moves), and the next
   connect takes the stream; at most once a minute (RS_MOVE_MS). The server's standby is reported as before (the move
   isn't). Also: rs_listener said no in the millisecond a LISTEN came on an even ms (heard_ms = now | 1, unsigned
-  difference wrapped); signed now. Host: test_stream_e2e step 4; all main-board tests; the firmware builds. Not yet
-  flashed or benched: expected with romnet0 up at boot, `rom xfer stats` "Transfer reached over it" within ~10 s of
-  TCP connecting, and the 200 KB copy at the stream's ~23 KB/s.
+  difference wrapped); signed now. Host: test_stream_e2e step 4; all main-board tests.
+  - Bench 2026-12-01 (main board 7c651a37, driver ef107b7a, romnet0 and eth0 up at boot, eth0 then taken down): the
+    board took Transfer over the stream ("Transfer reached over it", rx c); the 200 KB file in 8.6 s, 23 KB/s, 0 TCP
+    segments. After a main board restart: rx u for ~40 s (no listener heard yet), then the stream again on its own.
+    Neither run connected over TCP first, so the move itself (TCP -> stream) is checked on the host only so far.
