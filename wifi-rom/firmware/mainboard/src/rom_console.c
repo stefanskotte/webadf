@@ -246,7 +246,7 @@ static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t 
 static bool net_enable(int port, bool quiet) {
     link_hello_t h;
     link_status_t s = link_hello(port, &h);
-    for (int k = 0; (s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && k < 20; k++) {
+    for (int k = 0; (s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && k < 3; k++) {   // (adapter_link.c drains too)
         net_echo_reset(&s_echo, port);
         s_echo.up_fn = drop_up;
         (void)net_echo_step(&s_echo, echo_xfer, &s_echo.port);

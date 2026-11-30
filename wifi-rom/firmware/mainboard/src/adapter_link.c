@@ -11,6 +11,8 @@
 #include "hardware/spi.h"
 #include "pico/sync.h"
 #include "pico/time.h"
+#include "pico/platform.h"
+#include "romnet_proto.h"
 
 #define FRAME_MAX   1100          // the largest request: WRITE_DATA, 6 + 1024 bytes
 _Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= LINK_ADAPTER_RX_MAX, "a full LIB_PAGE must fit");
@@ -99,8 +101,13 @@ bool link_lock(uint32_t ms) {
 
 void link_unlock(void) { recursive_mutex_exit(&s_lock); }
 
+// The console's core waits for the link at most this long (the other core may hold it for a whole upload): it answers
+// "link in use" rather than going silent (bench 6af5bcd8).
+#define CONSOLE_LOCK_MS 1000u
+static bool lock_call(void) { return link_lock(get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX); }
+
 bool link_powered(int port) {
-    link_lock(UINT32_MAX);
+    if (!lock_call()) return true;   // (the other core has it: say powered, the call itself then waits or says busy)
     adc_select_input(PORTS[port].vsense_gpio - ADC_BASE_PIN);
     bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
     link_unlock();
@@ -179,12 +186,30 @@ static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t
     return LINK_OK;
 }
 
+// An UP the adapter holds for a NET POLL, taken by one and let go (link_call_drained, link_retry.h): the first POLL's
+// answer carries it, the second acknowledges it (its sequence + 1). No DOWN in either; the data dropped.
+typedef struct { int port; const uint8_t *req; size_t n; uint8_t *out; size_t max, *got; uint32_t ready_ms; } one_call_t;
+static link_status_t one_attempt(void *ctx) {
+    one_call_t *c = ctx;
+    return call_locked(c->port, c->req, c->n, c->out, c->max, c->got, c->ready_ms);
+}
+static void one_drain(void *ctx) {
+    one_call_t *c = ctx;
+    uint8_t q[6] = {RN_LINK_CMD, RN_LINK_POLL, 0, 0, 0, 0};
+    static uint8_t a[8 + RN_MTU];
+    size_t got = 0;
+    if (call_locked(c->port, q, sizeof q, a, sizeof a, &got, 200) != LINK_OK || got < 4 || !(a[0] & RN_NF_UP)) return;
+    q[2] = (uint8_t)(a[1] + 1);
+    (void)call_locked(c->port, q, sizeof q, a, sizeof a, &got, 200);
+}
+
 static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
                              uint32_t ready_ms) {
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
-    link_lock(UINT32_MAX);
-    link_status_t s = call_locked(port, req, n, out, max, got, ready_ms);
+    if (!lock_call()) return LINK_E_BUSY_LOCAL;
+    one_call_t c = {port, req, n, out, max, got, ready_ms};
+    link_status_t s = link_call_drained(one_attempt, one_drain, &c, req[0] == RN_LINK_CMD);
     if (lc_result(&s_clock[port], s))
         printf("link %c: %u failures in a row at SCK %u kHz (last: %s): back to %u kHz for this adapter\n", 'A' + port,
                LC_FALLBACK_AFTER, LINK_SCK_FAST / 1000u, link_status_str(s), LINK_SCK_SLOW / 1000u);

@@ -129,7 +129,28 @@ static void test_upload_waits_busy(void) {
     CHECK(u.frames_ok == 0 && u.slept == LINK_BUSY_WAIT_MS);
 }
 
+// Bench 6af5bcd8: an adapter from before c71534f7's fix holds an UP for a POLL and answers everything else BUSY; the
+// router is off and the Amiga's driver sends a new UP every ~100 ms. One drain (a NET POLL that takes it and lets it
+// go) gets the next command through, so the watch, the update and the console aren't starved.
+typedef struct { bool up_held; int tries, drains; } old_adapter_t;
+static link_status_t old_attempt(void *ctx) { old_adapter_t *a = ctx; a->tries++; return a->up_held ? LINK_E_BUSY : LINK_OK; }
+static void old_drain(void *ctx) { old_adapter_t *a = ctx; a->drains++; a->up_held = false; }
+static void test_drained(void) {
+    old_adapter_t a = {true, 0, 0};
+    CHECK(link_call_drained(old_attempt, old_drain, &a, false) == LINK_OK && a.drains == 1 && a.tries == 2);
+    // within one link_retry_busy too: the menu's HELLO says no (it is BUSY as well), the drained try answers
+    for (int k = 0; k < 10; k++) {   // ten commands, a new UP held before each (the driver keeps sending)
+        a.up_held = true;
+        CHECK(link_call_drained(old_attempt, old_drain, &a, false) == LINK_OK);
+    }
+    CHECK(a.drains == 11);
+    // NET's own commands are never drained (the POLL is the drain)
+    old_adapter_t n = {true, 0, 0};
+    CHECK(link_call_drained(old_attempt, old_drain, &n, true) == LINK_E_BUSY && n.drains == 0);
+}
+
 int main(void) {
+    test_drained();
     test_upload_waits_busy();
     fake_t f;
 

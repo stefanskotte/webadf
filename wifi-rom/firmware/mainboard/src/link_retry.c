@@ -28,3 +28,10 @@ link_status_t link_retry_busy(const link_retry_t *r) {
         }
     }
 }
+
+link_status_t link_call_drained(link_status_t (*attempt)(void *ctx), void (*drain)(void *ctx), void *ctx, bool is_net) {
+    link_status_t s = attempt(ctx);
+    if (s != LINK_E_BUSY || is_net) return s;
+    drain(ctx);
+    return attempt(ctx);
+}

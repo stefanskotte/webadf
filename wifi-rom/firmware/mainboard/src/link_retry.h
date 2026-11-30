@@ -41,3 +41,10 @@ link_status_t link_retry_busy(const link_retry_t *r);
 // firmware (link_fw_call) the same way: FW_BEGIN (0x13) LINK_WAIT_LONG per try (no compaction) and LINK_BUSY_WAIT_MS for
 // the menu; FW_DATA, FW_END and FW_BOOT as WRITE_DATA; FW_INFO (0x17) as FW_BEGIN (the caller caps both).
 void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms);
+
+// One exchange with an adapter that may hold an UP for a NET POLL (bench 6af5bcd8: an adapter from before c71534f7's fix
+// answers every other command BUSY while it holds one, and with the router off nothing POLLs, while the Amiga's driver
+// sends a new one every ~100 ms: the watch, the adapter's firmware upload and the console all starved). A BUSY to anything
+// but NET: drain (a NET POLL takes the UP and lets it go, dropped), then the command once more. The rest of the BUSY
+// handling (the menu, compacting) is link_retry_busy's, around this.
+link_status_t link_call_drained(link_status_t (*attempt)(void *ctx), void (*drain)(void *ctx), void *ctx, bool is_net);

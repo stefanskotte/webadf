@@ -806,3 +806,14 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Host: the adapter with the router off and the driver sending UPs (every command answered, NET STATS, then the router
     on); the console against an adapter BUSY until a POLL (net on gets through; the saved setting turns it on at the idle
     pass after a "restart").
+- Bench of 6af5bcd8 (adapter still b76a82c7, the Amiga sending UPs): the main board's console silent, the card saying
+  the adapter wasn't answering. 6af5bcd8 carries new adapter firmware (the fix), so core0 began staging it; it holds the
+  link for the whole upload, and the old adapter answered every frame BUSY (an UP held, the router off, no POLL). Core1's
+  console waited on the link for ever. (The 7th flash sector is free on this board: the partitions end at 8224 KB of 16
+  MB; the stores are the 1st-6th and the 8th from the top.) Now:
+  - Every exchange (adapter_link.c) that gets BUSY drains once: a NET POLL takes the held UP and a second lets it go
+    (dropped), then the command goes again (link_call_drained). The watch, the update, HELLO and the console get through
+    an old adapter in that state. The drain's two POLLs are checked byte for byte against the adapter's code
+    (test_romnet).
+  - The console's core waits for the link at most 1 s, then says "link in use" (LINK_E_BUSY_LOCAL) instead of going
+    silent while core0 holds it.

@@ -2134,6 +2134,19 @@ static void t_link_answers_with_up_held_and_no_poller(void) {
     link_poll();
     CHECK(link_stub_ready && lb.tx[3] == 0);
     { uint32_t len = lb.tx[0] | lb.tx[1] << 8; link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len); link_poll(); }
+    // The main board's drain (adapter_link.c one_drain, for an adapter before this fix): its two POLLs, byte for byte,
+    // take a held UP and let it go
+    CHECK(open_session() && up(11, pattern, 40, false) == (RN_ST_UPOK | 11) && lock() && R->up_held);
+    {
+        uint8_t dq[6] = {RN_LINK_CMD, RN_LINK_POLL, 0, 0, 0, 0};
+        memcpy(lb.rx, dq, 6); link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 6; link_poll();
+        CHECK(link_stub_ready && lb.tx[3] == 0 && (lb.tx[4] & RN_NF_UP) && lb.tx[5] == 11);
+        uint32_t len = lb.tx[0] | lb.tx[1] << 8; link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len); link_poll();
+        dq[2] = 12;
+        memcpy(lb.rx, dq, 6); link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 6; link_poll();
+        CHECK(link_stub_ready && lb.tx[3] == 0 && !R->up_held);
+        len = lb.tx[0] | lb.tx[1] << 8; link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len); link_poll();
+    }
     // The router on (the main board POLLs): the next UP goes through as ever
     CHECK(open_session() && up(10, pattern, 40, false) == (RN_ST_UPOK | 10));
     CHECK(mb_poll(0, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP));
