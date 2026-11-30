@@ -414,3 +414,12 @@ pattern back from a 2 KB receive window the adapter refills, then RESET + JMP ba
   receive 198 K words/s = **396 KB/s**, late 0 in every phase, longest time away from the log 62 us, 0 stray reads;
   the Amiga back at its Kickstart screen after each run. The socket is not romnet's limit; the link (66 KB/s) and the
   68000's TCP/IP stack are (phase 2 on).
+
+**Adapter update cut midway (2026-11-30, A500+; wifirom#22).** Adapter on rom-0.2.2 (current). The main board was given
+a build that carries another adapter image (the romnet spike's): the adapter went "due" at 02:12:55 and the copy into
+its idle slot started (a whole copy took ~30 s earlier tonight); at 02:13:13 the main board was put into BOOTSEL (the
+link cut), then the rom-0.2.2 backup restored. The adapter carried on serving throughout (its read counter went on
+from 78 M to 370 M: no restart), still runs 0.2.2+g399e1983, and the main board reports it "A current, B -" with
+nothing due; the Amiga stayed at its Kickstart screen. The half-written idle slot is never started (FW_END never came).
+Caveat: the main board doesn't log copy progress, so "midway" rests on the timing (18 s into a ~30 s copy). The 2 late
+reads counted since 02:11:27 come from "Update adapters now" (the adapter restarts under a running Amiga), before the cut.
