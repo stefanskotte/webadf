@@ -346,3 +346,88 @@ AmiTCP config never changes.
     (a ping of 10.42.0.1 end to end).
 - **Bench:** the install ADF in the drive, `rom net on`, then `romnettest ping 10.42.0.1`, `ping 8.8.8.8`, and DNS and
   HTTP from AmiTCP.
+
+### Transfer and NET: (owner's direction 2026-11-30; webadf#9)
+romnet's file access to and from the web app goes through **NET:**, as PaulaNET's does: Transfer on the Amiga, the
+board under NET: on the Files page (Queue, the Amiga's volumes with Read and Write, the trust key). There is no
+romnet-specific web UI for files. Joining the two networks into one is webadf#9; phase 4 is built so that it fits.
+
+**How PaulaNET does it** (docs/amiga-networking.md; wifi-floppy/firmware/src/amiga_send.c, amiga_tcp.c):
+- Transfer listens on the Amiga.
+- The board's own lwIP opens a TCP connection to the Amiga's address (amiga_tcp.c, the raw API) and runs Transfer's
+  protocol over it (amiga_send.c: pure, and the protocol engine).
+- The board relays to the server's Transfer API over HTTPS (device_client).
+- The web app sees a board with a Queue, the volumes and a key.
+
+**What phase 4 builds for it:**
+- **The link is a netif of the board's own stack** (romnet_router.c `rn0`): 10.42.0.1/30, no ARP.
+  - What lwIP sends to 10.42.0.2 goes down the link; what the Amiga sends to 10.42.0.1 comes up into lwIP.
+  - The exceptions are DNS and a ping of the gateway, which are the router's. net_nat.c returns NAT_LOCAL for them
+    (host-tested).
+  - So the board's TCP reaches the Amiga exactly as on PaulaNET. Transfer runs unchanged over romnet: AmiTCP sees an
+    ordinary TCP connection from 10.42.0.1.
+- **Nothing is invented in parallel:** no new file protocol, no new server API, no new UI.
+
+**Shared with the WiFiFloppy, as they are:**
+- Transfer (the Amiga program, tools/receive).
+- Its protocol and the board's engine for it (amiga_send.c).
+- The TCP side (amiga_tcp.c, given 10.42.0.2 as the Amiga's address).
+- The server's Transfer API and the NET: device model, Queue and trust key.
+
+**Left for webadf#9:**
+- Building amiga_send.c and amiga_tcp.c into the wifirom main board, with their pcb and PSRAM budgets.
+- The server knowing a wifirom board as a NET: device (its kind, its row under NET:, its key).
+- Putting Transfer on romnet's install disk (the pinned binary, as the PaulaNET disk does).
+- The two networks sharing one settings and status path.
+
+### What reusing PaulaNET/Transfer costs over romnet (owner's ruling 2026-11-30: reuse it unless it hurts)
+A model against the transport's measured ~101 KB/s each way (bench 3b, R = 103,000 B/s). The inputs are from the
+code: wifi-floppy amiga_send.h, the PaulaNET phase-4 spec's D2, lwipopts.h.
+
+**The protocol itself costs nothing material:**
+- Transfer's control traffic is a few lines a file (FILE, GO, OK, PUT, TAKE, MORE, END).
+- Its data is raw bytes in 16 KB chunks.
+- Uploads run within a 32 KB credit, so the next chunk is sent while the board posts the last.
+
+**What does cost something:**
+1. **TCP at the link's MTU (any TCP over romnet, not Transfer's).** 40 bytes of headers in every 576-byte datagram is
+   7 %, so ~94 KB/s of payload. The Amiga's ACKs are small UP frames, about 95 a second at full speed, roughly 13 % of
+   the UP side's frame capacity; they share sessions with the data.
+   - **Fix (later, both networks gain nothing from it):** a bigger RN_MTU needs a bigger link send buffer on the
+     adapter, which has no USB RAM to spare.
+2. **Web to Amiga: the board fetches a chunk, then forwards it, then fetches the next (D2).** The chunk is written to
+   lwIP's TCP, which queues at most TCP_SND_BUF = 8 x 1460 = 11,680 bytes. So the next HTTPS fetch can start only once
+   all but 11,680 bytes of the chunk are on the link, and the fetch and the link overlap by at most 11,680 / R =
+   113 ms.
+   - **Model:** rate = 16384 / (t_fetch + 16384 / R - min(t_fetch, 113 ms)), where t_fetch is the server's turnaround
+     for a 16 KB ranged GET.
+
+     | t_fetch | Rate |
+     |---|---|
+     | up to 113 ms | 101 KB/s (no cap) |
+     | 150 ms | 84 KB/s |
+     | 200 ms | 65 KB/s |
+     | 300 ms | 46 KB/s |
+
+   - **The cap is real only if the server's chunk turnaround is over ~113 ms.** The floppy's log can show it: the time
+     between its chunk GETs. That is to be measured on the bench before anything changes.
+   - **The smallest change that removes it, and helps PaulaNET too:** let a whole chunk queue at once. Either
+     `TCP_SND_BUF >= 16 KB` (lwIP's heap, used only while a chunk drains), or fetch chunk k+1 into PSRAM while chunk k
+     drains (the floppy already has a PSRAM ring for uploads). Then rate = 16384 / max(t_fetch, 16384 / R): no cap up
+     to t_fetch = 158 ms on romnet, and on PaulaNET (47.5 KB/s, 345 ms a chunk) the fetch hides entirely.
+   - **Not done now:** webadf#9 makes it, with the measurement.
+3. **Amiga to web (uploads):** already overlapped by the 32 KB credit: rate = min(R, 16384 / t_post), no cap up to
+   t_post = 158 ms.
+4. **The board's CPU:**
+   - On the floppy, amiga_send.c runs on core1 beside its HTTPS client. On the wifirom main board the HTTPS connection
+     is core0's (net_main.c), so amiga_send.c belongs there, with the cloud poll it already shares the connection with
+     (one HTTPS request per as_step).
+   - The romnet pump stays on core1, which spends its time waiting on SPI.
+   - TLS at ~100 KB/s is a small part of an RP2350 core (mbedTLS AES-GCM runs at MB/s).
+   - **No contention, no change.**
+5. **The device's polling:** one session per VBL takes up to RX_MAX = 8 datagrams down (4.6 KB / 20 ms = 230 KB/s),
+   above the transport's rate. No cap.
+
+**Verdict:** reuse PaulaNET's Transfer path as it is. The one place it can cap romnet is (2), and only if the server's
+chunk turnaround is over ~113 ms. The fix is a change to the shared path (a whole chunk queued, or the next one
+prefetched) that helps PaulaNET as much, not a romnet-only path.
