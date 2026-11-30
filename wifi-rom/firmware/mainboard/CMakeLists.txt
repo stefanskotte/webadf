@@ -92,7 +92,7 @@ set_source_files_properties(${FLOPPY_SRC}/vendor/monocypher/monocypher.c
 function(wifirom_main_target TGT)
   add_executable(${TGT}
     src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c src/rom_fw.c
-    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
+    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
     ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
     ${SHARED_NET} ${FLOPPY_FW_UPDATE} ${ADAPTER_FW_C}
   )

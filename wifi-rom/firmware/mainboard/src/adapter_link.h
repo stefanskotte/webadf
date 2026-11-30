@@ -21,6 +21,7 @@
 #define LINK_PROTO_PAGE 5   // ... the want's kind (a fetch, or a page of the ROM: library for the menu's folder: LIB_PAGE)
 #define LINK_PROTO_FW   6   // ... and FW_BEGIN/DATA/END/BOOT (the adapter's own firmware, A/B slots), HELLO's fw byte
 #define LINK_PROTO_STAGE 7  // ... FW_END stages (taken at the adapter's next power-on), FW_INFO, HELLO fw bits 4-5
+#define LINK_PROTO_NET  9   // ... NET (romnet phase 3: a session's frames, adapter romnet_proto.h)
 #define LINK_PROTO_STREAM 8 // ... LINKTEST (the link's self-test, adapter link_test.h), and SCK up to LINK_SCK_FAST_MAX
 #define LINK_PHASE_MENU 6   // HELLO's phase while the boot menu runs (romswitch.h ROMSWITCH_*)
 enum { LINK_PORT_A = 0, LINK_PORT_B = 1 };

@@ -332,12 +332,31 @@ static void test_linkspeed(void) {
     CHECK_HAS(out, "has no LINKTEST (link protocol 7, needs 8)");
 }
 
+static void test_netecho(void) {
+    setup();
+    hello_proto = 9;
+    run("rom netecho on");
+    CHECK_HAS(out, "rom A: netecho on");
+    CHECK(rom_console_busy());
+    run("rom netecho stats");
+    CHECK_HAS(out, "rom A: netecho on: 0 polls");
+    run("rom netecho off");
+    CHECK(!rom_console_busy());
+    hello_proto = 8;
+    run("rom b netecho on");
+    CHECK_HAS(out, "has no NET (link protocol 8, needs 9)");
+    CHECK(!rom_console_busy());
+    run("rom netecho maybe");
+    CHECK_HAS(out, "usage: rom [a|b] netecho on|off|stats");
+}
+
 int main(void) {
     test_arrange();
     test_read();
     test_menu_get();
     test_netspike();
     test_linkspeed();
+    test_netecho();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

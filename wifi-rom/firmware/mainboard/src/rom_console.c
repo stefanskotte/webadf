@@ -8,6 +8,7 @@
 #include "crc32.h"
 #include "fw_version.h"
 #include "link_stream.h"
+#include "net_echo.h"
 #include "menu_config.h"
 #include "pico/time.h"
 
@@ -186,6 +187,56 @@ static void cmd_linkspeed(int port, const char *p) {
     link_set_sck(port, 0);   // back to the port's own clock (link_clock.h)
 }
 
+// rom netecho: romnet phase 3's echo endpoint (net_echo.h), pumped from the console's loop (rom_console_idle).
+static net_echo_t s_echo;
+#define NETECHO_POLL_MS 200   // a POLL with a DOWN frame waits for the Amiga to take it: a few ms
+
+static void cmd_netecho(int port, const char *p) {
+    while_spaces(&p);
+    if (!strcmp(p, "on")) {
+        link_hello_t h;
+        link_status_t s = link_hello(port, &h);
+        if (s) { report(port, s); return; }
+        if (h.proto < LINK_PROTO_NET) {
+            printf("rom %c: netecho: the adapter's firmware has no NET (link protocol %u, needs %u)\n", 'A' + port, h.proto,
+                   LINK_PROTO_NET);
+            return;
+        }
+        net_echo_reset(&s_echo, port);
+        s_echo.on = true;
+        printf("rom %c: netecho on: every frame the Amiga sends comes back\n", 'A' + port);
+    } else if (!strcmp(p, "off")) {
+        s_echo.on = false;
+        printf("rom %c: netecho off\n", 'A' + port);
+    } else if (!strcmp(p, "stats") || !*p) {
+        printf("rom %c: netecho %s: %lu polls, %lu frames echoed (%lu delivered), %lu again, %lu bad CRC, %lu refused, %lu link errors\n",
+               'A' + port, s_echo.on ? "on" : "off", (unsigned long)s_echo.polls, (unsigned long)s_echo.ups,
+               (unsigned long)s_echo.downs, (unsigned long)s_echo.dups, (unsigned long)s_echo.upbad,
+               (unsigned long)s_echo.refused, (unsigned long)s_echo.errors);
+        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[32];
+        size_t got;
+        link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
+        if (s || got < 30) { printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "short answer"); return; }
+        uint32_t v[7];
+        for (int i = 0; i < 7; i++) v[i] = a[4 * i] | a[4 * i + 1] << 8 | a[4 * i + 2] << 16 | (uint32_t)a[4 * i + 3] << 24;
+        printf("rom %c: adapter: %lu knocks, %lu sessions, %lu up (%lu bad), %lu down (%lu bad), %lu stray reads\n",
+               'A' + port, (unsigned long)v[0], (unsigned long)v[1], (unsigned long)v[2], (unsigned long)v[3],
+               (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6]);
+    } else {
+        printf("usage: rom [a|b] netecho on|off|stats\n");
+    }
+}
+
+static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    return link_call_ms(*(const int *)ctx, req, n, out, max, got, NETECHO_POLL_MS);
+}
+
+void rom_console_idle(void) {
+    if (s_echo.on) net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+}
+
+bool rom_console_busy(void) { return s_echo.on; }
+
 static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
 
 // rom arrange: the menu order by list index (images not named follow in store order) and, with --default, the
@@ -286,6 +337,7 @@ static const char HELP[] =
     "rom [a|b] menu              restart the running Amiga into the ROM menu\n"
     "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
     "rom [a|b] linkspeed [kb] [mhz]  the link's self-test: kb KB each way (default 256) at SCK mhz (default 4)\n"
+    "rom [a|b] netecho on|off|stats  romnet: return every frame the Amiga sends (romnettest), and the counts\n"
     "rom [a|b] netspike [kb]     romnet's transport spike: kb KB each way (default 64), checked and timed;\n"
     "                            the running Amiga restarts afterwards\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
@@ -343,6 +395,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "menu-get", 8) && (p[8] == ' ' || p[8] == 0)) cmd_menu_get(port);
     else if (!strncmp(p, "netspike", 8) && (p[8] == ' ' || p[8] == 0)) cmd_netspike(port, p + 8);
     else if (!strncmp(p, "linkspeed", 9) && (p[9] == ' ' || p[9] == 0)) cmd_linkspeed(port, p + 9);
+    else if (!strncmp(p, "netecho", 7) && (p[7] == ' ' || p[7] == 0)) cmd_netecho(port, p + 7);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

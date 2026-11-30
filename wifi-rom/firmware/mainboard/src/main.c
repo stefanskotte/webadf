@@ -117,7 +117,8 @@ static void console_main(void) {
             sleep_ms(50);
             net_reboot_now();
         }
-        int ch = getchar_timeout_us(5000);
+        rom_console_idle();   // romnet's echo, when on (rom_console.h)
+        int ch = getchar_timeout_us(rom_console_busy() ? 100 : 5000);
         if (ch == PICO_ERROR_TIMEOUT) continue;
         sc_cmd_t cmd;
         if (sc_feed_char(&sc, ch, &cmd) && cmd.kind != SC_NONE) { wf_action(&cmd); len = 0; continue; }
