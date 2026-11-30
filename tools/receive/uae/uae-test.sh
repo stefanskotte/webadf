@@ -363,6 +363,14 @@ Echo >>Work:s13.log "'"rc=$RC"'"
 Version Work:Transfer >Work:ver.log
 Echo >Work:done done";;
 esac
+# WEBADF_ROMNET_DEV=<romnet.device>: in DEVS:Networks (Work:Devs, assigned beside the disk's): Transfer 2.16 opens its
+# unit 1 and listens on romnet's file channel too; on an emulated Amiga with no wifirom it gets RNS_ERR_NOLINK or, on a
+# Kickstart with room for the overlay, listens while the driver's turns find no adapter. Either way TCP must work as before.
+devs_line=''
+if [ -n "${WEBADF_ROMNET_DEV:-}" ]; then
+  mkdir -p "$work/hd/Devs/Networks"; cp "$WEBADF_ROMNET_DEV" "$work/hd/Devs/Networks/romnet.device"
+  devs_line='DF1:C/Assign >NIL: DEVS: Work:Devs ADD'
+fi
 cat > "$work/hd/S/startup-sequence" <<EOF
 FailAt 21
 DF1:C/MakeDir >NIL: RAM:ENV RAM:T
@@ -374,6 +382,7 @@ If EXISTS DF1:Fonts
   DF1:C/Assign >NIL: FONTS: DF1:Fonts
 EndIf
 DF1:C/Assign >NIL: ENVARC: Work:EnvArc
+$devs_line
 $run_line
 EOF
 cat > "$work/receive.fs-uae" <<EOF

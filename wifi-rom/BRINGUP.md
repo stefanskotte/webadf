@@ -776,3 +776,21 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     the Send box says "To wifirom"; a send (linked-test.txt, 1 KB) arrived.
   - Both boards stay trusted across reboots (keys 2143 and BF59).
   - Not benched yet: "prefer the floppy" making them swap, and the wifirom off with the floppy serving.
+- 2026-11-30, option (c) built: romnet's file channel (the spec's "Option (c)"). Transfer's protocol over a byte
+  stream in romnet frames, no TCP/IP on the Amiga, the board checking each file's CRC-32 so Transfer 2.16 skips its
+  own. The model, on the same link and A500+ costs that give TCP 12-13 KB/s: a 200 KB file at 50 KB/s (HTTPS-bound),
+  47 UPs; 69 KB/s with no HTTPS limit. The model's main board is still the uncalibrated one: `rom xfer stats` now
+  prints the POLL rate and turnaround for that. The safe bench:
+  1. Flash the main board (this branch; the adapter is unchanged). `rom xfer stats` shows "file channel: no listener
+     heard" until step 3.
+  2. On the Amiga, before rebooting, take romnet0 out of the boot (comment out `AddNetInterface
+     DEVS:NetInterfaces/romnet0` in S:User-Startup with a `;`). Then copy the new romnet.device to DEVS:Networks (keep
+     the old one as romnet.device.old) and Transfer 2.16 to SYS:Tools and C:. Reboot.
+  3. By hand: `AddNetInterface DEVS:NetInterfaces/romnet0`, then start Transfer. Its window or Shell says "Listening on
+     port 6800 and on romnet"; within ~10 s `rom xfer stats` says "a listener (Transfer 2.16) heard".
+  4. Send the 200 KB file to the wifirom (to RAM:). `rom xfer stats`: "Transfer reached over it", the file's KB/s, the
+     channel's frames. The file's tcp line shows 0 segments (no TCP for it). Check the file against the original.
+  5. Then an upload (Transfer SEND) and a NET: browse and write over it, and the same with Transfer 2.15 (TCP, as
+     before).
+  6. If all is well, put the User-Startup line back. If the Amiga crashes at step 3, reboot: romnet0 isn't started at
+     boot, and romnet.device.old goes back.

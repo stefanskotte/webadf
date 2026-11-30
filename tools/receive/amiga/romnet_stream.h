@@ -14,7 +14,8 @@
 #define RNS_ERR_CLOSED 64
 #define RNS_ERR_NOLINK 65
 
-int rs_open(void);                 /* 0: listening on romnet (romnet.device is there and can run here); else TCP only */
+int rs_open(void);                 /* 0: listening on romnet; -1: no romnet.device with the channel; -2: it can't run on this
+                                      Kickstart (no room for its overlay). Not 0: TCP only */
 void rs_close(void);
 ULONG rs_sigmask(void);            /* the channel's signal, 0 when closed */
 /* What came since the last call (after a Wait): RS_CONNECTED once a connection opened, RS_DATA with *p and *n (valid

@@ -633,3 +633,36 @@ then only if none is set). The acceptance checklist:
    - Neither found (scenarios 1 and 7: NetProbe run on an emulated 68000 under Kickstart 3.1 and 2.04, finding
      neither): Install asks for each.
 
+### Option (c): romnet's file channel (owner's decision 2026-11-30)
+Transfer's protocol unchanged, its transport replaced on a wifirom. The bench (b76a82c7) put the 68000's time at
+~82 ms a KB at 12 KB/s: romnet's sessions ~28 (per-ACK UPs, each waiting for the board's POLL with interrupts off),
+Roadshow and Transfer ~54 (its CRC-32 alone 19-34). The channel removes both TCP/IP on the Amiga and the ACKs.
+- **Frames:** beside the IP datagrams in the same DOWNs and UPs, told apart by their first byte (RN_STR_TAG 'S'; IPv4's
+  is 0x4N). Header 16 bytes: kind, connection, position, ack, edge (rn_stream.h); 560 bytes of data a frame.
+- **Reliability:** byte positions with go-back. Board to Amiga the link loses nothing (net_echo.c resends until
+  delivered). Amiga to board an UP can be lost after its UPOK (the adapter drops it past RN_HOLD_US); the Amiga goes back
+  after 25 VBLs with no progress. A receiver takes data at its position only.
+- **Flow:** the window is the receiver's free buffer (the Amiga's 16 KB). The Amiga acknowledges only with the window's
+  updates (every 4 KB read), so a 100 KB download costs ~24 UPs against ~130 TCP ACKs.
+- **romnet.device unit 1** (rn_stream_dev.h): LISTEN, ACCEPT, READ, WRITE, CLOSE, UNLISTEN. Its frames take the
+  session's slots after the stack's datagrams, and those not sent are owed again. Those that come down are taken out
+  before the datagrams go to the stack. LISTEN is said again every 10 s while no connection is open.
+- **The board** (rom_stream.c): amiga_send.c's socket ops over the channel. rs_dual_ops uses them when a listener was
+  heard within 35 s, else lwIP's TCP. An older Transfer, an older driver, and the WiFi floppy keep TCP.
+- **The CRC (per file):** on the channel the board computes each file's CRC-32 as it fetches the chunks, and holds
+  back the last chunk if it doesn't match the queue's. FILE says "-" for the CRC, and Transfer 2.16 skips its own.
+  What still guards the bytes: TLS to the board, the link's CRC-32 to the adapter, the frame sum to the Amiga. Lost:
+  the end-to-end check over the board's and the Amiga's own memory and code.
+- **Model:** the same link, sessions and A500+ costs that give TCP 12-13 KB/s. A 200 KB file goes at 50 KB/s
+  (HTTPS-bound: 16 KB a 300 ms fetch) with 47 UPs. With no HTTPS limit it is 69 KB/s; keeping Transfer's CRC gives
+  26 KB/s.
+  - Caveat: the model's sessions are shorter than the bench's for UP-heavy traffic. With few UPs that gap matters less,
+    and `rom xfer stats` now prints the POLL rate to calibrate it.
+- **Proof:**
+  - Host: rn_stream's endpoint (UPs lost, unsent frames, FIN, a new connection, an old one's frame);
+    test_stream_e2e (amiga_send.c and rom_stream.c, rn_stream both sides, Transfer's core on its test disk: the file
+    whole, the board's CRC, none on the Amiga, a mismatch never completes, no listener -> TCP).
+  - Build checks: romnet.device's session check (it caught a compiler-made memcpy: CopyMem, ROM); no libnix
+    arithmetic; no packed structures.
+  - FS-UAE (68000, Kickstart 3.1): Transfer 2.16 with this romnet.device in DEVS:Networks passes every TCP scenario.
+

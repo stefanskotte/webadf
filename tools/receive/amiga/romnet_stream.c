@@ -32,13 +32,13 @@ int rs_open(void) {
     Permit();
     if (OpenDevice((CONST_STRPTR)(loaded ? "romnet.device" : "DEVS:Networks/romnet.device"), RNS_UNIT, (struct IORequest *)r_ctl, 0) != 0) {
         rs_close();
-        return -1;
+        return -1;   /* no romnet.device (or one before 2.16's channel: no unit 1) */
     }
     opened = 1;
     r_acc->io_Device = r_rd->io_Device = r_wr->io_Device = r_ctl->io_Device;
     r_acc->io_Unit = r_rd->io_Unit = r_wr->io_Unit = r_ctl->io_Unit;
     ctl(RNS_CMD_LISTEN);
-    if (r_ctl->io_Error) { rs_close(); return -1; }   /* RNS_ERR_NOLINK: no wifirom's overlay on this Kickstart */
+    if (r_ctl->io_Error) { int e = r_ctl->io_Error; rs_close(); return e == RNS_ERR_NOLINK ? -2 : -1; }   /* -2: no room for romnet's overlay on this Kickstart */
     post(r_acc, RNS_CMD_ACCEPT, NULL, 0); acc_out = 1;
     return 0;
 }
