@@ -13,8 +13,15 @@ DEPS := $(SRC)/rom_report.h $(SRC)/adapter_link.h
 # place, as the firmware does.
 JOBS := $(SRC)/rom_jobs.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
 
-test: $(TESTS)
+test: $(TESTS) xip-check
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+
+# Flash read at XIP_BASE faults from a partitioned (A/B) boot past the running partition: the stores' sectors are
+# read at XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE (bench 6af5bcd8, 939892eb: core1 hard-faulted, the console dead).
+xip-check:
+	@! grep -nE "XIP_BASE[[:space:]]*\+" $(SRC)/*.c ../../../../wifi-floppy/firmware/src/*.c \
+	  || { echo "FAIL: XIP_BASE + an offset above: use XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE"; exit 1; }
+.PHONY: xip-check
 
 test_jobs: test_jobs.c $(COMMON) $(JOBS) $(DEPS) $(SRC)/rom_jobs.h $(SRC)/link_frames.h
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(JOBS)

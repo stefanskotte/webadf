@@ -25,17 +25,27 @@ void net_setting_want(bool on, int port) { net_setting_encode(on, port, s_rec); 
 void net_setting_service(void) {}
 #else
 #include "hardware/flash.h"
+#include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
 #include "pico/flash.h"
 #define NS_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - 7 * FLASH_SECTOR_SIZE)
 
 static volatile bool s_owed, s_want_on;
 static volatile int s_want_port;
 
+// Read once and kept (the console asks every pass; a flash read under core0's flash write would stall it). NOTRANSLATE:
+// from a partitioned (A/B) boot XIP_BASE is the running partition, and the top of flash past it faults (bench 6af5bcd8
+// and 939892eb: core1 hard-faulted at its first idle pass, the USB console dead; key_store.c's note).
+static bool s_read, s_on;
+static int s_port;
 bool net_setting_on(int *port) {
-    bool on = false;
-    *port = 0;
-    if (!net_setting_decode((const uint8_t *)(XIP_BASE + NS_FLASH_OFFSET), &on, port)) return false;
-    return on;
+    if (!s_read) {
+        bool on = false;
+        int p = 0;
+        if (net_setting_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + NS_FLASH_OFFSET), &on, &p)) { s_on = on; s_port = p; }
+        s_read = true;
+    }
+    *port = s_port;
+    return s_on;
 }
 
 void net_setting_want(bool on, int port) { s_want_on = on; s_want_port = port; s_owed = true; }
@@ -54,6 +64,6 @@ void net_setting_service(void) {
     static uint8_t page[FLASH_PAGE_SIZE];
     memset(page, 0xFF, sizeof page);
     net_setting_encode(s_want_on, s_want_port, page);
-    (void)flash_safe_execute(program, page, 1000);
+    if (flash_safe_execute(program, page, 1000) == PICO_OK) { s_on = s_want_on; s_port = s_want_port; }
 }
 #endif

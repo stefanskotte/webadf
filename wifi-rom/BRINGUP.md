@@ -817,3 +817,9 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     (test_romnet).
   - The console's core waits for the link at most 1 s, then says "link in use" (LINK_E_BUSY_LOCAL) instead of going
     silent while core0 holds it.
+- Benches of 6af5bcd8 and 939892eb: the USB console dead from boot (not a byte, the log lines neither), the rest of the
+  board working. Cause: net_setting.c read its sector at XIP_BASE + offset. From a partitioned (A/B) boot XIP_BASE is
+  the running partition, and the top of flash past it faults (key_store.c's note), so core1, which runs the console and
+  drains the log, hard-faulted at its first idle pass. Now it reads at XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE as the other
+  stores do, once (then kept in RAM). The host tests' `make` greps the main board's and the floppy's sources for
+  `XIP_BASE +` and fails on one (it catches 939892eb's line).
