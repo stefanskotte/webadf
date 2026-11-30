@@ -442,3 +442,17 @@ menu-get`: "look: icon layout, notes on, key hints on, colours $05A $FFF $002 $F
 the running one starred. Right x4 scrolled the row (arrows both sides, "ROM 6 of 7": the hidden 3.2 left out), the
 countdown stopped at the first key; Esc: "cancel, restore PASS, 1 run", Kickstart 3.1 came back. Longest render 3380 us,
 longest time off the bus 97 us; late reads 2, both from the adapter switch before the run (as in the cut test).
+
+## 2026-11-30: romnet phase 3 on the A500+: frames both ways under a running AmigaOS (wifirom#6)
+Both boards on 0.2.2+g6650ebb1 (link proto 9), `rom netecho on`, romnettest.adf booted from the WiFiFloppy (Kickstart
+3.1, 512 KB: "overlay at $fffe24, 226 words"). First run (97512a3f) failed: 0 of 200 echoed, and afterwards the
+adapter answered every link command "busy" (a held UP frame blocked the link; the main board's ack counter never
+resynced to a restarted romnettest); only an SWD reset of the adapter freed it (and with the disk in DF0 the reboot ran
+romnettest again and re-locked it). Fixed in 68b58409 / a1b09437 (the link is gated only while a session is open, 1 s
+at most; an untaken UP is dropped at the session's end; the main board acks every UP at once and resyncs on any new
+sequence number). Second run: "200 of 200 frames echoed right, 0 wrong", 6300 ms, 57348 bytes each way, 9102 bytes/s
+each way, PASS. Main board: 200 echoed (197 delivered, 3 refused and resent), 0 again, 0 bad CRC, 5 link errors (all
+retried). Adapter: 201 knocks, 201 sessions, 200 up (0 bad, 0 dropped), 200 down (2 bad, resent), 0 stray reads;
+`rom status` answered throughout; late 1 (from the adapter switch before the run). The OS carried on and the CLI came
+back. The rate is one frame per session (knock, unlock, one UP, one DOWN): streaming several frames per session is
+the next step before a driver (phase 4).
