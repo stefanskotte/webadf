@@ -456,3 +456,24 @@ retried). Adapter: 201 knocks, 201 sessions, 200 up (0 bad, 0 dropped), 200 down
 `rom status` answered throughout; late 1 (from the adapter switch before the run). The OS carried on and the CLI came
 back. The rate is one frame per session (knock, unlock, one UP, one DOWN): streaming several frames per session is
 the next step before a driver (phase 4).
+
+## 2026-11-30: romnet phase 3b on the A500+: streaming, ~102 KB/s each way inside a session (wifirom#6)
+Both boards on e2cd31f9, `rom netecho on`, romnettest.adf from the WiFiFloppy (Kickstart 3.1, 226-word overlay).
+- **First 3b run (4b5fda2b):** `romnettest 500 stream` failed, 374 of 500 echoed right and 126 wrong. Echoes were
+  matched by position, so one echo the main board sent again (its "delivered" answer lost on the link) put every later
+  echo out of step. Also, an UP frame still waiting at a LOCK was dropped. Fixed in e2cd31f9: echoes are matched by
+  frame number, duplicates are ignored, an unechoed frame is resent in the next session, and the driver waits for its
+  last UP to be taken before it locks.
+- **e2cd31f9, `romnettest 100` (a session a frame):** PASS, 100 of 100 echoed right.
+- **e2cd31f9, `romnettest 500 stream`:** PASS, "500 of 500 frames echoed right, 0 wrong, 2 duplicates ignored, in 6
+  sessions".
+- **Main board:** 600 echoed, 600 delivered, 0 again, 0 bad, 0 refused, 0 dropped; 2 link errors, retried.
+- **Adapter:** 108 knocks and 108 sessions; 600 up (0 bad, 0 dropped), 602 down (0 bad); 0 stray reads; late 0.
+- **Rate:** the adapter's session log reads "session locked 504 ms: up 89 bad 0 busy 544, down 90 bad 0" twice: 89 x
+  576 bytes in 0.504 s is about 102 KB/s each way inside a session, as the host model predicted (109-111 KB/s). The
+  "busy" count is the Amiga waiting for its last UP frame to cross the link (the adapter has one send buffer).
+- **The Amiga's own times were wrong:** "1073732 ms ... 26 bytes/s" and "1073739 ms ... 268 bytes/s". romnettest read
+  CIA-B's time-of-day counter, which the OS sets back while it runs; the run's end read 140 ticks before its start, and
+  (2^24 - 140) x 64 us is 1073732 ms. The rate above comes from the adapter's log, not from those lines.
+- **Clock fixed in the next commit:** the whole run is timed by CIA-A's VSYNC count, the time inside sessions by CIA-B
+  (sessions run under Disable()), and a counter that goes backwards is reported, never printed as a time.

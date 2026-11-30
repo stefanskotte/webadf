@@ -754,10 +754,19 @@ static void t_stream_duplicate_echoes(void) {
 }
 
 static void t_hsync_time(void) {
-    // romnettest's clock: CIA-B's 24-bit HSYNC count, 64 us a tick, across its wrap
+    // romnettest's clocks: the CIAs' 24-bit time-of-day counts, across their wrap
+    int ok;
     CHECK(rn_hsync_ms(0, 15625) == 1000);
-    CHECK(rn_hsync_ms(0xFFFF00, 0x000100) == 32);              // 512 ticks across the wrap
-    CHECK(rn_hsync_ms(100, 100 + 7 * 15625u) == 7000);         // 7 sessions of ~1 s: seconds, not the gaps
+    CHECK(rn_hsync_ms(0xFFFF00, 0x000100) == 32);              // 512 HSYNC ticks across the wrap
+    CHECK(rn_tod_ms(0xFFFFF0, 0x000010, 20000, &ok) == 640 && ok);  // 32 VSYNC ticks (CIA-A) across it
+    CHECK(rn_tod_ms(1000, 1000 + 150, 20000, &ok) == 3000 && ok);  // a 3 s run on CIA-A
+    // The bench's 1073732 ms (e2cd31f9): CIA-B 140 ticks BEHIND its start reading (the OS sets it back while it runs).
+    // The old arithmetic made that 2^24 ticks less 140; now it is no time at all.
+    uint32_t t0 = 300, t1 = 160, d = (t1 - t0) & 0xFFFFFFu;
+    CHECK((uint64_t)d * 64 / 1000 == 1073732);
+    CHECK(rn_tod_ms(t0, t1, 64, &ok) == 0 && !ok);
+    CHECK(rn_tod_ms(t0, t1, 20000, &ok) == 0 && !ok);
+    CHECK(rn_tod_ms(0, 0x7FFFFF, 20000, &ok) == 167772140ul && ok);   // the longest: no 32-bit overflow
 }
 
 static void t_e2e_echo(void) {
@@ -842,7 +851,7 @@ int main(void) {
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
-        {"stream: the clock (CIA-B HSYNC count) across its wrap", t_hsync_time},
+        {"stream: the clocks (CIA-A VSYNC, CIA-B HSYNC) across their wrap; a counter set back is no time (bench)", t_hsync_time},
         {"end to end: a main board started late, romnettest run again, no main board then one: in step", t_e2e_restart_and_late_poller},
         {"link: after LOCK, a stray, silence with an UP held and a DOWN waiting: both let go, HELLO and LOG answered", t_link_free_after_any_end},
     };

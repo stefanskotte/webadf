@@ -85,9 +85,17 @@ static inline unsigned long rn_sum_step(unsigned long s, unsigned w) {
     return (unsigned long)b << 16 | a;
 }
 
-// The driver's clock under Disable(): CIA-B's time-of-day counter counts horizontal syncs in hardware (64 us each on
-// PAL, 63.6 on NTSC; 24 bits), whatever the interrupts do (DateStamp stops with them). ms between two readings.
-static inline unsigned long rn_hsync_ms(unsigned long t0, unsigned long t1) { return ((t1 - t0) & 0xFFFFFFul) * 64ul / 1000ul; }
+// The driver's clocks (romnettest). DateStamp stops under Disable(). The CIAs' 24-bit time-of-day counters count in
+// hardware whatever the interrupts do: CIA-B's horizontal syncs (64 us each on PAL), but the OS sets it back while it
+// runs (bench 2026-11-30: a run's end read 140 ticks before its start), so it times only what runs under Disable();
+// CIA-A's vertical syncs (20000 us on PAL), for a whole run. rn_tod_ms: ms between two readings of tick_us ticks; *ok
+// false if the counter went backwards (the difference over half its range: never a time).
+static inline unsigned long rn_tod_ms(unsigned long t0, unsigned long t1, unsigned long tick_us, int *ok) {
+    unsigned long d = (t1 - t0) & 0xFFFFFFul;
+    *ok = d < 0x800000ul;
+    return *ok ? d / 1000ul * tick_us + d % 1000ul * tick_us / 1000ul : 0;   // (in 32 bits, as on the 68000)
+}
+static inline unsigned long rn_hsync_ms(unsigned long t0, unsigned long t1) { int ok; return rn_tod_ms(t0, t1, 64, &ok); }
 
 #define RN_MTU         576        // a frame's data, at most: it goes on the link in one answer (link.h LINK_TX_MAX 600)
 #define RN_DOWN_WAIT_US 30000     // DOWNREQ: how long the adapter waits for the main board's frame

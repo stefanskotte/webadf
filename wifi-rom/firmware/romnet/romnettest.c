@@ -211,12 +211,19 @@ out_nolock:
 
 // ---- stream mode: 576-byte frames, many a session, UP and DOWN interleaved (phase 3b)
 
-// The clock under Disable() (DateStamp stops with the interrupts): CIA-B's time of day, counting horizontal syncs.
-static ULONG hsync(void) {
-    volatile UBYTE *cia = (volatile UBYTE *)0xBFD000;
-    ULONG hi = cia[0xA00], mid = cia[0x900], lo = cia[0x800];   // (reading the high byte latches until the low one)
+// The clocks (romnet_proto.h rn_tod_ms): CIA-B's time of day counts horizontal syncs (64 us), good only under Disable()
+// (the OS sets it back while it runs); CIA-A's counts vertical syncs (20 ms), for a whole run. Each read high byte
+// first (that latches the count until the low byte is read).
+static ULONG tod(ULONG base) {
+    volatile UBYTE *cia = (volatile UBYTE *)base;
+    ULONG hi = cia[0xA00];
+    ULONG mid = cia[0x900];
+    ULONG lo = cia[0x800];
     return hi << 16 | mid << 8 | lo;
 }
+static ULONG hsync(void) { return tod(0xBFD000); }
+static ULONG vsync(void) { return tod(0xBFE001); }
+static ULONG session_ms;   // the time inside the stream's sessions, summed (CIA-B, each one under Disable())
 
 #define WIN 4
 #define MAXN 8192
@@ -267,6 +274,7 @@ static ULONG stream(ULONG n, ULONG *wrong, ULONG *again, ULONG *sessions) {
                 }
             }
         }
+        session_ms += rn_hsync_ms(t0, hsync());
         rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK (else it would be dropped)
         poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
         lock();
@@ -304,7 +312,7 @@ int main(int argc, char **argv) {
     printf("at $%06lx, %u words\n", (unsigned long)(0xF80000UL + 2 * OV), OVN);
     ov_image0 = rd(OV + RN_OV_STATUS);
     ULONG ok = 0, bad = 0, why[5] = {0}, bytes = 0, sessions = 0, again = 0;
-    ULONG t0 = hsync();
+    ULONG t0 = vsync();
     if (streaming) {
         make_frame(0, RN_MTU);
         ok = stream(n, &bad, &again, &sessions);
@@ -319,7 +327,8 @@ int main(int argc, char **argv) {
             if (r == R_NOSESSION && why[R_NOSESSION] >= 5 && ok == 0) { printf("romnettest: giving up\n"); break; }
         }
     }
-    ULONG ms = rn_hsync_ms(t0, hsync());   // (the whole run, sessions and the gaps between: CIA-B, not DateStamp)
+    int clock_ok;
+    ULONG ms = rn_tod_ms(t0, vsync(), 20000, &clock_ok);   // (the whole run: CIA-A's VSYNC count, not DateStamp)
     if (streaming)
         printf("romnettest: %lu of %lu frames echoed right, %lu wrong, %lu duplicates ignored, in %lu sessions\n",
                (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)again, (unsigned long)sessions);
@@ -327,7 +336,11 @@ int main(int argc, char **argv) {
         printf("romnettest: %lu of %lu frames echoed right, %lu wrong (no session %lu, UP %lu, no echo %lu, differs %lu)\n",
                (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)why[R_NOSESSION],
                (unsigned long)why[R_UP], (unsigned long)why[R_DOWN], (unsigned long)why[R_WRONG]);
-    if (!ms) printf("romnettest: CIA-B's time-of-day counter didn't move: no time taken\n");
+    if (!clock_ok) printf("romnettest: CIA-A's time-of-day counter went backwards: no time for the run\n");
+    else if (!ms) printf("romnettest: CIA-A's time-of-day counter didn't move: no time for the run\n");
+    if (streaming && session_ms)
+        printf("romnettest: inside the sessions %lu ms, %lu bytes/s each way\n", (unsigned long)session_ms,
+               (unsigned long)(bytes / session_ms * 1000 + bytes % session_ms * 1000 / session_ms));
     if (ms) printf("romnettest: %lu ms, %lu bytes each way, %lu bytes/s each way\n", (unsigned long)ms,
                    (unsigned long)bytes, (unsigned long)(bytes / ms * 1000 + bytes % ms * 1000 / ms));
     tell(ok + bad, ok, bad);
