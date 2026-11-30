@@ -9,6 +9,9 @@
 #include <stdint.h>
 #include "romnet_proto.h"
 
+// A DOWN the main board says is coming (DOWNSOON), waited for in a budgeted session: 64 us ticks at most a DOWNPOLL.
+#define RN_SOON_TICKS 32u
+
 enum { RNC_OK, RNC_NONE, RNC_BAD, RNC_LOST, RNC_BUSY, RNC_DUP, RNC_PARTIAL };
 
 typedef struct rn_client {

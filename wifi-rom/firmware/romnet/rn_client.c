@@ -168,7 +168,9 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
             c->rd(c, RN_SAY + RN_SAY_DOWNPOLL);
             s = poll_for(c, first, RN_ST_NODOWN, c->budget_on ? 2 : 16);
             if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c)) break;
-            if (c->budget_on && ((int32_t)(c->deadline - c->clk) < (int32_t)(4u * c->down_cost + 8u) || i >= 4)) break;
+            // (bench 731bba27, summed over a 200 KB copy: half a frame a session, the next DOWN still on the link when
+            // ~5 looks, 0.6 ms, gave up; a new session for it costs ~3 ms with the wake and the knock. So up to 2 ms.)
+            if (c->budget_on && ((int32_t)(c->deadline - c->clk) < (int32_t)(4u * c->down_cost + 8u) || c->clk - w0 >= RN_SOON_TICKS)) break;
         }
         clk(c);
         c->t_soon += c->clk - w0;

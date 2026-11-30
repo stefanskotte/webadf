@@ -81,6 +81,9 @@ struct rnbase {
     ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
     // INFO 17-22 from the last window (16 turns) that moved 1 KB or more (bench 634a5cda: `rom xfer stats` after a copy
     // showed the idle after it: 97% idle, and no CPU per KB at all, as that window moved nothing)
+    ULONG acc[12];          // busy_w's sums over the transfer (the windows that moved 1 KB or more), and its idle mark
+    UWORD acc_idle;
+    BOOL acc_full;
     uint16_t busy_w[12];   // (6-11: the cost breakdown, the same window: rn_client.h t_*, the file channel's copies)
     ULONG st_lines;        // the file channel's copies outside the sessions (frames into its buffer, its buffer into
                            // Transfer's reads), lines since the last INFO
@@ -534,20 +537,24 @@ static void task_main(void) {
             uint32_t d_pieces = b->c.pieces - b->last_pieces, d_ses = b->c.sessions - b->last_sessions;
             b->last_rom = b->c.t_rom; b->last_soon = b->c.t_soon; b->last_place = b->c.t_place;
             b->last_pieces = b->c.pieces; b->last_sessions = b->c.sessions;
+            // Summed over the transfer (bench 731bba27: the last window alone was the copy's tail, 16 sessions for 1.3 KB,
+            // and misread its cost): every window that moved 1 KB or more since the driver last went idle, until a sum
+            // would pass 16 bits (then kept as it is: the ratios stay one stretch's)
             if (b->ses_bytes >= 1024 || !b->busy_w[5]) {
-                b->busy_w[6] = (uint16_t)(d_rom > 65535 ? 65535 : d_rom);
-                b->busy_w[7] = (uint16_t)(d_soon > 65535 ? 65535 : d_soon);
-                b->busy_w[8] = (uint16_t)(d_place > 65535 ? 65535 : d_place);
-                b->busy_w[9] = (uint16_t)(b->st_lines > 65535 ? 65535 : b->st_lines);
-                b->busy_w[10] = (uint16_t)(d_pieces > 65535 ? 65535 : d_pieces);
-                b->busy_w[11] = (uint16_t)(d_ses > 65535 ? 65535 : d_ses);
-                b->busy_w[0] = (uint16_t)(b->lat_sum > 65535 ? 65535 : b->lat_sum);
-                b->busy_w[1] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
-                b->busy_w[2] = (uint16_t)(dl > 65535 ? 65535 : dl);
-                b->busy_w[3] = (uint16_t)(df > 65535 ? 65535 : df);
-                // CPU per KB: lines with a session open, and bytes moved (/ 64) (the board divides)
-                b->busy_w[4] = (uint16_t)(b->ses_lines > 65535 ? 65535 : b->ses_lines);
-                b->busy_w[5] = (uint16_t)((b->ses_bytes >> 6) > 65535 ? 65535 : b->ses_bytes >> 6);
+                ULONG v[12];
+                v[0] = b->lat_sum; v[1] = b->lat_n; v[2] = dl; v[3] = df; v[4] = b->ses_lines; v[5] = b->ses_bytes >> 6;
+                v[6] = d_rom; v[7] = d_soon; v[8] = d_place; v[9] = b->st_lines; v[10] = d_pieces; v[11] = d_ses;
+                if (b->acc_idle != b->n_idle) {   // (a new transfer: the driver went idle since the sums began)
+                    b->acc_idle = b->n_idle;
+                    for (int k = 0; k < 12; k++) b->acc[k] = 0;
+                    b->acc_full = FALSE;
+                }
+                BOOL fits = !b->acc_full;
+                for (int k = 0; fits && k < 12; k++) if (b->acc[k] + v[k] > 65535) fits = FALSE;
+                if (fits) for (int k = 0; k < 12; k++) b->acc[k] += v[k];
+                else b->acc_full = TRUE;
+                if (!b->acc[5]) for (int k = 0; k < 12; k++) b->acc[k] = v[k] > 65535 ? 65535 : v[k];   // (one window too big)
+                for (int k = 0; k < 12; k++) b->busy_w[k] = (uint16_t)b->acc[k];
             }
             for (int k = 0; k < 6; k++) w[17 + k] = b->busy_w[k];
             w[23] = b->n_rxdrop; w[24] = b->n_txfail; w[25] = b->c.piece_late;

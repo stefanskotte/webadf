@@ -359,7 +359,7 @@ static void cmd_xfer(int port) {
                     if (now > idle_most) idle_most = now;
                     printf("rom %c: driver: %s: wake latency (signal to turn) %lu us on average, %lu us at most ever; the "
                            "68000 idle %lu loops a frame against %lu at the most seen: %lu%% idle\n", 'A' + port,
-                           dn >= 28 ? "during its last data (16 turns that moved 1 KB or more)" : "lately",
+                           dn >= 28 ? "during its last transfer (its 16-turn windows that moved 1 KB or more, summed)" : "lately",
                            w[18] ? 64ul * w[17] / w[18] : 0ul, 64ul * w[16], (unsigned long)per, (unsigned long)idle_most,
                            (unsigned long)(idle_most ? 100ul * per / idle_most : 0));
                 }
@@ -372,7 +372,7 @@ static void cmd_xfer(int port) {
                     uint32_t kb64 = w[22];   // (bytes / 64)
 #define USKB(l) ((unsigned long)((uint32_t)(l) * 1024u / kb64))   // (64 us lines a KB: lines x 64 x 1024 / (kb64 x 64))
                     uint32_t steps = (uint32_t)w[28] + w[29] + w[30];
-                    printf("rom %c: driver: us a KB in that window: sessions %lu = reading the window %lu + DOWNPOLL and the "
+                    printf("rom %c: driver: us a KB in that transfer: sessions %lu = reading the window %lu + DOWNPOLL and the "
                            "wait for a DOWN said coming %lu + placing partial frames %lu + the rest (opening, closing, UPs, "
                            "handshakes) %lu; the file channel's copies outside the sessions %lu; %u pieces (%lu bytes each), "
                            "%u sessions\n", 'A' + port, USKB(w[21]), USKB(w[28]), USKB(w[29]), USKB(w[30]),
