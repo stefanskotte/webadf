@@ -508,6 +508,24 @@ frames of ACKs.
      The web side and the Amiga side overlap: the rate becomes min(the link, 16 KB / the chunk's turnaround), not one
      after the other.
    - Model, a datagram every 8 ms offered (~68 KB/s): 67 KB/s, no late refusals, Disable() at most 8.4 ms. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+9. **Root cause (bench 634a5cda, still 12 KB/s; wifi-rom/BRINGUP.md has the figures).** The host model now carries TCP:
+   lwIP 2.2's sender and its timers, amiga_tcp's cap, Transfer's engine with its HTTPS fetches, the router's ring, a
+   BSD receiver, and the 68000 shared between the driver's sessions, Roadshow and Transfer.
+   - **TCP loss is ruled out for that file.** ssthresh 1072 with cwnd 15008 after it means ~200 KB acked loss-free
+     since the one RTO-class event, which came while cwnd was at most 2144 (the SYN, or the file's first segments).
+   - **The refusals, aborted reads and link errors lose nothing.** The main board keeps each DOWN until it is
+     delivered.
+   - **What the model needs to reproduce the bench:** 13 KB/s, ~0.7 frames a session, cwnd 15008, ssthresh 1072, rto
+     1500, no retransmissions. It needs one thing: the Amiga spending ~60 ms a KB in Transfer and Roadshow. Then the
+     68000 is ~2% idle and the Amiga's window falls under 1 KB, holding the board back most of the file.
+   - **Why ~60 ms a KB is plausible:** Transfer over PaulaNET was 13-14 KB/s where ftp got 47.5 KB/s on the same
+     link. Transfer's CRC-32 byte loop alone is 108 cycles a byte.
+   - **The link and TCP alone give 50 KB/s here, bounded by HTTPS** (16 KB per 300 ms fetch).
+   - **The bench's "97% idle" and the missing CPU-per-KB line were the idle after the copy.** INFO now reports the
+     last window that moved data.
+   - **The fix points at the Amiga's CPU per KB (Transfer first), not at romnet or TCP.** To be confirmed by the new
+     per-file TCP watch and the driver's in-copy idle share, and by ftp over romnet0 as a control. The model's gain:
+     each 10 ms a KB out of Transfer is +3-7 KB/s at this level, and the ceiling is the 50 KB/s HTTPS bound.
 
 ### Proof
 - Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the

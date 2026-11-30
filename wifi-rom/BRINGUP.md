@@ -687,3 +687,60 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Not done: a "DOWN waiting" flag the driver reads with one ROM read and no session. It would live in the overlay's
     padding, which Kickstart's ROM checksum covers: set during a reset, the boot's checksum would fail. The adapter
     would have to restore the word on the reset's first reads, which it doesn't watch for outside a session yet.
+- Bench of 634a5cda: still 12 KB/s. Root-cause analysis before any further change (no fix to the rate in this round):
+  - **TCP loss is ruled out by the bench's own numbers.** lwIP sets ssthresh = max(min(cwnd, window) / 2, 2 MSS) at a
+    loss or RTO, and above ssthresh grows cwnd by one MSS per cwnd of bytes acked. From ssthresh 1072 to the bench's
+    cwnd 15008 takes ~200 KB acked with no loss between: the whole file. So there was one RTO-class event, while cwnd
+    was at most 2144 (the connection's SYN, where lwIP's cwnd is 1 MSS, or the file's first segments), and none after.
+    That is at most one RTO, 1.5-3 s, not 12 s. The 1500 ms rto is lwIP's floor here (RTT under one 500 ms tick).
+  - **The counted events lose no segment.** The 14 "no session" refusals, the 3 sessions ended without a LOCK and the
+    9 link errors all leave the DOWN with the main board (net_echo.c resends it; the driver drops a duplicate by its
+    sequence number), costing a session's time. An UP dropped at a session's end is an ACK lost (cumulative: harmless).
+    lwIP's "7 dropped" counts segments *into* lwIP, for any connection (TLS's too) that went nowhere, never one sent to
+    the Amiga (now split: bad checksum, no connection).
+  - **"97% idle" and the missing "us per KB" line describe the idle after the copy, not the copy.** INFO's figures were
+    the last 16 turns before `rom xfer stats`; that window moved 0 bytes (hence no per-KB line). So "not CPU-bound"
+    doesn't follow. Now INFO 17-22 come from the last 16 turns that moved 1 KB or more.
+  - **The DOWN phase of 8.6 ms:** one wait for a DOWN's next piece ran its full 50 ticks (3.2 ms) after the budget's
+    86 (136 ticks from the opening is the most a DOWN phase can reach). The next piece normally comes within
+    microseconds of its NEXT. That wait now ends with the budget (8 ticks at least), and the driver counts waits that run
+    out (INFO 25).
+  - **The model with TCP in the loop** (sim/test/test_romnet.c, t_tcp_transfer_model) runs the path as before (the
+    adapter's code, net_echo, the link's timing, rnc_turn at the A500+'s measured costs, the driver's turn pace).
+    Around it: lwIP 2.2's sender as its sources do it (slow start, congestion avoidance, dup ACKs, fast retransmit,
+    the RTO on the 500 ms timer), amiga_tcp's 4 x 1460-byte cap, Transfer's engine on the board (HTTPS 300 ms a 16 KB
+    chunk with prefetch, the 20 ms sleep), the router's 16-deep ring, and a BSD receiver (Roadshow). The 68000 is shared:
+    Roadshow 2 ms a segment and Transfer's time a KB, in what the driver's sessions leave. The board's new TCP watch runs
+    beside it and agrees with the model's TCP counts.
+    - Link and TCP alone: 50 KB/s, bounded by HTTPS (13 x 300 ms). With ssthresh 1072 from the start: the same, and
+      cwnd ends at 15008, the bench's figure.
+    - Losses: even one segment in 12 lost costs only fast retransmits (31 KB/s), and leaves cwnd ~2300 after the file,
+      not the bench's 15008.
+    - **The bench reproduced:** 13 KB/s (14.7 s), 832 sessions with 0.7 frames each, no retransmissions, cwnd 15008,
+      ssthresh 1072, rto 1500, needs the Amiga to spend ~60 ms per KB outside the driver (Transfer and Roadshow). The
+      68000 is then 2% idle, and the Amiga's window falls to ~650 bytes, holding the board back 9 of the 14.7 s.
+      Transfer at 10/20/30/40/50/60 ms a KB: 44/30/23/19/16/13 KB/s.
+    - That figure fits what was known before romnet. Transfer over PaulaNET on an A500 to RAM: got 13-14 KB/s, where
+      ftp over the same link got 47.5 KB/s; a chip-only A600 got 6.5 KB/s. Transfer's CRC-32 loop compiles (-Os) to 108
+      cycles a byte: 15.6 ms a KB at 7.09 MHz, 19-34 ms on chip RAM at the 1.2-2.2x measured for the driver's loops.
+      Its recv and Write copies and Roadshow's own work come on top.
+  - New counters, so the next bench settles it:
+    - `rom xfer stats`, for each file to the Amiga (tcp_watch.c in the router; the lwIP lock held): segments and
+      retransmissions; RTOs (spurious: the Amiga had the data; tail: the last segments lost) and the ms waited for
+      them; fast retransmits; dup ACKs; segments lost to a full ring; time with nothing in flight; the longest wait for
+      an ACK; RTT; and the Amiga's smallest window with the time it held the board back. Also in the log at each file's
+      end.
+    - The driver (romnet.device 7e41fa0c, INFO 28 words; the adapter and the main board read 28): datagrams the stack
+      refused (CopyToBuff failed: lost after the board was told they came), writes that failed, DOWN piece waits that
+      ran out, and the idle share and CPU per KB during the copy. The adapter, main board and driver go together (the
+      STATS layout grew by 8 bytes).
+  - **The model's predictions for that bench:** no retransmissions, no RTO, no dup ACKs, nothing lost to the ring;
+    the Amiga's window down to well under 2 KB and holding the board back most of the file; the 68000 under ~5% idle
+    during the copy. If instead the watch shows RTOs, their kind (spurious or tail) says which way the loss went.
+  - **The fix this points to is on the Amiga, not in romnet:** the 68000's time per KB in Transfer (and Roadshow). Two
+    cheap checks first, with no code: ftp the same 200 KB over romnet0 to RAM: (Roadshow alone, no CRC: the model
+    puts that near the link's rate, far above 12 KB/s), and the same file over PaulaNET (13-14 KB/s before, if the
+    68000 bounds both). Then, by the model, each 10 ms a KB taken out of Transfer is worth +3-7 KB/s at this level
+    (60 -> 50 -> 40 ms a KB: 13 -> 16 -> 19 KB/s). The candidate is the CRC-32's byte loop, which a 68000 assembly loop
+    brings from 108 to about 84 cycles a byte (the 24-cycle shift stays): ~5 ms a KB on chip RAM, ~1.5 KB/s. TCP
+    tuning, the send cap and the RTO would gain nothing: the model has none of them binding.
