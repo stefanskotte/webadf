@@ -117,7 +117,11 @@
 #define MP_TARGET        0x12      // MENU_TG_*, with STATUS DONE (or RESTORE)
 #define MP_LEN           0x14      // the region's length in bytes (MENU_LEN, or BANNER_HR_LEN): backed up and restored
 #define MP_MODE          0x16      // MENU_MODE_*: what the screen is
-#define MP_WORDS         12
+#define MP_COL0          0x18      // the menu's colours, $RGB, loaded into COLOR00-03 as the display goes on: the
+#define MP_COL1          0x1A      // config's look (menu_config.h), the defaults without one (the banner has its own)
+#define MP_COL2          0x1C
+#define MP_COL3          0x1E
+#define MP_WORDS         16        // (room to BANNER_FINAL: 256 words)
 
 #define MENU_ST_OK       0x600D    // backup confirmed: the screen is drawn, the 68000 may write RAM
 #define MENU_ST_BAD      0xBAD5    // the backup didn't check: RAM must stay untouched
