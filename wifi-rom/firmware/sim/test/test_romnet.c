@@ -2105,6 +2105,41 @@ static void t_link_free_after_any_end(void) {
     }
 }
 
+// Bench c71534f7: the main board rebooted (the router off: nothing POLLs) while the Amiga's driver kept sending UPs. Each
+// UP kept past its LOCK answered every other command BUSY, a new one every ~100 ms, so `rom net on` never got through.
+// Now a command lets the held UP go and is answered; NET STATS too; and the router then comes on and moves frames.
+static void t_link_answers_with_up_held_and_no_poller(void) {
+    setup(0);
+    fill(pattern, RN_MTU, 5);
+    for (int k = 0; k < 5; k++) {   // the driver's turns: an UP each, its LOCK, no POLL from the main board
+        CHECK(open_session());
+        CHECK(up((uint8_t)k, pattern, 40, false) == (RN_ST_UPOK | k) && R->up_held);
+        CHECK(lock() && R->up_held);
+        uint8_t hello = 0x01;   // HELLO (what `rom net on` asks first), with the UP still held
+        memcpy(lb.rx, &hello, 1);
+        link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 1;
+        link_poll();
+        CHECK(link_stub_ready && lb.tx[3] == 0);   // answered, not BUSY
+        uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+        link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+        link_poll();
+        CHECK(!R->up_held);   // (let go: counted dropped)
+    }
+    CHECK(R->updrop >= 5);
+    // NET STATS with an UP held: answered too
+    CHECK(open_session() && up(9, pattern, 40, false) == (RN_ST_UPOK | 9) && lock() && R->up_held);
+    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS};
+    memcpy(lb.rx, q, 2);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 2;
+    link_poll();
+    CHECK(link_stub_ready && lb.tx[3] == 0);
+    { uint32_t len = lb.tx[0] | lb.tx[1] << 8; link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len); link_poll(); }
+    // The router on (the main board POLLs): the next UP goes through as ever
+    CHECK(open_session() && up(10, pattern, 40, false) == (RN_ST_UPOK | 10));
+    CHECK(mb_poll(0, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP));
+    CHECK(lock());
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"knock: K1 is K0 reversed; the pair, anywhere in a stream", t_knock_words},
@@ -2136,6 +2171,7 @@ int main(void) {
         {"stream: the clocks (CIA-A VSYNC, CIA-B HSYNC) across their wrap; a counter set back is no time (bench)", t_hsync_time},
         {"end to end: a main board started late, romnettest run again, no main board then one: in step", t_e2e_restart_and_late_poller},
         {"link: after LOCK, a stray, silence with an UP held and a DOWN waiting: both let go, HELLO and LOG answered", t_link_free_after_any_end},
+        {"link: the router off, the driver sending UPs: every command still answered (bench c71534f7 deadlock)", t_link_answers_with_up_held_and_no_poller},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

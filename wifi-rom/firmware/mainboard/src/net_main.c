@@ -54,6 +54,7 @@
 #include <string.h>
 #include "adapter_link.h"
 #include "config_store.h"
+#include "net_setting.h"
 #include "hardware/watchdog.h"
 #include "join_patience.h"
 #include "rom_xfer.h"
@@ -923,6 +924,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
         // Transfer over romnet: the cheap work every pass; while a file moves (or a reply, the queue, an outcome is
         // owed), one request instead of the long poll, as on the floppy. The adapters' watch keeps its pace meanwhile
         // (no poll hold runs it).
+        net_setting_service();   // `rom net on|off` to flash, if asked (core0's: core1 parks for it)
         rom_xfer_tick();
         if (rom_xfer_has_work()) {
             // the watch every 30 s at most while a file moves: its link calls (~0.5 s) hold the link the romnet pump

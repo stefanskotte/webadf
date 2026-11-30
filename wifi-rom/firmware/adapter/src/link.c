@@ -451,6 +451,11 @@ static bool fetch_write(uint8_t cmd, const uint8_t *a, uint32_t na) {
 }
 
 static int handle_cmd(uint32_t n, uint32_t *plen, bool busy);
+// The UP held for the main board's POLL, given up: the link's buffer is the next answer's.
+static void net_let_go_up(void) {
+    if (!L->net.up_out) L->net.updrop++;
+    L->net.up_held = false;
+}
 static uint32_t net_answer(void);
 
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
@@ -458,8 +463,12 @@ static int handle(uint32_t n, uint32_t *plen) {
     uint8_t cmd = L->rx[0];
     bool busy = romswitch_banner_up(SW), fetching = busy && fetch_write(cmd, L->rx + 1, n - 1);
     if (busy && busy_refused(cmd) && !fetching) return ST_BUSY;
-    // (and while an UP waits in the send buffer for the main board's POLL, a session's or one kept past its LOCK)
-    if ((L->net.state != RS_NONE || L->net.up_held) && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: a session's ms at most, see the top)
+    // A session: BUSY for its ms at most (see the top). An UP kept past a LOCK for the main board's next POLL is let go
+    // here instead (bench c71534f7: with the router off nothing POLLs, the driver keeps sending, and a new UP held every
+    // ~100 ms answered every command BUSY for good, `rom net on` too): the command is answered, the UP counted dropped
+    // (an ACK, or the file channel's frame: either is sent again).
+    if (L->net.state != RS_NONE && cmd != RN_LINK_CMD) return ST_BUSY;
+    if (L->net.up_held && cmd != RN_LINK_CMD) net_let_go_up();
     int st = handle_cmd(n, plen, busy);
     if (fetching) {   // the menu's fetch: its progress, its failure, its image
         menu_run_t *r = menu_now();
@@ -833,7 +842,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         romnet_t *r = &L->net;
         if (na < 1) return ST_ARGS;
         if (a[0] == RN_LINK_STATS) {
-            if (r->up_held) return ST_BUSY;   // (its answer would go over the frame)
+            if (r->up_held) net_let_go_up();   // (its answer goes over the frame: the UP let go, as for any command)
             const uint32_t v[7] = {r->knocks, r->sessions, r->ups, r->upbad, r->downs, r->downbad, r->strays};
             for (int i = 0; i < 7; i++) p = put32(p, v[i]);
             *(volatile uint8_t *)p++ = r->state;

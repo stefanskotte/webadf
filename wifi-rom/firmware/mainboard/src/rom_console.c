@@ -10,6 +10,7 @@
 #include "link_stream.h"
 #include "net_echo.h"
 #include "romnet_router.h"
+#include "net_setting.h"
 #include "menu_config.h"
 #include "pico/time.h"
 
@@ -235,28 +236,46 @@ static void cmd_netecho(int port, const char *p) {
 }
 
 // rom net: romnet phase 4, the Amiga on IPv4 (10.42.0.2, gateway and DNS 10.42.0.1) through the router: the same pump
-// as netecho's, the router behind it (romnet_router.h). Off at every boot (a setting of its own is the owner's call).
+// as netecho's, the router behind it (romnet_router.h). Kept across restarts (net_setting.h): on again at boot, as soon
+// as the adapter answers.
+static bool drop_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)d; (void)n; return true; }   // (taken: dropped)
+static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+// The router on, for the adapter on port. An adapter BUSY with an UP kept for a POLL (before b76a82c7's fix, bench
+// c71534f7: with the router off it is BUSY for good while the driver sends) is drained first: a NET POLL takes the UP
+// (dropped here), then HELLO goes through. False: not now (said unless quiet).
+static bool net_enable(int port, bool quiet) {
+    link_hello_t h;
+    link_status_t s = link_hello(port, &h);
+    for (int k = 0; (s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && k < 20; k++) {
+        net_echo_reset(&s_echo, port);
+        s_echo.up_fn = drop_up;
+        (void)net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+        s = link_hello(port, &h);
+    }
+    if (s) { if (!quiet) report(port, s); return false; }
+    if (h.proto < LINK_PROTO_NET) {
+        if (!quiet) printf("rom %c: net: the adapter's firmware has no NET (link protocol %u, needs %u)\n", 'A' + port, h.proto,
+                           LINK_PROTO_NET);
+        return false;
+    }
+    net_echo_reset(&s_echo, port);
+    s_echo.up_fn = romnet_router_up;
+    s_echo.down_fn = romnet_router_down;
+    romnet_router_set(true);
+    s_echo.on = true;
+    printf("rom %c: net on%s: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, NAT onto this board's Wi-Fi\n", 'A' + port,
+           quiet ? " (the saved setting)" : "");
+    return true;
+}
 static void cmd_net(int port, const char *p) {
     while_spaces(&p);
     if (!strcmp(p, "on")) {
-        link_hello_t h;
-        link_status_t s = link_hello(port, &h);
-        if (s) { report(port, s); return; }
-        if (h.proto < LINK_PROTO_NET) {
-            printf("rom %c: net: the adapter's firmware has no NET (link protocol %u, needs %u)\n", 'A' + port, h.proto,
-                   LINK_PROTO_NET);
-            return;
-        }
-        net_echo_reset(&s_echo, port);
-        s_echo.up_fn = romnet_router_up;
-        s_echo.down_fn = romnet_router_down;
-        romnet_router_set(true);
-        s_echo.on = true;
-        printf("rom %c: net on: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, NAT onto this board's Wi-Fi\n", 'A' + port);
+        if (net_enable(port, false)) net_setting_want(true, port);
     } else if (!strcmp(p, "off")) {
         s_echo.on = false;
         romnet_router_set(false);
-        printf("rom %c: net off\n", 'A' + port);
+        net_setting_want(false, port);
+        printf("rom %c: net off (kept across restarts)\n", 'A' + port);
     } else if (!strcmp(p, "stats") || !*p) {
         romnet_router_stats_t st;
         romnet_router_stats(&st);
@@ -373,7 +392,13 @@ static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t 
 }
 
 void rom_console_idle(void) {
-    if (!s_echo.on) return;
+    if (!s_echo.on) {   // the saved `rom net on`: on again as soon as the adapter answers (every 2 s until then)
+        static uint32_t tried;
+        int port;
+        if (!net_setting_on(&port) || (tried && time_us_32() - tried < 2000000u)) return;
+        tried = time_us_32() | 1u;
+        if (!net_enable(port, true)) return;
+    }
     net_echo_step(&s_echo, echo_xfer, &s_echo.port);
     // A session open: romnet.device runs on the Amiga (it opens one every 100 ms even idle). Transfer's engine takes
     // that as the Amiga's driver live (rom_xfer.c), so the board connects to Transfer within 15 s of its start: Transfer

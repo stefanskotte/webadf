@@ -20,8 +20,8 @@ test_jobs: test_jobs.c $(COMMON) $(JOBS) $(DEPS) $(SRC)/rom_jobs.h $(SRC)/link_f
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(JOBS)
 
 # test_console: the console's commands against a fake link (the test defines link_*), pico/time.h stood in.
-test_console: test_console.c $(SRC)/rom_console.c $(SRC)/net_echo.c $(SRC)/romnet_router.h $(SRC)/net_nat.h $(SRC)/link_stream.c $(SRC)/link_stream.h $(ADAPTER)/link_test.h $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(SRC)/fw_version.c $(SRC)/rom_console.h $(SRC)/adapter_link.h include/pico/time.h
-	$(CC) $(CFLAGS) -Iinclude -o $@ $< $(SRC)/rom_console.c $(SRC)/net_echo.c $(SRC)/link_stream.c $(SRC)/fw_version.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c
+test_console: test_console.c $(SRC)/net_setting.c $(SRC)/rom_console.c $(SRC)/net_echo.c $(SRC)/romnet_router.h $(SRC)/net_nat.h $(SRC)/link_stream.c $(SRC)/link_stream.h $(ADAPTER)/link_test.h $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(SRC)/fw_version.c $(SRC)/rom_console.h $(SRC)/adapter_link.h include/pico/time.h
+	$(CC) $(CFLAGS) -Iinclude -DNET_SETTING_HOST -o $@ $< $(SRC)/net_setting.c $(SRC)/rom_console.c $(SRC)/net_echo.c $(SRC)/link_stream.c $(SRC)/fw_version.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c
 
 # test_netecho: romnet's echo endpoint (net_echo.c) against a C model of the adapter's NET POLL, with faults.
 test_netecho: test_netecho.c $(SRC)/net_echo.c $(SRC)/net_echo.h $(ADAPTER)/romnet_proto.h $(ADAPTER)/crc32.c

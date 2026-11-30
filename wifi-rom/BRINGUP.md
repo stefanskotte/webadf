@@ -794,3 +794,15 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
      before).
   6. If all is well, put the User-Startup line back. If the Amiga crashes at step 3, reboot: romnet0 isn't started at
      boot, and romnet.device.old goes back.
+- Bench of c71534f7, step 1: a deadlock. The main board restarted (`rom net` off at boot) while the Amiga ran romnet0.
+  Every link command answered BUSY for good, `rom net on` too: the adapter held each of the driver's UPs past its LOCK
+  for a POLL, answering the rest BUSY, and with the router off no POLL came; a new UP every ~100 ms kept it so.
+  Recovered by a keyboard reset. Fixed on both sides:
+  - The adapter answers any command with an UP held: it lets the UP go (counted dropped; an ACK, or the file channel's
+    frame, both sent again), BUSY only for a session's ms. NET STATS likewise.
+  - The main board keeps `rom net on|off` across restarts (a flash sector of its own, the seventh from the top) and turns
+    the router on again by itself as soon as the adapter answers (tried every 2 s). An adapter still on the old firmware
+    and BUSY is drained first (a NET POLL takes the UP), then HELLO goes through; `rom net on` by hand does the same.
+  - Host: the adapter with the router off and the driver sending UPs (every command answered, NET STATS, then the router
+    on); the console against an adapter BUSY until a POLL (net on gets through; the saved setting turns it on at the idle
+    pass after a "restart").

@@ -1,5 +1,6 @@
 // Host tests for rom_console.c's arrange and read commands against a fake link (the test defines link_*).
 // Run: make -C wifi-rom/firmware/mainboard/test
+#include "romnet_proto.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +32,14 @@ void link_unlock(void) {}
 bool link_powered(int port) { (void)port; return true; }
 const char *link_status_str(link_status_t s) { return s == LINK_OK ? "ok" : s == LINK_E_ARGS ? "bad arguments" : "error"; }
 static uint8_t hello_proto;
-link_status_t link_hello(int port, link_hello_t *h) { (void)port; memset(h, 0, sizeof *h); h->proto = hello_proto; return LINK_OK; }
+// An adapter before the fix of bench c71534f7: an UP held for a POLL makes every other command BUSY; a NET POLL takes it
+static bool held_up;
+static int net_polls;
+link_status_t link_hello(int port, link_hello_t *h) {
+    (void)port; memset(h, 0, sizeof *h);
+    if (held_up) return LINK_E_BUSY;
+    h->proto = hello_proto; return LINK_OK;
+}
 
 // LINKTEST as the adapter answers it (link_test.h), enough for the console: a sink that takes everything in order, a
 // source, STATS. And the SCK the console asks for.
@@ -43,6 +51,7 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     (void)port; (void)ms; (void)max;
     lt_calls++;
     *got = 0;
+    if (n >= 2 && req[0] == RN_LINK_CMD) { net_polls++; held_up = false; memset(out, 0, 4); *got = 4; return LINK_OK; }
     if (n < 2 || req[0] != 0x18) return LINK_E_UNKNOWN;
     if (req[1] == 0) { lt_expected = lt_bytes = 0; return LINK_OK; }
     if (req[1] == 1) {
@@ -65,6 +74,7 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
 }
 // The router (romnet_router.c is the board's lwIP glue): its switch, as the console sets it.
 #include "romnet_router.h"
+#include "net_setting.h"
 static bool router_on;
 void romnet_router_set(bool on) { router_on = on; }
 bool romnet_router_on(void) { return router_on; }
@@ -401,6 +411,26 @@ static void test_net(void) {
     CHECK_HAS(out, "usage: rom [a|b] netspike");
 }
 
+// `rom net on` kept across restarts, and an adapter BUSY with an UP no POLL takes (bench c71534f7) drained first
+static void test_net_saved(void) {
+    setup();
+    hello_proto = 9;
+    held_up = true; net_polls = 0;
+    run("rom net on");
+    CHECK_HAS(out, "rom A: net on: the Amiga is 10.42.0.2");
+    CHECK(router_on && net_polls >= 1);
+    int port = -1;
+    CHECK(net_setting_on(&port) && port == 0);
+    // a restart: the router off, the adapter BUSY again; the console's idle pass turns it on by itself
+    run("rom net off");
+    CHECK(!router_on && !net_setting_on(&port));
+    net_setting_want(true, 0);
+    held_up = true;
+    rom_console_idle();
+    CHECK(router_on && rom_console_busy());
+    run("rom net off");
+}
+
 int main(void) {
     test_arrange();
     test_read();
@@ -409,6 +439,7 @@ int main(void) {
     test_linkspeed();
     test_netecho();
     test_net();
+    test_net_saved();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

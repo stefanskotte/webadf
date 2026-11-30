@@ -1,0 +1,59 @@
+// `rom net on|off` kept across restarts: see net_setting.h.
+#include "net_setting.h"
+
+#include <string.h>
+
+#define MAGIC 0x524E4554u   // "RNET"
+
+void net_setting_encode(bool on, int port, uint8_t out[NET_SETTING_BYTES]) {
+    out[0] = (uint8_t)(MAGIC >> 24); out[1] = (uint8_t)(MAGIC >> 16); out[2] = (uint8_t)(MAGIC >> 8); out[3] = (uint8_t)MAGIC;
+    out[4] = on ? 1 : 0; out[5] = (uint8_t)port; out[6] = (uint8_t)~out[4]; out[7] = (uint8_t)~out[5];
+}
+
+bool net_setting_decode(const uint8_t in[NET_SETTING_BYTES], bool *on, int *port) {
+    uint32_t m = (uint32_t)in[0] << 24 | (uint32_t)in[1] << 16 | (uint32_t)in[2] << 8 | in[3];
+    if (m != MAGIC || in[6] != (uint8_t)~in[4] || in[7] != (uint8_t)~in[5] || in[4] > 1 || in[5] > 1) return false;
+    *on = in[4] == 1;
+    *port = in[5];
+    return true;
+}
+
+#ifdef NET_SETTING_HOST   // (the host tests: kept in memory)
+static uint8_t s_rec[NET_SETTING_BYTES];
+bool net_setting_on(int *port) { bool on = false; *port = 0; return net_setting_decode(s_rec, &on, port) && on; }
+void net_setting_want(bool on, int port) { net_setting_encode(on, port, s_rec); }
+void net_setting_service(void) {}
+#else
+#include "hardware/flash.h"
+#include "pico/flash.h"
+#define NS_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - 7 * FLASH_SECTOR_SIZE)
+
+static volatile bool s_owed, s_want_on;
+static volatile int s_want_port;
+
+bool net_setting_on(int *port) {
+    bool on = false;
+    *port = 0;
+    if (!net_setting_decode((const uint8_t *)(XIP_BASE + NS_FLASH_OFFSET), &on, port)) return false;
+    return on;
+}
+
+void net_setting_want(bool on, int port) { s_want_on = on; s_want_port = port; s_owed = true; }
+
+static void program(void *page) {
+    flash_range_erase(NS_FLASH_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(NS_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
+}
+
+void net_setting_service(void) {
+    if (!s_owed) return;
+    s_owed = false;
+    int port;
+    bool on = net_setting_on(&port);
+    if (on == s_want_on && (!on || port == s_want_port)) return;   // (already so: no write)
+    static uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, 0xFF, sizeof page);
+    net_setting_encode(s_want_on, s_want_port, page);
+    (void)flash_safe_execute(program, page, 1000);
+}
+#endif
