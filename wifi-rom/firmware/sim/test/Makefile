@@ -37,12 +37,12 @@ test_linkspeed: test_linkspeed.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(MB)/link_st
 # romnet phase 3: the knock watch (on an emulator of the words pioasm makes of rom_knock: when the adapter's build has
 # made rom_bus.pio.h, its words must be the test's), the session, link.c's NET.
 PIOH := ../../adapter/build/rom_bus.pio.h
-test_romnet: test_romnet.c $(MB)/net_echo.c $(MB)/net_echo.h $(MB)/net_nat.c $(MB)/net_nat.h $(MB)/tcp_watch.c $(MB)/tcp_watch.h $(RN)/rn_client.c $(RN)/rn_client.h $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
+test_romnet: test_romnet.c $(MB)/net_echo.c $(MB)/net_echo.h $(MB)/net_nat.c $(MB)/net_nat.h $(MB)/tcp_watch.c $(MB)/tcp_watch.h $(RN)/rn_stream.c $(RN)/rn_stream.h $(RN)/rn_client.c $(RN)/rn_client.h $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	@if [ -f $(PIOH) ]; then \
 	  want=$$(awk '/rom_knock_program_instructions/,/};/' $(PIOH) | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
 	  have=$$(awk '/KNOCK\[\] =/,/};/' test_romnet.c | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
 	  [ "$$want" = "$$have" ] || { echo "test_romnet.c's KNOCK[] is not rom_bus.pio's rom_knock: $$want"; exit 1; }; fi
-	$(CC) $(CFLAGS) -Ilinkstub -I$(MB) -I$(RN) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(MB)/net_echo.c $(MB)/net_nat.c $(MB)/tcp_watch.c $(RN)/rn_client.c $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
+	$(CC) $(CFLAGS) -Ilinkstub -I$(MB) -I$(RN) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(MB)/net_echo.c $(MB)/net_nat.c $(MB)/tcp_watch.c $(RN)/rn_stream.c $(RN)/rn_client.c $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
 # The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.
 test_fw: test_fw.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_slot.h $(SRC)/fw_sha256.c $(SRC)/fw_sha256.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)

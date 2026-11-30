@@ -1826,6 +1826,103 @@ static void t_tcp_calibrate(void) {
     }
 }
 
+// ===== romnet's file channel (rn_stream.c, option c): the endpoint alone, both sides, a pipe between ===============
+#include "rn_stream.h"
+static rns_t SA, SB;   // the Amiga (listens), the board (connects)
+static uint8_t sa_t[4096], sa_r[16384], sb_t[16384], sb_r[8192];
+static uint32_t s_now, s_up_frames, s_down_frames;
+static int s_drop_up_every;   // lose every n-th Amiga -> board frame (an UP lost after its UPOK)
+// Frames each way until neither has any, ticking the clock; events of each side ORed in *ea, *eb.
+static void s_pump(int rounds, int *ea, int *eb) {
+    static uint8_t f[RN_MTU];
+    for (int r = 0; r < rounds; r++) {
+        bool any = false;
+        for (size_t n; (n = rns_frame(&SB, f, s_now)) != 0;) { any = true; s_down_frames++; *ea |= rns_input(&SA, f, n, s_now); }
+        for (size_t n; (n = rns_frame(&SA, f, s_now)) != 0;) {
+            any = true;
+            if (s_drop_up_every && ++s_up_frames % (uint32_t)s_drop_up_every == 0) continue;
+            if (!s_drop_up_every) s_up_frames++;
+            *eb |= rns_input(&SB, f, n, s_now);
+        }
+        s_now++;
+        if (!any && !rns_pending(&SA) && !rns_pending(&SB) && SA.t_nxt == SA.t_una && SB.t_nxt == SB.t_una) break;
+    }
+}
+static void s_setup(void) {
+    rns_init(&SA, sa_t, sizeof sa_t, sa_r, sizeof sa_r, 25);
+    SA.lazy_ack = true;
+    rns_init(&SB, sb_t, sizeof sb_t, sb_r, sizeof sb_r, 250);
+    s_now = 1; s_up_frames = s_down_frames = 0; s_drop_up_every = 0;
+}
+static void t_stream_endpoint(void) {
+    int ea = 0, eb = 0;
+    s_setup();
+    rns_connect(&SB, 7);   // nobody listens: refused
+    s_pump(10, &ea, &eb);
+    CHECK((eb & RNS_EV_RESET) && SB.state == RNS_CLOSED);
+    s_setup();
+    rns_listen(&SA);
+    ea = eb = 0; s_pump(4, &ea, &eb);
+    CHECK(eb & RNS_EV_LISTEN);   // the board hears there is a listener
+    rns_connect(&SB, 8);
+    ea = eb = 0; s_pump(10, &ea, &eb);
+    CHECK((ea & RNS_EV_CONNECTED) && (eb & RNS_EV_CONNECTED) && SA.state == RNS_OPEN && SB.state == RNS_OPEN);
+    // 100 KB down while lines go up, every 7th UP lost: all of it, in order, both ways
+    static uint8_t src[102400], dst[102400], up_src[3000], up_dst[3000];
+    for (unsigned i = 0; i < sizeof src; i++) src[i] = (uint8_t)(i * 7 + (i >> 9));
+    for (unsigned i = 0; i < sizeof up_src; i++) up_src[i] = (uint8_t)(i * 3 + 1);
+    uint32_t w = 0, r = 0, uw = 0, ur = 0;
+    s_drop_up_every = 7;
+    for (int k = 0; k < 20000 && (r < sizeof src || ur < sizeof up_src); k++) {
+        w += rns_write(&SB, src + w, sizeof src - w);
+        if (k % 3 == 0) uw += rns_write(&SA, up_src + uw, (sizeof up_src - uw) < 100 ? sizeof up_src - uw : 100);
+        ea = eb = 0; s_pump(1, &ea, &eb);
+        r += rns_read(&SA, dst + r, 1500);   // (Transfer reads 1.5 KB at a time)
+        ur += rns_read(&SB, up_dst + ur, sizeof up_dst - ur);
+    }
+    CHECK(r == sizeof src && !memcmp(src, dst, sizeof src));
+    CHECK(ur == sizeof up_src && !memcmp(up_src, up_dst, sizeof up_src));
+    CHECK(SA.again > 0);   // the lost UPs were sent again
+    printf("    100 KB down, 3 KB up, every 7th UP lost: %lu frames down, %lu up (%lu sent again on the Amiga's side)\n",
+           (unsigned long)s_down_frames, (unsigned long)s_up_frames, (unsigned long)SA.again);
+    // The UPs a download costs: the Amiga acknowledges with its window's updates only (a quarter of 16 KB)
+    s_drop_up_every = 0; s_up_frames = 0;
+    w = r = 0;
+    for (int k = 0; k < 20000 && r < sizeof src; k++) {
+        w += rns_write(&SB, src + w, sizeof src - w);
+        ea = eb = 0; s_pump(1, &ea, &eb);
+        r += rns_read(&SA, dst + r, 4096);
+    }
+    CHECK(r == sizeof src && !memcmp(src, dst, sizeof src));
+    printf("    100 KB down: %lu UPs (TCP over romnet: ~1.3 a KB, ~130)\n", (unsigned long)s_up_frames);
+    CHECK(s_up_frames <= 30);
+    // A frame built but not sent (the session's budget): owed again, nothing lost
+    static uint8_t f[RN_MTU];
+    rns_write(&SB, src, 1000);
+    size_t n = rns_frame(&SB, f, s_now);
+    CHECK(n > RN_STR_HDR && f[1] == RN_STR_DATA);
+    rns_unsent(&SB, f);
+    r = 0; ea = eb = 0; s_pump(10, &ea, &eb);
+    r = rns_read(&SA, dst, 2000);
+    CHECK(r == 1000 && !memcmp(src, dst, 1000));
+    // FIN: the board ends its stream; the Amiga reads everything, then sees the end
+    rns_write(&SB, src, 500);
+    rns_close(&SB);
+    ea = eb = 0; s_pump(10, &ea, &eb);
+    CHECK((ea & RNS_EV_FIN) && SA.fin_rcvd && rns_read(&SA, dst, 2000) == 500 && SB.fin_acked);
+    // A new CONNECT (the board started over) replaces the connection: the old one is reset for the Amiga's reader
+    rns_connect(&SB, 9);
+    ea = eb = 0; s_pump(10, &ea, &eb);
+    CHECK((ea & RNS_EV_RESET) && (ea & RNS_EV_CONNECTED) && SA.conn == 9 && SB.state == RNS_OPEN);
+    // A frame of the old connection is answered RESET
+    rns_init(&SB, sb_t, sizeof sb_t, sb_r, sizeof sb_r, 250);
+    rns_connect(&SB, 8);
+    SB.state = RNS_OPEN; SB.peer_edge = 1000; SB.ctl = 0;   // (a board that thinks connection 8 is still on)
+    rns_write(&SB, src, 10);
+    ea = eb = 0; s_pump(10, &ea, &eb);
+    CHECK((eb & RNS_EV_RESET) && SB.state == RNS_CLOSED && SA.state == RNS_OPEN && SA.conn == 9);
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -1923,6 +2020,7 @@ int main(void) {
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
         {"the model calibrated to bench b76a82c7, and the offload options on it", t_tcp_calibrate},
+        {"file channel: the stream endpoint both ways, UPs lost, a frame not sent, FIN, a new connection, an old one's frame", t_stream_endpoint},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
