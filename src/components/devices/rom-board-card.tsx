@@ -1,5 +1,6 @@
 'use client';
 
+import { AmigaLinkSetting } from './amiga-link-setting';
 import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -138,7 +139,7 @@ export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; no
  * reordering only shows in Arrange mode; ★ and Move to top from the ⋯ menu wait in the same bar. Nothing is queued
  * for a board that is offline, has not reported yet (no red strip, just the waiting line) or whose Amiga is off: the list greys and every job control is off.
  */
-export function RomBoardCard({ device, now }: { device: DeviceListItem; now: number }) {
+export function RomBoardCard({ device, now, floppies = [] }: { device: DeviceListItem; now: number; floppies?: { id: string; name: string }[] }) {
   const st = device.romState;
   const status = romBoardStatus(device.lastSeenAt, st, now);
   return (
@@ -161,6 +162,9 @@ export function RomBoardCard({ device, now }: { device: DeviceListItem; now: num
            data-testid={`rom-waiting-${device.id}`}>
           Waiting for the board to report its ROMs.
         </p>
+      )}
+      {floppies.length > 0 && (
+        <AmigaLinkSetting deviceId={device.id} sameAmigaAs={device.sameAmigaAs} linkPrefer={device.linkPrefer} floppies={floppies} />
       )}
     </div>
   );

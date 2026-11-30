@@ -284,6 +284,7 @@ export function DeviceList({
           {devices.map((d, i) => (
             <DeviceCard
               key={d.id} device={d} now={now} firmware={states[i]}
+              floppies={d.kind === 'rom' ? devices.filter((x) => x.kind !== 'rom').map((x) => ({ id: x.id, name: x.name })) : undefined}
               selection={multi && d.kind !== 'rom' && selectable.has(d.id)
                 ? { selected: picked.has(d.id) && !single, onToggle: toggle }
                 : undefined}

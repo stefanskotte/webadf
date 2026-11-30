@@ -463,6 +463,13 @@
       "when": 1795936630490,
       "tag": "0065_firmware_product",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796032786892,
+      "tag": "0066_amiga_link",
+      "breakpoints": true
     }
   ]
 }

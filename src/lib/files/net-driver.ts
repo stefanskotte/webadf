@@ -63,6 +63,7 @@ function boardMarks(t: SendTarget, waiting: number, sending: boolean, key: strin
   if (browse) marks.push(browse);
   if (waiting) marks.push(`${waiting} waiting`);
   if (key) marks.push(`key ${key}`);
+  if (t.linkNote) marks.push(t.linkNote);   // one Amiga, two boards: the other one stands by (amiga-link.ts)
   return marks;
 }
 

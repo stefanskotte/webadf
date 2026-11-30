@@ -288,6 +288,14 @@ export const devices = pgTable('devices', {
   // --- ROM boards (Kickstart ROM adapter, migration 0062; src/lib/rom/) ---
   /** 'floppy' | 'rom': set once at registration from "kind":"rom". */
   kind: text('kind').notNull().default('floppy'),
+  /**
+   * One Amiga, two boards (romnet spec phase 5): the other board on the same Amiga (a WiFiFloppy and a wifirom), set
+   * by the person on both rows at once (src/lib/amiga-link.ts); null: this board's Amiga has no other. The pair is one
+   * row under NET:, served by one board at a time.
+   */
+  sameAmigaAs: text('same_amiga_as'),
+  /** Which link serves the pair: 'auto' (the faster: the wifirom's romnet), 'floppy' or 'rom'. The same on both rows. */
+  linkPrefer: text('link_prefer').notNull().default('auto'),
   /** The board's last ROM report (adapters, images, job ack); null = never reported, or a floppy board. */
   romState: jsonb('rom_state').$type<RomState>(),
   romStateAt: timestamp('rom_state_at', { withTimezone: true }),

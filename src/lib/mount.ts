@@ -181,6 +181,8 @@ export interface PollTick {
   romJobVersion: number;
   /** The Amiga's last address (R17): sent as xfer.ip. */
   netAmigaIpLast: string | null;
+  /** The other board on the same Amiga (amiga-link.ts), or null. */
+  sameAmigaAs: string | null;
   /** What DF1 holds and when the Amiga's driver last read: driverDiskFor's inputs (plan 2026-10-17 R16). */
   df1Sha256: string | null;
   netDriverSeenAt: Date | null;
@@ -215,6 +217,7 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
       origDriveVersion: devices.origDriveVersion,
       origDrive: devices.origDrive,
       netAmigaIpLast: devices.netAmigaIpLast,
+      sameAmigaAs: devices.sameAmigaAs,
       df1Sha256: devices.df1Sha256,
       netDriverSeenAt: devices.netDriverSeenAt,
     })

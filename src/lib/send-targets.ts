@@ -4,6 +4,7 @@ import { devices } from '@/db/schema/devices';
 import { disks, entitlements } from '@/db/schema/catalog';
 import { firmwareAtLeast } from '@/lib/firmware-version';
 import { isOnline } from '@/lib/device-state';
+import { asLinkPrefer, servingBoard } from '@/lib/amiga-link';
 import { isDefaultDeviceName } from '@/lib/device-name';
 import { XFER_FW } from '@/lib/send-limits';
 import { orderTargets, type Rx, type SendTarget } from '@/lib/send-ui';
@@ -21,16 +22,32 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
     id: devices.id, name: devices.name, macAddress: devices.macAddress, firmwareVersion: devices.firmwareVersion,
     lastSeenAt: devices.lastSeenAt, secondDriveReported: devices.secondDriveReported,
     sendRx: devices.sendRx, sendRxAt: devices.sendRxAt, rxProto: devices.rxProto, browseOn: devices.browseOn, writeOn: devices.writeOn,
-    kind: devices.kind,
+    kind: devices.kind, sameAmigaAs: devices.sameAmigaAs, linkPrefer: devices.linkPrefer,
   }).from(devices).where(and(eq(devices.orgId, orgId), or(eq(devices.kind, 'floppy'), eq(devices.kind, 'rom'))))
     .orderBy(asc(devices.name), asc(devices.id));
   const can = (r: (typeof rows)[number]) => (r.kind === 'rom' ? r.sendRxAt !== null : firmwareAtLeast(r.firmwareVersion, XFER_FW));
-  return orderTargets(rows.filter(can).map((r) => ({
+  // One Amiga, two boards (romnet spec phase 5, rule 2): of a linked pair only the serving board is a target (NET:
+  // shows the Amiga once; sends, browsing and writing go through it); it says the other stands by.
+  const targets = rows.filter(can);
+  const byId = new Map(targets.map((r) => [r.id, r]));
+  const note = new Map<string, string>();
+  const gone = new Set<string>();
+  for (const r of targets) {
+    const o = r.sameAmigaAs ? byId.get(r.sameAmigaAs) : undefined;
+    if (!o || o.sameAmigaAs !== r.id || gone.has(r.id) || note.has(r.id)) continue;
+    const side = (x: typeof r) => ({ id: x.id, kind: x.kind, online: isOnline(x.lastSeenAt, now), rx: x.sendRx });
+    const serving = servingBoard(side(r), side(o), asLinkPrefer(r.linkPrefer));
+    const [s, other] = serving === r.id ? [r, o] : [o, r];
+    gone.add(other.id);
+    note.set(s.id, `${other.name} standing by`);
+  }
+  return orderTargets(targets.filter((r) => !gone.has(r.id)).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
     network: r.kind === 'rom' || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
     kind: r.kind === 'rom' ? 'rom' as const : 'floppy' as const,
+    linkNote: note.get(r.id) ?? null,
   })));
 }
 

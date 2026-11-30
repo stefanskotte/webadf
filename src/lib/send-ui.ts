@@ -20,6 +20,8 @@ export type SendTarget = {
   writeOn: boolean;
   /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet): the floppy's firmware minimums are the floppy's (floppyFwAtLeast). */
   kind: 'floppy' | 'rom';
+  /** One Amiga, two boards (amiga-link.ts): "<the other board> standing by" when this board serves a linked pair, else null. */
+  linkNote?: string | null;
 };
 export type SendContext = { targets: SendTarget[]; now: number };
 export type TransferView = {

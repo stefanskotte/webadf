@@ -34,8 +34,10 @@ import { DEFAULT_MENU, lookSummary, startupSummary } from '@/lib/rom/menu-config
  * box; the glass is a canvas.
  */
 export function DeviceCard(
-  { device, now, firmware, selection, onUpdate, updateTarget, romOffer = null, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings }: {
+  { device, now, firmware, selection, onUpdate, updateTarget, romOffer = null, onCancelUpdate, next, sendLine, transfer, uploadLine, openSettings, floppies = [] }: {
     device: DeviceListItem; now: number; firmware: FirmwareState;
+    /** A wifirom's card: the org's WiFiFloppies, for "Same Amiga as" (amiga-link-setting.tsx). */
+    floppies?: { id: string; name: string }[];
     /** What "Update to" asks for: the board's line's release (DeviceList targetOf); the floppy's latest when absent. */
     updateTarget?: ReleaseRef | null;
     /** A ROM board's automatic offer decision (fw-offer-rules.ts): its firmware words say what will happen. */
@@ -221,7 +223,7 @@ export function DeviceCard(
           device-last-seen. */}
       {rom && (
         <>
-          <RomBoardCard device={device} now={now} />
+          <RomBoardCard device={device} now={now} floppies={floppies} />
           <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />
         </>
       )}

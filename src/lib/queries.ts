@@ -544,6 +544,9 @@ export interface DeviceListItem {
   lastDiskNo: number | null;
   /** 'floppy' | 'rom' (rom boards): a ROM board's card is the ROM card (rom-board-card.tsx). */
   kind: 'floppy' | 'rom';
+  /** One Amiga, two boards (amiga-link.ts): the other board on this board's Amiga, and which link serves the pair. */
+  sameAmigaAs: string | null;
+  linkPrefer: string;
   /** A ROM board's last report and when it came; null for a floppy board or before the first report. */
   romState: RomState | null;
   romMenu: RomMenuConfig | null;
@@ -670,6 +673,8 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       lastDiskTitle: deviceTitle(lastGame),
       lastDiskNo: lastDisk.diskNo,
       kind: devices.kind,
+      sameAmigaAs: devices.sameAmigaAs,
+      linkPrefer: devices.linkPrefer,
       romState: devices.romState,
       romMenu: devices.romMenu,
       romStateAt: devices.romStateAt,

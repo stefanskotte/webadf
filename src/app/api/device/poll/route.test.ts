@@ -65,13 +65,15 @@ vi.mock('@/lib/rom/jobs', () => ({
   ROM_BOOT_RE: /^[0-9a-f]{8}$/,
 }));
 vi.mock('@/db', () => ({ getDb: () => ({}) }));
+const standbyOf = vi.fn(async (_db: unknown, _id: string) => ({ standby: false, other: null }));
+vi.mock('@/lib/amiga-link', () => ({ standbyOf: (db: unknown, id: string) => standbyOf(db, id) }));
 
 const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
 
 const baseTick = (over: Partial<PollTick> = {}): PollTick => ({
   version: 1, instructionVersion: 0, instructionAck: 0, nfcWriteSeq: 0, displayVersion: 0, secondDriveVersion: 0, secondDrive: 'off',
   secondDriveReported: null, secondDriveAppliedVersion: null, netNextSentVersion: null,
-  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, ...over,
+  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, sameAmigaAs: null, ...over,
 });
 
 beforeEach(() => {
@@ -773,6 +775,24 @@ describe('GET /api/device/poll -- xfer (PaulaNET Phase 4: files sent to the Amig
     expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3 });
     readPollTick.mockResolvedValue(baseTick({ instructionVersion: 1, instructionAck: 0, netAmigaIpLast: '172.16.10.237' }));
     expect(await (await GET(get('?since=1'))).json()).not.toHaveProperty('xfer');
+  });
+  it('one Amiga, two boards: a linked board standing back hears xfer.standby; its own standing echoed back is news only when it differs', async () => {
+    const { GET } = await import('./route');
+    readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, sameAmigaAs: 'dev-2' }));
+    standbyOf.mockResolvedValueOnce({ standby: true, other: null });
+    expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3, standby: 1 });
+    expect(standbyOf).toHaveBeenCalledWith(expect.anything(), 'dev-1');
+    // the cursor caught up but the standing changed (the other board went offline): a body says so at once
+    readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, sameAmigaAs: 'dev-2' }));
+    standbyOf.mockResolvedValueOnce({ standby: false, other: null });
+    const moved = await GET(get('?since=1&xferAck=3&xferStandby=1'));
+    expect(moved.status).toBe(200);
+    expect((await moved.json()).xfer).toEqual({ v: 3 });
+    // an unlinked board: no lookup, no standby
+    standbyOf.mockClear();
+    readPollTick.mockResolvedValue(baseTick({ sendVersion: 3 }));
+    expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3 });
+    expect(standbyOf).not.toHaveBeenCalled();
   });
   it('carries xfer.v on a body woken by something else', async () => {
     readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, instructionVersion: 1, instructionAck: 0 }));

@@ -4,8 +4,9 @@
  * into a 48-byte buffer and ignore `ip`; the worst object is 40 bytes (device-limits.test.ts measures this output).
  * `ip` is absent when none was ever heard.
  */
-export function buildXfer(v: number, ip: string | null): { v: number; ip?: string } {
-  return ip ? { v, ip } : { v };
+/** standby (romnet spec phase 5, rule 2): this board's Amiga is served by the other board linked with it: let go of Transfer. */
+export function buildXfer(v: number, ip: string | null, standby = false): { v: number; ip?: string; standby?: 1 } {
+  return { v, ...(ip ? { ip } : {}), ...(standby ? { standby: 1 as const } : {}) };
 }
 
 /** The `req` object of the poll body (NET: volumes, spec 2026-10-30 §3): the request queue's cursor. */

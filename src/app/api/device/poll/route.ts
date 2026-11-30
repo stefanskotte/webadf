@@ -1,5 +1,6 @@
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { buildXfer, buildReq } from '@/lib/xfer-wire';
+import { standbyOf } from '@/lib/amiga-link';
 import {
   readDesired, readPollTick, readFirmwareInstruction, touchLastSeen, markNetNextSent,
 } from '@/lib/mount';
@@ -244,7 +245,12 @@ export async function GET(request: Request) {
     // INEQUALITY, the displayAck rule: a re-paired board carrying a higher ack is woken so it resets.
     const df1Moved = df1Ack !== null && tick.df1Version !== df1Ack;
     // INEQUALITY again: a re-paired board's higher ack is reset by the body that carries xfer.v.
-    const xferMoved = xferAck !== null && tick.sendVersion !== xferAck;
+    // One Amiga, two boards (romnet spec phase 5, rule 2): a linked board stands back while the other serves. It says
+    // its standing (xferStandby, from boards that know it); a different one is news, as a moved cursor is.
+    const standby = xferAck !== null && tick.sameAmigaAs !== null ? (await standbyOf(getDb(), device.deviceId)).standby : false;
+    const standbyRaw = new URL(request.url).searchParams.get('xferStandby');
+    const standbyMoved = standbyRaw !== null && (standbyRaw === '1') !== standby;
+    const xferMoved = xferAck !== null && (tick.sendVersion !== xferAck || standbyMoved);
     // INEQUALITY, as above: the board fetches GET /api/device/req when req.v moves past what it fetched.
     const reqMoved = reqAck !== null && tick.reqVersion !== reqAck;
     // INEQUALITY, as above: the board fetches GET /api/device/wifi when wifi.v moves past what it handled.
@@ -372,7 +378,7 @@ export async function GET(request: Request) {
           // The send queue's cursor (PaulaNET Phase 4): the board fetches GET /api/device/send/queue when it moves.
           // Plus the Amiga's last address (R17): 1.16.0 seeds its sorter with it after a reboot. Older senders ignore
           // `ip`; the object stays under their 48-byte buffer (buildXfer, measured in device-limits.test.ts).
-          ...(xferAck !== null ? { xfer: buildXfer(tick.sendVersion, tick.netAmigaIpLast) } : {}),
+          ...(xferAck !== null ? { xfer: buildXfer(tick.sendVersion, tick.netAmigaIpLast, standby) } : {}),
           // The request queue's cursor (NET: volumes): on every body to a board that sent reqAck.
           ...(reqAck !== null ? { req: buildReq(tick.reqVersion) } : {}),
           // The Wi-Fi instruction cursor: on every body to a board that sent wifiAck. Only the cursor -- the
