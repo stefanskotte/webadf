@@ -1000,10 +1000,11 @@ static void t_ping_gateway_bench(void) {
 }
 
 // romnet.device on Roadshow (phase 4 bench, 2026-11-30): its task runs a turn (rnc_turn, the driver's own session) on
-// every write and on its VBL cadence (every frame, 20 ms, after a turn that moved anything, else every fifth); the
+// every write and on its VBL cadence (every frame, 20 ms, for 10 turns after one that moved anything, else every
+// fifth); the
 // stack keeps reads posted, so every frame down is delivered. `ping` sends an echo request a second and waits up to
 // a second for its reply. Returns the replies; rtt[] each one's time (ms; 0 lost).
-static int dev_pings(rn_client_t *c, int count, uint32_t *rtt) {
+static int dev_pings(rn_client_t *c, int count, uint32_t delay_us, uint32_t step_us, uint32_t *rtt) {
     static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
     uint16_t txlen[1], rxlen[8];
     bool sent[1];
@@ -1014,7 +1015,7 @@ static int dev_pings(rn_client_t *c, int count, uint32_t *rtt) {
         int want = 0;
         if (k + 1 < count && now_us - start >= (uint64_t)(k + 1) * 1000000u) {   // ping: the next request, a write
             k++;
-            r_delay_us = 1000 + (uint32_t)k * 200u;
+            r_delay_us = delay_us + (uint32_t)k * step_us;
             txlen[0] = (uint16_t)icmp_echo(tx[0], RN_NAT_GW, 0x524E, (uint16_t)k);
             ntx = 1;
             sent_at = now_us;
@@ -1027,24 +1028,34 @@ static int dev_pings(rn_client_t *c, int count, uint32_t *rtt) {
         if (ntx && n >= 0 && sent[0]) ntx = 0;
         for (int i = 0; i < n; i++)
             if (rxlen[i] == 40 && rx[i][20] == 0 && be16(rx[i] + 24) == 0x524E && be16(rx[i] + 26) == k && !rtt[k]) {
-                rtt[k] = (uint32_t)((now_us - sent_at) / 1000) + 1;
+                rtt[k] = (uint32_t)((now_us - sent_at + 999) / 1000);
                 got++;
             }
-        busy = wrote || n > 0;   // (as the device: b->busy = ntx || nrx)
+        if (wrote || n > 0) busy = 10; else if (busy) busy--;   // (as the device: BUSY_TURNS)
     }
     return got;
 }
 
 static void t_device_ping_bench(void) {
     static rn_client_t c;
-    ping_setup(&c);
     uint32_t rtt[10];
-    int got = dev_pings(&c, 10, rtt);
+    // The gateway: the main board answers it itself, at once (NAT_REPLY). The reply in the ping's own session: a few
+    // ms, none refused, no session logged (bench b7262f5d: refused at the LOCK each time, then the next VBL's turn)
+    ping_setup(&c);
+    int got = dev_pings(&c, 10, 0, 0, rtt);
     printf("    romnet.device, ping -c 10 the gateway: %d replies:", got);
     for (int i = 0; i < 10; i++) printf(" %lu", (unsigned long)rtt[i]);
-    printf(" ms; adapter: %lu downs, %lu refused at a close\n", (unsigned long)R->downs, (unsigned long)R->downbad);
-    CHECK(got == 10 && R->downbad == 0);
-    for (int i = 0; i < 10; i++) CHECK(rtt[i] <= 25);   // (the reply on the next VBL's turn: 20 ms at most, and its session)
+    printf(" ms\n");
+    CHECK(got == 10 && R->downbad == 0 && R->updrop == 0);
+    for (int i = 0; i < 10; i++) CHECK(rtt[i] <= 5);
+    // The Internet: each reply 20-60 ms later: on a later turn (the VBL's: every frame after a write), none refused
+    ping_setup(&c);
+    got = dev_pings(&c, 10, 20000, 4000, rtt);
+    printf("    romnet.device, ping -c 10 a host 20-56 ms away: %d replies:", got);
+    for (int i = 0; i < 10; i++) printf(" %lu", (unsigned long)rtt[i]);
+    printf(" ms\n");
+    CHECK(got == 10 && R->downbad == 0 && R->updrop == 0);
+    for (int i = 0; i < 10; i++) CHECK(rtt[i] >= 20 + 4 * (uint32_t)i && rtt[i] <= 20 + 4 * (uint32_t)i + 25);
     pump = NULL;
     r_delay_us = 0;
 }

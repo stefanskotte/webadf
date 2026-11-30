@@ -152,6 +152,10 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
             if (u == RNC_BUSY && nrx < rxmax && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;   // (the last UP on the link: a DOWN meanwhile)
         }
     }
+    // The UPs taken by the main board before the DOWNs: its POLL that acks them says how many frames it holds by then,
+    // the replies it makes at once among them (a ping of the gateway), so DOWNPOLL waits for those ("soon") and they
+    // come in this session, not the next turn's (bench 2026-11-30: the reply refused at the LOCK, 31 ms a ping).
+    if (ntx) upwait(c);
     for (int t = 0; nrx < rxmax && t < 32; t++) {
         int d = rnc_down(c, rx[nrx], &l, true);
         if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;

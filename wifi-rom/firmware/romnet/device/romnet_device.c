@@ -6,7 +6,7 @@
  * Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1 (the main board; the addresses never change: it NATs).
  *
  * One unit (0). A task of its own moves the frames: woken by a vertical-blank interrupt server (every frame while
- * there is traffic, every fifth when idle) and by every write. Each turn: the writes' data copied into its own buffers
+ * there is traffic and 200 ms after, every fifth when idle) and by every write. Each turn: the writes' data copied into its own buffers
  * (the stack's CopyFromBuff: outside the session), then one session (rn_client.c: Disable(), knock, unlock, every
  * write UP, every waiting datagram DOWN, UPWAIT, LOCK, Enable(); nothing in ROM is called inside it), then the writes
  * replied to and the datagrams copied to the stack's reads (CopyToBuff).
@@ -41,6 +41,7 @@ struct ExecBase *SysBase;
 
 #define RX_MAX 8   // datagrams a session takes down at most (each RN_MTU bytes)
 #define TX_MAX 8   // writes a session sends at most
+#define BUSY_TURNS 10   // turns on every frame after one that moved anything
 
 struct opener {   // one per OpenDevice: the stack's buffer functions
     struct MinNode node;
@@ -232,7 +233,10 @@ static void turn(void) {
         if (call_copy(o->copy_to, ior->ios2_Data, b->rx[i], b->rx_len[i])) { b->stats.PacketsReceived++; reply(ior, 0, 0); }
         else reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
     }
-    b->busy = ntx || nrx;
+    // Every frame for 10 turns (200 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
+    // after it comes, not up to 100 ms later; then every fifth.
+    if (ntx || nrx) b->busy = BUSY_TURNS;
+    else if (b->busy) b->busy--;
 }
 
 static void task_main(void) {

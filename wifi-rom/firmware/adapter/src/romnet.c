@@ -82,14 +82,17 @@ void romnet_down_arrived(romnet_t *r) {
     if (r->state == RS_DOWNWAIT) piece(r, 0);
 }
 
-static void down_end(romnet_t *r, bool ok) {
+// late: a DOWN the Amiga never began to read, there when its session locked (it came after the driver's last DOWNPOLL:
+// a race, not a fault): refused all the same (the main board sends it again), not counted bad.
+static void down_end_as(romnet_t *r, bool ok, bool late) {
     if (!r->down_in) return;
     r->down_done = true;
     r->down_ok = ok;
-    if (ok) { r->downs++; r->s_downs++; } else { r->downbad++; r->s_downbad++; }
+    if (ok) { r->downs++; r->s_downs++; } else if (!late) { r->downbad++; r->s_downbad++; }
     link_net_answer();   // the main board's NET POLL that brought it: delivered, or not
     r->down_in = false;
 }
+static void down_end(romnet_t *r, bool ok) { down_end_as(r, ok, false); }
 
 // ---- the UP frame, into the link's send buffer
 
@@ -249,12 +252,13 @@ bool romnet_poll(romnet_t *r, const rom_entry_t *e, uint32_t us) {
 
 void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     bool opened = r->state != RS_UNLOCK && r->state != RS_NONE, unlocking = r->state == RS_UNLOCK;
+    bool late = why == RN_END_LOCK && r->state == RS_OPEN;   // (a DOWN in now: never asked for, see down_end_as)
     uint32_t us = r->t_last - r->t_open;
     if (r->ov && r->state != RS_NONE)
         for (uint32_t i = r->ov; i < r->ov + r->ovn; i++) rom_table_put(i, rom_entry_word(e, i));   // the image's words
     r->state = RS_NONE;
     r->end = (uint8_t)why;
-    down_end(r, false);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
+    down_end_as(r, false, late);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
     // An UP frame the main board hasn't acked: let go now, so the link's other commands are answered again (their
     // answers go where it is). Dropped only if no answer took it out: the one just sent for a DOWN waiting (down_end
     // above) carries it too (bench 2026-11-30: every ping's UP was logged DROP, yet routed and answered).
