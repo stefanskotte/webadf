@@ -84,7 +84,8 @@ void rom_xfer_body_take(char *body) {
 // board saw): a file down (AS_FILE_SENT .. AS_AWAIT_OK) and up (AS_UP_OPEN .. AS_UP_CLOSE), by the engine's phase.
 // And where its time went: in HTTPS requests (the web side), the rest the Amiga side; the longest gap between two of
 // the engine's ticks (the poll loop's other work holding it up). The last 8, for `rom xfer stats`.
-static struct { int dir; uint32_t t0, size, https_ms, https_n, tick_gap, t_tick; char name[AS_ID_MAX + 1]; } s_f;
+// overlap_ms: HTTPS time with a chunk going out meanwhile; pre0/pump0: the engine's counters at the file's start.
+static struct { int dir; uint32_t t0, size, https_ms, https_n, tick_gap, t_tick, overlap_ms, pre0, pump0; char name[AS_ID_MAX + 1]; } s_f;
 static rom_xfer_rec_t s_recs[8];
 static unsigned s_nrec;
 static uint32_t ms_now(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -106,7 +107,8 @@ static void hook_on(void) {
     t->interrupted = pump_hook; t->interrupt_ctx = NULL;
 }
 static void hook_off(void) { transport_t *t = s_client->t; t->interrupted = s_prev_hook; t->interrupt_ctx = s_prev_ctx; }
-#define TIMED(call) do { uint32_t t_ = ms_now(); hook_on(); int r_ = (call); hook_off(); s_f.https_ms += ms_now() - t_; s_f.https_n++; return r_; } while (0)
+#define TIMED(call) do { uint32_t t_ = ms_now(); bool out_ = s_send.out_n > 0; hook_on(); int r_ = (call); hook_off(); \
+    uint32_t d_ = ms_now() - t_; s_f.https_ms += d_; s_f.https_n++; if (out_) s_f.overlap_ms += d_; return r_; } while (0)
 static int w_queue(void *x, char *b, int cap) { TIMED(s_http.fetch_queue(x, b, cap)); }
 static int w_chunk(void *x, const char *id, uint32_t off, uint32_t len, uint8_t *b) { TIMED(s_http.fetch_chunk(x, id, off, len, b)); }
 static int w_done(void *x, const char *id, const char *j) { TIMED(s_http.post_done(x, id, j)); }
@@ -121,16 +123,19 @@ static void observe(void) {
     if (dir == s_f.dir) return;
     if (s_f.dir) {
         uint32_t ms = ms_now() - s_f.t0;
-        wf_logf(WF_INFO, "transfer: %s %.12s %lu bytes in %lu ms: %lu KB/s (HTTPS %lu ms in %lu, the longest tick gap %lu ms)",
+        uint32_t pre = s_send.prefetches - s_f.pre0, pumped = s_send.pumped - s_f.pump0;
+        wf_logf(WF_INFO, "transfer: %s %.12s %lu bytes in %lu ms: %lu KB/s (HTTPS %lu ms in %lu, %lu of it while a chunk went "
+                "out; %lu prefetched, %lu bytes pushed during HTTPS; the longest tick gap %lu ms)",
                 s_f.dir == 1 ? "to the Amiga" : "from the Amiga", s_f.name, (unsigned long)s_f.size, (unsigned long)ms,
                 (unsigned long)(ms ? s_f.size / ms : 0), (unsigned long)s_f.https_ms, (unsigned long)s_f.https_n,
-                (unsigned long)s_f.tick_gap);
+                (unsigned long)s_f.overlap_ms, (unsigned long)pre, (unsigned long)pumped, (unsigned long)s_f.tick_gap);
         rom_xfer_rec_t *r = &s_recs[s_nrec++ % 8];
         r->dir = s_f.dir; r->bytes = s_f.size; r->ms = ms; r->https_ms = s_f.https_ms; r->https_n = s_f.https_n;
-        r->tick_gap = s_f.tick_gap;
+        r->tick_gap = s_f.tick_gap; r->overlap_ms = s_f.overlap_ms; r->prefetches = pre; r->pumped = pumped;
     }
     s_f.dir = dir;
-    s_f.https_ms = s_f.https_n = s_f.tick_gap = 0;
+    s_f.https_ms = s_f.https_n = s_f.tick_gap = s_f.overlap_ms = 0;
+    s_f.pre0 = s_send.prefetches; s_f.pump0 = s_send.pumped;
     if (dir) {
         s_f.t0 = ms_now();
         s_f.size = dir == 1 ? s_send.size : s_up.size;
@@ -198,10 +203,13 @@ static void print_stats(void) {
     unsigned n = rom_xfer_recs(r, 8);
     if (!n) printf("transfer: no file yet\n");
     for (unsigned i = 0; i < n; i++)
-        printf("transfer: %s %lu bytes in %lu ms, %lu KB/s: HTTPS %lu ms in %lu requests, the Amiga side %lu ms; longest tick gap %lu ms\n",
+        // (HTTPS and the rest add up to the total by definition: overlap is what says the two ran together)
+        printf("transfer: %s %lu bytes in %lu ms, %lu KB/s: HTTPS %lu ms in %lu requests, %lu ms of it while a chunk went out "
+               "(%lu prefetched, %lu bytes pushed during HTTPS); longest tick gap %lu ms\n",
                r[i].dir == 1 ? "to the Amiga" : "from the Amiga", (unsigned long)r[i].bytes, (unsigned long)r[i].ms,
                (unsigned long)(r[i].ms ? r[i].bytes / r[i].ms : 0), (unsigned long)r[i].https_ms, (unsigned long)r[i].https_n,
-               (unsigned long)(r[i].ms - (r[i].https_ms < r[i].ms ? r[i].https_ms : r[i].ms)), (unsigned long)r[i].tick_gap);
+               (unsigned long)r[i].overlap_ms, (unsigned long)r[i].prefetches, (unsigned long)r[i].pumped,
+               (unsigned long)r[i].tick_gap);
     amiga_tcp_stats_t t;
     amiga_tcp_stats(&t);
     if (!t.open) printf("transfer: tcp: not connected (rx %c); lwIP TCP %lu sent, %lu dropped\n", as_rx(&s_send),

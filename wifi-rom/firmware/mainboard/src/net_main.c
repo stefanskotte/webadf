@@ -925,7 +925,10 @@ static void poll_loop(rom_client_t *c, const char *token) {
         // (no poll hold runs it).
         rom_xfer_tick();
         if (rom_xfer_has_work()) {
-            if (now_ms() - s_watch_at >= watch_period()) owe_status |= watch();
+            // the watch every 30 s at most while a file moves: its link calls (~0.5 s) hold the link the romnet pump
+            // needs (bench 2026-11-30: the longest tick gap 453 ms)
+            uint32_t wp = watch_period();
+            if (now_ms() - s_watch_at >= (wp > 30000 ? wp : 30000)) owe_status |= watch();
             if (!rom_xfer_step()) sleep_ms(20);
             continue;
         }

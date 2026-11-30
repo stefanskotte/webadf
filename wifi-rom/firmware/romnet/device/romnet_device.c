@@ -47,6 +47,12 @@ struct ExecBase *SysBase;
 // the close (bench 2026-11-30: 60-90 ms with interrupts off, 8 DOWNs waited for one by one). What it leaves goes in
 // the next turn, MORE_US later (the others run meanwhile).
 #define SESSION_TICKS 86   // 5.5 ms
+#define WHY_VBL 1
+#define WHY_WRITE 2
+#define WHY_READ 4
+#ifndef RN_BUILD_ID
+#define RN_BUILD_ID 0   // build.sh: the first 32 bits of a SHA-256 of the driver's sources
+#endif
 #define MORE_US 4000
 
 struct opener {   // one per OpenDevice: the stack's buffer functions
@@ -67,6 +73,11 @@ struct rnbase {
     rn_client_t c;
     BOOL have_overlay;
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
+    volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
+    // How it runs, for the board (INFO every 16th session; `rom xfer stats`): turns by what woke them, sessions the
+    // budget cut with work left, the most datagrams waiting for a read.
+    UWORD n_vbl, n_timer, n_write, n_read, n_cut, rx_wait_max, n_turns;
+    uint16_t info[RN_INFO_WORDS];
     UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
     int nrx_wait;
@@ -175,7 +186,7 @@ void vbl_c(void);
 __attribute__((used)) void vbl_c(void) {
     if (!RB || !RB->task) return;
     UWORD every = RB->busy ? 1 : 5;
-    if (++RB->vbl_count >= every) { RB->vbl_count = 0; Signal(RB->task, 1UL << RB->sig_work); }
+    if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; Signal(RB->task, 1UL << RB->sig_work); }
 }
 // The interrupt server: registers kept, Z set (the chain goes on).
 extern void vbl_server(void);
@@ -289,8 +300,25 @@ static void task_main(void) {
     for (;;) {
         ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit) | tsig);
         if (b->stop || (got & (1UL << b->sig_quit))) break;
-        if (tpending && (got & tsig) && CheckIO((struct IORequest *)treq)) { WaitIO((struct IORequest *)treq); tpending = FALSE; }
+        BOOL timer_turn = FALSE;
+        if (tpending && (got & tsig) && CheckIO((struct IORequest *)treq)) { WaitIO((struct IORequest *)treq); tpending = FALSE; timer_turn = TRUE; }
+        Disable();
+        UBYTE why = b->why;
+        b->why = 0;
+        Enable();
+        if (timer_turn) b->n_timer++;
+        if (why & WHY_VBL) b->n_vbl++;
+        if (why & WHY_WRITE) b->n_write++;
+        if (why & WHY_READ) b->n_read++;
+        if (!(b->n_turns++ & 15)) {   // INFO with the next session (rnc_turn)
+            uint16_t *w = b->info;
+            w[0] = (uint16_t)((ULONG)RN_BUILD_ID >> 16); w[1] = (uint16_t)RN_BUILD_ID;
+            w[2] = b->n_vbl; w[3] = b->n_timer; w[4] = b->n_write; w[5] = b->n_read; w[6] = b->n_cut; w[7] = b->rx_wait_max;
+            b->c.info = w;
+        }
         turn();
+        if (b->more) b->n_cut++;
+        if (b->nrx_wait > b->rx_wait_max) b->rx_wait_max = (UWORD)b->nrx_wait;
         if (timer && b->more && !tpending) {
             treq->tr_node.io_Command = TR_ADDREQUEST;
             treq->tr_time.tv_secs = 0;
@@ -438,13 +466,13 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     case CMD_READ:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->reads, ior);
-        if (b->nrx_wait && b->task) Signal(b->task, 1UL << b->sig_work);   // datagrams wait for it: now, not at the VBL
+        if (b->nrx_wait && b->task) { b->why |= WHY_READ; Signal(b->task, 1UL << b->sig_work); }   // datagrams wait for it: now, not at the VBL
         return;
     case CMD_WRITE:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->writes, ior);
         b->busy = 1;
-        if (b->task) Signal(b->task, 1UL << b->sig_work);
+        if (b->task) { b->why |= WHY_WRITE; Signal(b->task, 1UL << b->sig_work); }
         return;
     case S2_READORPHAN:
         queue(&b->orphans, ior);

@@ -32,6 +32,7 @@ typedef struct rn_client {
     bool budget_on;
     bool more_down;   // rnc_turn: the budget cut it short while DOWNs kept coming: turn again soon
     bool soon;        // rnc_down's last answer: none yet, but the main board holds one (DOWNSOON)
+    const uint16_t *info;   // RN_INFO_WORDS to say (INFO) right after the next session opens, then NULL (rnc_turn)
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).

@@ -13,7 +13,7 @@
 #include "romnet_proto.h"
 #include "rom_store.h"
 
-enum { RS_NONE, RS_UNLOCK, RS_OPEN, RS_UP, RS_DOWNWAIT, RS_DOWN, RS_RESULT };
+enum { RS_NONE, RS_UNLOCK, RS_OPEN, RS_UP, RS_DOWNWAIT, RS_DOWN, RS_RESULT, RS_INFO };
 enum { RN_END_LOCK = 1, RN_END_STRAY, RN_END_IDLE, RN_END_MAX, RN_END_UNLOCK, RN_END_NOWINDOW };
 
 typedef struct {
@@ -51,6 +51,8 @@ typedef struct {
     // session, another DOWN in, the session locked before it was asked for (late), its check.
     uint32_t st_us, st_us_max, st_frames, st_frames_max, st_gap[4], t_end;
     uint32_t ref_none, ref_busy, ref_late, ref_check;
+    uint16_t drv[RN_INFO_WORDS];   // the driver's last INFO (romnet_proto.h): its build id and counters; 0 none yet
+    uint32_t drv_infos;            // INFOs heard
 } romnet_t;
 
 // Where the overlay goes in image e (romnet_proto.h rn_overlay): its first word, *n its length; 0 if none.

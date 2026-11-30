@@ -842,6 +842,9 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             const uint32_t w[12] = {r->st_us, r->st_us_max, r->st_frames, r->st_frames_max, r->st_gap[0], r->st_gap[1],
                                     r->st_gap[2], r->st_gap[3], r->ref_none, r->ref_busy, r->ref_late, r->ref_check};
             for (int i = 0; i < 12; i++) p = put32(p, w[i]);
+            // then the driver's last INFO (RN_INFO_WORDS u16) and how many came (u32)
+            for (int i = 0; i < RN_INFO_WORDS; i++) { *(volatile uint8_t *)p++ = (uint8_t)r->drv[i]; *(volatile uint8_t *)p++ = (uint8_t)(r->drv[i] >> 8); }
+            p = put32(p, r->drv_infos);
             break;
         }
         if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;

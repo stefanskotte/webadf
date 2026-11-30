@@ -13,11 +13,16 @@ streamed="${2:-500}"
 img='amigadev/crosstools@sha256:bf5c0e37d2b60cf2aca93225558a7b6357e4598f8c82d04cdcb6a8268c9035d1'
 out="$here/build"
 mkdir -p "$out"
-docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
+# The driver's build id (INFO, `rom xfer stats` on the main board): the first 32 bits of a SHA-256 of its sources, so
+# the bench can tell which romnet.device the Amiga runs.
+sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-8; }
+id="$(cat "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h" "$fw/adapter/src/romnet_proto.h" | sha)"
+echo "romnet.device build id $id"
+docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -I adapter/src -I romnet -s \
     -o romnet/build/romnettest romnet/romnettest.c romnet/rn_client.c
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -fomit-frame-pointer -nostartfiles -I adapter/src \
-    -I romnet -s -o romnet/build/romnet.device romnet/device/romnet_device.c romnet/rn_client.c'
+    -I romnet -s -DRN_BUILD_ID=0x$id -o romnet/build/romnet.device romnet/device/romnet_device.c romnet/rn_client.c'
 # Nothing a session runs may be in ROM (session_check.py: a library call, or libnix's 32-bit multiply/divide helpers, which
 # call utility.library; bench 2026-11-30). Each object's listing, checked from the functions its sessions start at.
 docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '

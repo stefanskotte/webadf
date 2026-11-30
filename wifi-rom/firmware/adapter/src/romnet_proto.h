@@ -60,6 +60,13 @@
 #define RN_SAY_RESULT  9
 #define RN_SAY_DOWNPOLL 10
 #define RN_SAY_UPWAIT  11         // RN_ST_UPCLEAR once no UP frame waits for the link (else RN_ST_BUSY): before a LOCK
+// INFO (romnet phase 5): the driver says who it is and how it runs, RN_INFO_WORDS send-window reads after it: its build
+// id (two words, high first: a hash of its sources, build.sh), then its counters (16 bits, wrapping): turns on a VBL,
+// on its follow-on timer, on a write, on a read waiting; sessions its budget cut with work left; datagrams waiting for a
+// read (the most). The adapter keeps the last for NET STATS (`rom xfer stats`). Every 16th session, from a driver that
+// knows its adapter has it (an adapter before this would take the reads for strays).
+#define RN_SAY_INFO    12
+#define RN_INFO_WORDS  8
                                   // (an UP the main board hasn't taken by then would be dropped)
 #define RN_SAY_COUNT   16
 

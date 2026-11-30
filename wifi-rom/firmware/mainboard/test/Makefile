@@ -67,6 +67,10 @@ FLOPPY_TEST := ../../../../wifi-floppy/firmware/test
 test_xfer: test_xfer.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_xfer_ops.h $(SRC)/rom_client.c $(SRC)/rom_client.h $(COMMON) $(DEPS) $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
 	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -o $@ $< $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
 
+# test_xfer_prefetch: the floppy's engine with this board's HTTPS half end to end (the prefetch on the main board's path).
+test_xfer_prefetch: test_xfer_prefetch.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -o $@ $< $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
 

@@ -1109,6 +1109,7 @@ static bool run(amiga_send_t *s, bool http) {
             if (n != (int)len) { char why[24]; snprintf(why, sizeof why, "chunk %d", n); drop(s, s->rx, why); return true; }
             s->pre_len = (uint32_t)n;
             s->off += (uint32_t)n;
+            s->prefetches++;
             return true;
         }
         if (s->pre_len) {   // the next one is in: out it goes
@@ -1151,6 +1152,10 @@ static bool run(amiga_send_t *s, bool http) {
 
 void as_tick(amiga_send_t *s) { (void)run(s, false); }
 void as_pump(amiga_send_t *s) {
-    if (usable(s) && s->phase == AS_DATA && s->out_n > 0) (void)flush(s);   // (a broken socket: the next tick drops it)
+    if (usable(s) && s->phase == AS_DATA && s->out_n > 0) {
+        int before = s->out_n;
+        (void)flush(s);   // (a broken socket: the next tick drops it)
+        s->pumped += (uint32_t)(before - s->out_n);
+    }
 }
 bool as_step(amiga_send_t *s) { return run(s, true); }

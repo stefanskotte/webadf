@@ -1184,6 +1184,34 @@ static void t_device_session_budget(void) {
     pump = NULL;
 }
 
+// INFO (bench 2026-11-30: which romnet.device runs?): the driver says its build id and counters in a session; the
+// adapter keeps them for NET STATS, and the session goes on.
+static void t_driver_info(void) {
+    static rn_client_t c;
+    ping_setup(&c);
+    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2};
+    c.info = info;
+    static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
+    uint16_t txlen[1] = {40}, rxlen[8];
+    bool sent[1];
+    int nt;
+    icmp_echo(tx[0], RN_NAT_GW, 0x4242, 1);
+    rnc_turn(&c, tx, txlen, 1, sent, rx, rxlen, 8, 86, &nt);
+    CHECK(sent[0] && c.info == NULL && R->drv_infos == 1 && R->strays == 0);
+    for (int i = 0; i < RN_INFO_WORDS; i++) CHECK(R->drv[i] == info[i]);
+    // NET STATS carries it after the session figures
+    memcpy(lb.rx, (const uint8_t[]){RN_LINK_CMD, RN_LINK_STATS}, 2);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 2;
+    link_poll();
+    CHECK(link_stub_ready && lb.tx[3] == 0);
+    uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+    CHECK(len - 2 == 82 + 2 * RN_INFO_WORDS + 4);
+    CHECK(lb.tx[4 + 82] == 0xe8 && lb.tx[4 + 83] == 0x64 && lb.tx[4 + 84] == 0xbc && lb.tx[4 + 85] == 0xd3);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+    link_poll();
+    pump = NULL;
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -1268,6 +1296,7 @@ int main(void) {
         {"phase 4 bench: romnet.device (its own session code) on a Roadshow-like flow: ping -c 10 the gateway, all answered", t_device_ping_bench},
         {"phase 5 bench: a bulk transfer down to a stack with few reads: none lost (romnet.device kept them; it dropped them)", t_device_bulk_down_with_few_reads},
         {"phase 5 bench: a session's Disable() bounded (5.5 ms of frame work), the rest on the next turn 4 ms later", t_device_session_budget},
+        {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},

@@ -152,6 +152,7 @@ typedef struct amiga_send {
     // 2026-11-30: HTTPS 3.9 s of a 15.8 s file, one after the other): pre_len bytes at pre_half, 0 none.
     uint32_t pre_len;
     uint8_t cur_half;
+    uint32_t prefetches, pumped;   // counters (never reset): chunks prefetched; bytes as_pump pushed
     uint8_t *chunk;                  // AS_UP_RING_BYTES, the caller's (sends use the first AS_CHUNK_BYTES)
     char done_id[AS_ID_MAX + 1];
     char done_json[480];

@@ -28,5 +28,5 @@ const rom_poll_xfer_t *rom_xfer_poll(void);
 const char *rom_xfer_up_key(void);
 // A finished file (`rom xfer stats`): dir 1 to the Amiga, 2 from it; its bytes and ms, the ms in HTTPS requests (the web
 // side; the rest is the Amiga side) and how many, and the longest gap between the engine's ticks.
-typedef struct { int dir; uint32_t bytes, ms, https_ms, https_n, tick_gap; } rom_xfer_rec_t;
+typedef struct { int dir; uint32_t bytes, ms, https_ms, https_n, tick_gap, overlap_ms, prefetches, pumped; } rom_xfer_rec_t;
 unsigned rom_xfer_recs(rom_xfer_rec_t *out, unsigned max);   // newest first

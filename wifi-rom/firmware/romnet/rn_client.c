@@ -167,6 +167,11 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     c->clk_last = c->line(c) & 0xff;
     c->deadline = c->clk + budget;
     c->budget_on = budget != 0;
+    if (c->info) {   // who the driver is and how it runs (romnet_proto.h RN_SAY_INFO): the adapter keeps it for the board
+        c->rd(c, RN_SAY + RN_SAY_INFO);
+        for (int i = 0; i < RN_INFO_WORDS; i++) c->rd(c, RN_WIN + c->info[i]);
+        c->info = 0;
+    }
     int nrx = 0;
     unsigned l;
     for (int i = 0; i < ntx; i++) {

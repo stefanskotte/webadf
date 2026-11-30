@@ -217,7 +217,7 @@ static void cmd_netecho(int port, const char *p) {
                (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.dups,
                (unsigned long)s_echo.upbad, (unsigned long)s_echo.refused, (unsigned long)s_echo.dropped,
                (unsigned long)s_echo.errors);
-        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[96];   // (82 bytes from romnet phase 5)
+        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[128];   // (82 bytes from romnet phase 5)
         size_t got;
         link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
         if (s || got < 30) { printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "short answer"); return; }
@@ -282,7 +282,7 @@ static void cmd_xfer(int port) {
     printf("rom %c: link: %lu polls, %lu up, %lu down delivered, %lu refused, %lu link errors\n", 'A' + port,
            (unsigned long)s_echo.polls, (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.refused,
            (unsigned long)s_echo.errors);
-    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[96];
+    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[128];
     size_t got;
     link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
     if (s || got < 34 + 48) {
@@ -298,7 +298,20 @@ static void cmd_xfer(int port) {
                'A' + port, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6], (unsigned long)v[7]);
         printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (after the last ask), %lu check\n", 'A' + port,
                (unsigned long)v[8], (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11]);
+        // the driver's last INFO (romnet_proto.h RN_SAY_INFO): which romnet.device runs, and how it turns
+        if (got >= 82 + 2 * RN_INFO_WORDS + 4) {
+            uint16_t w[RN_INFO_WORDS];
+            for (int i = 0; i < RN_INFO_WORDS; i++) w[i] = (uint16_t)(a[82 + 2 * i] | a[83 + 2 * i] << 8);
+            const uint8_t *b = a + 82 + 2 * RN_INFO_WORDS;
+            uint32_t infos = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+            if (!infos) printf("rom %c: driver: no INFO yet (a romnet.device before 64e8d3bc's successor, or none running)\n", 'A' + port);
+            else printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs); turns: %u on a VBL, %u follow-on (timer), %u on a "
+                        "write, %u on a read waiting; %u cut by the budget with work left; at most %u datagrams waiting a read\n",
+                        'A' + port, w[0], w[1], (unsigned long)infos, w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
     }
+    link_hello_t h;
+    if (link_hello(port, &h) == LINK_OK) printf("rom %c: adapter firmware %s\n", 'A' + port, h.fw);
     if (rom_console_xfer_print) rom_console_xfer_print();
 }
 

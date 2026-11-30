@@ -194,6 +194,9 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
     case RN_SAY_RESULT:
         if (r->state == RS_OPEN) { r->state = RS_RESULT; r->res_n = 0; }
         return;
+    case RN_SAY_INFO:
+        if (r->state == RS_OPEN) { r->state = RS_INFO; r->res_n = 0; }
+        return;
     default:
         return;
     }
@@ -217,6 +220,11 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
     if (idx - RN_WIN < 0x10000u) {
         uint16_t v = (uint16_t)(idx - RN_WIN);
         if (r->state == RS_UP) { up_word(r, v); return true; }
+        if (r->state == RS_INFO) {
+            r->drv[r->res_n++] = v;
+            if (r->res_n == RN_INFO_WORDS) { r->state = RS_OPEN; r->drv_infos++; }
+            return true;
+        }
         if (r->state == RS_RESULT) {
             r->res[r->res_n++] = v;
             if (r->res_n == 3) {

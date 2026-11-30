@@ -575,3 +575,14 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Model: 89 KB/s down and 85 up with the data at hand; with it coming a datagram every 8 ms (~68 KB/s, as TCP paces
     it), 67 KB/s and no late refusals; Disable() at most 8.4 ms a session. The adapter and romnet.device go together
     (UPCLEAR_DOWN: an older driver would wait out its UPWAIT on the new adapter).
+- Bench of 64e8d3bc: unchanged (13 KB/s; 228 late; the longest session 20 ms; HTTPS 3469 + "the Amiga side" 11807 =
+  the total). Two things to settle before more tuning:
+  - The split couldn't show overlap: "the Amiga side" was the total minus HTTPS, so the two always added up. Now each
+    file says how much of its HTTPS time a chunk was going out meanwhile, how many chunks were prefetched, and how many
+    bytes the transport's wait hook pushed during HTTPS. A host test (test_xfer_prefetch) runs the floppy's engine with
+    this board's HTTPS half end to end: the second chunk's GET goes out with 2000 of the first 16384 bytes sent.
+  - Which romnet.device runs: the driver now says it every 16th session (INFO: its build id, a hash of its sources
+    printed by build.sh, and its turns by what woke them: VBL, follow-on timer, write, read; budget cuts; the most
+    datagrams waiting). `rom xfer stats` prints "driver: romnet.device <id>" and the adapter's firmware. A driver
+    without INFO shows "no INFO yet", and its install didn't take.
+  - While a file moves the adapter watch runs every 30 s, not 5 (its ~0.5 s of link calls hold the romnet pump).
