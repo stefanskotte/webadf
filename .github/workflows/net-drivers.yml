@@ -14,14 +14,16 @@ on:
       - 'third-party/paulanet/src/**'
       - 'm68k/lz4/**'
       - '.github/workflows/net-drivers.yml'
-      # romnet install ADF (stefanskotte/wifirom#21): add its source paths here when its job is enabled below.
+      - 'wifi-rom/firmware/romnet/**'
+      - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
   pull_request:
     paths:
       - 'tools/paulanet-driver/**'
       - 'third-party/paulanet/src/**'
       - 'm68k/lz4/**'
       - '.github/workflows/net-drivers.yml'
-      # romnet: as above.
+      - 'wifi-rom/firmware/romnet/**'
+      - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +37,7 @@ jobs:
       pull-requests: read # paths-filter lists a pull request's files through the API
     outputs:
       paulanet: ${{ steps.filter.outputs.paulanet }}
-      # romnet: ${{ steps.filter.outputs.romnet }}
+      romnet: ${{ steps.filter.outputs.romnet }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v3.0.2
@@ -48,9 +50,10 @@ jobs:
               - 'third-party/paulanet/src/**'
               - 'm68k/lz4/**'
               - '.github/workflows/net-drivers.yml'
-            # romnet:
-            #   - '<romnet install ADF sources>/**'   # fill in with the romnet job
-            #   - '.github/workflows/net-drivers.yml'
+            romnet:
+              - 'wifi-rom/firmware/romnet/**'
+              - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
+              - '.github/workflows/net-drivers.yml'
 
   paulanet-driver:
     needs: changes
@@ -65,20 +68,27 @@ jobs:
       - name: The committed binary is that build
         run: cmp "$RUNNER_TEMP/PaulaNET.device" tools/paulanet-driver/dist/PaulaNET.device
 
-  # romnet install ADF (stefanskotte/wifirom#21): romnet.device, the AmiTCP-NG point-to-point settings and Install, for
-  # Kickstart 2.0+ (romnet phase 4, docs/superpowers/specs/2026-11-30-romnet-design.md). Its sources exist now
-  # (wifi-rom/firmware/romnet: device/, rn_client.c, install/; built by wifi-rom/firmware/romnet/build.sh into
-  # build/romnet-install.adf), but the job stays off until the driver has passed a bench under AmiTCP_NG and its build
-  # is pinned (a sha256, as the PaulaNET driver's). Then: add wifi-rom/firmware/romnet/** and
-  # wifi-rom/firmware/adapter/src/romnet_proto.h to the paths above, enable the `romnet` filter and output in `changes`,
-  # and uncomment this job. Build it from the same source as the ROM-resident install volume so the two never drift
-  # apart.
-  #
-  # romnet-install-adf:
-  #   needs: changes
-  #   if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.romnet == 'true'
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #     - name: Build the romnet install ADF
-  #       run: echo "TODO: wifirom#21"
+  # romnet (stefanskotte/wifirom#21; docs/superpowers/specs/2026-11-30-romnet-design.md, phase 4): romnet.device, the
+  # SANA-II driver through the Kickstart ROM socket, its install ADF (the device, romnet0, Install, ReadMe) and
+  # romnettest's ADF, all from wifi-rom/firmware/romnet/build.sh: the toolchain image pinned by its digest there, and
+  # xdftool from amitools pinned here. build.sh also fails the build if any code a session runs reaches ROM
+  # (session_check.py). Enabled once the driver had passed its bench (Roadshow, A500+ KS 3.1, 2026-11-30: ping the
+  # gateway and the Internet, no loss). The host tests of its session code run in wifirom-firmware.yml's sim job.
+  romnet:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.romnet == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: xdftool (amitools 0.8.0)
+        run: pipx install amitools==0.8.0
+      - name: Build romnet.device and its ADFs (and check no session code reaches ROM)
+        run: wifi-rom/firmware/romnet/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: romnet
+          path: |
+            wifi-rom/firmware/romnet/build/romnet.device
+            wifi-rom/firmware/romnet/build/romnet-install.adf
+            wifi-rom/firmware/romnet/build/romnettest.adf
+          if-no-files-found: error
