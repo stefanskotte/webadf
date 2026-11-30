@@ -172,7 +172,7 @@ static uint16_t poll_for(uint16_t want, uint16_t want2, int n, void (*tick)(void
     uint16_t s = 0;
     for (int t = 0; t < n; t++) {
         s = status();
-        if (s == want || s == want2) return s;
+        if (s == want || s == want2 || (want2 == RN_ST_NODOWN && s == RN_ST_DOWNSOON)) return s;   // (soon: none yet)
         if (tick) tick();
         if (pump) pump();
         wait_us(2);
@@ -670,8 +670,10 @@ static int stream(int nframes, int win, uint32_t *bytes) {
             if (!did) { if (pump) pump(); wait_us(5); }
             if (now_us - t0 > 700000) break;
         }
-        rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK
-        poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 2000, NULL);
+        for (int i = 0; i < 19; i++) {   // the last UP taken before the LOCK (said again: its answer isn't updated)
+            rd(RN_SAY + RN_SAY_UPWAIT);
+            if (poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 100, NULL) == RN_ST_UPCLEAR) break;
+        }
         CHECK(lock());
         for (int i = 0; i < nfl; i++) if (!done[fl[i].k] && nres < 16) resend[nres++] = fl[i].k;   // again, next session
         nfl = 0;
@@ -997,6 +999,56 @@ static void t_ping_gateway_bench(void) {
     r_delay_us = 0;
 }
 
+// romnet.device on Roadshow (phase 4 bench, 2026-11-30): its task runs a turn (rnc_turn, the driver's own session) on
+// every write and on its VBL cadence (every frame, 20 ms, after a turn that moved anything, else every fifth); the
+// stack keeps reads posted, so every frame down is delivered. `ping` sends an echo request a second and waits up to
+// a second for its reply. Returns the replies; rtt[] each one's time (ms; 0 lost).
+static int dev_pings(rn_client_t *c, int count, uint32_t *rtt) {
+    static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
+    uint16_t txlen[1], rxlen[8];
+    bool sent[1];
+    uint64_t start = now_us, next_vbl = now_us + 20000, sent_at = 0;
+    int vbl = 0, busy = 0, k = -1, got = 0, ntx = 0;
+    for (int i = 0; i < count; i++) rtt[i] = 0;
+    while (now_us - start < (uint64_t)count * 1000000u) {
+        int want = 0;
+        if (k + 1 < count && now_us - start >= (uint64_t)(k + 1) * 1000000u) {   // ping: the next request, a write
+            k++;
+            r_delay_us = 1000 + (uint32_t)k * 200u;
+            txlen[0] = (uint16_t)icmp_echo(tx[0], RN_NAT_GW, 0x524E, (uint16_t)k);
+            ntx = 1;
+            sent_at = now_us;
+            want = 1;
+        }
+        if (now_us >= next_vbl) { next_vbl += 20000; if (++vbl >= (busy ? 1 : 5)) { vbl = 0; want = 1; } }
+        if (!want) { pump(); wait_us(20); continue; }
+        int wrote = ntx;
+        int n = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8);
+        if (ntx && n >= 0 && sent[0]) ntx = 0;
+        for (int i = 0; i < n; i++)
+            if (rxlen[i] == 40 && rx[i][20] == 0 && be16(rx[i] + 24) == 0x524E && be16(rx[i] + 26) == k && !rtt[k]) {
+                rtt[k] = (uint32_t)((now_us - sent_at) / 1000) + 1;
+                got++;
+            }
+        busy = wrote || n > 0;   // (as the device: b->busy = ntx || nrx)
+    }
+    return got;
+}
+
+static void t_device_ping_bench(void) {
+    static rn_client_t c;
+    ping_setup(&c);
+    uint32_t rtt[10];
+    int got = dev_pings(&c, 10, rtt);
+    printf("    romnet.device, ping -c 10 the gateway: %d replies:", got);
+    for (int i = 0; i < 10; i++) printf(" %lu", (unsigned long)rtt[i]);
+    printf(" ms; adapter: %lu downs, %lu refused at a close\n", (unsigned long)R->downs, (unsigned long)R->downbad);
+    CHECK(got == 10 && R->downbad == 0);
+    for (int i = 0; i < 10; i++) CHECK(rtt[i] <= 25);   // (the reply on the next VBL's turn: 20 ms at most, and its session)
+    pump = NULL;
+    r_delay_us = 0;
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -1078,6 +1130,7 @@ int main(void) {
         {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
         {"phase 4: rn_client.c through the adapter, the router pump and net_nat.c: pings (gateway, Internet), DNS", t_client_through_router},
         {"phase 4 bench: ping the gateway (reply in 1-3 ms): a ROM read in the wait ends every session; without, all answered", t_ping_gateway_bench},
+        {"phase 4 bench: romnet.device (its own session code) on a Roadshow-like flow: ping -c 10 the gateway, all answered", t_device_ping_bench},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},

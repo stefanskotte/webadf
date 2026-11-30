@@ -29,6 +29,7 @@ typedef struct {
     bool have_dseq;
     bool hold_downs;      // the Amiga isn't taking DOWN frames yet (each POLL's answered: not delivered)
     uint8_t last_dseq;
+    uint8_t waiting;      // the last POLL's: the DOWN frames held besides the one it carried
 } adapter_t;
 
 static void amiga_send(adapter_t *a, const uint8_t *d, uint16_t len) {   // the driver's UP, taken by the adapter
@@ -47,10 +48,12 @@ static link_status_t xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out,
     if (n < 5 || req[0] != RN_LINK_CMD || req[1] != RN_LINK_POLL) return LINK_E_ARGS;
     if (a->held && req[2] == (uint8_t)(a->useq + 1)) a->held = false;
     uint16_t dl = (uint16_t)(req[3] | req[4] << 8);
+    if (n != (dl ? 5u + 1 + dl + 4 : 5u) + 1) return LINK_E_ARGS;   // (and its last byte: the frames waiting besides)
+    a->waiting = req[n - 1];
     uint8_t f = a->open ? RN_NF_OPEN : 0;
     if (dl) {
         uint32_t c = crc32_update(0, req + 5, 1u + dl);
-        bool good = n == 5u + 1 + dl + 4 && c == (uint32_t)(req[6 + dl] | req[7 + dl] << 8 | req[8 + dl] << 16 | (uint32_t)req[9 + dl] << 24);
+        bool good = n == 5u + 1 + dl + 4 + 1 && c == (uint32_t)(req[6 + dl] | req[7 + dl] << 8 | req[8 + dl] << 16 | (uint32_t)req[9 + dl] << 24);
         if (!good || !a->open || a->refuse_downs || a->hold_downs) { f |= RN_NF_REFUSED; if (a->refuse_downs) a->refuse_downs--; }
         else {   // the Amiga has it; one with the dseq it had last is a repeat (romnettest drops it, as here)
             f |= RN_NF_DELIVERED;
@@ -173,12 +176,13 @@ static void test_queue(void) {
         net_echo_step(&e, xfer, &a);
     }
     CHECK(e.qn == NET_ECHO_Q && a.held && sent == NET_ECHO_Q + 1 && a.ngot == 0 && e.ups == NET_ECHO_Q);
+    CHECK(a.waiting == NET_ECHO_Q - 1);   // (the adapter answers the Amiga's DOWNPOLL "soon": one is coming)
     a.hold_downs = false;
     for (int t = 0; t < 60; t++) {
         if (!a.held && sent < 10) { uint8_t d[30]; frame(d, 30, sent); amiga_send(&a, d, 30); sent++; }
         net_echo_step(&e, xfer, &a);
     }
-    CHECK(a.ngot == 10 && e.downs == 10 && e.qn == 0);
+    CHECK(a.ngot == 10 && e.downs == 10 && e.qn == 0 && a.waiting == 0);
     for (int k = 0; k < a.ngot; k++) { uint8_t d[30]; frame(d, 30, k); CHECK(a.got_len[k] == 30 && !memcmp(a.got[k], d, 30)); }
 }
 

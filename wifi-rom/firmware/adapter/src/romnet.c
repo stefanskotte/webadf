@@ -162,6 +162,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
     case RN_SAY_DOWNPOLL:   // (streaming: a DOWN frame if one is in, else NODOWN at once)
         if (r->state != RS_OPEN) return;
         if (r->down_in) { piece(r, 0); return; }
+        if (r->mb_waiting) { status(r, RN_ST_DOWNSOON); return; }
         r->s_nodown++;
         status(r, RN_ST_NODOWN);
         return;
@@ -264,8 +265,9 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
                                       "a knock without its unlock", "no padding for its overlay"};
     if (unlocking || why == RN_END_NOWINDOW) {
         printf("romnet    knock: %s (read %05lx)\n", how[why], (unsigned long)r->last_idx);
-    } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || dropped || r->s_ups != r->s_downs)) {
-        // Every session that didn't go as romnettest's should (one UP, its echo DOWN, locked): what it did, for the bench.
+    } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || dropped)) {
+        // Every session that went wrong (not locked, a frame bad, refused or dropped): what it did, for the bench. Not
+        // the others: a driver's idle sessions, ten a second (bench 2026-11-30).
         printf("romnet    session %s %lu ms: up %u bad %u busy %u%s, down %u bad %u\n", how[why], (unsigned long)(us / 1000),
                r->s_ups, r->s_upbad, r->s_busy, dropped ? " DROP" : "", r->s_downs, r->s_downbad);
     }

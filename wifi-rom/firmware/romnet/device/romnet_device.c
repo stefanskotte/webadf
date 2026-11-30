@@ -60,7 +60,7 @@ struct rnbase {
     rn_client_t c;
     BOOL have_overlay;
     UBYTE rx[RX_MAX][RN_MTU];
-    UWORD rx_len[RX_MAX];
+    uint16_t rx_len[RX_MAX];
     UBYTE tx[TX_MAX][RN_MTU];
     struct IOSana2Req *tx_ior[TX_MAX];
     struct Sana2DeviceStats stats;
@@ -176,28 +176,12 @@ __asm(".text\n.even\n_vbl_server:\n movem.l d2-d7/a2-a4,-(sp)\n jsr _vbl_c\n mov
 // One session: the writes UP, the waiting datagrams DOWN (up to RX_MAX). Called under Disable(): nothing it reaches may be
 // in ROM (no library call, no libnix 32-bit multiply or divide helper); build.sh checks the code. Returns how many came.
 static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *sent) {
-    int nrx = 0;
-    if (rnc_open(&b->c)) {
-        for (int i = 0; i < ntx; i++) {
-            for (int t = 0; t < 40; t++) {
-                int u = rnc_up(&b->c, b->tx[i], (unsigned)b->tx_ior[i]->ios2_DataLength);
-                if (u == RNC_OK) { sent[i] = TRUE; break; }
-                if (u == RNC_LOST) break;
-                if (u == RNC_BUSY && nrx < RX_MAX) {   // (the last UP on the link: take a DOWN meanwhile)
-                    unsigned l;
-                    if (rnc_down(&b->c, b->rx[nrx], &l, TRUE) == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
-                }
-            }
-        }
-        for (int t = 0; nrx < RX_MAX && t < 32; t++) {
-            unsigned l;
-            int d = rnc_down(&b->c, b->rx[nrx], &l, TRUE);
-            if (d == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
-            else if (d != RNC_DUP) break;
-        }
-        rnc_close(&b->c);
-    }
-    return nrx;
+    uint16_t txlen[TX_MAX];
+    bool ok[TX_MAX];
+    for (int i = 0; i < ntx; i++) txlen[i] = (uint16_t)b->tx_ior[i]->ios2_DataLength;
+    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx, b->rx_len, RX_MAX);
+    for (int i = 0; i < ntx; i++) sent[i] = ok[i];
+    return nrx < 0 ? 0 : nrx;
 }
 
 static void turn(void) {

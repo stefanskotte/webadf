@@ -94,7 +94,7 @@ static UWORD poll_for(UWORD want, UWORD want2, ULONG n) {
     UWORD s = 0;
     for (;;) {
         s = status();
-        if (s == want || s == want2) return s;
+        if (s == want || s == want2 || (want2 == RN_ST_NODOWN && s == RN_ST_DOWNSOON)) return s;   // (soon: none yet)
         UBYTE m = VHPOSR;
         if (m != l) { l = m; if (!n--) return s; }
     }
@@ -112,7 +112,12 @@ static int unlock(void) {
 
 static void lock(void) {
     rd(RN_SAY + RN_SAY_LOCK);
-    poll_for(ov_image0, ov_image0, 50);
+    // the image's own word back (raw: status() takes it for no status, and poll_for ran its whole 50 lines, 3 ms)
+    UBYTE l = VHPOSR;
+    for (ULONG n = 50; rd(OV + RN_OV_STATUS) != ov_image0;) {
+        UBYTE m = VHPOSR;
+        if (m != l) { l = m; if (!n--) break; }
+    }
 }
 
 // rn_sum arithmetic, so the stream needn't sum a frame twice: a word w first of n changes a by w and b by n * w; the
@@ -288,8 +293,10 @@ static SESSION int ses_stream(void) {
         }
     }
     session_ticks += (hsync() - t0) & 0xFFFFFFul;
-    rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK (else it would be dropped)
-    poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
+    for (int i = 0; i < 19; i++) {   // the last UP taken before the LOCK (else dropped): UPWAIT's answer is the
+        rd(RN_SAY + RN_SAY_UPWAIT);   // adapter's when said (not updated by the ack), so said again each ms
+        if (poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 16) == RN_ST_UPCLEAR) break;
+    }
     lock();
     return 1;
 }

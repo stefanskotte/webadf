@@ -40,3 +40,8 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait);
 // UPWAIT (the last UP taken), LOCK, and the image's word back.
 void rnc_close(rn_client_t *c);
+// romnet.device's session (one a turn of its task), here so the host test runs the driver's own code: open, every
+// frame tx[i] (txlen[i] bytes) UP (sent[i]: taken), the DOWN frames waiting into rx[] (rxlen[]), up to rxmax, close.
+// Returns how many came down; -1 no session.
+int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int ntx, bool *sent, uint8_t (*rx)[RN_MTU],
+             uint16_t *rxlen, int rxmax);

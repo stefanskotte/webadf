@@ -25,7 +25,9 @@
  *   0), then rn_sum of those words (useq, len, data) as two words, high first; then RN_SAY_UPEND, and poll for
  *   RN_ST_UPOK + useq (taken) or RN_ST_UPBAD + useq (its sum or length didn't check: send it again).
  * DOWN (a frame main board -> Amiga): read RN_SAY_DOWNREQ, poll for RN_ST_DOWN + 0 (piece 0 is in) or RN_ST_NODOWN
- *   (none came in RN_DOWN_WAIT_US); or RN_SAY_DOWNPOLL, which answers NODOWN at once when none is in (streaming). A
+ *   (none came in RN_DOWN_WAIT_US); or RN_SAY_DOWNPOLL, which answers NODOWN at once when none is in (streaming), or
+ *   RN_ST_DOWNSOON when none is in yet but the main board has one waiting (it sends it once a POLL's answer has told
+ *   it the session is open: within a few POLLs; say DOWNPOLL again, up to RN_DOWN_WAIT_US). A
  *   piece: RN_OV_COUNT words of data at RN_OV_DATA. The pieces together are: dseq (one word, low 8 bits), dlen (one
  *   word), the data (big-endian words), rn_sum of those words (two words, high first).
  *   After piece p, read RN_SAY_NEXT0 + (p & 1); poll for RN_ST_DOWN + p + 1. After the last, RN_SAY_DOWNOK (the CRC
@@ -74,6 +76,7 @@
 #define RN_ST_BUSY     0x5203u
 #define RN_ST_NODOWN   0x5204u
 #define RN_ST_UPCLEAR  0x5205u
+#define RN_ST_DOWNSOON 0x5206u
 #define RN_ST_UPOK     0x5300u    // + useq
 #define RN_ST_UPBAD    0x5400u    // + useq
 #define RN_ST_DOWN     0x5600u    // + piece (low 8 bits)
@@ -129,7 +132,10 @@ static inline unsigned long rn_overlay(unsigned (*word)(void *ctx, unsigned long
 
 /*
  * The link's side (adapter link.c, proto 9): NET 0x19, between the main board and the adapter, little-endian.
- *   0x19 1 POLL uack u8, dlen u16 [, dseq u8, data[dlen], crc u32 (CRC-32 of dseq and data)]
+ *   0x19 1 POLL uack u8, dlen u16 [, dseq u8, data[dlen], crc u32 (CRC-32 of dseq and data)] [, waiting u8]
+ *      waiting (optional): the DOWN frames the main board holds besides this one (bench 2026-11-30: a driver's
+ *      session with nothing to send ended before the main board, which learns of a session from a POLL's answer, could
+ *      bring the frame waiting for it; with this the adapter answers its DOWNPOLL "soon", not "none").
  *      uack: the next UP sequence number the main board wants (it has every one before): the adapter drops the UP frame
  *      it holds once uack is past it. dlen not 0: a DOWN frame for the Amiga, taken only while a session is open and
  *      no other DOWN waits (else answered at once with RN_NF_REFUSED); taken, the answer waits until the Amiga has it

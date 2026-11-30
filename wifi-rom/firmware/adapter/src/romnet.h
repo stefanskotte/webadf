@@ -29,6 +29,7 @@ typedef struct {
     bool up_out;          // the UP held has gone out in a NET POLL's answer (the main board has it, unless that answer
                           // was lost): not dropped if the session ends before its ack
     uint8_t res_n;        // RESULT's values so far
+    uint8_t mb_waiting;   // the DOWN frames the main board holds (its last POLL's waiting byte)
     uint8_t piece;        // the DOWN piece in the overlay
     uint16_t ovn;         // the overlay's length, words
     uint32_t ov;          // ... its first word index

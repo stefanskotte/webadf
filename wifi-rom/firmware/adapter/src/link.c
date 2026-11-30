@@ -841,9 +841,9 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             break;
         }
         if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;
-        uint32_t dlen = get16(a + 2);
-        if (dlen && (dlen > RN_MTU || na != 4 + 1 + dlen + 4)) return ST_ARGS;
-        if (!dlen && na != 4) return ST_ARGS;
+        uint32_t dlen = get16(a + 2), base = dlen ? 4 + 1 + dlen + 4 : 4;
+        if (dlen > RN_MTU || (na != base && na != base + 1)) return ST_ARGS;
+        r->mb_waiting = na == base + 1 ? a[base] : 0;
         if (r->up_held && a[1] == (uint8_t)(r->up_seq + 1)) r->up_held = false;   // the main board has it
         r->down_done = false;
         if (dlen) {

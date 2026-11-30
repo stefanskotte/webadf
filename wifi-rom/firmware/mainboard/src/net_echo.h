@@ -19,7 +19,7 @@
 #include "link_stream.h"
 #include "romnet_proto.h"
 
-#define NET_ECHO_REQ_MAX (1 + 4 + 1 + RN_MTU + 4)
+#define NET_ECHO_REQ_MAX (1 + 4 + 1 + RN_MTU + 4 + 1)
 #define NET_ECHO_ANS_MAX (4 + RN_MTU + 4)
 #define NET_ECHO_Q 8
 

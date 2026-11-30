@@ -44,11 +44,25 @@ bool rnc_open(rn_client_t *c) {
     return true;
 }
 
+// UPWAIT's answer is the adapter's at the moment it was said (it isn't updated when the main board's ack comes): said
+// again every 16 ticks (1 ms), up to ~20 ms. True: no UP waits.
+static bool upwait(rn_client_t *c) {
+    for (int i = 0; i < 19; i++) {
+        c->rd(c, RN_SAY + RN_SAY_UPWAIT);
+        if (poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR, 16) == RN_ST_UPCLEAR) return true;
+    }
+    return false;
+}
+
 void rnc_close(rn_client_t *c) {
-    c->rd(c, RN_SAY + RN_SAY_UPWAIT);
-    poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
+    upwait(c);
     c->rd(c, RN_SAY + RN_SAY_LOCK);
-    poll_for(c, c->image0, c->image0, 50);
+    // the image's own word back (raw: status() would take it for no status and the wait would run its whole 3 ms)
+    unsigned l = c->line(c) & 0xff;
+    for (unsigned n = 50; c->rd(c, c->ov + RN_OV_STATUS) != c->image0;) {
+        unsigned m = c->line(c) & 0xff;
+        if (m != l) { l = m; if (!n--) break; }
+    }
 }
 
 static uint32_t up_c(rn_client_t *c, const uint16_t *w, unsigned n, uint32_t s) {
@@ -83,9 +97,18 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len) {
 }
 
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
-    c->rd(c, RN_SAY + (nowait ? RN_SAY_DOWNPOLL : RN_SAY_DOWNREQ));
-    uint16_t s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, nowait ? 20 : (RN_DOWN_WAIT_US + 20000) / 64);
-    if (s != RN_ST_DOWN) return s == RN_ST_NODOWN ? RNC_NONE : RNC_LOST;
+    uint16_t s;
+    if (nowait) {   // DOWNPOLL: none, one, or soon (the main board has one coming: asked again each ms, up to 30 ms)
+        for (int i = 0;; i++) {
+            c->rd(c, RN_SAY + RN_SAY_DOWNPOLL);
+            s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, 16);
+            if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000) break;
+        }
+    } else {
+        c->rd(c, RN_SAY + RN_SAY_DOWNREQ);
+        s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
+    }
+    if (s != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
     uint32_t n = 0, total = 0xffffffffu, sum = 0;
     for (unsigned p = 0;; p++) {
         if (p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
@@ -113,4 +136,27 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     *len = L;
     c->downs++;
     return RNC_OK;
+}
+
+int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int ntx, bool *sent, uint8_t (*rx)[RN_MTU],
+             uint16_t *rxlen, int rxmax) {
+    if (!rnc_open(c)) return -1;
+    int nrx = 0;
+    unsigned l;
+    for (int i = 0; i < ntx; i++) {
+        sent[i] = false;
+        for (int t = 0; t < 40; t++) {
+            int u = rnc_up(c, tx[i], txlen[i]);
+            if (u == RNC_OK) { sent[i] = true; break; }
+            if (u == RNC_LOST) break;
+            if (u == RNC_BUSY && nrx < rxmax && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;   // (the last UP on the link: a DOWN meanwhile)
+        }
+    }
+    for (int t = 0; nrx < rxmax && t < 32; t++) {
+        int d = rnc_down(c, rx[nrx], &l, true);
+        if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;
+        else if (d != RNC_DUP) break;
+    }
+    rnc_close(c);
+    return nrx;
 }

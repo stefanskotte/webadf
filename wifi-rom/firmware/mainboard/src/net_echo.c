@@ -34,6 +34,7 @@ size_t net_echo_request(net_echo_t *e, uint8_t *req) {
         uint32_t c = crc32_update(0, req + 5, 1u + dl);
         for (int i = 0; i < 4; i++) req[n++] = (uint8_t)(c >> 8 * i);
     }
+    req[n++] = (uint8_t)(e->qn - (e->sent ? 1 : 0));   // waiting: the frames held besides this one (the adapter says "soon")
     e->polls++;
     return n;
 }
