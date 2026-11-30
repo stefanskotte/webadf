@@ -400,3 +400,17 @@ hotkey "Right mouse button or long reset", hold 2 s; `rom menu-get` reads it bac
 at least 2.0 s": the 'WMN3' config). From the PiKVM (the owner's fixed a500pico-usb converter): held 1.5 s -> "nothing
 held, entry 1 boots"; held 3 s -> "a long reset (3.0 s off the bus): the boot menu", the menu ran (32 KB backup
 confirmed), Esc -> "cancel, restore PASS". A tap boots as ever.
+
+**romnet transport spike (2026-11-30, A500+; wifirom#6, #21; phase 1 of docs/superpowers/specs/2026-11-30-romnet-design.md).**
+`rom netspike [kb]` traps the running 68000 into banner/netspike.S (no RAM written): the Amiga sends an LFSR pattern as
+the addresses it reads (a 16-bit value per read in A1-A16, the adapter logging every read on PIO1 SM2), then reads the
+pattern back from a 2 KB receive window the adapter refills, then RESET + JMP back into its image.
+- First build: send 314 KB/s with 2-9 of 32768 words lost per run: the log also took the program's own fetches (6 of
+  every 7 reads), drained from flash through an 8-deep FIFO. Fixed in the PIO: SM2 takes only reads with A17 = 0 (the
+  windows live in that half, the program in the other).
+- Runs above 64 KB showed no result: mb.py stopped reading after 0.6 s of silence (the run is quiet for longer), and
+  the build before aadc07d2 also stopped serving the link during a run (one late read seen then). Both fixed.
+- Result (aadc07d2): 64 KB x 6, 128, 256, 512 KB x 2: every word right both ways. Send 157 K words/s = **314 KB/s**,
+  receive 198 K words/s = **396 KB/s**, late 0 in every phase, longest time away from the log 62 us, 0 stray reads;
+  the Amiga back at its Kickstart screen after each run. The socket is not romnet's limit; the link (66 KB/s) and the
+  68000's TCP/IP stack are (phase 2 on).
