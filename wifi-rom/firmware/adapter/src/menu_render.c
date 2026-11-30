@@ -91,6 +91,14 @@ static void mark(ctx_t *c, int x, int y, const uint8_t *bm, int col) {
 
 #define TEXT_DY 1   // an 8 px glyph in a 10 px row
 
+// The config's look (menu_config.h), the default one without a config.
+static const menu_look_t *look_of(const menu_t *m) {
+    static const menu_look_t def;   // all zeros: the default look
+    return m->c ? &m->c->look : &def;
+}
+// What the look shows (MENU_SHOW_*).
+static bool shows(const menu_t *m, uint8_t what) { return (menu_look_shows(look_of(m)) & what) != 0; }
+
 static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     int y = MENU_ROW_Y + r * MENU_ROW_H;
     bool hl = row == m->hl;
@@ -102,6 +110,9 @@ static void draw_row(ctx_t *c, const menu_t *m, int r, int row) {
     else if (menu_row_is_default(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_default, fg);   // both: the star wins
     else if (menu_row_is_running(m, row)) mark(c, MENU_MARK_X, y + TEXT_DY, mark_running, fg);
     const char *name = menu_row_name(m, row), *note = menu_row_note(m, row);
+    // The notes column off (the look): blank at the top level. In the ROM: folder it says what an entry is ("on board",
+    // "Return: retry"), which is the folder's own, not a note: it stays.
+    if (!m->in_folder && !shows(m, MENU_SHOW_NOTES)) note = "";
     int nn = str_len(name, MENU_NAME_MAX), nl = str_len(note, MENU_NOTE_MAX);
     text(c, MENU_NAME_X, y + TEXT_DY, name, nn, fg, MENU_NAME_X, MENU_NOTE_X);
     text(c, MENU_ROW_X + MENU_ROW_W - nl * MENU_CHAR_W, y + TEXT_DY, note, nl, fg, MENU_NOTE_X, MENU_ROW_X + MENU_ROW_W);
@@ -216,7 +227,7 @@ void menu_render_full(const menu_t *m, const char *title, const topaz_t *font, u
     draw_button(c, MENU_BTN_DEFAULT_Y, "Set default");
     draw_button(c, MENU_BTN_CANCEL_Y, "Cancel");
     draw_status(c, m);
-    draw_hint(c, m);
+    if (shows(m, MENU_SHOW_HINTS)) draw_hint(c, m);   // off (the look): the line left blank
 }
 
 // ---------------------------------------------------------------------------------------------------

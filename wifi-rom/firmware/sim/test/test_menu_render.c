@@ -435,6 +435,44 @@ static void test_golden_folder(void) {
     CHECK(rows_same(pl, pl2, row_y(9), MENU_SCREEN_H - row_y(9)));
 }
 
+// The look's show bits: the notes column and the key hints line, drawn or left blank; nothing else moves. The golden
+// screen (both shown, the default) is unchanged by them.
+static void test_show_bits(void) {
+    make(8, 10, 1, 2, 3);
+    name_row(0, "Kickstart 1.3", "A500");
+    name_row(1, "Kickstart 3.1", "A1200 / A4000");
+    m.counting = true; m.remaining_ms = 6500;
+    menu_render_full(&m, "My Amiga", NULL, pl2);   // both shown
+    menu_look_set_shows(&cfg.look, MENU_SHOW_HINTS);   // the notes off
+    menu_render_full(&m, "My Amiga", NULL, pl);
+    for (int r = 0; r < 3; r++) {   // row 0's and 1's notes gone (row 3, highlighted: its bar, no text)
+        int bg = r == 3 ? 3 : 0;
+        CHECK(count(pl, MENU_NOTE_X, row_y(r), MENU_ROW_X + MENU_ROW_W - MENU_NOTE_X, MENU_ROW_H, bg) ==
+              (MENU_ROW_X + MENU_ROW_W - MENU_NOTE_X) * MENU_ROW_H);
+        CHECK(!memcmp(&pl[row_y(r) * 40], &pl2[row_y(r) * 40], 2 * (MENU_NOTE_X / 16)));   // the marker and name the same
+    }
+    CHECK(!rows_same(pl, pl2, row_y(0), MENU_ROW_H) && rows_same(pl, pl2, row_y(2), MENU_ROW_H));   // row 2 has no note
+    CHECK(rows_same(pl, pl2, 0, row_y(0)) && rows_same(pl, pl2, row_y(8), MENU_SCREEN_H - row_y(8)));
+    menu_look_set_shows(&cfg.look, MENU_SHOW_NOTES);   // the hints off: the line blank, all else as shown
+    menu_render_full(&m, "My Amiga", NULL, pl);
+    CHECK(count(pl, 0, MENU_HINT_Y, MENU_SCREEN_W, MENU_HINT_H, 0) == MENU_SCREEN_W * MENU_HINT_H);
+    CHECK(count(pl2, 0, MENU_HINT_Y, MENU_SCREEN_W, MENU_HINT_H, 1) > 100);
+    CHECK(rows_same(pl, pl2, 0, MENU_HINT_Y) && rows_same(pl, pl2, MENU_HINT_Y + MENU_HINT_H, MENU_SCREEN_H - MENU_HINT_Y - MENU_HINT_H));
+    // In the ROM: folder the column is the folder's own ("on board"): it stays with the notes off.
+    make(2, 0, 0, 0, 0);
+    make_lib();
+    libc[0].crc = ent[1].crc32; libc[0].size = ent[1].size;   // on the board
+    menu_look_set_shows(&cfg.look, 0);
+    menu_init(&m, ent, 2, &cfg, 0, 0, 0);
+    menu_folder(&m, libc, 30);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_NOTE_X, row_y(2), 24 * 8, MENU_ROW_H, 1) == 0);   // the ROM: row's "folder": off
+    menu_lib_update(&m, 3, false);
+    CHECK(menu_key(&m, 0x03) == MA_REDRAW && menu_key(&m, 0x44) == MA_REDRAW && m.in_folder);   // 3, Return: in
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_NOTE_X, row_y(1), 24 * 8, MENU_ROW_H, 1) + count(pl, MENU_NOTE_X, row_y(1), 24 * 8, MENU_ROW_H, 2) > 20);
+}
+
 static void test_scroll_arrows(void) {
     // While the rows don't fit: both arrows (black triangles in raised bevels) and the slider between them, its
     // raised knob at the top, moving down with the list, touching the bottom at the end. All on screen: none of it.
@@ -549,6 +587,7 @@ int main(void) {
         {"topaz_matches_fallback", test_topaz_matches_fallback}, {"markers", test_markers},
         {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
+        {"show bits: the notes column and the key hints line, drawn or left blank", test_show_bits},
         {"folder: its row, its rows, a page, the fetch's status line (dirty: what changed only)", test_folder_and_fetch},
         {"folder alone: Waiting, no countdown", test_folder_only_waits},
         {"golden with the folder: the ROM: row adds to it, nothing else changes", test_golden_folder},
