@@ -260,6 +260,21 @@ static void t_clean_run(void) {
     CHECK(sw.phase == ROMSWITCH_IDLE && sw.trap_prog == 0);
 }
 
+static void t_big_runs(void) {   // 128, 256, 512 KB each way: the LFSR wraps (65535 words), 256 chunks, all clean
+    static const uint32_t kbs[] = {128, 256, 512};
+    for (unsigned i = 0; i < 3; i++) {
+        open_spike(20 + i, kbs[i]);
+        cpu_t c = {.corrupt_chunk = -1};
+        program(&c);
+        CHECK(c.said == 'P');
+        CHECK(final_loop());
+        CHECK(snap.result == 'P' && snap.ok == kbs[i] * 512 && snap.s_words == kbs[i] * 512 && snap.dropped == 0 &&
+              snap.dups == 0 && snap.reordered == 0 && snap.bad == 0 && snap.extra == 0);
+        CHECK(snap.chunks == kbs[i] / 2 && snap.filled == kbs[i] / 2);
+        CHECK(serving(0));
+    }
+}
+
 static void t_window_restored_byte_for_byte(void) {
     open_spike(3, 4);
     cpu_t c = {.corrupt_chunk = -1};
@@ -387,6 +402,16 @@ static void t_link_restart_0xfb(void) {
     program(&c);
     CHECK(final_loop() && snap.result == 'P' && snap.s_words == 16 * 512 && snap.chunks == 8 && serving(0));
     CHECK(link_call((const uint8_t[]){0x07, 0xfb}, 2) == 0 && sw.net_kb == NS_KB_DEFAULT);   // left out: 64
+    // 512 (0x0200, little-endian as every link field) end to end, the link answering between and after
+    setup(11);
+    link_init(&lb, &sw);
+    CHECK(link_call((const uint8_t[]){0x07, 0xfb, 0x00, 0x02}, 4) == 0 && sw.net_kb == 512);
+    CHECK(catch_cpu(0x3000));
+    c = (cpu_t){.corrupt_chunk = -1};
+    program(&c);
+    CHECK(link_call((const uint8_t[]){0x06}, 1) == 0);   // LOG: (what it has so far)
+    CHECK(final_loop() && snap.result == 'P' && snap.s_words == 512 * 512 && snap.ok == snap.s_words && snap.chunks == 256);
+    CHECK(serving(0) && link_call((const uint8_t[]){0x01}, 1) == 0 && lb.tx[4 + 5] == ROMSWITCH_IDLE);
     // a 32-bit pair: bad arguments
     setup(10);
     link_init(&lb, &sw);
@@ -546,6 +571,7 @@ int main(void) {
     static const harness_test_t tests[] = {
         {"spike: the trap's catch puts the program in; its state in the table's scratch", t_install},
         {"spike: a clean run, 64 KB each way: no errors, every fetch filtered, the image whole again", t_clean_run},
+        {"spike: 128, 256 and 512 KB each way, end to end", t_big_runs},
         {"spike: the receive window filled with the pattern, restored byte for byte from flash", t_window_restored_byte_for_byte},
         {"spike: a receive word wrong: FAIL with the chunk, the word, got and want", t_receive_fail_reported},
         {"spike: a send word the log lost: dropped, counted", t_send_drop_counted},

@@ -148,6 +148,7 @@ static void end_send(netspike_t *r, uint32_t us) {
     if (r->k < r->s_words) r->dropped += r->s_words - r->k;
     if (r->k > r->s_words) r->extra = r->k - r->s_words;
     r->phase = NSP_SENT;
+    r->late_sent = rom_bus_late();
 }
 
 // ---- the receive
@@ -180,7 +181,7 @@ void netspike_read(netspike_t *r, uint32_t idx, uint32_t us) {
     if (r->phase == NSP_RESULT && d < NS_WIN_WORDS) {   // FAIL's values, in order, after a FAIL
         if (r->f_n >= 4) return;
         r->f[r->f_n++] = (uint16_t)d;
-        if (r->f_n == 4) { r->result = 'F'; r->phase = NSP_DONE; put(NS_DONE, 1); }
+        if (r->f_n == 4) { r->result = 'F'; r->phase = NSP_DONE; put(NS_DONE, 1); r->late_res = rom_bus_late(); }
         return;
     }
     if (idx - NS_SAY_IDX >= 8) {
@@ -208,6 +209,7 @@ void netspike_read(netspike_t *r, uint32_t idx, uint32_t us) {
             r->result = 'P';
             r->phase = NSP_DONE;
             put(NS_DONE, 1);
+            r->late_res = rom_bus_late();
         }
         break;
     case NS_SAY_FAIL:   // (again in RESULT: the program's next turn of the five reads, from the start)
@@ -254,7 +256,12 @@ void netspike_log(const netspike_t *r, uint32_t reads, uint32_t late) {
         printf("netspike  receive: no result (%lu of %lu chunks put in, %lu window reads)\n", (unsigned long)r->filled,
                (unsigned long)r->chunks, (unsigned long)r->r_reads);
     bool good = sent && errors == 0 && r->ok == r->s_words && r->result == 'P' && late == r->late0;
-    printf("netspike  done: %lu KB each way, %s%s; late %lu, %lu reads, %lu stray\n", (unsigned long)r->kb,
-           good ? "no errors" : "ERRORS", r->reset ? " (a reset while it ran)" : r->phase == NSP_ABORTED ? " (aborted)" : "",
-           (unsigned long)(late - r->late0), (unsigned long)(reads - r->reads0), (unsigned long)r->stray);
+    // late, by where it fell: the HELLO and the send, the receive (the window's refills), the result and the hand-back
+    uint32_t ls = r->late_sent ? r->late_sent : r->late0, lr = r->late_res ? r->late_res : ls;
+    printf("netspike  done: %lu KB each way, %s%s; late %lu (send %lu, receive %lu, after %lu), %lu reads, %lu stray, "
+           "longest away %lu us\n", (unsigned long)r->kb, good ? "no errors" : "ERRORS",
+           r->reset ? " (a reset while it ran)" : r->phase == NSP_ABORTED ? " (aborted)" : "",
+           (unsigned long)(late - r->late0), (unsigned long)(ls - r->late0), (unsigned long)(lr - ls),
+           (unsigned long)(late - lr), (unsigned long)(reads - r->reads0), (unsigned long)r->stray,
+           (unsigned long)r->busy_us_max);
 }

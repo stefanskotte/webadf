@@ -1272,10 +1272,11 @@ static bool followed(const romswitch_t *s) {
 
 // The spike runs: every read the read log takes (rom_bus.h: A17 = 0, the windows and the say words), in order. The
 // program's own fetches never reach it, so in the send a data word comes every ~6 us and the log's 8 words of room are
-// ~50 us. Still, while a measured phase runs (the send, the receive) the
-// loop does nothing else: no LED, no link, no poll (the link's requests wait in their DMA; a phase is ~1.7 s at most),
-// only a check that the phase hasn't run on for NS_PHASE_MAX_US. Between phases (the program waiting for an answer),
-// the housekeeping every ms as ever: what the log loses then is the program polling, and is not counted.
+// ~50 us. The housekeeping (poll, LED, link, the trial's watchdog) runs every ms between phases, as ever, and every
+// NS_TIMED_BUSY_US while a measured phase runs (the send, the receive), always with the log just drained: the main
+// board's calls (its watch's HELLO waits 500 ms) and the console's LOG are answered all through a run of any size. The
+// longest it was away is logged; a frame long enough to cost words shows as "lost". MAGIC (the program in FINAL) is
+// looked for at every turn the log is empty, whatever the phase.
 static inline bool log_empty(void) { return pio1_hw->fstat & (1u << (PIO_FSTAT_RXEMPTY_LSB + ROM_BUS_LOG_SM)); }
 static inline uint32_t log_pop(void) { return pio1_hw->rxf[ROM_BUS_LOG_SM]; }
 static void net_follow(romswitch_t *s) {
@@ -1295,21 +1296,20 @@ static void net_follow(romswitch_t *s) {
             netspike_read(r, idx, fine_us());
             if (++n & 255) continue;   // (the clock every 256 words too: a log that never runs dry can't hold it)
         }
-        uint32_t now = fine_us();
-        if (netspike_timed(r)) {
-            if (now - r->t_last > NS_PHASE_MAX_US) {
-                netspike_abort(r, now);
-                printf("netspike  a measured phase ran past %u s: aborted\n", NS_PHASE_MAX_US / 1000000u);
-            }
-            continue;
-        }
         // MAGIC is in the half the log doesn't take: the program in its FINAL loop is seen as the menu's is, by the DMA's
         // last address (it reads nothing else there).
         if (rom_bus_last_word_index() == MAGIC_IDX) { net_hand_over(s); break; }
-        if (now - tick >= 1000) {
+        uint32_t now = fine_us();
+        bool timed = netspike_timed(r);
+        if (timed && now - r->t_last > NS_PHASE_MAX_US) {
+            netspike_abort(r, now);
+            printf("netspike  a measured phase ran past %u s: aborted\n", NS_PHASE_MAX_US / 1000000u);
+        }
+        if (now - tick >= (timed ? NS_TIMED_BUSY_US : 1000u) && log_empty()) {
             tick = now;
             poll_core(s);
             romswitch_busy_ms(s);
+            netspike_busy(r, fine_us() - now);
         }
     }
     rom_bus_log_stop();

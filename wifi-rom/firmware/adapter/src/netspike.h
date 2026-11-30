@@ -125,6 +125,8 @@ typedef struct {
     uint8_t f_n;
     uint32_t t_start, t_last;   // us: the program's start; its last sign of life (a say read, a phase)
     uint32_t reads0, late0;     // rom_bus_reads() and rom_bus_late() at the start
+    uint32_t late_sent, late_res;   // rom_bus_late() at the send's end and at the result (where a late read fell)
+    uint32_t busy_us_max;       // the longest the drain was away from the log at once (LED, link), us
 } netspike_t;
 
 // The state, at the start of the table's scratch area (aligned; the menu's place: never both at once).
@@ -156,8 +158,13 @@ void netspike_lost(netspike_t *r, uint32_t n);
 // the send starts: a cache miss there costs about a microsecond, and the log holds 8 reads (~4.5 us).
 void netspike_warm(void);
 
-// True while a measured phase runs (the send, the receive): the adapter's loop does nothing else then.
+// True while a measured phase runs (the send, the receive): the adapter's loop serves the link and the LED only every
+// NS_TIMED_BUSY_US then (the log holds 8 data words, ~40 us of them), as against every ms between phases.
 bool netspike_timed(const netspike_t *r);
+#define NS_TIMED_BUSY_US 10000u
+
+// The drain was away from the log for us (the LED, the link): the longest is logged.
+static inline void netspike_busy(netspike_t *r, uint32_t us) { if (us > r->busy_us_max) r->busy_us_max = us; }
 
 // A measured phase that has run this long is given up (the program lost): the loop goes back to its housekeeping.
 #define NS_PHASE_MAX_US 4000000u
