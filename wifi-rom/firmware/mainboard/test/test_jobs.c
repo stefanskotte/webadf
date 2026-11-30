@@ -1276,7 +1276,7 @@ static void test_menu_keys_and_triggers(void) {
     static char big[6656 + 512];
     int o = snprintf(big, sizeof big, "{\"t\":\"");
     for (int i = 0; i < 32; i++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
-    o += snprintf(big + o, sizeof big - (size_t)o, "\",\"c\":60,\"k\":15,\"i\":[");
+    o += snprintf(big + o, sizeof big - (size_t)o, "\",\"c\":60,\"k\":15,\"r\":100,\"L\":1,\"S\":3,\"P\":[4095,4095,4095,4095],\"i\":[");
     for (int i = 0; i < 32; i++) {
         o += snprintf(big + o, sizeof big - (size_t)o, "%s{\"c\":\"%08x\",\"s\":524288,\"n\":\"", i ? "," : "", 0xB0000000u + (unsigned)i);
         for (int k = 0; k < 32; k++) o += snprintf(big + o, sizeof big - (size_t)o, "\xc3\xa9");
@@ -1288,6 +1288,77 @@ static void test_menu_keys_and_triggers(void) {
     printf("  worst-case menu args: %zu of %zu\n", strlen(big), sizeof ((rc_job_t *)0)->args);
     CHECK(strlen(big) < sizeof ((rc_job_t *)0)->args);
     CHECK(rom_job_parse("menu", big, &a) && a.cfg.n == 32 && menu_item_key(a.cfg.item[31].flags) == 10);
+}
+
+// The look: L (layout 0/1), S (show bits 0-3), P (four colours 0-4095), each optional (absent: the default's). A look
+// that isn't the default makes the blob WMN4; the default's values (given or not) leave it WMN2.
+static void test_menu_look(void) {
+    rom_job_args_t a;
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[]}", &a) && menu_look_is_default(&a.cfg.look));
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":1,\"i\":[]}", &a) && a.cfg.look.layout == MENU_LAYOUT_ICONS);
+    CHECK(menu_look_shows(&a.cfg.look) == MENU_SHOW_ALL && menu_look_colour(&a.cfg.look, 3) == 0x068b);
+    for (int sb = 0; sb <= 3; sb++) {
+        char j[200];
+        snprintf(j, sizeof j, "{\"t\":\"x\",\"c\":10,\"k\":1,\"S\":%d,\"i\":[]}", sb);
+        CHECK(rom_job_parse("menu", j, &a) && menu_look_shows(&a.cfg.look) == sb && a.cfg.look.layout == 0);
+    }
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[90, 4095,2,3968],\"i\":[]}", &a));
+    CHECK(menu_look_colour(&a.cfg.look, 0) == 0x005a && menu_look_colour(&a.cfg.look, 1) == 0x0fff &&
+          menu_look_colour(&a.cfg.look, 2) == 0x0002 && menu_look_colour(&a.cfg.look, 3) == 0x0f80);
+    CHECK(rom_job_parse("menu", "{ \"P\" : [ 0 , 0 , 0 , 0 ] , \"t\":\"x\",\"c\":10,\"k\":1,\"i\":[]}", &a));
+    CHECK(menu_look_colour(&a.cfg.look, 0) == 0 && menu_look_colour(&a.cfg.look, 3) == 0);
+    // the default's values: the default look
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":0,\"S\":3,\"P\":[2730,0,4095,1675],\"i\":[]}", &a));
+    CHECK(menu_look_is_default(&a.cfg.look));
+    // an item's keys named like the look's are not the look (find_top: depth 1 only)
+    CHECK(rom_job_parse("menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"i\":[{\"c\":\"00000001\",\"s\":262144,\"n\":\"a\",\"o\":\"\",\"h\":0,"
+                                "\"L\":1,\"S\":0,\"P\":[1,2,3,4]}]}", &a) && menu_look_is_default(&a.cfg.look));
+    static const char *const bad[] = {
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":2,\"i\":[]}",                       // layout 2
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":-1,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":\"1\",\"i\":[]}",                    // a string
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":true,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":0.5,\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"S\":4,\"i\":[]}",                       // a show bit unknown
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"S\":4294967299,\"i\":[]}",              // wraps to 3
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3],\"i\":[]}",                 // three colours
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3,4,5],\"i\":[]}",             // five
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[],\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3,4096],\"i\":[]}",            // over $FFF
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,-3,4],\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3.5,4],\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,\"3\",4],\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3,4,],\"i\":[]}",             // a trailing comma
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1 2,3,4],\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":\"#05a\",\"i\":[]}",               // not an array
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":{\"0\":1},\"i\":[]}",
+        "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3,4",                          // cut short
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
+        if (rom_job_parse("menu", bad[i], &a)) { printf("  FAIL accepted: %s\n", bad[i]); failures++; }
+    // through the runner: the bytes. A look: WMN4, the hold byte (the default's) then layout, show, colours LE.
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    rc_job_result_t r = run(65, "menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":1,\"S\":2,\"P\":[90,4095,2,3968],\"i\":[]}");
+    CHECK(r.ok && F[0].menu_sets == 1);
+    const uint8_t *b = F[0].menu;
+    CHECK(b[0] == 'W' && b[1] == 'M' && b[2] == 'N' && b[3] == '4' && b[6] == 10 && b[7] == 1 && b[8] == MENU_HOLD_DEF);
+    CHECK(b[9] == 1 && b[10] == 2 && b[11] == 0x5a && b[12] == 0 && b[13] == 0xff && b[14] == 0x0f && b[15] == 2 && b[16] == 0 &&
+          b[17] == 0x80 && b[18] == 0x0f);
+    static menu_config_t m;
+    CHECK(menu_config_parse(F[0].menu, F[0].menu_len, &m) && m.look.layout == 1 && menu_look_shows(&m.look) == 2 &&
+          menu_look_colour(&m.look, 3) == 0x0f80);
+    // the default's values: WMN2, as before the look
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    r = run(66, "menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"L\":0,\"S\":3,\"P\":[2730,0,4095,1675],\"i\":[]}");
+    CHECK(r.ok && F[0].menu[3] == '2' && F[0].menu_len == 4 + 2 + 2 + 2 + 1 + 4);
+    // a bad look through the runner: "bad job", nothing written
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    r = run(67, "menu", "{\"t\":\"x\",\"c\":10,\"k\":1,\"P\":[1,2,3,4096],\"i\":[]}");
+    CHECK(!r.ok && F[0].menu_sets == 0);
+    CHECK_STR(r.error, "bad job");
 }
 
 static void test_menu_job_rejects_bad_json(void) {
@@ -1464,7 +1535,9 @@ static void test_menu_worst_case(void) {
     for (int i = 0; i < 32; i++) strcat(title, "\xc3\xa9");
     for (int i = 0; i < 32; i++) strcat(name, "\xc3\xbf");
     for (int i = 0; i < 24; i++) strcat(note, "\xc2\xa0");
-    o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":31,\"r\":100,\"i\":[", title);   // (a hold: WMN3, the longest blob)
+    // (a hold and a look: WMN4, the longest blob; the look at its longest on the wire: four 4-digit colours)
+    o += snprintf(w, sizeof w, "{\"t\":\"%s\",\"c\":60,\"k\":31,\"r\":100,\"L\":1,\"S\":0,\"P\":[4095,1000,2000,3000],\"i\":[",
+                  title);
     for (int i = 0; i < 32; i++)
         o += snprintf(w + o, sizeof w - (size_t)o, "%s{\"c\":\"ffffff%02x\",\"s\":524288,\"n\":\"%s\",\"o\":\"%s\",\"h\":1,\"l\":1}",
                       i ? "," : "", i, name, note);
@@ -1486,7 +1559,7 @@ static void test_menu_worst_case(void) {
     CHECK(strlen(w) < sizeof j.args);
     memcpy(j.args, w, strlen(w) + 1);
     rc_job_result_t r = rom_job_run(&j, &env);
-    CHECK(r.ok && F[0].menu_len == MENU_BLOB_MAX);
+    CHECK(r.ok && F[0].menu_len == MENU_BLOB_MAX && F[0].menu[3] == '4');
     // overlong UTF-8 lead bytes (C0, C1) are refused
     CHECK(!rom_job_parse("menu", "{\"t\":\"\xc1\xa1\",\"c\":10,\"k\":1,\"i\":[]}", &a));
     CHECK(!rom_job_parse("menu", "{\"t\":\"\xc0\xa0\",\"c\":10,\"k\":1,\"i\":[]}", &a));
@@ -2280,6 +2353,7 @@ int main(void) {
     test_menu_parse();
     test_menu_keys_and_triggers();
     test_menu_job_rejects_bad_json();
+    test_menu_look();
     test_menu_blob_matches_adapter_parser();
     test_menu_job_targets();
     test_menu_job_errors();

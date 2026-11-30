@@ -188,6 +188,18 @@ static void test_menu_get(void) {
     CHECK_HAS(out, "title \"My Amiga\", countdown on, start-up trigger right mouse button or Help, 1 item(s)");
     CHECK_HAS(out, "countdown 20 s");
     CHECK_HAS(out, "crc32 deadbeef  512 KB  hidden  \"Kickstart 3.2\"  \"A1200\"");
+    CHECK_HAS(out, "look: list layout, notes on, key hints on, colours $AAA $000 $FFF $68B (the default)");
+
+    // a look (WMN4)
+    m.look.layout = MENU_LAYOUT_ICONS;
+    menu_look_set_shows(&m.look, MENU_SHOW_HINTS);
+    static const uint16_t wb13[4] = {0x005a, 0x0fff, 0x0002, 0x0f80};
+    for (int i = 0; i < 4; i++) menu_look_set_colour(&m.look, i, wb13[i]);
+    menu_len = (uint16_t)menu_config_build(&m, menu_blob, sizeof menu_blob);
+    CHECK(menu_len > 0 && menu_blob[3] == '4');
+    run("rom menu-get");
+    CHECK_HAS(out, "look: icon layout, notes off, key hints on, colours $05A $FFF $002 $F80\n");
+    menu_len = (uint16_t)menu_config_build(&m, menu_blob, sizeof menu_blob);
 
     menu_blob[10] ^= 0xff;   // damaged
     run("rom menu-get");
