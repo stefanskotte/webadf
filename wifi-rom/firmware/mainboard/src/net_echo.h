@@ -7,8 +7,10 @@
  *   - Every UP frame is acked at once (uack = its seq + 1), whatever else waits: the adapter never holds one for us.
  *     A frame is taken once: the same seq and CRC again (its ack lost) is a repeat. Any other seq is new, so a driver
  *     that starts over at 0 (romnettest run again), or a main board started late, is in step from its first frame.
- *   - Its echo goes in the next POLL while the session is open, and again until the adapter says it was delivered. One
- *     a session ended without (the Amiga gone, its check failed) is dropped, counted: an echo belongs to its session.
+ *   - Its echo joins a queue (NET_ECHO_Q deep: phase 3b's sessions carry many frames, UP and DOWN interleaved): the
+ *     head goes in each POLL while the session is open, until the adapter says it was delivered. Echoes a session ended
+ *     without (the Amiga gone, its check failed) are dropped, counted: an echo belongs to its session. With the queue
+ *     full an UP isn't acked: the adapter keeps it and tells the Amiga BUSY until there is room.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -19,20 +21,22 @@
 
 #define NET_ECHO_REQ_MAX (1 + 4 + 1 + RN_MTU + 4)
 #define NET_ECHO_ANS_MAX (4 + RN_MTU + 4)
+#define NET_ECHO_Q 8
 
 typedef struct {
     bool on;
     int port;
     uint8_t uack;                 // what the next POLL acks
     bool open;                    // the last answer said a session is open
-    bool have_down;               // an echo waiting to be delivered
-    bool sent;                    // ... and the POLL out now carries it
+    bool sent;                    // the POLL out now carries the queue's head
+    bool ack_now;                 // an UP was just taken: the next POLL acks it alone, at once (the adapter's send
+                                  // buffer is free for the Amiga's next UP ~1 ms sooner than behind a 576-byte echo)
     bool have_last;               // the last UP taken: its seq and CRC (a repeat is recognised by both)
     uint8_t last_useq;
     uint32_t last_crc;
-    uint8_t dseq, next_dseq;
-    uint16_t dlen;
-    uint8_t d[RN_MTU];
+    uint8_t next_dseq;
+    struct { uint8_t seq; uint16_t len; uint8_t d[RN_MTU]; } q[NET_ECHO_Q];   // echoes waiting, oldest at qh
+    uint8_t qh, qn;
     uint32_t polls, ups, dups, upbad, downs, refused, dropped, errors;
 } net_echo_t;
 

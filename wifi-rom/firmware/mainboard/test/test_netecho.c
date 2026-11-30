@@ -27,6 +27,7 @@ typedef struct {
     int ngot;
     uint8_t next_useq;
     bool have_dseq;
+    bool hold_downs;      // the Amiga isn't taking DOWN frames yet (each POLL's answered: not delivered)
     uint8_t last_dseq;
 } adapter_t;
 
@@ -50,7 +51,7 @@ static link_status_t xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out,
     if (dl) {
         uint32_t c = crc32_update(0, req + 5, 1u + dl);
         bool good = n == 5u + 1 + dl + 4 && c == (uint32_t)(req[6 + dl] | req[7 + dl] << 8 | req[8 + dl] << 16 | (uint32_t)req[9 + dl] << 24);
-        if (!good || !a->open || a->refuse_downs) { f |= RN_NF_REFUSED; if (a->refuse_downs) a->refuse_downs--; }
+        if (!good || !a->open || a->refuse_downs || a->hold_downs) { f |= RN_NF_REFUSED; if (a->refuse_downs) a->refuse_downs--; }
         else {   // the Amiga has it; one with the dseq it had last is a repeat (romnettest drops it, as here)
             f |= RN_NF_DELIVERED;
             if (!a->have_dseq || req[5] != a->last_dseq) { memcpy(a->got[a->ngot], req + 6, dl); a->got_len[a->ngot++] = dl; }
@@ -129,7 +130,7 @@ static void test_no_session(void) {
     frame(d, 10, 0);
     amiga_send(&a, d, 10);
     for (int t = 0; t < 10; t++) net_echo_step(&e, xfer, &a);
-    CHECK(!a.held && a.ngot == 0 && !e.have_down && e.ups == 1 && e.dropped == 1);
+    CHECK(!a.held && a.ngot == 0 && e.qn == 0 && e.ups == 1 && e.dropped == 1);
     a.open = true;
     for (int t = 0; t < 3; t++) net_echo_step(&e, xfer, &a);
     CHECK(a.ngot == 0);
@@ -160,11 +161,33 @@ static void test_in_step(void) {
     CHECK(e.dups == 1 && e.ups == 6 && a.ngot == 6);
 }
 
+static void test_queue(void) {
+    // The Amiga sends ahead (phase 3b's streaming) while not taking DOWNs: NET_ECHO_Q echoes queue, the next UP isn't
+    // acked (the adapter holds it: BUSY to the Amiga); then it takes them: all of them, in order, the held ones too
+    adapter_t a = {.open = true, .hold_downs = true};
+    net_echo_t e;
+    net_echo_reset(&e, 0);
+    int sent = 0;
+    for (int t = 0; t < 60; t++) {
+        if (!a.held && sent < 10) { uint8_t d[30]; frame(d, 30, sent); amiga_send(&a, d, 30); sent++; }
+        net_echo_step(&e, xfer, &a);
+    }
+    CHECK(e.qn == NET_ECHO_Q && a.held && sent == NET_ECHO_Q + 1 && a.ngot == 0 && e.ups == NET_ECHO_Q);
+    a.hold_downs = false;
+    for (int t = 0; t < 60; t++) {
+        if (!a.held && sent < 10) { uint8_t d[30]; frame(d, 30, sent); amiga_send(&a, d, 30); sent++; }
+        net_echo_step(&e, xfer, &a);
+    }
+    CHECK(a.ngot == 10 && e.downs == 10 && e.qn == 0);
+    for (int k = 0; k < a.ngot; k++) { uint8_t d[30]; frame(d, 30, k); CHECK(a.got_len[k] == 30 && !memcmp(a.got[k], d, 30)); }
+}
+
 int main(void) {
     test_clean();
     test_faults();
     test_no_session();
     test_in_step();
+    test_queue();
     printf("%s (%d failures)\n", failures ? "FAILED" : "ok", failures);
     return failures != 0;
 }

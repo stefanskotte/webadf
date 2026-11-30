@@ -14,13 +14,14 @@ size_t net_echo_request(net_echo_t *e, uint8_t *req) {
     req[n++] = RN_LINK_CMD;
     req[n++] = RN_LINK_POLL;
     req[n++] = e->uack;
-    e->sent = e->have_down && e->open;
-    uint16_t dl = e->sent ? e->dlen : 0;
+    e->sent = e->qn && e->open && !e->ack_now;
+    e->ack_now = false;
+    uint16_t dl = e->sent ? e->q[e->qh].len : 0;
     req[n++] = (uint8_t)dl;
     req[n++] = (uint8_t)(dl >> 8);
     if (e->sent) {
-        req[n++] = e->dseq;
-        memcpy(req + n, e->d, dl);
+        req[n++] = e->q[e->qh].seq;
+        memcpy(req + n, e->q[e->qh].d, dl);
         n += dl;
         uint32_t c = crc32_update(0, req + 5, 1u + dl);
         for (int i = 0; i < 4; i++) req[n++] = (uint8_t)(c >> 8 * i);
@@ -33,9 +34,9 @@ void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t 
     if (s || got < 4) { e->errors++; return; }
     uint8_t f = ans[0];
     e->open = f & RN_NF_OPEN;
-    if (e->sent && (f & RN_NF_DELIVERED)) { e->have_down = false; e->downs++; }
+    if (e->sent && (f & RN_NF_DELIVERED)) { e->qh = (uint8_t)((e->qh + 1) % NET_ECHO_Q); e->qn--; e->downs++; }
     else if (e->sent && (f & RN_NF_REFUSED)) e->refused++;
-    if (e->have_down && !e->open) { e->have_down = false; e->dropped++; }   // its session ended without it
+    if (e->qn && !e->open) { e->dropped += e->qn; e->qn = 0; }   // their session ended without them
     if (!(f & RN_NF_UP)) return;
     uint8_t useq = ans[1];
     uint32_t ulen = ans[2] | ans[3] << 8;
@@ -43,17 +44,19 @@ void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t 
     uint32_t c = crc32_update(crc32_update(0, &useq, 1), ans + 4, ulen);
     uint32_t want = ans[4 + ulen] | ans[5 + ulen] << 8 | ans[6 + ulen] << 16 | (uint32_t)ans[7 + ulen] << 24;
     if (c != want) { e->upbad++; return; }   // not acked: the adapter offers it again
-    e->uack = (uint8_t)(useq + 1);            // acked, whatever else waits
-    if (e->have_last && useq == e->last_useq && c == e->last_crc) { e->dups++; return; }   // a repeat
-    if (e->have_down) e->dropped++;           // (an older echo still waiting: this one's session wants this one)
+    if (e->have_last && useq == e->last_useq && c == e->last_crc) { e->uack = (uint8_t)(useq + 1); e->dups++; return; }
+    if (e->qn == NET_ECHO_Q) return;          // no room: not acked (the adapter keeps it, the Amiga hears BUSY)
+    e->uack = (uint8_t)(useq + 1);            // acked
+    e->ack_now = true;
     e->have_last = true;
     e->last_useq = useq;
     e->last_crc = c;
     e->ups++;
-    memcpy(e->d, ans + 4, ulen);
-    e->dlen = (uint16_t)ulen;
-    e->dseq = e->next_dseq++;
-    e->have_down = true;
+    uint8_t t = (uint8_t)((e->qh + e->qn) % NET_ECHO_Q);
+    memcpy(e->q[t].d, ans + 4, ulen);
+    e->q[t].len = (uint16_t)ulen;
+    e->q[t].seq = e->next_dseq++;
+    e->qn++;
 }
 
 link_status_t net_echo_step(net_echo_t *e, ls_xfer_t x, void *ctx) {
