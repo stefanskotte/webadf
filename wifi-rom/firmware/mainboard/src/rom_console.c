@@ -277,7 +277,12 @@ static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t 
 }
 
 void rom_console_idle(void) {
-    if (s_echo.on) net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+    if (!s_echo.on) return;
+    net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+    // A session open: romnet.device runs on the Amiga (it opens one every 100 ms even idle). Transfer's engine takes
+    // that as the Amiga's driver live (rom_xfer.c), so the board connects to Transfer within 15 s of its start: Transfer
+    // can be asked to trust it without a file sent first (bench 2026-11-30).
+    if (s_echo.down_fn && s_echo.open) romnet_router_driver_seen();
 }
 
 bool rom_console_busy(void) { return s_echo.on; }

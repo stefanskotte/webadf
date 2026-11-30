@@ -1060,6 +1060,49 @@ static void t_device_ping_bench(void) {
     r_delay_us = 0;
 }
 
+// The bench 2026-11-30 (Transfer at 13-14 KB/s): a bulk transfer down to a stack that posts only a few reads (Roadshow
+// keeps two or three CMD_READs out). romnet.device took up to 8 datagrams a session and dropped those with no read,
+// after the main board had been told they arrived: each a loss TCP waits out. keep: the driver as fixed (those
+// without a read wait in its buffer, and a session takes only what fits). Returns the datagrams lost; *ms the time
+// for all to reach the stack.
+static int bulk_down(rn_client_t *c, int n, int reads_per_turn, bool keep, uint32_t *ms) {
+    static uint8_t rx[8][RN_MTU], tx[1][RN_MTU], d[RN_MTU];
+    uint16_t rxlen[8], txlen[1] = {0};
+    bool sent[1];
+    int waiting = 0, got = 0, lost = 0, reads = 0, queued = 0;
+    uint64_t t0 = now_us;
+    while (got + lost < n && now_us - t0 < 10000000) {
+        for (; queued < n && rn_ < 16; queued++) {   // (the main board's router: as lwIP hands it datagrams)
+            memset(d, 0, 40); d[0] = 0x45; wbe16(d + 2, RN_MTU); d[9] = 17; d[30] = (uint8_t)queued; rput(d, RN_MTU);
+        }
+        reads += reads_per_turn;   // the stack's reads, posted again between turns (at most a few out at once)
+        if (reads > 3) reads = 3;
+        int take = keep ? 8 - waiting : 8;
+        int k = take > 0 ? rnc_turn(c, tx, txlen, 0, sent, rx, rxlen, take) : 0;
+        if (k < 0) k = 0;
+        if (keep) waiting += k;
+        else { int to = k < reads ? k : reads; got += to; reads -= to; lost += k - to; }
+        if (keep) { int to = waiting < reads ? waiting : reads; got += to; reads -= to; waiting -= to; }
+        for (int i = 0; i < 400; i++) { pump(); wait_us(50); }   // the next VBL (20 ms)
+    }
+    *ms = (uint32_t)((now_us - t0) / 1000);
+    return lost;
+}
+
+static void t_device_bulk_down_with_few_reads(void) {
+    static rn_client_t c;
+    uint32_t ms_old, ms_new;
+    ping_setup(&c);
+    int lost_old = bulk_down(&c, 64, 2, false, &ms_old);
+    ping_setup(&c);
+    int lost_new = bulk_down(&c, 64, 2, true, &ms_new);
+    printf("    64 x 576 down, 2 reads a turn: dropping (before) lost %d of 64; keeping: lost %d, all in %lu ms (%lu KB/s at the VBL)\n",
+           lost_old, lost_new, (unsigned long)ms_new, (unsigned long)(64u * 576u / (ms_new ? ms_new : 1)));
+    CHECK(lost_old > 0);    // the bench's losses, on the model
+    CHECK(lost_new == 0);   // none now: each one waits for a read
+    pump = NULL;
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -1142,6 +1185,7 @@ int main(void) {
         {"phase 4: rn_client.c through the adapter, the router pump and net_nat.c: pings (gateway, Internet), DNS", t_client_through_router},
         {"phase 4 bench: ping the gateway (reply in 1-3 ms): a ROM read in the wait ends every session; without, all answered", t_ping_gateway_bench},
         {"phase 4 bench: romnet.device (its own session code) on a Roadshow-like flow: ping -c 10 the gateway, all answered", t_device_ping_bench},
+        {"phase 5 bench: a bulk transfer down to a stack with few reads: none lost (romnet.device kept them; it dropped them)", t_device_bulk_down_with_few_reads},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},

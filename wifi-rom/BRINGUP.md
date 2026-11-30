@@ -506,3 +506,27 @@ UPWAIT re-asked each ms, the LOCK wait comparing raw words, no idle-session log 
 cadence (a reply waits for the next frame's turn); a timer wake after each UP would cut it. Switching the adapter
 under the running Workbench crashed it (8000 0004), as the card's "reset the Amiga" note says; `rom restart 1` brought
 it back. Typing over the PiKVM: the converter drops Shift on keystrokes; PiKVM's Text paste (80 ms between keys) works.
+
+## 2026-11-30: romnet phase 5 on the owner's Workbench: Transfer over romnet, NET: browse and copy (wifirom#6, webadf#9)
+Main board 3adde55e, adapter b7262f5d, romnet.device 9aa77d03, Transfer 2.15 (2.13 kept as Transfer.213), romnet0 in
+DEVS:NetInterfaces. What worked: Files' "Send files to the Amiga" lists wifirom ("Transfer is running"); sends
+delivered (59 B, 200 KB); NET:wifirom lists Queue, Ram Disk, romnet, Workbench; drawers list; Workbench:Downloads/
+romnet-200k.bin copied to STASH: and STASH: to Ram Disk; after trusting it, "wifirom online · Transfer running ·
+browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55e):
+- Roadshow here doesn't start DEVS:NetInterfaces at boot (ShowNetStatus: nothing configured): romnet0 needed
+  `AddNetInterface romnet0`. Install's "yes" now adds `AddNetInterface DEVS:NetInterfaces/romnet0` to S:User-Startup
+  (once); "no" says to add it there for every boot.
+- Trust was a trap: the window's Trust this board is live only while an untrusted board is connected, the wifirom
+  connected only with work, and the web sends no browsing work to an untrusted board, so a file had to be sent first;
+  `Transfer TRUST` in a Shell failed ("Could not listen on port 6800") beside the window. Now the board takes
+  romnet.device's sessions (every 100 ms, even idle) as the Amiga's driver live and connects to Transfer within 15 s
+  of its start, and `Transfer TRUST` tells the running Transfer (its message port, as `Transfer SEND` does).
+- Slow: Transfer logged "200 KB to web: done, 13 KB/s" and 14 KB/s to the Amiga, against a raw 101 KB/s. Cause,
+  found in romnet.device: a session took up to 8 datagrams down and handed them to the stack's posted CMD_READs;
+  Roadshow keeps only a few out, and those beyond were dropped after the main board had been told they arrived, so
+  TCP waited out a retransmission for each. On the host model (64 x 576 B down, 2 reads posted a turn) the old driver
+  lost 48 of 64; the fixed one (datagrams wait in its buffer for the next read, a read arriving wakes it, a session
+  takes only what fits) loses none and delivers at 42 KB/s at the VBL even with 2 reads a turn. The main board now
+  logs each file's start and end with its KB/s ("transfer: to the Amiga ... in ... ms: ... KB/s").
+- Ping 10.42.0.1 was still ~26 ms (the model's 4 ms is the reply taken in the ping's own session): to check on the
+  next bench whether Roadshow's ping times by the VBL, or the reply misses the session.

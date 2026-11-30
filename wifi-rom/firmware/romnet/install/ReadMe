@@ -18,17 +18,22 @@ Setting it up
      - No (the default; choose it if the Amiga has another network, such as PaulaNET or a network card): romnet0 goes to
        SYS:Storage/NetInterfaces, where the stack doesn't start it at boot, and the routes and name servers are left
        alone. Two interfaces would otherwise both start, and the default route and DNS must stay the other network's.
-     - Yes: romnet0 goes to DEVS:NetInterfaces (the stack starts it at boot), and the default route and name server go
-       through 10.42.0.1 if none are set (DEVS:Internet/routes, DEVS:Internet/name_resolution).
+     - Yes: romnet0 goes to DEVS:NetInterfaces, a line "AddNetInterface DEVS:NetInterfaces/romnet0" goes in
+       S:User-Startup (not every stack starts DEVS:NetInterfaces at boot by itself; Roadshow on the bench didn't), and
+       the default route and name server go through 10.42.0.1 if none are set (DEVS:Internet/routes,
+       DEVS:Internet/name_resolution).
   3. Test the link with no stack at all: romnettest ping 10.42.0.1, then romnettest ping 8.8.8.8
-  4. If not started at boot: start the stack, then AddNetInterface SYS:Storage/NetInterfaces/romnet0
+  4. If not started at boot: start the stack, then AddNetInterface SYS:Storage/NetInterfaces/romnet0 (add that line
+     to S:User-Startup to start it at every boot)
      With another network's default route in place, reach a host through romnet by a route of its own:
        AddNetRoute HOSTDESTINATION 8.8.8.8 VIA 10.42.0.1
      or make romnet the default for now: AddNetRoute DEFAULT 10.42.0.1 (after taking the other network's down).
 
 Files from and to the web app (Transfer)
-  Start Transfer (SYS:Tools/Transfer) with the stack and romnet0 up. The main board connects to it; the first board
-  Transfer hears is trusted, and any other board asks once: click Trust this board (or run Transfer TRUST). Transfer
+  Start Transfer (SYS:Tools/Transfer) with the stack and romnet0 up. The main board connects to it within about 15 s
+  (its log: Board connected); the first board Transfer hears is trusted, and any other board asks once: click Trust
+  this board, or run Transfer TRUST in a Shell (it tells the Transfer already running). Transfer BOARDS lists the
+  trusted boards, Transfer FORGET <digits> removes one. Transfer
   2.15 trusts up to four boards at once, so an Amiga with a WiFiFloppy too trusts both and never asks again; an older
   Transfer trusts one at a time. Tick Read (and Write) in Transfer to let the web app browse (and change) the disks.
 

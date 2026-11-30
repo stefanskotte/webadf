@@ -93,6 +93,7 @@ bool romnet_router_on(void) { return s_on; }
 
 static volatile uint32_t s_last_up_ms;   // the Amiga's last datagram (romnet_router_last_up_ms)
 uint32_t romnet_router_last_up_ms(void) { return s_last_up_ms; }
+void romnet_router_driver_seen(void) { s_last_up_ms = now_ms() | 1; }
 
 bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) {
     (void)ctx;

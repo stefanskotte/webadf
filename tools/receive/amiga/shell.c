@@ -124,6 +124,16 @@ int shell_main(const char *dir, STRPTR *send, int trust, int browse, int write) 
         if (rc != 0) { PutStr((STRPTR)"Could not listen on port 6800\n"); return RETURN_ERROR; }
         return send_rc();
     }
+    /* TRUST alone while a Transfer runs (its window, say): that one is told, as `Transfer SEND TRUST` tells it (2.15;
+       bench 2026-11-30: this one could only fail to listen on port 6800). It trusts the board connected now that it
+       doesn't trust, or else the next one. */
+    if (trust && ipc_running()) {
+        int ok = 0;
+        if (ipc_hand_off(q, 1, &ok) >= 0) {
+            PutStr((STRPTR)"Told the running Transfer: it trusts the board connected now, or the next one to connect\n");
+            return RETURN_OK;
+        }
+    }
     if (net_open() != 0) { PutStr((STRPTR)"No TCP/IP stack running (bsdsocket.library)\n"); return RETURN_FAIL; }
     if (!fs.folder_ok(&ctx)) { PutStr((STRPTR)"Folder not found\n"); net_close(); return RETURN_FAIL; }
     if (ipc_open() == 0) ui.extra_sigs = ipc_sigmask();

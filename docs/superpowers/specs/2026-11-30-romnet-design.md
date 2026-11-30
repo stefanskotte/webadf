@@ -475,7 +475,14 @@ The transport carries ~101 KB/s each way (bench 3b). On top of that:
    chunk turnaround is under ~113 ms.
 
 **Expected:** about 90 KB/s each way for a file, against ~47 KB/s on PaulaNET, if the device's cadence holds two
-frames of ACKs. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+frames of ACKs.
+5. **Measured on the bench (3adde55e): 13-14 KB/s each way.** The cause wasn't in the model: romnet.device handed each
+   datagram it took down to a CMD_READ the stack had posted, and dropped those beyond them. Roadshow keeps only a few
+   reads out, and a session took up to 8, each already acknowledged to the main board, so TCP lost and retransmitted.
+   Fixed in the driver (datagrams wait in its buffer, a session takes only what fits, a read arriving wakes it). Host
+   model: 64 datagrams down with 2 reads posted a turn, 48 lost before and 0 after, 42 KB/s at the VBL even then.
+   Still to measure on the bench: the rate with the fix, and the 68000's share (the device's session reads ~26 cycles a
+   byte up and 17 down; Roadshow and Transfer need theirs). The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
 
 ### Proof
 - Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the
@@ -501,7 +508,7 @@ NET: browse and write, trust, install and settings must work in all three cases.
   `Transfer FORGET <digits>|ALL` stops trusting one, which then asks again.
 - The web: Transfer answers "browse off" both when Read is unticked and when it doesn't trust the board, so the pane
   says "Tick Read in Transfer on A500, and trust this board there (a Transfer before 2.15 trusts one board only)".
-- Transfer 2.15 goes out on the PaulaNET disk (0256185b) and romnet's install disk.
+- Transfer 2.15 goes out on the PaulaNET disk (9e1a29f7; 0256185b, as first deployed, still served) and romnet's install disk.
 
 **2. Which board serves an Amiga that has both (built; owner's decision 2026-11-30: the fastest link by default, the
 person can prefer either).**

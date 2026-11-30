@@ -16,6 +16,7 @@
 #include "config.h"
 #include "ui.h"
 #include "rx_proto.h"
+#include "ipc.h"
 
 static const char version[] = "$VER: Transfer " TRANSFER_VERSION " (" TRANSFER_DATE ") webadf";
 
@@ -75,6 +76,7 @@ static int boards(const char *forget) {
         rx_trust_list(&kq, keys);
         if (cfg_key_save(keys, kq.trusted) != 0) { PutStr((STRPTR)"Could not save the board keys to ENVARC:\n"); return RETURN_ERROR; }
         VPrintf((STRPTR)"Forgot %ld board(s)\n", a);
+        if (ipc_running()) PutStr((STRPTR)"A Transfer running now keeps its list until it is started again\n");
     }
     if (!kq.trusted[0]) { PutStr((STRPTR)"No board is trusted: the next one to connect will be\n"); return RETURN_OK; }
     PutStr((STRPTR)"Trusted boards, newest first:\n");

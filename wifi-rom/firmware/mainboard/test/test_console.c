@@ -70,6 +70,7 @@ void romnet_router_set(bool on) { router_on = on; }
 bool romnet_router_on(void) { return router_on; }
 bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)d; (void)n; return true; }
 size_t romnet_router_down(void *ctx, uint8_t *d) { (void)ctx; (void)d; return 0; }
+void romnet_router_driver_seen(void) {}
 void romnet_router_stats(romnet_router_stats_t *st) { memset(st, 0, sizeof *st); st->live = 3; }
 uint32_t link_set_sck(int port, uint32_t hz) { (void)port; if (sck_n < 8) sck_set[sck_n++] = hz; return hz; }
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }

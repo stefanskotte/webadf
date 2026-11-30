@@ -60,8 +60,9 @@ struct rnbase {
     struct Interrupt vbl;
     rn_client_t c;
     BOOL have_overlay;
-    UBYTE rx[RX_MAX][RN_MTU];
+    UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
+    int nrx_wait;
     UBYTE tx[TX_MAX][RN_MTU];
     struct IOSana2Req *tx_ior[TX_MAX];
     struct Sana2DeviceStats stats;
@@ -180,9 +181,36 @@ static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *s
     uint16_t txlen[TX_MAX];
     bool ok[TX_MAX];
     for (int i = 0; i < ntx; i++) txlen[i] = (uint16_t)b->tx_ior[i]->ios2_DataLength;
-    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx, b->rx_len, RX_MAX);
+    // Down only as many as there is room for beside those still waiting for a read (each one taken is acknowledged to
+    // the main board: one with nowhere to go would be lost, and TCP waits out a retransmission for it).
+    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait);
     for (int i = 0; i < ntx; i++) sent[i] = ok[i];
     return nrx < 0 ? 0 : nrx;
+}
+
+// The datagrams that came down, to the stack's reads, oldest first; those with no read yet wait (rx[], in order) for
+// the next ones: a CMD_READ arriving wakes the task for them (bench 2026-11-30: Roadshow posts a few reads; a session
+// takes up to RX_MAX datagrams, and those beyond the reads were dropped, after the main board had been told they
+// arrived: TCP crawled at ~14 KB/s on retransmissions).
+static void deliver(struct rnbase *b) {
+    int i = 0;
+    for (; i < b->nrx_wait; i++) {
+        Disable();
+        struct IOSana2Req *ior = (struct IOSana2Req *)RemHead((struct List *)&b->reads);
+        if (!ior) ior = (struct IOSana2Req *)RemHead((struct List *)&b->orphans);
+        Enable();
+        if (!ior) break;
+        struct opener *o = ior->ios2_BufferManagement;
+        ior->ios2_PacketType = 2048;
+        ior->ios2_DataLength = b->rx_len[i];
+        memset(ior->ios2_SrcAddr, 0, sizeof ior->ios2_SrcAddr);
+        memset(ior->ios2_DstAddr, 0, sizeof ior->ios2_DstAddr);
+        if (call_copy(o->copy_to, ior->ios2_Data, b->rx[i], b->rx_len[i])) { b->stats.PacketsReceived++; reply(ior, 0, 0); }
+        else reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+    }
+    if (!i) return;
+    for (int j = i; j < b->nrx_wait; j++) { memcpy(b->rx[j - i], b->rx[j], b->rx_len[j]); b->rx_len[j - i] = b->rx_len[j]; }
+    b->nrx_wait -= i;
 }
 
 static void turn(void) {
@@ -210,6 +238,8 @@ static void turn(void) {
         return;
     }
     BOOL sent[TX_MAX] = {0};
+    deliver(b);   // what waits, to reads posted since (a CMD_READ woke this turn, perhaps)
+    if (!ntx && b->nrx_wait == RX_MAX) return;   // no room to take more down, nothing to send: no session
     // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
     Disable();
     nrx = ses_turn(b, ntx, sent);
@@ -219,20 +249,8 @@ static void turn(void) {
         if (sent[i]) { b->stats.PacketsSent++; reply(b->tx_ior[i], 0, 0); }
         else reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES);
     }
-    for (int i = 0; i < nrx; i++) {
-        Disable();
-        struct IOSana2Req *ior = (struct IOSana2Req *)RemHead((struct List *)&b->reads);
-        if (!ior) ior = (struct IOSana2Req *)RemHead((struct List *)&b->orphans);
-        Enable();
-        if (!ior) { b->dropped++; continue; }
-        struct opener *o = ior->ios2_BufferManagement;
-        ior->ios2_PacketType = 2048;
-        ior->ios2_DataLength = b->rx_len[i];
-        memset(ior->ios2_SrcAddr, 0, sizeof ior->ios2_SrcAddr);
-        memset(ior->ios2_DstAddr, 0, sizeof ior->ios2_DstAddr);
-        if (call_copy(o->copy_to, ior->ios2_Data, b->rx[i], b->rx_len[i])) { b->stats.PacketsReceived++; reply(ior, 0, 0); }
-        else reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
-    }
+    b->nrx_wait += nrx;
+    deliver(b);
     // Every frame for 10 turns (200 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
     if (ntx || nrx) b->busy = BUSY_TURNS;
@@ -388,6 +406,7 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     case CMD_READ:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->reads, ior);
+        if (b->nrx_wait && b->task) Signal(b->task, 1UL << b->sig_work);   // datagrams wait for it: now, not at the VBL
         return;
     case CMD_WRITE:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }

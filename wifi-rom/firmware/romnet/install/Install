@@ -20,6 +20,15 @@ If WARN
   If NOT EXISTS DEVS:NetInterfaces/romnet0
     Copy romnet0 DEVS:NetInterfaces/ QUIET
   EndIf
+  ; Not every stack starts DEVS:NetInterfaces at boot by itself (Roadshow on the bench didn't): a line in
+  ; S:User-Startup does, once.
+  If NOT EXISTS S:User-Startup
+    Echo "" >S:User-Startup
+  EndIf
+  Search >NIL: S:User-Startup "AddNetInterface DEVS:NetInterfaces/romnet0" QUIET
+  If WARN
+    Echo "AddNetInterface DEVS:NetInterfaces/romnet0" >>S:User-Startup
+  EndIf
   If NOT EXISTS DEVS:Internet/routes
     Echo "DEFAULT 10.42.0.1" >DEVS:Internet/routes
   EndIf
@@ -34,4 +43,5 @@ Else
   Copy romnet0 SYS:Storage/NetInterfaces/ QUIET
   Echo "romnet installed, not started at boot. On the main board: rom net on. Then, when you want it:"
   Echo "  AddNetInterface SYS:Storage/NetInterfaces/romnet0"
+  Echo "(to start it at every boot, add that line to S:User-Startup)"
 EndIf

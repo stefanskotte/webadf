@@ -2,6 +2,7 @@
 // rom_xfer_ops.c's (test/test_xfer.c); this file holds the buffers, the key and the inputs.
 #include "rom_xfer.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "amiga_send.h"
 #include "amiga_tcp.h"
@@ -65,6 +66,29 @@ void rom_xfer_body_take(char *body) {
     if (s_on) rom_xfer_body(body, &s_xfer_v, &s_xfer_seen, &s_req_v, &s_req_seen, &s_standby);
 }
 
+// Each file's start and end with its rate, in the log (bench 2026-11-30: Transfer said 13-14 KB/s; this says what the
+// board saw): a file down (AS_FILE_SENT .. AS_AWAIT_OK) and up (AS_UP_OPEN .. AS_UP_CLOSE), by the engine's phase.
+static struct { int dir; uint32_t t0, size; char name[AS_ID_MAX + 1]; } s_f;   // dir: 0 none, 1 down, 2 up
+static uint32_t ms_now(void) { return to_ms_since_boot(get_absolute_time()); }
+static void observe(void) {
+    as_phase_t ph = s_send.phase;
+    int dir = ph >= AS_FILE_SENT && ph <= AS_AWAIT_OK ? 1 : ph >= AS_UP_OPEN && ph <= AS_UP_CLOSE ? 2 : 0;
+    if (dir == s_f.dir) return;
+    if (s_f.dir) {
+        uint32_t ms = ms_now() - s_f.t0;
+        wf_logf(WF_INFO, "transfer: %s %.12s %lu bytes in %lu ms: %lu KB/s", s_f.dir == 1 ? "to the Amiga" : "from the Amiga",
+                s_f.name, (unsigned long)s_f.size, (unsigned long)ms, (unsigned long)(ms ? s_f.size / ms : 0));
+    }
+    s_f.dir = dir;
+    if (dir) {
+        s_f.t0 = ms_now();
+        s_f.size = dir == 1 ? s_send.size : s_up.size;
+        snprintf(s_f.name, sizeof s_f.name, "%s", dir == 1 ? s_send.id : s_up.tag);
+        wf_logf(WF_INFO, "transfer: %s %.12s, %lu bytes", dir == 1 ? "to the Amiga" : "from the Amiga", s_f.name,
+                (unsigned long)s_f.size);
+    }
+}
+
 void rom_xfer_tick(void) {
     if (!s_on) return;
     bool net_on = romnet_router_on();
@@ -75,10 +99,16 @@ void rom_xfer_tick(void) {
     as_set_amiga_live(&s_send, net_on && up && now - up < AMIGA_LIVE_MS);
     as_set_standby(&s_send, s_standby);   // one Amiga, two boards: the other board serves it (romnet spec phase 5, rule 2)
     as_tick(&s_send);
+    observe();
 }
 
 bool rom_xfer_has_work(void) { return s_on && as_has_work(&s_send); }
-bool rom_xfer_step(void) { return s_on && as_step(&s_send); }
+bool rom_xfer_step(void) {
+    if (!s_on) return false;
+    bool moved = as_step(&s_send);
+    observe();
+    return moved;
+}
 bool rom_xfer_reconnect_due(void) { return s_on && as_reconnect_due(&s_send); }
 
 const rom_poll_xfer_t *rom_xfer_poll(void) {
