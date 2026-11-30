@@ -13,7 +13,10 @@ enum { RNC_OK, RNC_NONE, RNC_BAD, RNC_LOST, RNC_BUSY, RNC_DUP };
 
 typedef struct rn_client {
     uint16_t (*rd)(struct rn_client *c, uint32_t idx);   // one ROM read: word idx (the Amiga: $F80000 + 2 idx)
-    unsigned (*line)(struct rn_client *c);               // a counter one more every 64 us, low 8 bits (VHPOSR)
+    // The beam's line, all of it (V8 from VPOSR and VHPOSR's V7-V0: 0-311 PAL, 0-262 NTSC): one more every 64 us, back to
+    // 0 each frame. (Its low 8 bits alone go 255 -> 0 and 55 -> 0 in a PAL frame: taken as 8-bit steps, the 55 -> 0 was a
+    // jump of 201 lines, 12.9 ms, once a frame: bench 2026-11-30, sessions cut short and their phases misread.)
+    unsigned (*line)(struct rn_client *c);
     // the hot loops, or NULL for the C ones: UP n words as window reads (rn_sum carried in s); DOWN n words from the
     // overlay's word idx into dst (rn_sum carried in s)
     uint32_t (*up_words)(struct rn_client *c, const uint16_t *w, unsigned n, uint32_t s);
@@ -27,7 +30,7 @@ typedef struct rn_client {
     uint16_t w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];   // a DOWN frame's words
     uint32_t sessions, ups, upbad, busy, downs, downbad, dups, nosession;
     // A session's time budget (rnc_turn): the 64 us clock kept from line() by every wait, and the deadline on it.
-    unsigned clk_last;
+    unsigned clk_last, lines_max;   // (lines_max: the frame's last line seen, for its length)
     uint32_t clk, deadline;
     bool budget_on;
     bool more_down;   // rnc_turn: the budget cut it short while DOWNs kept coming: turn again soon
@@ -38,12 +41,20 @@ typedef struct rn_client {
     uint32_t hard_end;
     bool hard_on;
     uint16_t worst[5];
+    // What a whole frame costs this machine, measured (64 us ticks; a 576-byte UP, and a DOWN): a frame starts only if it
+    // fits before the budget's end (bench 2026-11-30: the A500+'s 68000 copies from chip RAM, contended by the display, so
+    // the cycle counts' estimate let a frame begin too late and run a session to 20 ms).
+    uint16_t up_cost, down_cost, down_read;   // (down_read: the last DOWN's read, rnc_down)
+    bool knocked;   // the caller knocked and waited (rnc_knock): rnc_open goes straight to the unlock
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).
 bool rnc_init(rn_client_t *c, bool is256);
-// Knock, unlock, OPEN. False: no session (the adapter didn't answer).
+// Knock, unlock, OPEN. False: no session (the adapter didn't answer). With c->knocked (rnc_knock done, and
+// RN_KNOCK_WAIT_US waited by the caller, interrupts on: an adapter from romnet phase 5 lets the OS's reads by until the
+// unlock), the unlock and OPEN only.
 bool rnc_open(rn_client_t *c);
+void rnc_knock(rn_client_t *c);
 // One UP frame of len bytes (<= RN_MTU). RNC_OK taken; RNC_BUSY the last one not out on the link yet (do DOWNs, then
 // again); RNC_BAD its sum didn't check (again); RNC_LOST no answer.
 int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);

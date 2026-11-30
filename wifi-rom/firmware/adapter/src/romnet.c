@@ -207,7 +207,14 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
     r->t_last = us;
     r->last_idx = idx;
     if (r->state == RS_UNLOCK) {
-        if (idx != UNLOCK[r->k]) { romnet_close(r, e, RN_END_UNLOCK); return false; }   // the knock was by chance
+        // Before the first unlock word, other reads are the OS: the driver waits out RN_KNOCK_WAIT_US with interrupts on
+        // (bench 2026-11-30: under Disable() it was 2 ms of every session's interrupts-off time). After it, the six come
+        // in a row or the knock was by chance.
+        if (idx != UNLOCK[r->k]) {
+            if (r->k == 0) return true;
+            romnet_close(r, e, RN_END_UNLOCK);
+            return false;
+        }
         if (++r->k < 6) return true;
         r->sessions++;
         r->t_open = us;

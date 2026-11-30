@@ -14,16 +14,20 @@ bool rnc_init(rn_client_t *c, bool is256) {
 
 // The session clock: line() is 8 bits of a 64 us count, read often enough (every wait loop) to never wrap unseen.
 static void clk(rn_client_t *c) {
-    unsigned m = c->line(c) & 0xff;
-    c->clk += (m - c->clk_last) & 0xff;
+    unsigned m = c->line(c);
+    if (m > c->lines_max) c->lines_max = m;
+    // back to a lower line: the frame turned over (its length: the last line seen + 1, 312 PAL until one has been seen;
+    // an NTSC frame then counts a few lines long once, ending a budget a little early, never late)
+    unsigned frame = c->lines_max >= 200 ? c->lines_max + 1 : 312;
+    c->clk += m >= c->clk_last ? m - c->clk_last : m + frame - c->clk_last;
     c->clk_last = m;
 }
 static bool spent(rn_client_t *c) { clk(c); return c->budget_on && (int32_t)(c->clk - c->deadline) >= 0; }
 
 // n ticks of the 64 us clock.
 static void ticks(rn_client_t *c, unsigned n) {
-    unsigned l = c->line(c) & 0xff;
-    while (n) { unsigned m = c->line(c) & 0xff; if (m != l) { l = m; n--; clk(c); } }
+    unsigned l = c->line(c);
+    while (n) { unsigned m = c->line(c); if (m != l) { l = m; n--; clk(c); } }
 }
 
 static uint16_t status(rn_client_t *c) {
@@ -33,11 +37,11 @@ static uint16_t status(rn_client_t *c) {
 
 // STATUS until want or want2, for up to n ticks. What it read last.
 static uint16_t poll_for(rn_client_t *c, uint16_t want, uint16_t want2, unsigned n) {
-    unsigned l = c->line(c) & 0xff;
+    unsigned l = c->line(c);
     for (;;) {
         uint16_t s = status(c);
         if (s == want || s == want2 || (want == RN_ST_UPCLEAR && s == RN_ST_UPCLEAR_DOWN)) { clk(c); return s; }
-        unsigned m = c->line(c) & 0xff;
+        unsigned m = c->line(c);
         if (m != l) {
             l = m; clk(c);
             if (!n--) return s;
@@ -50,10 +54,17 @@ static uint16_t poll_for(rn_client_t *c, uint16_t want, uint16_t want2, unsigned
     }
 }
 
-bool rnc_open(rn_client_t *c) {
+void rnc_knock(rn_client_t *c) {
     c->rd(c, KEYS[0]);
     c->rd(c, KEYS[1]);
-    ticks(c, (RN_KNOCK_WAIT_US + 63) / 64);
+}
+
+bool rnc_open(rn_client_t *c) {
+    if (c->knocked) c->knocked = false;   // (knocked and waited for by the caller, interrupts on: rnc_knock)
+    else {
+        rnc_knock(c);
+        ticks(c, (RN_KNOCK_WAIT_US + 63) / 64);
+    }
     for (int i = 2; i < 8; i++) c->rd(c, KEYS[i]);
     if (poll_for(c, RN_ST_OPEN, RN_ST_OPEN, 100) != RN_ST_OPEN) { c->nosession++; return false; }
     c->sessions++;
@@ -79,9 +90,9 @@ void rnc_close(rn_client_t *c) {
     c->rd(c, RN_SAY + RN_SAY_LOCK);
     // the image's own word back (raw: status() would take it for no status and the wait would run its whole 3 ms); past
     // the budget, 8 lines at most (the adapter restores it at the LOCK read itself)
-    unsigned l = c->line(c) & 0xff;
+    unsigned l = c->line(c);
     for (unsigned n = c->budget_on && (int32_t)(c->clk - c->deadline) > 0 ? 8 : 50; c->rd(c, c->ov + RN_OV_STATUS) != c->image0;) {
-        unsigned m = c->line(c) & 0xff;
+        unsigned m = c->line(c);
         if (m != l) { l = m; if (!n--) break; }
     }
 }
@@ -131,6 +142,8 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     }
     c->soon = s == RN_ST_DOWNSOON;   // (none yet, but the main board holds one: rnc_turn's more_down)
     if (s != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
+    clk(c);
+    uint32_t r0 = c->clk;   // (the read alone, not the wait for it: rnc_turn's down_cost)
     uint32_t n = 0, total = 0xffffffffu, sum = 0;
     for (unsigned p = 0;; p++) {
         if (p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
@@ -157,6 +170,8 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     for (unsigned i = 0; i < L; i++) out[i] = (uint8_t)(i & 1 ? c->w[2 + i / 2] : c->w[2 + i / 2] >> 8);
     *len = L;
     c->downs++;
+    clk(c);
+    c->down_read = (uint16_t)(c->clk - r0);
     return RNC_OK;
 }
 
@@ -165,7 +180,7 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     for (int i = 0; i < ntx; i++) sent[i] = false;
     *ntried = 0;
     c->budget_on = false;
-    c->clk_last = c->line(c) & 0xff;
+    c->clk_last = c->line(c);
     uint32_t t0 = c->clk, t_open, t_up, t_down;
     c->hard_end = t0 + RN_SESSION_HARD;
     c->hard_on = budget != 0;
@@ -177,6 +192,10 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     clk(c);
     t_open = c->clk;
     c->deadline = c->clk + budget;
+    // and the frame work ends early enough to close by the hard end (UPWAIT and LOCK: ~1 ms)
+    if (c->hard_on && (int32_t)(c->hard_end - 16 - c->deadline) < 0) c->deadline = c->hard_end - 16;
+    if (!c->up_cost) c->up_cost = 40;     // (until measured: the cycle counts' estimate)
+    if (!c->down_cost) c->down_cost = 30;
     c->budget_on = budget != 0;
     if (c->info) {   // who the driver is and how it runs (romnet_proto.h RN_SAY_INFO): the adapter keeps it for the board
         c->rd(c, RN_SAY + RN_SAY_INFO);
@@ -188,12 +207,25 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     for (int i = 0; i < ntx; i++) {
         // (the first always goes: a turn sends at least one); another only if its words fit what is left (~len/16 + 4
         // ticks: the hot loop's 52 cycles a word, the handshakes)
-        if (i && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)(txlen[i] / 16u + 4u)))) break;
+        // this frame, at this machine's measured pace: cost x len / 576, as x len / 512 (no 32-bit divide in a session:
+        // libnix's is utility.library, ROM; a little over, the safe side)
+        uint32_t need = ((uint32_t)(uint16_t)c->up_cost * (uint16_t)txlen[i] >> 9) + 2;
+        if (i && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)need))) break;
         *ntried = i + 1;
         int u = RNC_BUSY;
         for (int t = 0; t < 40 && !(t && spent(c)); t++) {   // (bench 2026-11-30: BUSY retries ran a session to 22 ms)
+            clk(c);
+            uint32_t f0 = c->clk;
             u = rnc_up(c, tx[i], txlen[i]);
-            if (u == RNC_OK) { sent[i] = true; break; }
+            if (u == RNC_OK) {
+                clk(c);
+                if (txlen[i] == RN_MTU) {   // (a full one says the pace, averaged in: shifts, no divide)
+                    uint32_t full = c->clk - f0;
+                    c->up_cost = (uint16_t)(((uint32_t)c->up_cost * 3u + (full > 400 ? 400 : full)) >> 2);
+                }
+                sent[i] = true;
+                break;
+            }
             if (u == RNC_LOST) break;
             if (u == RNC_BUSY && nrx < rxmax && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;   // (the last UP on the link: a DOWN meanwhile)
         }
@@ -206,9 +238,17 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     t_up = c->clk;
     if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
     int last = RNC_NONE;
-    for (int t = 0; nrx < rxmax && t < 32 && !(t && spent(c)); t++) {   // (one DOWNPOLL always: a reply waiting)
+    // (one DOWNPOLL always: a reply waiting); another only if a DOWN fits what is left, at this machine's pace
+    for (int t = 0; nrx < rxmax && t < 32 && !(t && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2))); t++) {
         int d = last = rnc_down(c, rx[nrx], &l, true);
-        if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;
+        if (d == RNC_OK) {
+            rxlen[nrx++] = (uint16_t)l;
+            clk(c);
+            if (l == RN_MTU) {   // (a full one says the pace: its read alone, averaged in)
+                uint32_t full = c->down_read;
+                c->down_cost = (uint16_t)(((uint32_t)c->down_cost * 3u + (full > 400 ? 400 : full)) >> 2);
+            }
+        }
         else if (d != RNC_DUP) break;
     }
     // Stopped by the budget (or the room) while frames kept coming: more are likely waiting. The caller turns again

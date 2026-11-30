@@ -73,6 +73,7 @@ struct rnbase {
     rn_client_t c;
     BOOL have_overlay;
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
+    UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
     volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
     // How it runs, for the board (INFO every 16th session; `rom xfer stats`): turns by what woke them, sessions the
     // budget cut with work left, the most datagrams waiting for a read.
@@ -102,7 +103,15 @@ static BOOL call_copy(APTR fn, APTR to, APTR from, ULONG n) {
 // ---- the session's ROM reads, clock and hot loops (no ROM code: all here, in RAM)
 #define ROM ((volatile UWORD *)0xF80000)
 static uint16_t c_rd(rn_client_t *c, uint32_t idx) { (void)c; return ROM[idx]; }
-static unsigned c_line(rn_client_t *c) { (void)c; return *(volatile UBYTE *)0xDFF006; }   // VHPOSR: the raster line
+// The beam's line, 0-311 (PAL): V8 from VPOSR, V7-V0 from VHPOSR, read again until VPOSR agrees on both sides (the line
+// may turn over between the two words).
+static unsigned c_line(rn_client_t *c) {
+    (void)c;
+    volatile UWORD *v = (volatile UWORD *)0xDFF004;
+    UWORD a, h, b;
+    do { a = v[0]; h = v[1]; b = v[0]; } while ((a ^ b) & 1);
+    return (unsigned)((a & 1u) << 8 | h >> 8);
+}
 
 static uint32_t c_up(rn_client_t *c, const uint16_t *src, unsigned n, uint32_t s) {   // 52 cycles a word
     (void)c;
@@ -206,6 +215,7 @@ static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *s
     // the main board: one with nowhere to go would be lost, and TCP waits out a retransmission for it).
     int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait,
                        SESSION_TICKS, ntried);
+    if (nrx < 0) { if (b->open_fails < 3) b->open_fails++; } else if (b->open_fails < 3) b->open_fails = 0;
     for (int i = 0; i < ntx; i++) sent[i] = ok[i];
     return nrx < 0 ? 0 : nrx;
 }
@@ -262,10 +272,22 @@ static void turn(void) {
     BOOL sent[TX_MAX] = {0};
     deliver(b);   // what waits, to reads posted since (a CMD_READ woke this turn, perhaps)
     if (!ntx && b->nrx_wait == RX_MAX) return;   // no room to take more down, nothing to send: no session
+    // The knock, then its wait with interrupts on (the adapter lets the OS's reads by until the unlock; bench 2026-11-30:
+    // under Disable() the 2 ms were part of every session's interrupts-off time). The two knock reads go together
+    // (interrupts off just for them: the knock is a pair in a row). An adapter that closes on the OS's reads (before
+    // romnet phase 5's): after three sessions that didn't open, the knock goes under Disable() again.
+    if (b->open_fails < 3) {
+        Disable();
+        rnc_knock(&b->c);
+        Enable();
+        for (unsigned l = c_line(&b->c), n = (RN_KNOCK_WAIT_US + 63) / 64; n;) { unsigned m = c_line(&b->c); if (m != l) { l = m; n--; } }
+        b->c.knocked = TRUE;
+    }
     // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
     Disable();
     int ntried = 0, room = RX_MAX - b->nrx_wait;
     nrx = ses_turn(b, ntx, sent, &ntried);
+    b->c.knocked = FALSE;
     Enable();
     // Writes the budget left untried: back at the head of the queue, in order, for the next turn (not failed).
     Disable();
@@ -316,9 +338,9 @@ static void task_main(void) {
             uint16_t *w = b->info;
             w[0] = (uint16_t)((ULONG)RN_BUILD_ID >> 16); w[1] = (uint16_t)RN_BUILD_ID;
             w[2] = b->n_vbl; w[3] = b->n_timer; w[4] = b->n_write; w[5] = b->n_read; w[6] = b->n_cut; w[7] = b->rx_wait_max;
-            w[8] = b->n_arms; w[9] = b->n_timer;   // (requests sent; fired = the follow-on turns)
+            w[8] = b->n_arms; w[9] = b->c.down_cost;   // (fired = w[3]; a DOWN's measured cost, ticks)
             for (int k = 0; k < 5; k++) w[10 + k] = b->c.worst[k];
-            w[15] = b->n_turns;
+            w[15] = (uint16_t)(b->c.up_cost | (b->open_fails >= 3 ? 0x8000u : 0));   // (an UP's cost; bit 15: knock under Disable)
             b->c.info = w;
         }
         turn();

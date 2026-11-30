@@ -340,7 +340,13 @@ static void tell(ULONG frames, ULONG ok, ULONG bad) {
 // ---- ping (phase 4): rn_client.c, as romnet.device uses it
 
 static uint16_t pc_rd(rn_client_t *c, uint32_t idx) { (void)c; return ROM[idx]; }
-static unsigned pc_line(rn_client_t *c) { (void)c; return VHPOSR; }
+static unsigned pc_line(rn_client_t *c) {   // the beam's line, all 9 bits (rn_client.h)
+    (void)c;
+    volatile UWORD *v = (volatile UWORD *)0xDFF004;
+    UWORD a, h, b;
+    do { a = v[0]; h = v[1]; b = v[0]; } while ((a ^ b) & 1);
+    return (unsigned)((a & 1u) << 8 | h >> 8);
+}
 static uint32_t pc_up(rn_client_t *c, const uint16_t *w, unsigned n, uint32_t s) { (void)c; return up_words(w, (UWORD)n, s); }
 static uint32_t pc_down(rn_client_t *c, uint32_t idx, uint16_t *d, unsigned n, uint32_t s) {
     (void)c;

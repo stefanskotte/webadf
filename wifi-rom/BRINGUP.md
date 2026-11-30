@@ -596,3 +596,20 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   then up to 6.4 ms for OPEN) ran before the budget; now no wait goes past 9 ms from a session's start
   (RN_SESSION_HARD), and INFO carries the longest session's phases (opening, UPs, DOWNs, closing). Host: with the main
   board answering nothing, a session of eight UPs ends at 8.9 ms (open 2.0, up 3.8, down 2.2, close 0.9 ms).
+- Bench of c99353f8 (driver 9dc0f2fc): the longest sessions 17-32 ms by the driver's clock (20.1 ms by the adapter's);
+  313 follow-on timers sent, 133 fired. The timer is fine: a request is aborted (AbortIO + WaitIO) before it is sent
+  again, never re-sent in flight (UNIT_MICROHZ, 4000 us), and one superseded by a VBL's turn is aborted, so "sent"
+  exceeds "fired" by design. Two real faults:
+  - The driver's clock: it read the beam's line as 8 bits (VHPOSR's byte), whose PAL frame goes 0-255, 0-55; the
+    55 -> 0 step was taken as 201 lines, 12.9 ms, once a frame. Budgets ended early, hard ends cut opens and DOWN
+    reads short, and the phases INFO reported were inflated. Now the line is all 9 bits (V8 from VPOSR), back to 0 each
+    frame, and the model's clock turns over at 312 lines as the Amiga's does.
+  - A frame's copy can't be cut, and on the A500+ it costs more than the cycle counts say (the driver's code and
+    buffers in chip RAM, the display's DMA). A frame begun near the budget's end ran a session to 20 ms. Now the
+    driver measures what a full UP and DOWN cost (INFO reports both) and starts one only if it fits.
+  - The knock's 2 ms wait is out of Disable(): the driver knocks (two reads, interrupts off just for them), waits
+    with interrupts on, then disables for the unlock and the session. The adapter lets the OS's reads by until the
+    first unlock word (after three opens that fail, an older adapter's way, the driver waits under Disable() again).
+  - Model (the driver's code, the beam turning over): Disable() at most 5.3 ms down and 6.9 ms up a session (98 and 85
+    KB/s); the 68000 three times slower, 4.6 and 7.8 ms (51 and 39 KB/s). The build's no-ROM check caught a 32-bit
+    divide in the first version of the cost scaling (shifts now).

@@ -98,6 +98,7 @@ static bool session_open_now(void) { return R->state != RS_NONE; }
 // + add.l 8 + tst.w d8(a0,d0.l) 14 + dbf 10 = 52 cycles; a DOWN word: move.w (a0)+ 8, move.w to (a1)+ 8, two add.w 8,
 // dbf 10 = 34; a status poll's read and the rest ~30 (C).
 static bool model;
+static unsigned model_slow = 1;   // (the 68000 this many times slower: code and data in chip RAM, the display's DMA)
 static uint64_t model_ns;
 static uint32_t model_reads[3];
 static bool in_pump;
@@ -112,7 +113,7 @@ static uint16_t rd(uint32_t idx) {
         unsigned c = idx - RN_WIN < 0x10000u ? 0 : idx - OV - RN_OV_DATA < 0x400u ? 1 : 2;
         static const unsigned cost[3] = {7330, 4790, 4230};
         model_reads[c]++;
-        model_ns += cost[c];
+        model_ns += cost[c] * model_slow;
         now_us += model_ns / 1000;
         model_ns %= 1000;
         if (pump && !in_pump) { in_pump = true; pump(); in_pump = false; }   // (the main board runs meanwhile)
@@ -841,7 +842,9 @@ static size_t r_down(void *ctx, uint8_t *d) {
 }
 
 static uint16_t c_rd(rn_client_t *c, uint32_t idx) { (void)c; return rd(idx); }
-static unsigned c_line(rn_client_t *c) { (void)c; if (pump) pump(); now_us += 3; return (unsigned)(now_us / 64); }
+// The beam's line as the Amiga's is: 0-311, back to 0 each PAL frame (bench 2026-11-30: the driver's clock jumped at
+// the frame's end on the A500+; a counter that never turned over hid it).
+static unsigned c_line(rn_client_t *c) { (void)c; if (pump) pump(); now_us += 3; return (unsigned)((now_us / 64) % 312); }
 
 static size_t icmp_echo(uint8_t *p, uint32_t dst, uint16_t id, uint16_t seq) {
     memset(p, 0, 40);
@@ -1130,7 +1133,11 @@ static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint
         SUPPLY();
         while (now_us < next) { SUPPLY(); pump(); now_us += 20; }
         int ntx = down ? 0 : (n - done < 8 ? n - done : 8), nt = 0;
-        uint64_t s0 = now_us;
+        // as romnet.device: the knock, its wait with interrupts on (the main board's pump runs), then the session
+        rnc_knock(c);
+        for (uint64_t w = now_us + RN_KNOCK_WAIT_US; now_us < w;) { SUPPLY(); pump(); now_us += 20; }
+        c->knocked = true;
+        uint64_t s0 = now_us;   // (Disable() from here: the unlock on)
         int k = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, budget, &nt);
         uint32_t us = (uint32_t)(now_us - s0);
         if (us > *max_us) *max_us = us;
@@ -1169,6 +1176,32 @@ static void t_device_session_budget(void) {
            (unsigned long)tr, (unsigned long)mt, (unsigned long)R->st_gap[0], (unsigned long)R->st_gap[1],
            (unsigned long)R->st_gap[2], (unsigned long)R->st_gap[3], (unsigned long)R->ref_late, (unsigned long)R->ref_none);
     CHECK(tr >= 55 && mt <= 10000);   // keeps up with what is offered, Disable() bounded
+    // Bench 2026-11-30 (c99353f8): sessions of 17-32 ms on the A500+. Its 68000 copies a frame several times slower than
+    // the cycle counts say (chip RAM, the display's DMA): a frame begun near the budget's end overran it. The driver now
+    // measures a frame's cost and starts one only if it fits. The model with the 68000 three times slower:
+    uint32_t sd, su;
+    model_slow = 3;
+    ping_setup(&c); model = true;
+    uint32_t sdown = dev_bulk(&c, true, 48, 86, &sd);
+    ping_setup(&c); model = true;
+    uint32_t sup = dev_bulk(&c, false, 48, 86, &su);
+    model_slow = 1; model = false;
+    printf("    the 68000 3x slower: down %lu KB/s (longest session %lu us), up %lu KB/s (%lu us); a frame measured at %u / %u ticks\n",
+           (unsigned long)sdown, (unsigned long)sd, (unsigned long)sup, (unsigned long)su, c.up_cost, c.down_cost);
+    CHECK(sd <= 9500);   // down: the hard end holds
+    CHECK(su <= 9500);   // up too: the opening's wait is out of it (one frame's copy is never cut in two)
+    // The knock's wait with interrupts on (the driver: rnc_knock, its wait, then the session): the OS's reads between
+    // (here a few of Kickstart's) are let by, and the session opens.
+    ping_setup(&c);
+    rnc_knock(&c);
+    for (int i = 0; i < 40; i++) { rd(0x2a000u + (unsigned)i); wait_us(50); }
+    c.knocked = true;
+    static uint8_t tx1[1][RN_MTU], rx1[8][RN_MTU];
+    uint16_t tl1[1] = {40}, rl1[8];
+    bool s1[1];
+    int nt1;
+    icmp_echo(tx1[0], RN_NAT_GW, 0x4242, 7);
+    CHECK(rnc_turn(&c, tx1, tl1, 1, s1, rx1, rl1, 8, 86, &nt1) >= 0 && s1[0] && R->strays == 0);
     ping_setup(&c); model = true;
     uint32_t up0 = dev_bulk(&c, false, 96, 0, &mu0);
     ping_setup(&c); model = true;
