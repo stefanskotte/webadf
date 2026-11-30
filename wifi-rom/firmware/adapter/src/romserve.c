@@ -118,6 +118,7 @@ int main(void) {
         // was most of the link's time per frame (romnet phase 2).
         for (uint32_t t0 = time_us_32(); time_us_32() - t0 < 500;) {
             link_poll();
+            romnet_idle(link_net(), time_us_32());
             // romnet: a knock (rom_bus.h; the state machine watches for it): a driver wants a session. Taken only with an
             // image served in phase 0 in a 16-bit role; otherwise dropped (its driver times out and says so).
             if (serving && rom_bus_knocked() && sw.phase == ROMSWITCH_IDLE && sw.current >= 0 && !rom_role_is_32(rom_role()))

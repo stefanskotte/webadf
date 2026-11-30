@@ -53,7 +53,7 @@ struct ExecBase *SysBase;
 #ifndef RN_BUILD_ID
 #define RN_BUILD_ID 0   // build.sh: the first 32 bits of a SHA-256 of the driver's sources
 #endif
-#define MORE_US 4000
+#define MORE_US 1000   // (bench 2026-11-30: 4 ms left the cadence VBL-bound)
 
 struct opener {   // one per OpenDevice: the stack's buffer functions
     struct MinNode node;
@@ -74,6 +74,7 @@ struct rnbase {
     BOOL have_overlay;
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
     UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
+    struct timerequest *kreq;   // the knock's wait (timer.device, its own port): the task sleeps through it
     volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
     // How it runs, for the board (INFO every 16th session; `rom xfer stats`): turns by what woke them, sessions the
     // budget cut with work left, the most datagrams waiting for a read.
@@ -280,7 +281,14 @@ static void turn(void) {
         Disable();
         rnc_knock(&b->c);
         Enable();
-        for (unsigned l = c_line(&b->c), n = (RN_KNOCK_WAIT_US + 63) / 64; n;) { unsigned m = c_line(&b->c); if (m != l) { l = m; n--; } }
+        if (b->kreq) {   // asleep: Roadshow and Transfer run meanwhile (a busy wait would spend them 2 ms a turn)
+            b->kreq->tr_node.io_Command = TR_ADDREQUEST;
+            b->kreq->tr_time.tv_secs = 0;
+            b->kreq->tr_time.tv_micro = RN_KNOCK_WAIT_US;
+            DoIO((struct IORequest *)b->kreq);
+        } else {
+            for (unsigned l = c_line(&b->c), n = (RN_KNOCK_WAIT_US + 63) / 64; n;) { unsigned m = c_line(&b->c); if (m != l) { l = m; n--; } }
+        }
         b->c.knocked = TRUE;
     }
     // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
@@ -321,6 +329,10 @@ static void task_main(void) {
     struct timerequest *treq = tport ? (struct timerequest *)CreateIORequest(tport, sizeof *treq) : NULL;
     BOOL timer = treq && OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)treq, 0) == 0, tpending = FALSE;
     ULONG tsig = timer ? 1UL << tport->mp_SigBit : 0;
+    // A second request, on a port of its own, for the knock's wait (DoIO in turn())
+    struct MsgPort *kport = timer ? CreateMsgPort() : NULL;
+    b->kreq = kport ? (struct timerequest *)CreateIORequest(kport, sizeof *treq) : NULL;
+    if (b->kreq) { b->kreq->tr_node.io_Device = treq->tr_node.io_Device; b->kreq->tr_node.io_Unit = treq->tr_node.io_Unit; }
     for (;;) {
         ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit) | tsig);
         if (b->stop || (got & (1UL << b->sig_quit))) break;
@@ -360,6 +372,8 @@ static void task_main(void) {
         }
     }
     if (tpending) { AbortIO((struct IORequest *)treq); WaitIO((struct IORequest *)treq); }
+    if (b->kreq) { DeleteIORequest((struct IORequest *)b->kreq); b->kreq = NULL; }
+    if (kport) DeleteMsgPort(kport);
     if (timer) CloseDevice((struct IORequest *)treq);
     if (treq) DeleteIORequest((struct IORequest *)treq);
     if (tport) DeleteMsgPort(tport);

@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include "romnet_proto.h"
 
-enum { RNC_OK, RNC_NONE, RNC_BAD, RNC_LOST, RNC_BUSY, RNC_DUP };
+enum { RNC_OK, RNC_NONE, RNC_BAD, RNC_LOST, RNC_BUSY, RNC_DUP, RNC_PARTIAL };
 
 typedef struct rn_client {
     uint16_t (*rd)(struct rn_client *c, uint32_t idx);   // one ROM read: word idx (the Amiga: $F80000 + 2 idx)
@@ -44,7 +44,12 @@ typedef struct rn_client {
     // What a whole frame costs this machine, measured (64 us ticks; a 576-byte UP, and a DOWN): a frame starts only if it
     // fits before the budget's end (bench 2026-11-30: the A500+'s 68000 copies from chip RAM, contended by the display, so
     // the cycle counts' estimate let a frame begin too late and run a session to 20 ms).
-    uint16_t up_cost, down_cost, down_read;   // (down_read: the last DOWN's read, rnc_down)
+    uint16_t up_cost, down_cost;   // (down_cost: a DOWN piece's read, measured: the next starts only if it fits)
+    // A DOWN read in part (RNC_PARTIAL: the budget ended it between pieces): the next session's DOWNPOLL gets it back
+    // from the adapter (held, RN_HOLD_US) at piece dn_p, and the read goes on from dn_n words, its sum dn_sum.
+    bool dn_part;
+    uint8_t dn_p;
+    uint32_t dn_n, dn_sum, dn_total;
     bool knocked;   // the caller knocked and waited (rnc_knock): rnc_open goes straight to the unlock
 } rn_client_t;
 
@@ -59,7 +64,8 @@ void rnc_knock(rn_client_t *c);
 // again); RNC_BAD its sum didn't check (again); RNC_LOST no answer.
 int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);
 // One DOWN frame into out (RN_MTU bytes), *len its length. nowait: DOWNPOLL (RNC_NONE at once if none), else waits up
-// to RN_DOWN_WAIT_US. RNC_DUP: one had already (the main board sent it again: drop it).
+// to RN_DOWN_WAIT_US. RNC_DUP: one had already (the main board sent it again: drop it). RNC_PARTIAL (in rnc_turn's
+// budget): read in part, the rest in the next session (dn_*).
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait);
 // UPWAIT (the last UP taken), LOCK, and the image's word back.
 void rnc_close(rn_client_t *c);

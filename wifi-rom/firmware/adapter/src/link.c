@@ -859,6 +859,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             // its first DOWNPOLL finds the frame in (bench 2026-11-30: sessions kept short have time for few DOWNs).
             if (good && r->state >= RS_UNLOCK && !r->down_in) {
                 r->down_in = true;
+                r->piece = 0;
                 r->down_sum = romnet_down_sum();
                 romnet_down_arrived(r);
                 return ST_DEFER;

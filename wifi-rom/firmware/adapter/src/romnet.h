@@ -65,6 +65,8 @@ void romnet_knock(romnet_t *r, const rom_entry_t *e, uint32_t us);
 bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us);
 
 // Time passing with no read (the log empty): the timeouts. False once the session has ended.
+// Between sessions (romserve.c's loop): a held DOWN past RN_HOLD_US is refused.
+void romnet_idle(romnet_t *r, uint32_t us);
 bool romnet_poll(romnet_t *r, const rom_entry_t *e, uint32_t us);
 
 // The rn_sum the Amiga checks a DOWN frame by, from the waiting NET POLL's frame (link.c, once its CRC-32 checked).

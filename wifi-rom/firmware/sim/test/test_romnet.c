@@ -1144,7 +1144,7 @@ static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint
         if (k < 0) k = 0;
         bool more;
         if (down) { done += k; more = k == 8 || c->more_down; } else { for (int i = 0; i < nt; i++) done += sent[i]; more = nt < ntx || ntx == 8; }   // (as the device)
-        next = now_us + (more ? 4000 : 20000 - (now_us - s0) % 20000);
+        next = now_us + (more ? 1000 : 20000 - (now_us - s0) % 20000);   // (MORE_US, as the device)
     }
     uint32_t ms = (uint32_t)((now_us - t0) / 1000);
     return ms ? (uint32_t)((uint64_t)n * (RN_MTU - 28) / ms) : 0;
@@ -1190,6 +1190,18 @@ static void t_device_session_budget(void) {
            (unsigned long)sdown, (unsigned long)sd, (unsigned long)sup, (unsigned long)su, c.up_cost, c.down_cost);
     CHECK(sd <= 9500);   // down: the hard end holds
     CHECK(su <= 9500);   // up too: the opening's wait is out of it (one frame's copy is never cut in two)
+    // Bench 2026-11-30 (da7d6a18): a full DOWN read took 7.3 ms on the A500+ under load (about 4 x the cycle counts).
+    // Read piece by piece, each started only if it fits, a DOWN goes over sessions (the adapter holds it between them,
+    // RN_HOLD_US), so no session runs long and none is refused late. The model at that pace:
+    uint32_t hd, hdmax;
+    model_slow = 4;
+    ping_setup(&c); model = true;
+    hd = dev_bulk(&c, true, 48, 86, &hdmax);
+    model_slow = 1; model = false;
+    printf("    the A500+'s pace (4x): down %lu KB/s, longest session %lu us; a piece costs %u ticks; refused %lu late, %lu none; "
+           "DOWNs held across a session %s\n", (unsigned long)hd, (unsigned long)hdmax, c.down_cost, (unsigned long)R->ref_late,
+           (unsigned long)R->ref_none, R->st_frames_max <= 1 ? "(one a session or parts)" : "");
+    CHECK(hdmax <= 9000 && R->ref_late == 0 && hd > 0);
     // The knock's wait with interrupts on (the driver: rnc_knock, its wait, then the session): the OS's reads between
     // (here a few of Kickstart's) are let by, and the session opens.
     ping_setup(&c);
@@ -1308,7 +1320,8 @@ static void t_e2e_restart_and_late_poller(void) {
 }
 
 static void t_link_free_after_any_end(void) {
-    // A session ends (LOCK, a stray, silence) with an UP held and a DOWN waiting: both let go, the link answers again
+    // A session ends (a stray, silence) with an UP held and a DOWN waiting: both let go, the link answers again. After a
+    // LOCK both are held for the next session, and let go when none comes within RN_HOLD_US.
     for (int how = 0; how < 3; how++) {
         setup(0);
         fill(pattern, RN_MTU, 9);
@@ -1316,7 +1329,12 @@ static void t_link_free_after_any_end(void) {
         CHECK(up(0, pattern, 50, false) == RN_ST_UPOK && R->up_held);
         CHECK(mb_poll(0, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP));
         CHECK(mb_poll(0, 1, pattern, 20) == 1 && R->down_in);   // (uack 0: the UP still held)
-        if (how == 0) CHECK(lock());
+        if (how == 0) {   // LOCK: both held for the next session (RN_HOLD_US); none comes: then both let go
+            CHECK(lock());
+            CHECK(R->down_in && R->up_held && !link_stub_ready);
+            now_us += RN_HOLD_US + 1;
+            romnet_idle(R, (uint32_t)now_us);
+        }
         if (how == 1) rd(0x2a000);
         if (how == 2) wait_us(RN_IDLE_US + 1);
         CHECK(R->state == RS_NONE && !R->up_held && !R->down_in && image_whole());

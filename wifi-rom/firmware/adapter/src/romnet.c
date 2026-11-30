@@ -159,14 +159,14 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         return;
     case RN_SAY_DOWNREQ:
         if (r->state != RS_OPEN) return;
-        if (r->down_in) { piece(r, 0); return; }
+        if (r->down_in) { piece(r, r->piece); return; }   // (a held one resumes where it stopped: r->piece)
         r->state = RS_DOWNWAIT;
         r->t_down = us;
         status(r, RN_ST_OPEN);   // (not the last NODOWN still there: the driver waits for this one's answer)
         return;
     case RN_SAY_DOWNPOLL:   // (streaming: a DOWN frame if one is in, else NODOWN at once)
         if (r->state != RS_OPEN) return;
-        if (r->down_in) { piece(r, 0); return; }
+        if (r->down_in) { piece(r, r->piece); return; }   // (a held one resumes where it stopped: r->piece)
         if (r->mb_waiting) { status(r, RN_ST_DOWNSOON); return; }
         r->s_nodown++;
         status(r, RN_ST_NODOWN);
@@ -270,12 +270,16 @@ bool romnet_poll(romnet_t *r, const rom_entry_t *e, uint32_t us) {
 void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     bool opened = r->state != RS_UNLOCK && r->state != RS_NONE, unlocking = r->state == RS_UNLOCK;
     bool late = why == RN_END_LOCK && r->state == RS_OPEN;   // (a DOWN in now: never asked for, see down_end_as)
+    bool reading = r->state == RS_DOWN;                     // (a DOWN read in part)
     uint32_t us = r->t_last - r->t_open;
     if (r->ov && r->state != RS_NONE)
         for (uint32_t i = r->ov; i < r->ov + r->ovn; i++) rom_table_put(i, rom_entry_word(e, i));   // the image's words
     r->state = RS_NONE;
     r->end = (uint8_t)why;
-    down_end_as(r, false, late);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
+    // A DOWN still in the link's buffer, not asked for (late) or read in part: held for the next session (RN_HOLD_US,
+    // romnet_idle) unless the session ended badly (then refused: the main board sends it again).
+    bool hold = r->down_in && (why == RN_END_LOCK) && (late || reading);
+    if (!hold) down_end_as(r, false, late);
     if (opened) {
         uint32_t f = (uint32_t)r->s_ups + r->s_downs;
         r->st_us += us;
@@ -287,9 +291,10 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     // An UP frame the main board hasn't acked: let go now, so the link's other commands are answered again (their
     // answers go where it is). Dropped only if no answer took it out: the one just sent for a DOWN waiting (down_end
     // above) carries it too (bench 2026-11-30: every ping's UP was logged DROP, yet routed and answered).
-    bool dropped = r->up_held && !r->up_out;
+    // (With a DOWN held, its POLL's answer is still to come and carries the UP: kept.)
+    bool dropped = r->up_held && !r->up_out && !hold;
     if (dropped) r->updrop++;
-    r->up_held = false;
+    if (!hold) r->up_held = false;
     static const char *const how[] = {"", "locked", "a stray read", "no read for 50 ms", "over a second",
                                       "a knock without its unlock", "no padding for its overlay"};
     if (unlocking || why == RN_END_NOWINDOW) {
@@ -339,3 +344,14 @@ void romnet_session(const rom_entry_t *e, void (*busy)(void)) {
     restore_interrupts(irq);
 }
 #endif
+
+void romnet_idle(romnet_t *r, uint32_t us) {
+    // A DOWN held past a session's end that no session has come for: refused now (counted late), its POLL answered.
+    if (r->state == RS_NONE && r->down_in && r->t_end && us - r->t_end > RN_HOLD_US) {
+        r->piece = 0;
+        down_end_as(r, false, true);
+        // the UP held with it went out in that answer (up_out): let go, so the link's other answers may use its buffer
+        if (r->up_held && !r->up_out) r->updrop++;
+        r->up_held = false;
+    }
+}

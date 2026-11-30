@@ -68,6 +68,11 @@
 // measured cost (ticks; bit 15: the knock's wait under Disable(), the adapter closing on the OS's reads). The adapter
 // keeps the last for NET STATS (`rom xfer stats`). Every 16th session, from a driver that knows its adapter has it.
 #define RN_SAY_INFO    12
+// A DOWN not finished when a session ends (never asked for, or read in part) is held, its POLL's answer waiting, for
+// up to this long (us); the next session's DOWNPOLL (or DOWNREQ) gets it back at the piece it stopped at (DOWN + p).
+// Past it, refused (the main board sends it again; its POLL waits 200 ms for an answer). Bench 2026-11-30: a full DOWN
+// took 7.3 ms of interrupts off on the A500+; read in parts over sessions it needn't, and none is refused "late".
+#define RN_HOLD_US     100000
 #define RN_INFO_WORDS  16
 #define RN_SESSION_HARD 140   // the driver: no wait in a session goes past this from its start (64 us ticks, 9 ms)
                                   // (an UP the main board hasn't taken by then would be dropped)

@@ -613,3 +613,17 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Model (the driver's code, the beam turning over): Disable() at most 5.3 ms down and 6.9 ms up a session (98 and 85
     KB/s); the 68000 three times slower, 4.6 and 7.8 ms (51 and 39 KB/s). The build's no-ROM check caught a 32-bit
     divide in the first version of the cost scaling (shifts now).
+- Bench of da7d6a18 (driver 98e6470f): idle sessions at most 7.5 ms (the clock fix works), but under load 21.6 ms
+  (UPs 12.5, DOWNs 8.2 ms) and 314 late refusals. Under load a full DOWN measured 7.3 ms to read (the idle 1.9 ms was
+  only the starting estimate: no full frames at idle). A DOWN is whole at the adapter when the session takes it (its
+  POLL carries all of it), so that is the 68000 copying from chip RAM plus a handshake per overlay piece. One DOWN
+  could not fit a short session, and the UP loop took DOWNs while the link said BUSY. Now:
+  - A DOWN is read piece by piece. A piece starts only if its measured cost fits the session's budget; else the read
+    stops (RNC_PARTIAL) and goes on in the next session from that piece.
+  - The adapter holds a DOWN a session didn't finish (never asked for, or read in part) for up to RN_HOLD_US (100 ms),
+    with its POLL's answer and any UP held with it, instead of refusing it. The next DOWNPOLL gets it back at its piece.
+    Past that it is refused (romnet_idle), as before.
+  - The knock's 2 ms wait sleeps on timer.device (a second request) instead of spinning; the follow-on turn comes 1 ms
+    after a turn with work left (4 before).
+  - Model at the A500+'s pace (the 68000 4x the cycle counts): sessions at most 7.1 ms, 29 KB/s down, no late and no
+    no-session refusals. At the cycle counts' pace: 90 KB/s down and 110 up, sessions at most 6.9 ms.

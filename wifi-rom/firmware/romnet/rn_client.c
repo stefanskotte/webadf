@@ -130,30 +130,46 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len) {
 
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     uint16_t s;
+    // The piece that comes first: 0, or where a DOWN read in part stopped (the adapter held it: RN_HOLD_US)
+    uint16_t first = (uint16_t)(RN_ST_DOWN | (c->dn_part ? c->dn_p : 0));
     if (nowait) {   // DOWNPOLL: none, one, or soon (the main board has one coming: asked again each ms, up to 30 ms)
         for (int i = 0;; i++) {
             c->rd(c, RN_SAY + RN_SAY_DOWNPOLL);
-            s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, 16);
+            s = poll_for(c, first, RN_ST_NODOWN, 16);
             if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c)) break;   // (soon, but not in this budget)
         }
     } else {
         c->rd(c, RN_SAY + RN_SAY_DOWNREQ);
-        s = poll_for(c, RN_ST_DOWN, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
+        s = poll_for(c, first, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
     }
     c->soon = s == RN_ST_DOWNSOON;   // (none yet, but the main board holds one: rnc_turn's more_down)
-    if (s != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
-    clk(c);
-    uint32_t r0 = c->clk;   // (the read alone, not the wait for it: rnc_turn's down_cost)
+    if ((s & 0xff00) != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
+    unsigned p = s & 0xff;
     uint32_t n = 0, total = 0xffffffffu, sum = 0;
-    for (unsigned p = 0;; p++) {
-        if (p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
+    if (c->dn_part && p == c->dn_p) { n = c->dn_n; total = c->dn_total; sum = c->dn_sum; }   // the rest of it
+    else if (p != 0) { c->dn_part = false; return RNC_LOST; }                                 // (not a piece we can take)
+    c->dn_part = false;   // (a fresh one from piece 0: the main board sent it again, the held one went)
+    for (unsigned first_p = p;; p++) {
+        if (p != first_p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
         uint16_t k = c->rd(c, c->ov + RN_OV_COUNT);
         if (n + k > sizeof c->w / 2) return RNC_LOST;
+        clk(c);
+        uint32_t r0 = c->clk;
         sum = (c->down_words ? c->down_words : down_c)(c, c->ov + RN_OV_DATA, c->w + n, k, sum);
+        clk(c);
+        if (k + RN_OV_DATA == c->ovn) {   // (a full piece says the pace, averaged in: shifts, no divide)
+            uint32_t t = c->clk - r0;
+            c->down_cost = (uint16_t)(((uint32_t)c->down_cost * 3u + (t > 400 ? 400 : t)) >> 2);
+        }
         n += k;
         if (n >= 2) total = 2 + (c->w[1] + 1u) / 2 + 2;
         if (n >= total || c->w[1] > RN_MTU) break;
         c->rd(c, RN_SAY + RN_SAY_NEXT0 + (p & 1));
+        // The next piece only if it fits the session's budget; else the rest next session (the adapter holds it)
+        if (c->budget_on && (spent(c) || (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2)) {
+            c->dn_part = true; c->dn_p = (uint8_t)(p + 1); c->dn_n = n; c->dn_sum = sum; c->dn_total = total;
+            return RNC_PARTIAL;
+        }
     }
     unsigned L = c->w[1], D = (L + 1) / 2;
     if (L > RN_MTU || n != total) { c->rd(c, RN_SAY + RN_SAY_DOWNBAD); c->downbad++; return RNC_BAD; }
@@ -170,8 +186,6 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     for (unsigned i = 0; i < L; i++) out[i] = (uint8_t)(i & 1 ? c->w[2 + i / 2] : c->w[2 + i / 2] >> 8);
     *len = L;
     c->downs++;
-    clk(c);
-    c->down_read = (uint16_t)(c->clk - r0);
     return RNC_OK;
 }
 
@@ -195,7 +209,7 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // and the frame work ends early enough to close by the hard end (UPWAIT and LOCK: ~1 ms)
     if (c->hard_on && (int32_t)(c->hard_end - 16 - c->deadline) < 0) c->deadline = c->hard_end - 16;
     if (!c->up_cost) c->up_cost = 40;     // (until measured: the cycle counts' estimate)
-    if (!c->down_cost) c->down_cost = 30;
+    if (!c->down_cost) c->down_cost = 8;   // (a piece, until measured)
     c->budget_on = budget != 0;
     if (c->info) {   // who the driver is and how it runs (romnet_proto.h RN_SAY_INFO): the adapter keeps it for the board
         c->rd(c, RN_SAY + RN_SAY_INFO);
@@ -239,21 +253,14 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
     int last = RNC_NONE;
     // (one DOWNPOLL always: a reply waiting); another only if a DOWN fits what is left, at this machine's pace
-    for (int t = 0; nrx < rxmax && t < 32 && !(t && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2))); t++) {
+    for (int t = 0; nrx < rxmax && t < 32 && !(t && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 4))); t++) {
         int d = last = rnc_down(c, rx[nrx], &l, true);
-        if (d == RNC_OK) {
-            rxlen[nrx++] = (uint16_t)l;
-            clk(c);
-            if (l == RN_MTU) {   // (a full one says the pace: its read alone, averaged in)
-                uint32_t full = c->down_read;
-                c->down_cost = (uint16_t)(((uint32_t)c->down_cost * 3u + (full > 400 ? 400 : full)) >> 2);
-            }
-        }
-        else if (d != RNC_DUP) break;
+        if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;
+        else if (d != RNC_DUP) break;   // (RNC_PARTIAL: the rest next session)
     }
     // Stopped by the budget (or the room) while frames kept coming: more are likely waiting. The caller turns again
     // soon, not at the next VBL (model 2026-11-30: two DOWNs a session, then a VBL's wait: 55 KB/s).
-    c->more_down = last == RNC_OK || last == RNC_DUP || (last == RNC_NONE && c->soon);
+    c->more_down = last == RNC_OK || last == RNC_DUP || last == RNC_PARTIAL || (last == RNC_NONE && c->soon);
     clk(c);
     t_down = c->clk;
     rnc_close(c);   // (its UPWAIT may say a DOWN came meanwhile: more_down)
