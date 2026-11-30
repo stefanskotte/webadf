@@ -326,6 +326,44 @@ export const HELP_TOPICS = {
     ),
   },
 
+  // Sources (2026-11-30, wifirom#8 and #7): rom-menu-look.tsx (Layout List/Icons, the Colours presets and Custom's
+  // four pickers rounded to 12-bit, Show: notes column / key hints line, the live preview from the board's ROMs and
+  // menu-render.ts, the port of the adapter's menu_render.c), menu-config.ts MENU_COLOUR_PRESETS / MenuLook (stored and
+  // sent only when not the default; the main board's job L/S/P and config 'WMN4', which older adapters refuse), adapter
+  // menu_model.h (the icon layout's keys and clicks; the ROM: folder opens as a list), design
+  // docs/superpowers/specs/2026-11-30-boot-menu-look-design.md.
+  'boot-menu-look': {
+    title: 'Boot menu look',
+    short:
+      'How the Amiga’s boot menu looks: a list or a row of ROM chip icons, its four colours and what it shows. Set in Board settings, with a preview.',
+    body: (
+      <>
+        <p>
+          <strong>Where.</strong> <em>Board settings</em> › <em>Boot menu</em> › <em>Look</em>. The preview below it
+          draws the menu as the board will, from its own ROMs and names, with the Amiga&apos;s tall pixels.
+        </p>
+        <p>
+          <strong>Layout.</strong> <em>List</em> is the Early Startup look. <em>Icons</em> shows up to four ROM chips in
+          a row, each with its Kickstart version on the label and its name below; Left/Right or a click highlight, a
+          double click or Return boots, and the arrows beside the row scroll it. The ROM: folder is the last icon and
+          opens as a list.
+        </p>
+        <p>
+          <strong>Colours.</strong> Pick <em>Kickstart 2.0</em> (the default), <em>Workbench 1.3</em> or <em>Dark</em>,
+          or change any of the four: Background, Text, Light (bevel highlights and highlighted text) and Accent (the
+          title bar and the highlight). The Amiga has 4 bits a channel, so a colour is rounded to the nearest it can show.
+        </p>
+        <p>
+          <strong>Show.</strong> Turn off the notes column (list layout) or the key hints line at the bottom.
+        </p>
+        <GoodToKnow items={[
+          'A look other than the default needs the board’s latest firmware; an older one keeps its old menu.',
+          'Like the other menu settings, it reaches the board only while the Amiga is on.',
+        ]} />
+      </>
+    ),
+  },
+
   // Sources: nfc/fob-button.tsx (flow, 120 s wait, texts), devices/page.tsx:19,59 (Next-disk card, fw 1.6.0+),
   // HANDOFF tap-to-mount (5248-5296) and Next-disk card (4968-4971).
   // Reader line: lib/i2c-scan.ts describeI2cScan (wording, 0x28 / 0x24 PN532 / 0x3c-0x3d display), device-card.tsx;
@@ -1143,7 +1181,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'next-disk', 'nfc', 'write-protect'] },
-  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'rom-files'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },
