@@ -11,6 +11,8 @@
 
 void romnet_router_set(bool on);
 bool romnet_router_on(void);
+// When the Amiga last sent a datagram (ms since boot, never 0), 0 never: its driver is running (rom_xfer.c).
+uint32_t romnet_router_last_up_ms(void);
 // net_echo's router callbacks (net_up_fn, net_down_fn): an UP datagram from the Amiga (core1, takes the lwIP lock), and
 // the next datagram for it (0: none).
 bool romnet_router_up(void *ctx, const uint8_t *d, size_t n);

@@ -56,6 +56,7 @@
 #include "config_store.h"
 #include "hardware/watchdog.h"
 #include "join_patience.h"
+#include "rom_xfer.h"
 #include "pico/bootrom.h"
 #include "hardware/psram.h"
 #include "net_radio.h"
@@ -428,6 +429,7 @@ static uint32_t watch_period(void) {
  */
 static bool s_hold_end;
 static bool s_page_end;   // the hold ended for a page want only (the poll loop answers it; nothing to report)
+static bool s_xfer_end;   // ... or for Transfer's reconnect (rom_xfer: the Amiga's driver runs; nothing to report)
 static bool fetch_due(link_ref_t *want);
 static bool page_due(rom_page_want_t *want);
 static bool watch_hook(void *ctx) {
@@ -435,6 +437,7 @@ static bool watch_hook(void *ctx) {
     net_reboot_service();
     if (rc_answer_started()) return false;
     if (s_hold_end || s_page_end) return true;
+    if (rom_xfer_reconnect_due()) { s_xfer_end = true; return true; }   // Transfer may have started: connect now
     if (now_ms() - s_watch_at < watch_period()) return false;
     link_ref_t w;
     rom_page_want_t pw;
@@ -461,9 +464,13 @@ static rc_result_t report_status(rom_client_t *c, const char *token) {
     static char fw_tail[512];
     if (!s_scanned) watch();
     if (rom_fw_status_tail(fw_tail, sizeof fw_tail, &s_fw, &s_fwu) < 0) fw_tail[0] = 0;
+    // upKey: the board key's first four digits, as a floppy sends them (Transfer over romnet: the trust key's check)
+    const char *key = rom_xfer_up_key();
+    char up_key[24] = "";
+    if (key) snprintf(up_key, sizeof up_key, ",\"upKey\":\"%s\"", key);
     int n = snprintf(json, sizeof json,
-                     "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s%s}",
-                     (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(), fw_tail,
+                     "{\"mountedSha256\":null,\"version\":%lu,\"firmwareVersion\":\"%s\",\"rssi\":%ld%s%s%s%s}",
+                     (unsigned long)g_net_version, WIFIROM_FW_VERSION, (long)net_radio_rssi(), up_key, fw_tail,
                      s_rom_json[0] ? ",\"rom\":" : "", s_rom_json);
     if (n < 0 || n >= (int)sizeof json) { wf_logf(WF_ERR, "status: too long (%d)", n); return RC_RETRY; }
     // Counted as sent even if it fails: the retry comes after the next poll, not from the watch ending each hold.
@@ -759,7 +766,10 @@ static void fw_reboot(void *ctx, uint32_t off) {
 
 static const fwu_ops_t s_fw_ops = {fw_fetch, fw_apply, fw_save, fw_reboot, &s_fw_net};
 
-static void fw_on_body(void *ctx, char *body) { rom_fw_take(&s_fw, body); }
+static void fw_on_body(void *ctx, char *body) {
+    rom_fw_take(&s_fw, body);
+    rom_xfer_body_take(body);   // Transfer's cursors (xfer.v, req.v)
+}
 
 // The update instruction a poll brought, if any (rom_fw_handle). True when a report is owed (its ack).
 static bool fw_instruction(void) {
@@ -880,6 +890,10 @@ void net_fw_line(char *out, int cap) {
 // The poll loop. Returns when the board must pair again (its token was refused).
 static void poll_loop(rom_client_t *c, const char *token) {
     g_net_state = NET_ONLINE;
+    // Transfer over romnet (rom_xfer.h): its requests read the token at each call (a re-pairing brings a new one).
+    static const char *xfer_token;
+    xfer_token = token;
+    rom_xfer_init(c, &xfer_token);
     uint32_t since = 0;               // 0 on every cold boot (the device contract)
     uint32_t backoff = 1000, last_status = 0;
     bool owe_status = true;
@@ -906,18 +920,28 @@ static void poll_loop(rom_client_t *c, const char *token) {
             last_status = now;
         }
         if (fw_pass(c, token, owe_status)) { owe_status = true; continue; }   // the updater moved: report it, no poll
+        // Transfer over romnet: the cheap work every pass; while a file moves (or a reply, the queue, an outcome is
+        // owed), one request instead of the long poll, as on the floppy. The adapters' watch keeps its pace meanwhile
+        // (no poll hold runs it).
+        rom_xfer_tick();
+        if (rom_xfer_has_work()) {
+            if (now_ms() - s_watch_at >= watch_period()) owe_status |= watch();
+            if (!rom_xfer_step()) sleep_ms(20);
+            continue;
+        }
         t->interrupted = watch_hook;
         t->interrupt_ctx = NULL;
         s_hold_end = false;
         s_page_end = false;
-        rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, &job);
+        s_xfer_end = false;
+        rc_result_t r = rc_poll(c, token, since, s_rom_ack, s_boot_id, rom_xfer_poll(), &job);
         t->interrupted = reboot_hook;
         owe_status |= s_hold_end;   // the watch found a change: reported next, however the poll ended
         owe_status |= fw_instruction();   // an update instruction came: its ack (and the updater's state) next
         tls_release_if_unreusable();
         if (r == RC_HALTED) { wf_logf(WF_WARN, "poll: token refused: pairing again"); return; }
         // the adapters changed: report it now (not when only a page want ended the hold: the loop's top answers it)
-        if (r == RC_INTERRUPTED) { owe_status |= s_hold_end || !s_page_end; continue; }
+        if (r == RC_INTERRUPTED) { owe_status |= s_hold_end || (!s_page_end && !s_xfer_end); continue; }
         if (r == RC_RETRY) {
             wf_logf(WF_WARN, "poll: failed (HTTP %lu), retry in %lu s", (unsigned long)c->http_status,
                     (unsigned long)backoff / 1000);

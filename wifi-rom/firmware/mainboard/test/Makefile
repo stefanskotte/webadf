@@ -61,6 +61,12 @@ AU := $(SRC)/adapter_update.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/ro
 test_adapter_update: test_adapter_update.c $(AU) $(SRC)/adapter_update.h $(DEPS) $(SRC)/link_frames.h
 	$(CC) $(CFLAGS) -o $@ $< $(AU)
 
+# test_xfer: Transfer over romnet's HTTPS half (rom_xfer_ops.c) on rom_client.c, against the floppy's fake transport,
+# with the floppy's HTTP framing and JSON scanner compiled in place.
+FLOPPY_TEST := ../../../../wifi-floppy/firmware/test
+test_xfer: test_xfer.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_xfer_ops.h $(SRC)/rom_client.c $(SRC)/rom_client.h $(COMMON) $(DEPS) $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -o $@ $< $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
 

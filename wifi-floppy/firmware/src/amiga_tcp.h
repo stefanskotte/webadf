@@ -10,5 +10,8 @@
 
 // ring: AMIGA_TCP_RING_BYTES in PSRAM, or NULL when PSRAM is missing (sending is off then).
 void amiga_tcp_ops(as_ops_t *ops, device_client_t *c, uint8_t *ring);
+// The socket half alone (connect, state, send, recv_line, close, raw_arm, now_ms): the wifirom main board pairs it with
+// its own HTTPS half (wifi-rom/firmware/mainboard/src/rom_xfer.c; romnet spec phase 5).
+void amiga_tcp_sock_ops(as_ops_t *ops, uint8_t *ring);
 
 #endif

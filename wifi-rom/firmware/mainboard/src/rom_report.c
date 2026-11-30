@@ -188,8 +188,20 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
     return o.over ? -1 : cap - o.left;
 }
 
-int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot) {
+int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot, const rom_poll_xfer_t *x) {
     int n = snprintf(out, (size_t)cap, "/api/device/poll?since=%lu&romAck=%lu&romBoot=%08lx", (unsigned long)since,
                      (unsigned long)rom_ack, (unsigned long)boot);
-    return n < 0 || n >= cap ? -1 : n;
+    if (n < 0 || n >= cap) return -1;
+    if (x) {
+        char rx = x->rx == 'c' || x->rx == 'r' || x->rx == 'u' ? x->rx : '-';
+        n += snprintf(out + n, (size_t)(cap - n), "&xferAck=%lu&rx=%c", (unsigned long)x->xfer_ack, rx);
+        if (n < cap && x->req_on) {
+            n += snprintf(out + n, (size_t)(cap - n), "&reqAck=%lu", (unsigned long)x->req_ack);
+            if (n < cap && x->proto >= 2)
+                n += snprintf(out + n, (size_t)(cap - n), "&rxv=%u&browse=%u&write=%u", x->proto > 255 ? 255u : x->proto,
+                              x->browse ? 1u : 0u, x->write ? 1u : 0u);
+        }
+        if (n >= cap) return -1;
+    }
+    return n;
 }

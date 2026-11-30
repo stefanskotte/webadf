@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "transport.h"
+#include "rom_report.h"   // rom_poll_xfer_t
 
 // A job from the poll's `romJob` (webadf src/lib/rom/job-wire.ts). args is the raw JSON object; an arrange of 32
 // images is ~1.2 KB of it; a menu job with 32 named, noted images is ~3.4 KB, and up to ~5.3 KB when every
@@ -54,7 +55,9 @@ rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *f
 // GET /api/device/poll?since=<since>&romAck=<rom_ack>&romBoot=<boot> (rom_poll_path). On RC_OK, c->version holds the answer's version and
 // job->seq > 0 if it carried a romJob (else 0). A sent job that isn't acked comes again on every poll, at once.
 // A hook installed on the transport (t->interrupted) can end the hold: RC_INTERRUPTED, the connection dropped.
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot, rc_job_t *job);
+// x: Transfer's poll parameters (rom_report.h rom_poll_path), NULL for none.
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
+                    const rom_poll_xfer_t *x, rc_job_t *job);
 // True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
 // server may already have marked a job in it as sent; a restart comes again only to the same boot id).
 bool rc_answer_started(void);
@@ -85,3 +88,15 @@ int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
 #define RC_STATUS_MAX 3584   // the rom object (s_rom_json, net_main.c) + the update tail (512) + the rest, with room
 rc_result_t rc_status(rom_client_t *c, const char *token, const char *json);
+
+// --- Transfer over romnet (romnet spec phase 5): the HTTPS half of amiga_send.c's ops (rom_xfer.c), the floppy's
+// requests (wifi-floppy device_client.c dc_fetch_send_queue ... dc_post_req) with its return conventions. retryable:
+// false for a request the server acts on (it is not sent again on a fresh connection when a kept one fails).
+// GET path, a text body into buf (cap bytes): its length; -1 on a failure, any status but 200, or a body over cap.
+int rc_get_text(rom_client_t *c, const char *token, const char *path, char *buf, int cap, bool retryable);
+// GET path, exactly len bytes into buf: len; -status on any status but 200; -1 on a failure or any other length.
+int rc_get_exact(rom_client_t *c, const char *token, const char *path, uint8_t *buf, uint32_t len);
+// POST path with body (n bytes, content_type): the HTTP status, -1 on a failure. resp (cap bytes, may be NULL): the
+// answer's body, NUL-terminated, cut to fit. Never sent again on a fresh connection (the server acts on it).
+int rc_post(rom_client_t *c, const char *token, const char *path, const char *content_type, const uint8_t *body,
+            uint32_t n, char *resp, int cap);

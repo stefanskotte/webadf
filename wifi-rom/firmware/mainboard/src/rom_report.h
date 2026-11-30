@@ -64,7 +64,20 @@ int rom_board_bus(const rom_board_t *b);
 // random per boot (net_main.c): the server sends a restart it marked sent again only to the boot it went to, so one
 // the watch cut off half-read is not lost, and a rebooted board never restarts the Amiga twice. Returns its length,
 // -1 if it doesn't fit in cap.
-int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot);
+// x (NULL: none): Transfer over romnet (romnet spec phase 5), the floppy's parameters in the floppy's order
+// (device_client.c): &xferAck=<ack>&rx=<c|r|u|->, then with requests &reqAck=<ack>, and while Transfer is connected
+// at protocol 2+ &rxv=<proto>&browse=<0|1>&write=<0|1>. The server's /api/device/poll is the floppy's: these make it
+// send `xfer` and `req` to this board as it does to a floppy.
+typedef struct {
+    uint32_t xfer_ack;   // as_acked_version
+    char rx;             // as_rx: 'c' connected, 'r' refused, 'u' unreachable, '-' unknown/off
+    bool req_on;         // as_req_capable
+    uint32_t req_ack;    // as_req_acked
+    unsigned proto;      // as_rx_proto (0: not connected, or protocol 1)
+    bool browse, write;  // as_browse, as_write
+} rom_poll_xfer_t;
+#define ROM_POLL_PATH_MAX 192   // the worst: 68 + &xferAck=4294967295&rx=u (25) + &reqAck=4294967295 (18) + &rxv=255&browse=1&write=1 (25) = 136
+int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot, const rom_poll_xfer_t *x);
 
 // Writes the `rom` object (JSON, NUL-terminated) to out; res NULL: "job":null. Returns its length, -1 if it
 // doesn't fit in cap.

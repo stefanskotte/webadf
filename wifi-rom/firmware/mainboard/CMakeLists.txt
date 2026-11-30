@@ -34,6 +34,12 @@ set(SHARED_NET
   ${PICO_MBEDTLS_PATH}/library/psa_crypto_random.c   # pico-sdk 2.3.0 leaves it out (floppy CMakeLists.txt)
 )
 
+# Transfer over romnet (romnet spec phase 5): the floppy's engine and the socket half of its ops, compiled in place.
+set(SHARED_XFER
+  ${FLOPPY_SRC}/amiga_send.c ${FLOPPY_SRC}/amiga_tcp.c ${FLOPPY_SRC}/amiga_rxring.c ${FLOPPY_SRC}/amiga_req.c
+  ${FLOPPY_SRC}/key_store.c
+)
+
 # The adapter's firmware, built first (its own project, ../adapter, in build/adapter: the TBYB update image romserve)
 # and carried in this one as data (src/adapter_fw.h; cmake/gen_adapter_fw.cmake writes the C file, with its SHA-256,
 # and refuses an adapter version other than this board's). Built on every build (BUILD_ALWAYS: the adapter's own
@@ -93,6 +99,7 @@ function(wifirom_main_target TGT)
   add_executable(${TGT}
     src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c src/rom_fw.c
     src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/net_nat.c src/romnet_router.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
+    src/rom_xfer.c src/rom_xfer_ops.c ${SHARED_XFER}
     ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
     ${SHARED_NET} ${FLOPPY_FW_UPDATE} ${ADAPTER_FW_C}
   )

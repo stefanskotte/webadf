@@ -27,6 +27,7 @@ static body_t s_body;
 static void (*s_on_header)(void *ctx, const char *name, const char *val, int vlen);
 static void *s_on_header_ctx;
 static char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body
+static bool s_no_retry;   // the request in progress is not sent again on a fresh connection (the server acts on it)
 static http_resp_t s_resp;
 
 static void body_sink(void *ctx, const uint8_t *b, int n) {
@@ -87,7 +88,7 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         else if (t->abandon) t->abandon(t);
         else t->close(t);
         if (ok) { c->http_status = (uint32_t)s_resp.status; return true; }
-        if (!reused || s_resp.status || s_body.interrupted) return false;   // a fresh connection failed, or an answer came and broke
+        if (!reused || s_resp.status || s_body.interrupted || s_no_retry) return false;   // a fresh connection failed, an answer came and broke, or not to be sent twice
     }
     return false;
 }
@@ -142,10 +143,11 @@ static rc_result_t common_status(int status, const char *body) {
     return RC_RETRY;
 }
 
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot, rc_job_t *job) {
-    char path[96];
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
+                    const rom_poll_xfer_t *x, rc_job_t *job) {
+    char path[ROM_POLL_PATH_MAX];
     memset(job, 0, sizeof *job);
-    if (rom_poll_path(path, sizeof path, since, rom_ack, boot) < 0) return RC_RETRY;
+    if (rom_poll_path(path, sizeof path, since, rom_ack, boot, x) < 0) return RC_RETRY;
     int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
     if (n < 0) return RC_RETRY;
     if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;
@@ -336,4 +338,58 @@ rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, 
     if (s_resp.status / 100 == 2) return RC_OK;
     wf_logf(WF_WARN, "rom-upload: HTTP %d %.80s", s_resp.status, s_body.buf);
     return common_status(s_resp.status, s_body.buf);
+}
+
+// --- Transfer over romnet (rom_client.h) ---
+
+typedef struct { uint8_t *buf; uint32_t cap, len; } cut_t;
+static void cut_sink(void *ctx, const uint8_t *b, int n) {   // the first cap bytes; the rest counted, not kept
+    cut_t *o = ctx;
+    for (int i = 0; i < n; i++, o->len++) if (o->len < o->cap) o->buf[o->len] = b[i];
+}
+static void cut_restart(void *ctx) { ((cut_t *)ctx)->len = 0; }
+
+static int get_cut(rom_client_t *c, const char *token, const char *path, uint8_t *buf, uint32_t cap, bool retryable,
+                   uint32_t *len) {
+    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
+    if (n < 0) return -1;
+    static cut_t o;
+    o.buf = buf;
+    o.cap = cap;
+    s_no_retry = !retryable;
+    bool ok = exchange_to(c, n, NULL, 0, READ_TIMEOUT_MS, cut_sink, &o, cut_restart);
+    s_no_retry = false;
+    if (!ok || !s_resp.body_complete) return -1;
+    *len = o.len;
+    return s_resp.status;
+}
+
+int rc_get_text(rom_client_t *c, const char *token, const char *path, char *buf, int cap, bool retryable) {
+    if (!buf || cap <= 0) return -1;
+    uint32_t len;
+    int st = get_cut(c, token, path, (uint8_t *)buf, (uint32_t)cap, retryable, &len);
+    if (st != 200 || len > (uint32_t)cap) return -1;
+    return (int)len;
+}
+
+int rc_get_exact(rom_client_t *c, const char *token, const char *path, uint8_t *buf, uint32_t len) {
+    if (!buf || !len) return -1;
+    uint32_t got;
+    int st = get_cut(c, token, path, buf, len, true, &got);
+    if (st < 0) return -1;
+    if (st != 200) return -st;
+    return got == len ? (int)len : -1;   // exactly what was asked: a longer body was cut above, never written past buf
+}
+
+int rc_post(rom_client_t *c, const char *token, const char *path, const char *content_type, const uint8_t *body,
+            uint32_t n, char *resp, int cap) {
+    if (resp && cap > 0) resp[0] = 0;
+    int hn = http_build_head(s_req, sizeof s_req, "POST", path, c->host_header, token, content_type, (int)n);
+    if (hn < 0) return -1;
+    s_no_retry = true;
+    bool ok = exchange_to(c, hn, n ? body : NULL, n, READ_TIMEOUT_MS, NULL, NULL, NULL);
+    s_no_retry = false;
+    if (resp && cap > 0) snprintf(resp, (size_t)cap, "%s", s_body.buf);
+    if (!ok || !s_resp.body_complete) return -1;
+    return s_resp.status;
 }

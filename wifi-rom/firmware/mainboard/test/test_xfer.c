@@ -1,0 +1,157 @@
+// Transfer over romnet (romnet spec phase 5): the HTTPS half of amiga_send.c's ops on this board's client
+// (rom_xfer_ops.c, rom_client.c), against the floppy's fake transport: the floppy's requests (paths, methods, bodies)
+// and its return conventions; the poll's Transfer parameters; the poll body's cursors.
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include "rom_xfer_ops.h"
+#include "rom_report.h"
+#include "transport_fake.h"
+#include "token_store.h"
+#include "wf_log.h"
+
+static int fails, checks;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+// (rom_client.c's link to the rest of the board, stubbed)
+bool token_store_save(const char *t) { (void)t; return true; }
+void wf_logf(wf_level_t level, const char *fmt, ...) { (void)level; (void)fmt; }
+
+static rom_client_t C;
+static const char *TOKEN = "tok123";
+static as_ops_t ops;
+
+static void setup(void) {
+    fake_reset();
+    rc_init(&C, fake_transport(), "example.test", 443, "example.test");
+    memset(&ops, 0, sizeof ops);
+    rom_xfer_http_ops(&ops, &C, &TOKEN);
+}
+static bool starts(const char *s, const char *p) { return !strncmp(s, p, strlen(p)); }
+
+static void t_queue_and_requests(void) {
+    setup();
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nNEXT -\nLIST\n.");
+    char buf[64];
+    CHECK(ops.fetch_queue(NULL, buf, sizeof buf) == 13 && !memcmp(buf, "NEXT -\nLIST\n.", 13));
+    CHECK(starts(fake_last_request(), "GET /api/device/send/queue HTTP/1.1\r\n"));
+    CHECK(strstr(fake_last_request(), "Authorization: Bearer tok123\r\n") != NULL);
+    // a body over cap, or not a 200: -1
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789");
+    CHECK(ops.fetch_queue(NULL, buf, 4) == -1);
+    fake_push_response("HTTP/1.1 500 Oops\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.fetch_queue(NULL, buf, sizeof buf) == -1);
+    // the request queue: read once only (the server marks its lines sent): a kept connection that died is not retried
+    fake_reset();
+    fake_set_reused(true);
+    fake_kill_kept_connection();
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nR1");
+    CHECK(ops.fetch_req(NULL, buf, sizeof buf) == -1 && fake_request_count() == 1);
+    // ... while the send queue (a plain read) is asked again on a fresh connection
+    fake_reset();
+    fake_set_reused(true);
+    fake_kill_kept_connection();
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nNEXT -");
+    CHECK(ops.fetch_queue(NULL, buf, sizeof buf) == 6 && fake_request_count() == 2 && !fake_last_reused());
+}
+
+static void t_chunk(void) {
+    setup();
+    static uint8_t body[16];
+    for (int i = 0; i < 16; i++) body[i] = (uint8_t)(i * 17);
+    static char raw[256];
+    int h = snprintf(raw, sizeof raw, "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n");
+    memcpy(raw + h, body, 16);
+    fake_push_response_bytes((const uint8_t *)raw, h + 16);
+    uint8_t buf[16];
+    CHECK(ops.fetch_chunk(NULL, "abc", 16384, 16, buf) == 16 && !memcmp(buf, body, 16));
+    CHECK(starts(fake_last_request(), "GET /api/device/send/abc?offset=16384&length=16 HTTP/1.1\r\n"));
+    // a status: its negative; another length: -1, and never written past buf
+    fake_push_response("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.fetch_chunk(NULL, "abc", 0, 16, buf) == -404);
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n01234567890123456789");
+    uint8_t guard[24];
+    memset(guard, 0xEE, sizeof guard);
+    CHECK(ops.fetch_chunk(NULL, "abc", 0, 16, guard) == -1 && guard[16] == 0xEE && guard[23] == 0xEE);
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n01234567");
+    CHECK(ops.fetch_chunk(NULL, "abc", 0, 16, buf) == -1);
+}
+
+static void t_posts(void) {
+    setup();
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.post_done(NULL, "f1", "{\"ok\":true}") == 200);
+    const char *r = fake_last_request();
+    CHECK(starts(r, "POST /api/device/send/f1/done HTTP/1.1\r\n") && strstr(r, "\r\n\r\n{\"ok\":true}") != NULL);
+    fake_push_response("HTTP/1.1 201 Created\r\nContent-Length: 18\r\n\r\n{\"id\":\"u1\",\"at\":0}");
+    char resp[64];
+    CHECK(ops.upload_open(NULL, "{\"size\":5}", resp, sizeof resp) == 201 && !strcmp(resp, "{\"id\":\"u1\",\"at\":0}"));
+    CHECK(starts(fake_last_request(), "POST /api/device/upload HTTP/1.1\r\n"));
+    CHECK(strstr(fake_last_request(), "Content-Type: application/json\r\n") != NULL);
+    static const uint8_t data[5] = {0, 1, 2, 0, 4};   // (binary: a NUL inside)
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"at\":16389}");
+    CHECK(ops.upload_chunk(NULL, "u1", 16384, data, 5, resp, sizeof resp) == 200);
+    r = fake_last_request();
+    int rl = fake_last_request_len();
+    CHECK(starts(r, "POST /api/device/upload/u1?offset=16384 HTTP/1.1\r\n") &&
+          strstr(r, "Content-Type: application/octet-stream\r\n") && strstr(r, "Content-Length: 5\r\n"));
+    CHECK(rl > 5 && !memcmp(r + rl - 5, data, 5));
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.upload_close(NULL, "u1", "{\"crc\":1}", resp, sizeof resp) == 200);
+    CHECK(starts(fake_last_request(), "POST /api/device/upload/u1/close HTTP/1.1\r\n"));
+    fake_push_response("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+    CHECK(ops.post_req(NULL, "r9", "{\"a\":1}", 7) == 204);
+    CHECK(starts(fake_last_request(), "POST /api/device/req/r9 HTTP/1.1\r\n"));
+    // a post is never sent twice: a kept connection that died is a failure, not a second request
+    fake_reset();
+    fake_set_reused(true);
+    fake_kill_kept_connection();
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.post_done(NULL, "f1", "{}") == -1 && fake_request_count() == 1);
+    // a re-pairing changes the token: read at each request
+    setup();
+    TOKEN = "tok456";
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(ops.post_done(NULL, "f1", "{}") == 200 && strstr(fake_last_request(), "Bearer tok456\r\n"));
+    TOKEN = "tok123";
+}
+
+static void t_poll(void) {
+    char p[ROM_POLL_PATH_MAX];
+    rom_poll_xfer_t x = {.xfer_ack = 7, .rx = 'c'};
+    CHECK(rom_poll_path(p, sizeof p, 1, 2, 3, &x) > 0 &&
+          !strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c"));
+    x.req_on = true; x.req_ack = 9;
+    rom_poll_path(p, sizeof p, 1, 2, 3, &x);
+    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&reqAck=9"));
+    x.proto = 5; x.browse = true; x.write = false;
+    rom_poll_path(p, sizeof p, 1, 2, 3, &x);
+    CHECK(!strcmp(p, "/api/device/poll?since=1&romAck=2&romBoot=00000003&xferAck=7&rx=c&reqAck=9&rxv=5&browse=1&write=0"));
+    x.rx = 'x';   // (anything else is unknown)
+    rom_poll_path(p, sizeof p, 1, 2, 3, &x);
+    CHECK(strstr(p, "&rx=-&") != NULL);
+    rom_poll_xfer_t w = {.xfer_ack = 4294967295u, .rx = 'u', .req_on = true, .req_ack = 4294967295u, .proto = 255, .browse = true, .write = true};
+    int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967295u, 0xffffffffu, &w);
+    CHECK(n > 0 && n < ROM_POLL_PATH_MAX);
+    CHECK(rom_poll_path(p, 80, 1, 2, 3, &w) == -1);
+}
+
+static void t_body(void) {
+    char body[] = "{\"version\":12,\"xfer\":{\"v\":34,\"ip\":\"10.42.0.2\"},\"req\":{\"v\":5}}";
+    uint32_t xv = 0, rv = 0;
+    bool xs = false, rs = false;
+    CHECK(rom_xfer_body(body, &xv, &xs, &rv, &rs) && xs && xv == 34 && rs && rv == 5);
+    char none[] = "{\"version\":12}";
+    xs = rs = false;
+    CHECK(!rom_xfer_body(none, &xv, &xs, &rv, &rs) && !xs && !rs && xv == 34);
+}
+
+int main(void) {
+    t_queue_and_requests();
+    t_chunk();
+    t_posts();
+    t_poll();
+    t_body();
+    printf("%d checks, %d failures\n", checks, fails);
+    return fails ? 1 : 0;
+}

@@ -444,7 +444,8 @@ SANA-II stack on romnet.device), on the wire (Transfer's protocol), or on the se
   driver is live" = a romnet session within the last 10 s (the router's link counters moving).
 - **amiga_tcp.c** (wifi-floppy, compiled in place), split in two: its lwIP socket half (`amiga_tcp_sock_ops`: the
   connection to Transfer's port 6800, the line ring, the upload's raw ring) is shared; its HTTPS half stays the
-  floppy's (device_client.c). The main board's HTTPS half is **rom_xfer.c**: the same eight requests (send queue,
+  floppy's (device_client.c). The main board's HTTPS half is **rom_xfer_ops.c** (rom_xfer.c puts the halves, the
+  buffers and the key together): the same eight requests (send queue,
   chunk, done; upload open, chunk, close; request queue, answer), on rom_client.c's connection and framing. The
   socket reaches 10.42.0.2 through the rn0 netif (phase 4), so lwIP's TCP to the Amiga goes down the link.
 - **The board key** (the trust key Transfer checks for uploads and NET: volumes): key_store.c (wifi-floppy) in the
@@ -468,9 +469,8 @@ The transport carries ~101 KB/s each way (bench 3b). On top of that:
 2. **The device's cadence sets the round trip:** a datagram to the Amiga waits for the next session, one per VBL
    while busy, so the Amiga's ACKs come back one or two frames later (20-40 ms).
 3. **amiga_tcp.c's send cap: 4 MSS in flight** (the floppy's: its link drains slowly, and every queued byte is in the
-   16 KB lwIP heap). Over romnet that is 4 x 536 = 2,144 bytes per 20-40 ms round trip: **54-107 KB/s**, so at
-   worst it halves the rate. The cap becomes a parameter, `AMIGA_TCP_INFLIGHT_MSS`: 4 on the floppy (unchanged), 12
-   on the main board (6.4 KB: 160-320 KB/s, above the link, so no cap; still within lwIP's TCP_SND_BUF of 11,680).
+   lwIP heap). The MSS there is lwIP's configured TCP_MSS, 1460, so the cap is 5,840 bytes (eleven 536-byte segments
+   over romnet) per 20-40 ms round trip: 146-292 KB/s, above the link. **No cap; unchanged.**
 4. **The web side** (fetch, then forward; the 113 ms overlap) is as modelled in phase 4: no cap while the server's
    chunk turnaround is under ~113 ms.
 

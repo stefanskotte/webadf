@@ -91,9 +91,13 @@ void romnet_router_set(bool on) {
 
 bool romnet_router_on(void) { return s_on; }
 
+static volatile uint32_t s_last_up_ms;   // the Amiga's last datagram (romnet_router_last_up_ms)
+uint32_t romnet_router_last_up_ms(void) { return s_last_up_ms; }
+
 bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) {
     (void)ctx;
     if (!s_on || n > RN_MTU) return true;   // (taken: dropped)
+    s_last_up_ms = now_ms() | 1;   // (0: never)
     memcpy(s_buf, d, n);
     cyw43_arch_lwip_begin();
     addresses();
