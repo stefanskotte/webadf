@@ -10,6 +10,14 @@ void net_echo_reset(net_echo_t *e, int port) {
 }
 
 size_t net_echo_request(net_echo_t *e, uint8_t *req) {
+    while (e->down_fn && e->qn < NET_ECHO_Q) {   // (router mode: what waits for the Amiga, into the queue)
+        uint8_t t = (uint8_t)((e->qh + e->qn) % NET_ECHO_Q);
+        size_t l = e->down_fn(e->fn_ctx, e->q[t].d);
+        if (!l || l > RN_MTU) break;
+        e->q[t].len = (uint16_t)l;
+        e->q[t].seq = e->next_dseq++;
+        e->qn++;
+    }
     size_t n = 0;
     req[n++] = RN_LINK_CMD;
     req[n++] = RN_LINK_POLL;
@@ -36,7 +44,7 @@ void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t 
     e->open = f & RN_NF_OPEN;
     if (e->sent && (f & RN_NF_DELIVERED)) { e->qh = (uint8_t)((e->qh + 1) % NET_ECHO_Q); e->qn--; e->downs++; }
     else if (e->sent && (f & RN_NF_REFUSED)) e->refused++;
-    if (e->qn && !e->open) { e->dropped += e->qn; e->qn = 0; }   // their session ended without them
+    if (e->qn && !e->open && !e->down_fn) { e->dropped += e->qn; e->qn = 0; }   // (echoes) their session ended without them
     if (!(f & RN_NF_UP)) return;
     uint8_t useq = ans[1];
     uint32_t ulen = ans[2] | ans[3] << 8;
@@ -45,6 +53,16 @@ void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t 
     uint32_t want = ans[4 + ulen] | ans[5 + ulen] << 8 | ans[6 + ulen] << 16 | (uint32_t)ans[7 + ulen] << 24;
     if (c != want) { e->upbad++; return; }   // not acked: the adapter offers it again
     if (e->have_last && useq == e->last_useq && c == e->last_crc) { e->uack = (uint8_t)(useq + 1); e->dups++; return; }
+    if (e->up_fn) {   // router mode: to the router
+        if (!e->up_fn(e->fn_ctx, ans + 4, ulen)) return;   // no room: not acked
+        e->uack = (uint8_t)(useq + 1);
+        e->ack_now = true;
+        e->have_last = true;
+        e->last_useq = useq;
+        e->last_crc = c;
+        e->ups++;
+        return;
+    }
     if (e->qn == NET_ECHO_Q) return;          // no room: not acked (the adapter keeps it, the Amiga hears BUSY)
     e->uack = (uint8_t)(useq + 1);            // acked
     e->ack_now = true;

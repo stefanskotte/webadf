@@ -9,6 +9,7 @@
 #include "fw_version.h"
 #include "link_stream.h"
 #include "net_echo.h"
+#include "romnet_router.h"
 #include "menu_config.h"
 #include "pico/time.h"
 
@@ -202,6 +203,7 @@ static void cmd_netecho(int port, const char *p) {
                    LINK_PROTO_NET);
             return;
         }
+        romnet_router_set(false);
         net_echo_reset(&s_echo, port);
         s_echo.on = true;
         printf("rom %c: netecho on: every frame the Amiga sends comes back\n", 'A' + port);
@@ -227,6 +229,46 @@ static void cmd_netecho(int port, const char *p) {
                a[28] ? "open" : "none");
     } else {
         printf("usage: rom [a|b] netecho on|off|stats\n");
+    }
+}
+
+// rom net: romnet phase 4, the Amiga on IPv4 (10.42.0.2, gateway and DNS 10.42.0.1) through the router: the same pump
+// as netecho's, the router behind it (romnet_router.h). Off at every boot (a setting of its own is the owner's call).
+static void cmd_net(int port, const char *p) {
+    while_spaces(&p);
+    if (!strcmp(p, "on")) {
+        link_hello_t h;
+        link_status_t s = link_hello(port, &h);
+        if (s) { report(port, s); return; }
+        if (h.proto < LINK_PROTO_NET) {
+            printf("rom %c: net: the adapter's firmware has no NET (link protocol %u, needs %u)\n", 'A' + port, h.proto,
+                   LINK_PROTO_NET);
+            return;
+        }
+        net_echo_reset(&s_echo, port);
+        s_echo.up_fn = romnet_router_up;
+        s_echo.down_fn = romnet_router_down;
+        romnet_router_set(true);
+        s_echo.on = true;
+        printf("rom %c: net on: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, NAT onto this board's Wi-Fi\n", 'A' + port);
+    } else if (!strcmp(p, "off")) {
+        s_echo.on = false;
+        romnet_router_set(false);
+        printf("rom %c: net off\n", 'A' + port);
+    } else if (!strcmp(p, "stats") || !*p) {
+        romnet_router_stats_t st;
+        romnet_router_stats(&st);
+        printf("rom %c: net %s: link %lu up, %lu down (%lu dropped), %lu link errors\n", 'A' + port,
+               romnet_router_on() ? "on" : "off", (unsigned long)s_echo.ups, (unsigned long)s_echo.downs,
+               (unsigned long)s_echo.dropped, (unsigned long)s_echo.errors);
+        printf("rom %c: nat: %lu out, %lu in, %lu gateway pings, %lu dropped, %lu not ours, %d live, %lu evicted, "
+               "%lu MSS clamped; %lu sent, %lu queued, %lu ring full, %lu too big, %lu no pbuf\n", 'A' + port,
+               (unsigned long)st.nat.out, (unsigned long)st.nat.in, (unsigned long)st.nat.replies, (unsigned long)st.nat.drops,
+               (unsigned long)st.nat.not_ours, st.live, (unsigned long)st.nat.full, (unsigned long)st.nat.mss_clamped,
+               (unsigned long)st.sent, (unsigned long)st.queued, (unsigned long)st.ring_drops, (unsigned long)st.too_big,
+               (unsigned long)st.no_pbuf);
+    } else {
+        printf("usage: rom [a|b] net on|off|stats\n");
     }
 }
 
@@ -346,6 +388,7 @@ static const char HELP[] =
     "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
     "rom [a|b] linkspeed [kb] [mhz]  the link's self-test: kb KB each way (default 256) at SCK mhz (default 4)\n"
     "rom [a|b] netecho on|off|stats  romnet: return every frame the Amiga sends (romnettest), and the counts\n"
+    "rom [a|b] net on|off|stats  romnet: the Amiga on IPv4 through this board's Wi-Fi (10.42.0.2, gw 10.42.0.1)\n"
     "rom [a|b] netspike [kb]     romnet's transport spike: kb KB each way (default 64), checked and timed;\n"
     "                            the running Amiga restarts afterwards\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
@@ -404,6 +447,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "netspike", 8) && (p[8] == ' ' || p[8] == 0)) cmd_netspike(port, p + 8);
     else if (!strncmp(p, "linkspeed", 9) && (p[9] == ' ' || p[9] == 0)) cmd_linkspeed(port, p + 9);
     else if (!strncmp(p, "netecho", 7) && (p[7] == ' ' || p[7] == 0)) cmd_netecho(port, p + 7);
+    else if (!strncmp(p, "net", 3) && (p[3] == ' ' || p[3] == 0)) cmd_net(port, p + 3);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

@@ -92,7 +92,7 @@ set_source_files_properties(${FLOPPY_SRC}/vendor/monocypher/monocypher.c
 function(wifirom_main_target TGT)
   add_executable(${TGT}
     src/main.c src/net_main.c src/rom_client.c src/floppy_shims.c src/rom_fw.c
-    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
+    src/adapter_link.c src/adapter_update.c src/link_frames.c src/link_stream.c src/link_clock.c src/net_echo.c src/net_nat.c src/romnet_router.c src/rom_console.c src/rom_report.c src/rom_jobs.c src/join_patience.c src/link_retry.c src/fw_version.c
     ${ADAPTER_SRC}/crc32.c ${ADAPTER_SRC}/menu_config.c ${FLOPPY_SRC}/sha256.c
     ${SHARED_NET} ${FLOPPY_FW_UPDATE} ${ADAPTER_FW_C}
   )
@@ -108,6 +108,7 @@ function(wifirom_main_target TGT)
     PORTAL_AP_PASSWORD=\"wifirom-setup\"
     ALTCP_MBEDTLS_AUTHMODE=MBEDTLS_SSL_VERIFY_REQUIRED   # tls_guard.h refuses a build without it
     WF_PNET_L2=0 WF_PNET_LOOP=0
+    WF_ROMNET_NAT=1   # romnet phase 4: the Amiga's router (romnet_router.c; its lwIP input hook, lwipopts.h)
     WF_JOIN_TRACE=1   # every change of the station's state during a join, in the log (net_radio_cyw43.c; issue #20)
     PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=0   # main.c handles the 1200-baud touch: the Wi-Fi is left before BOOTSEL
     PICO_USE_STACK_GUARDS=1

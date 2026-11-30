@@ -23,8 +23,19 @@
 #define NET_ECHO_ANS_MAX (4 + RN_MTU + 4)
 #define NET_ECHO_Q 8
 
+/*
+ * ROUTER MODE (romnet phase 4): with up_fn set, an UP frame goes to up_fn instead of becoming an echo (false: no room,
+ * not acked, offered again), and down_fn fills the DOWN queue (0: nothing waits). The queue then outlives sessions: a
+ * datagram for the Amiga belongs to no session, so a session's end drops nothing.
+ */
+typedef bool (*net_up_fn)(void *ctx, const uint8_t *d, size_t n);
+typedef size_t (*net_down_fn)(void *ctx, uint8_t *d);   // d: RN_MTU bytes
+
 typedef struct {
     bool on;
+    net_up_fn up_fn;
+    net_down_fn down_fn;
+    void *fn_ctx;
     int port;
     uint8_t uack;                 // what the next POLL acks
     bool open;                    // the last answer said a session is open

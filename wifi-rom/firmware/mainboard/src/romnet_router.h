@@ -1,0 +1,19 @@
+#pragma once
+/*
+ * romnet phase 4's router on the main board (spec "Phase 4"): the Amiga's datagrams through net_nat.c onto the Wi-Fi,
+ * and the answers back into a ring the pump (net_echo.c's, router mode) takes DOWN frames from. romnet_router.c (the
+ * lwIP glue) on the board; the console uses only this.
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "net_nat.h"
+
+void romnet_router_set(bool on);
+bool romnet_router_on(void);
+// net_echo's router callbacks (net_up_fn, net_down_fn): an UP datagram from the Amiga (core1, takes the lwIP lock), and
+// the next datagram for it (0: none).
+bool romnet_router_up(void *ctx, const uint8_t *d, size_t n);
+size_t romnet_router_down(void *ctx, uint8_t *d);
+typedef struct { nat_t nat; uint32_t ring_drops, too_big, no_pbuf, sent, queued; int live; } romnet_router_stats_t;
+void romnet_router_stats(romnet_router_stats_t *s);

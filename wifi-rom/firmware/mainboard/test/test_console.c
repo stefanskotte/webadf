@@ -63,6 +63,14 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     memset(out, 0, 24); wr32(out, lt_expected); wr32(out + 4, lt_bytes); *got = 24;
     return LINK_OK;
 }
+// The router (romnet_router.c is the board's lwIP glue): its switch, as the console sets it.
+#include "romnet_router.h"
+static bool router_on;
+void romnet_router_set(bool on) { router_on = on; }
+bool romnet_router_on(void) { return router_on; }
+bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)d; (void)n; return true; }
+size_t romnet_router_down(void *ctx, uint8_t *d) { (void)ctx; (void)d; return 0; }
+void romnet_router_stats(romnet_router_stats_t *st) { memset(st, 0, sizeof *st); st->live = 3; }
 uint32_t link_set_sck(int port, uint32_t hz) { (void)port; if (sck_n < 8) sck_set[sck_n++] = hz; return hz; }
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }
 link_status_t link_list(int port, link_list_t *l) { *l = L[port]; return LINK_OK; }
@@ -368,6 +376,30 @@ static void test_netecho(void) {
     CHECK_HAS(out, "usage: rom [a|b] netecho on|off|stats");
 }
 
+static void test_net(void) {
+    setup();
+    hello_proto = 9;
+    run("rom net on");
+    CHECK_HAS(out, "rom A: net on: the Amiga is 10.42.0.2");
+    CHECK(router_on && rom_console_busy());
+    run("rom net stats");
+    CHECK_HAS(out, "rom A: net on: link 0 up");
+    CHECK_HAS(out, "3 live");
+    run("rom netecho on");   // the echo instead: the router off
+    CHECK(!router_on && rom_console_busy());
+    run("rom net on");
+    run("rom net off");
+    CHECK(!router_on && !rom_console_busy());
+    hello_proto = 8;
+    run("rom net on");
+    CHECK_HAS(out, "has no NET (link protocol 8, needs 9)");
+    CHECK(!router_on);
+    run("rom net bridge");
+    CHECK_HAS(out, "usage: rom [a|b] net on|off|stats");
+    run("rom netspike 0");   // (netspike, netecho and net stay apart)
+    CHECK_HAS(out, "usage: rom [a|b] netspike");
+}
+
 int main(void) {
     test_arrange();
     test_read();
@@ -375,6 +407,7 @@ int main(void) {
     test_netspike();
     test_linkspeed();
     test_netecho();
+    test_net();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

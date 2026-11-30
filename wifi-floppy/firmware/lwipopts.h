@@ -193,6 +193,14 @@ void sntp_time_apply(uint32_t unix_sec);
 #define SNTP_SET_SYSTEM_TIME(sec)   sntp_time_apply(sec)
 // PaulaNET (WF_PNET_L2 builds, every DF1 mode -- plan 2026-10-12 ruling 4): the
 // board's own DHCP client-id. See the hook file.
+// The wifirom main board's romnet router (wifi-rom/firmware/mainboard, WF_ROMNET_NAT; spec 2026-11-30 "Phase 4"): its
+// input hook sees every IPv4 datagram first, and the board's own DNS client keeps its source ports out of the NAT's
+// outside range (0x6000-0x7FFF; lwIP's own TCP/UDP ports are 0xC000-0xFFFF), so an answer meant for the board can
+// never match a mapping of the Amiga's.
+#if WF_ROMNET_NAT
+#define LWIP_HOOK_FILENAME "romnet_lwip_hooks.h"
+#define DNS_PORT_ALLOWED(port) ((port) >= 1024u && ((port) < 0x6000u || (port) > 0x7FFFu))
+#endif
 #if WF_PNET_L2
 #define LWIP_HOOK_FILENAME "pnet_lwip_hooks.h"
 // Shared-IP mode (pnet_shared.h, ruling 2026-11-15): lwIP and the Amiga's AmiTCP_NG may use ONE address, so their
