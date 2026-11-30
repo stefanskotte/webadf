@@ -738,9 +738,9 @@ static void t_stream_lock_with_up_held(void) {
     pause_pump_after = 0;
     model = false;
     pump = NULL;
-    CHECK(ok == 150 && st_wrong == 0 && R->updrop > 0 && image_whole());
-    printf("    lock with an UP held: %lu dropped and sent again, %lu duplicates ignored\n", (unsigned long)R->updrop,
-           (unsigned long)st_again);
+    CHECK(ok == 150 && st_wrong == 0 && R->ups > 150 && image_whole());   // (UPs let go at the LOCK, sent again)
+    printf("    lock with an UP held: %lu sent again (%lu never out: dropped), %lu duplicates ignored\n",
+           (unsigned long)(R->ups - 150), (unsigned long)R->updrop, (unsigned long)st_again);
 }
 
 static void t_stream_duplicate_echoes(void) {
@@ -777,8 +777,17 @@ static void t_hsync_time(void) {
 static nat_t rnat;
 static uint8_t rring[16][RN_MTU];
 static uint16_t rlen[16];
+static uint64_t rready[16];
 static int rhead, rn_;
-static void rput(const uint8_t *d, size_t n) { if (rn_ < 16) { memcpy(rring[(rhead + rn_) % 16], d, n); rlen[(rhead + rn_) % 16] = (uint16_t)n; rn_++; } }
+static uint32_t r_delay_us;   // (how long the router takes to have an answer: lwIP and the main board's loop)
+static void rput(const uint8_t *d, size_t n) {
+    if (rn_ == 16) return;
+    int t = (rhead + rn_) % 16;
+    memcpy(rring[t], d, n);
+    rlen[t] = (uint16_t)n;
+    rready[t] = now_us + r_delay_us;
+    rn_++;
+}
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static void wbe16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 
@@ -820,7 +829,7 @@ static bool r_up(void *ctx, const uint8_t *d, size_t n) {
 }
 static size_t r_down(void *ctx, uint8_t *d) {
     (void)ctx;
-    if (!rn_) return 0;
+    if (!rn_ || rready[rhead] > now_us) return 0;
     size_t n = rlen[rhead];
     memcpy(d, rring[rhead], n);
     rhead = (rhead + 1) % 16;
@@ -894,6 +903,98 @@ static void t_client_through_router(void) {
     c.rd = c_rd;
     c.line = c_line;
     CHECK(!rnc_init(&c, false));
+}
+
+// romnettest's ping (phase 4 bench, 2026-11-30): a session a ping, the echo request UP, its reply waited for up to 900 ms.
+// rom_in_wait: as romnettest was, its wait computing ms with a 32-bit division inside the session, a libnix helper that
+// jumps into utility.library: a read of ROM code (a stray), at once after the UP. The 68000 takes most of a ms from
+// its session open to its UP sent (the bench's sessions lasted 1 ms): time for the main board to POLL meanwhile, learn
+// the session is open and bring the DOWN waiting for it. Returns 1 answered, 0 not, -1 no session; *us its time.
+#define UTILITY_ROM 0x2a000u   // (a word of Kickstart's code: utility.library's UDivMod32, say)
+static uint32_t open_to_up_us = 600;
+static int ping_once(rn_client_t *c, uint16_t k, bool rom_in_wait, uint32_t *us) {
+    uint8_t p[RN_MTU], in[RN_MTU];
+    unsigned len;
+    size_t n = icmp_echo(p, RN_NAT_GW, 0x524E, k);
+    if (!rnc_open(c)) return -1;
+    uint64_t t0 = now_us;
+    while (now_us - t0 < open_to_up_us) c_line(c);
+    int got = 0, u = RNC_BUSY;
+    for (int t = 0; t < 50 && (u == RNC_BUSY || u == RNC_BAD); t++) u = rnc_up(c, p, (unsigned)n);
+    while (u == RNC_OK && !got && now_us - t0 < 900000) {
+        if (rom_in_wait) rd(UTILITY_ROM);
+        int d = rnc_down(c, in, &len, false);
+        if (d == RNC_OK && len == 40 && in[20] == 0 && be16(in + 24) == 0x524E && be16(in + 26) == k) got = 1;
+        if (d == RNC_LOST) break;
+    }
+    *us = (uint32_t)(now_us - t0);
+    rnc_close(c);
+    return got;
+}
+
+static void ping_setup(rn_client_t *c) {
+    setup(0);
+    nat_init(&rnat);
+    rnat.wan_ip = 0xC0A8012Au;
+    rnat.dns_ip = 0xC0A80101u;
+    rhead = rn_ = 0;
+    net_echo_reset(&echo, 0);
+    echo.up_fn = r_up;
+    echo.down_fn = r_down;
+    pump_phase = 0;
+    pump_free_at = 0;
+    pump = pump_timed;   // (the main board's loop and the link's 4 MHz, in time)
+    memset(c, 0, sizeof *c);
+    c->rd = c_rd;
+    c->line = c_line;
+    CHECK(rnc_init(c, false));
+}
+
+static void t_ping_gateway_bench(void) {
+    static rn_client_t c;
+    // As benched: the gateway's reply ready 1-3 ms after the UP, every session closed by the stray read in the wait.
+    // No reply, then; each refused (its session gone) and offered again in the next, whose POLL holds it deferred so
+    // the UP can't be acked; the close answers that POLL, the UP in it: routed, so not dropped (the bench logged
+    // "up 1 DROP, down 0 bad 1"). Where the main board's POLLs fall varies with the 68000's pace: across it, an UP
+    // counts dropped exactly when the main board never had it.
+    uint32_t strays, us, routed = 0, dropped = 0, refused = 0;
+    for (open_to_up_us = 300; open_to_up_us <= 900; open_to_up_us += 100) {
+        ping_setup(&c);
+        strays = R->strays;
+        int answered = 0;
+        for (uint16_t k = 0; k < 6; k++) {
+            r_delay_us = 1000 + k * 400u;
+            answered += ping_once(&c, k, true, &us) == 1;
+            for (int i = 0; i < 200; i++) { pump(); wait_us(50); }   // (the second between pings, in part)
+        }
+        CHECK(answered == 0 && R->strays - strays == 6 && image_whole());
+        CHECK(R->updrop + echo.ups == 6 && rnat.replies == echo.ups);   // dropped: exactly the UPs the main board never had
+        routed += echo.ups;
+        dropped += R->updrop;
+        refused += echo.refused;
+    }
+    CHECK(routed > 0 && refused > 0);   // (the bench's case among them)
+    open_to_up_us = 600;
+    printf("    with the stray (romnettest before the fix): 0 of 42 answered, %lu UPs routed, %lu dropped, %lu replies refused\n",
+           (unsigned long)routed, (unsigned long)dropped, (unsigned long)refused);
+    // Fixed (the wait compares ticks; no ROM code in the session): each reply 1-3 ms after its UP, all answered
+    ping_setup(&c);
+    strays = R->strays;
+    int answered = 0;
+    uint32_t worst = 0;
+    for (uint16_t k = 0; k < 8; k++) {
+        r_delay_us = 1000 + k * 285u;
+        int g = ping_once(&c, k, false, &us);
+        answered += g == 1;
+        if (g == 1) CHECK(us >= r_delay_us && us < r_delay_us + 3000);
+        if (us > worst) worst = us;
+        for (int i = 0; i < 200; i++) { pump(); wait_us(50); }
+    }
+    CHECK(answered == 8 && R->strays == strays && R->updrop == 0 && R->downbad == 0 && image_whole());
+    CHECK(rnat.replies == 8 && echo.ups == 8 && echo.refused == 0);
+    printf("    fixed: 8 of 8 answered, the slowest session %lu us (its reply ready at 3 ms)\n", (unsigned long)worst);
+    pump = NULL;
+    r_delay_us = 0;
 }
 
 static void t_e2e_echo(void) {
@@ -976,6 +1077,7 @@ int main(void) {
         {"link: NET STATS", t_link_stats},
         {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
         {"phase 4: rn_client.c through the adapter, the router pump and net_nat.c: pings (gateway, Internet), DNS", t_client_through_router},
+        {"phase 4 bench: ping the gateway (reply in 1-3 ms): a ROM read in the wait ends every session; without, all answered", t_ping_gateway_bench},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},

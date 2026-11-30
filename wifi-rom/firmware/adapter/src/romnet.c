@@ -126,7 +126,7 @@ static void up_end(romnet_t *r) {
     uint32_t want = 2 + ((uint32_t)r->up_len + 1) / 2 + 2;
     bool ok = !r->up_bad && r->up_len <= RN_MTU && r->up_w == want && r->up_hi == 0;
     r->state = RS_OPEN;
-    if (ok) { r->up_held = true; r->ups++; r->s_ups++; status(r, (uint16_t)(RN_ST_UPOK | r->up_seq)); }
+    if (ok) { r->up_held = true; r->up_out = false; r->ups++; r->s_ups++; status(r, (uint16_t)(RN_ST_UPOK | r->up_seq)); }
     else { r->upbad++; r->s_upbad++; status(r, (uint16_t)(RN_ST_UPBAD | r->up_seq)); }
 }
 
@@ -254,10 +254,12 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
     r->state = RS_NONE;
     r->end = (uint8_t)why;
     down_end(r, false);   // a DOWN still in the link's buffer: not delivered (the main board sends it again)
-    // An UP frame the main board hasn't taken: dropped now, so the link's other commands are answered again (their
-    // answers go where it is). The driver's protocol has it taken within its session (it waits for its echo there).
-    bool dropped = r->up_held;
-    if (dropped) { r->up_held = false; r->updrop++; }
+    // An UP frame the main board hasn't acked: let go now, so the link's other commands are answered again (their
+    // answers go where it is). Dropped only if no answer took it out: the one just sent for a DOWN waiting (down_end
+    // above) carries it too (bench 2026-11-30: every ping's UP was logged DROP, yet routed and answered).
+    bool dropped = r->up_held && !r->up_out;
+    if (dropped) r->updrop++;
+    r->up_held = false;
     static const char *const how[] = {"", "locked", "a stray read", "no read for 50 ms", "over a second",
                                       "a knock without its unlock", "no padding for its overlay"};
     if (unlocking || why == RN_END_NOWINDOW) {

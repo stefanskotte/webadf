@@ -928,6 +928,7 @@ static uint32_t net_answer(void) {
     o[2] = (uint8_t)ulen;
     o[3] = (uint8_t)(ulen >> 8);
     if (!r->up_held) return 4;
+    r->up_out = true;
     put32(L->tx + 8 + ulen, r->up_crc);
     return 4 + ulen + 4;
 }

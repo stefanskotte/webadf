@@ -26,6 +26,8 @@ typedef struct {
     bool down_done;       // ... and how it went: delivered (DOWNOK), or not
     bool down_ok;
     bool up_bad;          // the log lost words of the UP frame being read
+    bool up_out;          // the UP held has gone out in a NET POLL's answer (the main board has it, unless that answer
+                          // was lost): not dropped if the session ends before its ack
     uint8_t res_n;        // RESULT's values so far
     uint8_t piece;        // the DOWN piece in the overlay
     uint16_t ovn;         // the overlay's length, words
