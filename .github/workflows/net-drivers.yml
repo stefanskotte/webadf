@@ -16,6 +16,8 @@ on:
       - '.github/workflows/net-drivers.yml'
       - 'wifi-rom/firmware/romnet/**'
       - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
+      - 'tools/receive/dist/**'
+      - 'tools/receive/receive.sha256'
   pull_request:
     paths:
       - 'tools/paulanet-driver/**'
@@ -24,6 +26,8 @@ on:
       - '.github/workflows/net-drivers.yml'
       - 'wifi-rom/firmware/romnet/**'
       - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
+      - 'tools/receive/dist/**'
+      - 'tools/receive/receive.sha256'
   workflow_dispatch:
 
 permissions:
@@ -53,6 +57,8 @@ jobs:
             romnet:
               - 'wifi-rom/firmware/romnet/**'
               - 'wifi-rom/firmware/adapter/src/romnet_proto.h'
+              - 'tools/receive/dist/**'
+              - 'tools/receive/receive.sha256'
               - '.github/workflows/net-drivers.yml'
 
   paulanet-driver:

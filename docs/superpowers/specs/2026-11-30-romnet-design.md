@@ -483,3 +483,59 @@ frames of ACKs. The bench measures the Transfer rate both ways, and the time bet
 - amiga_send.c's own host tests (wifi-floppy) already cover the protocol; nothing in it changes.
 - Bench: a file to the Amiga from Queue, a file from the Amiga, a NET: volume listed, read and written, all over
   romnet on the owner's Workbench (Roadshow, romnet0 started by hand beside PaulaNET).
+
+### One Amiga, one or two boards (owner's requirement 2026-11-30)
+People may have only a WiFiFloppy, only a wifirom, or both on the same Amiga. Sending to the Amiga, uploads from it,
+NET: browse and write, trust, install and settings must work in all three cases.
+
+**1. Trust (built: Transfer 2.15).**
+- Transfer trusts up to four board keys, newest first, kept in ENVARC:webadf/BoardKeys. "Trust this board" (TRUST) adds
+  the connected board's key; it no longer replaces the one before. A fifth board accepted drops the oldest.
+- The security property is kept: only boards the owner accepted are trusted (the very first board on trust-on-first-use,
+  as before). Keys never leave their boards; the server sees four digits. An org-shared key was rejected: the server
+  would have had to hand keys to boards.
+- ENVARC:webadf/BoardKey still holds the newest key alone. A Transfer before 2.15 reads only that file, so it trusts
+  that one board and never a stranger. With two boards it behaves as it always did: the other board connects as
+  "other" (downloads still work; uploads and NET: are off for it) until TRUST, which then replaces the first.
+- Transfer 2.15 goes out on the PaulaNET disk (219ce59d) and romnet's install disk.
+
+**2. Which board serves an Amiga that has both (designed; needs Transfer, both firmwares and the server).**
+- The constraint: Transfer answers one board at a time. A second board connecting while the first holds the
+  connection hears "ERR - busy". Each board holds its connection while idle (pings), so today the first board to connect
+  keeps Transfer; the other reads Transfer as busy.
+- Identity: Transfer 2.16 says an Amiga id in its READY line (random, made once, ENVARC:webadf/AmigaId); a board passes
+  it on the poll (`amiga=`). Boards reporting the same id serve the same Amiga. Until then, two boards are two rows.
+- One serving board per Amiga: the live board with the faster link (wifirom over romnet, ~100 KB/s against PaulaNET's
+  ~47 KB/s) serves NET: browse and write; the server tells the other board to stand back (`xfer.standby` in its poll).
+  A board standing back drops its idle connection and doesn't reconnect, so Transfer is free for the serving one.
+- The web shows one row per Amiga under NET: ("A500, via wifirom; WiFiFloppy standing by"), never the same volumes
+  twice. Sends go to the board the person picks, by default the serving one. A file queued on the standing-back board
+  moves to the serving one when it goes live.
+- Uploads (Transfer SEND) land in STASH: exactly once, whichever board carries them. Transfer has one upload queue; a
+  file leaves it only after the board's DONE. A file cut off on one board starts again, whole, on the other as a new
+  upload. The cut one never closes, so it never reaches STASH: (it expires in 24 h, as any abandoned upload).
+
+**3. Each board alone.**
+- A floppy alone behaves exactly as before: the floppy's minimums still gate floppies (floppyFwAtLeast), its tests stay
+  green, and Transfer 2.15 with one key is Transfer 2.14.
+- A wifirom alone works end to end: romnet's install disk carries Transfer (the pinned build) and Install puts it in
+  SYS:Tools and C:. NET: and the gates take a rom board by what it reports.
+
+**4. Two network interfaces on one Amiga (PaulaNET's and romnet0).**
+- Addresses: romnet0 is always 10.42.0.2, point-to-point to 10.42.0.1 (/30). PaulaNET's interface keeps its own address
+  on the LAN. The two never overlap, unless the LAN itself is 10.42.0.0/30 (not supported; the ReadMe says so).
+- Default route and DNS: exactly one network owns them. Install asks, default No. With No, romnet0 goes to
+  SYS:Storage/NetInterfaces, adds no route and no name server, and the other network's are untouched. With Yes, it
+  goes in DEVS:NetInterfaces and sets the default route and name server only if none are set.
+- Reaching the Internet through romnet while PaulaNET owns the default: a host route (AddNetRoute HOSTDESTINATION ...
+  VIA 10.42.0.1).
+- Transfer: each board reaches Transfer at the Amiga's address on its own link, and Transfer listens on all
+  interfaces, so both boards find it side by side. Which one is served is rule 2.
+
+**Bench:**
+- Trust: with both boards, trust each once (2.15) and check both stay trusted across a reboot. With 2.14 on the same
+  Amiga, check that the second board asks again.
+- The romnet install disk: Install puts Transfer in place; a wifirom-only Amiga sends, uploads, browses and writes.
+- Both boards live, one Transfer: which board holds the connection, and what the other's row shows (rule 2's starting
+  point).
+- A floppy-only Amiga: a send, an upload and a NET: browse, as before.

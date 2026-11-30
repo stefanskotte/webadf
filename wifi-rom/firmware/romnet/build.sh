@@ -41,12 +41,19 @@ xdftool "$out/romnettest.adf" create + format romnettest + boot install \
   + write "$out/romnettest" romnettest + protect romnettest rwed \
   + makedir s + write "$out/startup-sequence" s/startup-sequence >/dev/null
 xdftool "$out/romnettest.adf" list
-# The install disk (phase 4): romnet.device, its interface file, Install, ReadMe, romnettest.
+# The install disk (phase 4): romnet.device, its interface file, Install, ReadMe, romnettest, and (phase 5) Transfer,
+# the committed pinned build (tools/receive), checked here as the PaulaNET disk's build checks it.
+repo="$(cd "$fw/../.." && pwd)"
+transfer="$repo/tools/receive/dist/Transfer"
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+[ "$(sha256 "$transfer")" = "$(cat "$repo/tools/receive/receive.sha256")" ] \
+  || { echo "FAIL: tools/receive/dist/Transfer is not the binary pinned in tools/receive/receive.sha256" >&2; exit 1; }
 rm -f "$out/romnet-install.adf"
 xdftool "$out/romnet-install.adf" create + format romnet \
   + write "$out/romnet.device" romnet.device + write "$here/install/romnet0" romnet0 \
   + write "$here/install/Install" Install + protect Install srwed + write "$here/install/ReadMe" ReadMe \
-  + write "$out/romnettest" romnettest + protect romnettest rwed >/dev/null
+  + write "$out/romnettest" romnettest + protect romnettest rwed \
+  + write "$transfer" Transfer + protect Transfer rwed + write "$repo/tools/receive/dist/Transfer.info" Transfer.info >/dev/null
 xdftool "$out/romnet-install.adf" list
 echo "built $out/romnet-install.adf ($(wc -c < "$out/romnet.device" | tr -d ' ') bytes of romnet.device)"
 echo "built $out/romnettest.adf ($(wc -c < "$out/romnettest" | tr -d ' ') bytes of romnettest; it runs: romnettest $frames, then romnettest $streamed stream)"

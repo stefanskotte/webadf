@@ -12,8 +12,9 @@ You need
 
 Setting it up
   1. On the main board (its USB console): rom net on   (off again at every board start, for now)
-  2. In a Shell: CD romnet: and Execute Install. It copies romnet.device to DEVS:Networks and romnettest to C:, then
-     asks whether romnet is to be this Amiga's network:
+  2. In a Shell: CD romnet: and Execute Install. It copies romnet.device to DEVS:Networks, romnettest to C:, and
+     Transfer (webadf's file transfer, the same program the PaulaNET disk installs) to SYS:Tools and C:, then asks
+     whether romnet is to be this Amiga's network:
      - No (the default; choose it if the Amiga has another network, such as PaulaNET or a network card): romnet0 goes to
        SYS:Storage/NetInterfaces, where the stack doesn't start it at boot, and the routes and name servers are left
        alone. Two interfaces would otherwise both start, and the default route and DNS must stay the other network's.
@@ -24,6 +25,18 @@ Setting it up
      With another network's default route in place, reach a host through romnet by a route of its own:
        AddNetRoute HOSTDESTINATION 8.8.8.8 VIA 10.42.0.1
      or make romnet the default for now: AddNetRoute DEFAULT 10.42.0.1 (after taking the other network's down).
+
+Files from and to the web app (Transfer)
+  Start Transfer (SYS:Tools/Transfer) with the stack and romnet0 up. The main board connects to it; the first board
+  Transfer hears is trusted, and any other board asks once: click Trust this board (or run Transfer TRUST). Transfer
+  2.15 trusts up to four boards at once, so an Amiga with a WiFiFloppy too trusts both and never asks again; an older
+  Transfer trusts one at a time. Tick Read (and Write) in Transfer to let the web app browse (and change) the disks.
+
+Two networks on one Amiga (PaulaNET and romnet)
+  Each interface keeps its own fixed addresses: romnet0 is 10.42.0.2, point-to-point to 10.42.0.1, and adds no route
+  and no name server of its own. Only one network owns the default route and DNS: the one chosen at install (No: the
+  other network's, untouched). Reach a host through romnet with a route of its own (AddNetRoute HOSTDESTINATION ...
+  VIA 10.42.0.1). Each board finds Transfer at the Amiga's address on its own link, so both work side by side.
 
 Notes
   - The driver turns interrupts off for 2-4 ms each time it moves frames (every 20 ms with traffic and for 200 ms

@@ -3,6 +3,18 @@
 ; default route and name server, and romnet is started by hand (see ReadMe).
 Copy romnet.device DEVS:Networks/ QUIET
 Copy romnettest C: QUIET
+; Transfer (webadf's, the same pinned build as the PaulaNET disk's): SYS:Tools with its icon, and C:; one started with
+; Workbench is updated too. A Transfer already there from the PaulaNET disk is the same program: one Transfer serves
+; both boards (it trusts each board once).
+If NOT EXISTS SYS:Tools
+  MakeDir SYS:Tools
+EndIf
+Copy romnet:Transfer SYS:Tools/ CLONE QUIET
+Copy romnet:Transfer.info SYS:Tools/ CLONE QUIET
+Copy romnet:Transfer C: CLONE QUIET
+If EXISTS SYS:WBStartup/Transfer
+  Copy romnet:Transfer SYS:WBStartup/ CLONE QUIET
+EndIf
 Ask "Make romnet this Amiga's network: start it at boot, default route and DNS through it? (y/N)"
 If WARN
   If NOT EXISTS DEVS:NetInterfaces/romnet0
