@@ -88,7 +88,8 @@ struct rnbase {
     ULONG st_lines;        // the file channel's copies outside the sessions (frames into its buffer, its buffer into
                            // Transfer's reads), lines since the last INFO
     uint32_t last_rom, last_soon, last_place, last_pieces, last_sessions;
-    UWORD n_rxdrop, n_txfail;   // datagrams the stack refused (CopyToBuff failed: lost after the board was told they
+    UWORD n_rxdrop, n_txfail;   // datagrams the stack refused (CopyToBuff failed), had no reader for, or fell behind on
+                                // (a full queue's oldest half), all lost after the board was told they
                                 // came, as TCP sees it); writes tried that failed (an UP lost)
     UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
     struct timerequest *kreq;   // the knock's wait (timer.device, its own port): the task sleeps through it
@@ -113,6 +114,7 @@ struct rnbase {
                                                            // rx[0..nrx_wait-1] (aligned: rnc_down puts words in)
     uint16_t rx_len[RX_MAX];
     int nrx_wait;
+    UWORD n_ip;   // the stack's openers of unit 0 (Roadshow): none, and a datagram that comes down has no reader
     UBYTE tx[TX_MAX][RN_MTU];
     struct IOSana2Req *tx_ior[TX_MAX];   // (NULL: a file-channel frame, no write behind it)
     uint16_t txl[TX_MAX];
@@ -421,7 +423,14 @@ static void turn(void) {
     // No room to take more down, nothing to send: no session, and no follow-on turn either: the next read posted wakes
     // the task (WHY_READ). (Bench c6d75a5a: `more` kept from the last turn re-armed the timer every turn, ~400 empty
     // turns a second, the 68000 0% idle, and Roadshow, starved, never posted the reads that would have emptied it.)
-    if (!ntx && b->nrx_wait == RX_MAX) { b->more = FALSE; b->hot = FALSE; return; }
+    // The stack behind (its reads not posted): the oldest half dropped, as a NIC's full ring drops, so sessions go on
+    // and the file channel's frames still come down (IP's own resends cover the loss)
+    if (b->nrx_wait == RX_MAX) {
+        int k = RX_MAX / 2;
+        for (int j = k; j < RX_MAX; j++) { memcpy(b->rx[j - k], b->rx[j], b->rx_len[j]); b->rx_len[j - k] = b->rx_len[j]; }
+        b->nrx_wait -= k;
+        b->n_rxdrop = b->n_rxdrop < 0xffff - k ? b->n_rxdrop + k : 0xffff;
+    }
     // The knock, then its wait with interrupts on (the adapter lets the OS's reads by until the unlock; bench 2026-11-30:
     // under Disable() the 2 ms were part of every session's interrupts-off time). The two knock reads go together
     // (interrupts off just for them: the knock is a pair in a row). An adapter that closes on the OS's reads (before
@@ -468,6 +477,9 @@ static void turn(void) {
     int moved = nrx;
     unsigned c0 = c_line(&b->c);
     nrx = st_input(b, b->nrx_wait, nrx);   // (the file channel's frames out; the datagrams stay)
+    // No stack on unit 0 (Transfer alone, romnet0 not configured): its datagrams have no reader, dropped as a NIC
+    // would (bench eff11f9d: they filled the queue, no session opened for 26 min, the file channel stalled with them)
+    if (!b->n_ip && nrx) { if (b->n_rxdrop < 0xffff - nrx) b->n_rxdrop += (UWORD)nrx; else b->n_rxdrop = 0xffff; nrx = 0; }
     b->nrx_wait += nrx;
     deliver(b);
     st_serve(b);
@@ -725,6 +737,7 @@ static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG
     ior->ios2_BufferManagement = o;
     ior->ios2_Req.io_Unit = (struct Unit *)b;
     ior->ios2_Req.io_Error = 0;
+    b->n_ip++;
     b->dev.dd_Library.lib_OpenCnt++;
     b->dev.dd_Library.lib_Flags &= ~LIBF_DELEXP;
 }
@@ -740,7 +753,7 @@ static BPTR expunge(struct rnbase *b) {
 
 static BPTR dev_close(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
     struct opener *o = ior->ios2_BufferManagement;
-    if (o) FreeMem(o, sizeof *o);
+    if (o) { FreeMem(o, sizeof *o); if (b->n_ip) b->n_ip--; }
     ior->ios2_Req.io_Device = (struct Device *)-1;
     ior->ios2_Req.io_Unit = (struct Unit *)-1;
     if (--b->dev.dd_Library.lib_OpenCnt == 0) {

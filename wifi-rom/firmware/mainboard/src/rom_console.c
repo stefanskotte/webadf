@@ -381,7 +381,7 @@ static void cmd_xfer(int port) {
 #undef USKB
                 }
                 if (dn >= 26)
-                    printf("rom %c: driver: %u datagrams the stack refused (no buffer: lost after the board was told they came), "
+                    printf("rom %c: driver: %u datagrams dropped (the stack refused them, had no reader, or fell behind: lost after the board was told they came), "
                            "%u writes failed (UPs lost), %u DOWN piece waits ran out\n", 'A' + port, w[23], w[24], w[25]);
             }
         }
