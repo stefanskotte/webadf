@@ -1,0 +1,42 @@
+#pragma once
+/*
+ * romnet's Amiga side, one C library for every user of a session (romnet.device, romnettest's ping, and the host test
+ * that runs it against the adapter's own code: sim/test/test_romnet.c). The protocol is ../adapter/src/romnet_proto.h.
+ * Everything here runs inside a session, under Disable(), so it calls nothing in ROM: the ROM reads and the clock are
+ * the caller's (rd, line), the hot loops may be the caller's too (asm on the Amiga), and nothing else is used.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include "romnet_proto.h"
+
+enum { RNC_OK, RNC_NONE, RNC_BAD, RNC_LOST, RNC_BUSY, RNC_DUP };
+
+typedef struct rn_client {
+    uint16_t (*rd)(struct rn_client *c, uint32_t idx);   // one ROM read: word idx (the Amiga: $F80000 + 2 idx)
+    unsigned (*line)(struct rn_client *c);               // a counter one more every 64 us, low 8 bits (VHPOSR)
+    // the hot loops, or NULL for the C ones: UP n words as window reads (rn_sum carried in s); DOWN n words from the
+    // overlay's word idx into dst (rn_sum carried in s)
+    uint32_t (*up_words)(struct rn_client *c, const uint16_t *w, unsigned n, uint32_t s);
+    uint32_t (*down_words)(struct rn_client *c, uint32_t idx, uint16_t *dst, unsigned n, uint32_t s);
+    void *ctx;
+    uint32_t ov;              // the overlay (rn_overlay), its length, and its first word as the image has it
+    unsigned ovn;
+    uint16_t image0;
+    uint8_t useq, last_dseq;
+    bool have_dseq;
+    uint16_t w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];   // a DOWN frame's words
+    uint32_t sessions, ups, upbad, busy, downs, downbad, dups, nosession;
+} rn_client_t;
+
+// Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).
+bool rnc_init(rn_client_t *c, bool is256);
+// Knock, unlock, OPEN. False: no session (the adapter didn't answer).
+bool rnc_open(rn_client_t *c);
+// One UP frame of len bytes (<= RN_MTU). RNC_OK taken; RNC_BUSY the last one not out on the link yet (do DOWNs, then
+// again); RNC_BAD its sum didn't check (again); RNC_LOST no answer.
+int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);
+// One DOWN frame into out (RN_MTU bytes), *len its length. nowait: DOWNPOLL (RNC_NONE at once if none), else waits up
+// to RN_DOWN_WAIT_US. RNC_DUP: one had already (the main board sent it again: drop it).
+int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait);
+// UPWAIT (the last UP taken), LOCK, and the image's word back.
+void rnc_close(rn_client_t *c);

@@ -15,6 +15,8 @@
 #include "romnet.h"
 #include "romswitch.h"
 #include "net_echo.h"
+#include "net_nat.h"
+#include "rn_client.h"
 
 static uint16_t table[ROM_TABLE_WORDS];
 uint16_t *wifirom_sim_table = table;
@@ -769,6 +771,131 @@ static void t_hsync_time(void) {
     CHECK(rn_tod_ms(0, 0x7FFFFF, 20000, &ok) == 167772140ul && ok);   // the longest: no 32-bit overflow
 }
 
+// ---- phase 4: rn_client.c (the driver's session code) through the adapter, the pump in router mode and net_nat.c,
+// with the Internet modelled: every echo request answered, every DNS query answered with 1.2.3.4
+
+static nat_t rnat;
+static uint8_t rring[16][RN_MTU];
+static uint16_t rlen[16];
+static int rhead, rn_;
+static void rput(const uint8_t *d, size_t n) { if (rn_ < 16) { memcpy(rring[(rhead + rn_) % 16], d, n); rlen[(rhead + rn_) % 16] = (uint16_t)n; rn_++; } }
+static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static void wbe16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+
+// The Internet: an echo reply for an echo request, a DNS answer (one A record, 1.2.3.4) for a query; every checksum
+// computed afresh. In place.
+static bool internet(uint8_t *p, size_t *len) {
+    size_t hl = (size_t)(p[0] & 15) * 4, tl = be16(p + 2) - hl;
+    uint8_t s[4];
+    memcpy(s, p + 12, 4); memcpy(p + 12, p + 16, 4); memcpy(p + 16, s, 4);
+    wbe16(p + 10, 0); wbe16(p + 10, nat_cksum(p, hl, 0));
+    uint8_t *t = p + hl;
+    if (p[9] == 1) { t[0] = 0; wbe16(t + 2, 0); wbe16(t + 2, nat_cksum(t, tl, 0)); return true; }
+    if (p[9] == 17 && be16(t + 2) == 53) {
+        uint16_t sp = be16(t), dp = be16(t + 2);
+        wbe16(t, dp); wbe16(t + 2, sp);
+        static const uint8_t ans[16] = {0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4};
+        memcpy(t + tl, ans, 16);
+        tl += 16;
+        t[8 + 2] = 0x81; t[8 + 3] = 0x80; wbe16(t + 8 + 6, 1);   // a response, one answer
+        wbe16(t + 4, (uint16_t)tl);
+        wbe16(p + 2, (uint16_t)(hl + tl));
+        wbe16(p + 10, 0); wbe16(p + 10, nat_cksum(p, hl, 0));
+        uint32_t src = (uint32_t)be16(p + 12) << 16 | be16(p + 14), dst = (uint32_t)be16(p + 16) << 16 | be16(p + 18);
+        uint32_t ps = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + 17 + (uint32_t)tl;
+        wbe16(t + 6, 0); wbe16(t + 6, nat_cksum(t, tl, ps));
+        *len = hl + tl;
+        return true;
+    }
+    return false;
+}
+static bool r_up(void *ctx, const uint8_t *d, size_t n) {
+    (void)ctx;
+    static uint8_t b[RN_MTU + 32];
+    memcpy(b, d, n);
+    int r = nat_out(&rnat, b, n, (uint32_t)(now_us / 1000));
+    if (r == NAT_REPLY) rput(b, n);
+    if (r == NAT_SEND && internet(b, &n) && nat_in(&rnat, b, n, (uint32_t)(now_us / 1000)) == NAT_SEND) rput(b, n);
+    return true;
+}
+static size_t r_down(void *ctx, uint8_t *d) {
+    (void)ctx;
+    if (!rn_) return 0;
+    size_t n = rlen[rhead];
+    memcpy(d, rring[rhead], n);
+    rhead = (rhead + 1) % 16;
+    rn_--;
+    return n;
+}
+
+static uint16_t c_rd(rn_client_t *c, uint32_t idx) { (void)c; return rd(idx); }
+static unsigned c_line(rn_client_t *c) { (void)c; if (pump) pump(); now_us += 3; return (unsigned)(now_us / 64); }
+
+static size_t icmp_echo(uint8_t *p, uint32_t dst, uint16_t id, uint16_t seq) {
+    memset(p, 0, 40);
+    p[0] = 0x45; wbe16(p + 2, 40); p[8] = 64; p[9] = 1;
+    wbe16(p + 12, (uint16_t)(RN_NAT_AMIGA >> 16)); wbe16(p + 14, (uint16_t)RN_NAT_AMIGA);
+    wbe16(p + 16, (uint16_t)(dst >> 16)); wbe16(p + 18, (uint16_t)dst);
+    wbe16(p + 10, nat_cksum(p, 20, 0));
+    p[20] = 8; wbe16(p + 24, id); wbe16(p + 26, seq); memcpy(p + 28, "romnet ping!", 12);
+    wbe16(p + 22, nat_cksum(p + 20, 20, 0));
+    return 40;
+}
+
+static void t_client_through_router(void) {
+    setup(0);
+    nat_init(&rnat);
+    rnat.wan_ip = 0xC0A8012Au;
+    rnat.dns_ip = 0xC0A80101u;
+    rhead = rn_ = 0;
+    net_echo_reset(&echo, 0);
+    echo.up_fn = r_up;
+    echo.down_fn = r_down;
+    pump = pump_step;
+    static rn_client_t c;
+    memset(&c, 0, sizeof c);
+    c.rd = c_rd;
+    c.line = c_line;
+    CHECK(rnc_init(&c, false) && c.ov == RN_CHECKSUM_W - 100);
+    CHECK(rnc_open(&c));
+    // ping the gateway (answered by the router itself) and a site on the Internet, then a DNS query to the gateway
+    uint8_t p[RN_MTU], in[RN_MTU];
+    unsigned len;
+    static const uint32_t dst[2] = {RN_NAT_GW, 0x08080808u};
+    for (int k = 0; k < 2; k++) {
+        size_t n = icmp_echo(p, dst[k], 0x4242, (uint16_t)k);
+        int u = RNC_BUSY;
+        for (int t = 0; t < 50 && u == RNC_BUSY; t++) u = rnc_up(&c, p, (unsigned)n);
+        CHECK(u == RNC_OK);
+        int d = RNC_NONE;
+        for (int t = 0; t < 4 && d != RNC_OK; t++) d = rnc_down(&c, in, &len, false);
+        CHECK(d == RNC_OK && len == 40 && in[20] == 0 && be16(in + 24) == 0x4242 && be16(in + 26) == k);
+        CHECK(be16(in + 12) == (uint16_t)(dst[k] >> 16) && be16(in + 16) == 0x0A2A && nat_cksum(in + 20, 20, 0) == 0 && nat_cksum(in, 20, 0) == 0);
+    }
+    uint8_t q[29] = {0x04, 0x01, 0, 53, 0, 29, 0, 0, 0x77, 0x77, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 'w', 'w', 'w', 0, 0, 1, 0, 1};
+    memset(p, 0, 20);
+    p[0] = 0x45; wbe16(p + 2, 49); p[8] = 64; p[9] = 17;
+    wbe16(p + 12, 0x0A2A); wbe16(p + 14, 2); wbe16(p + 16, 0x0A2A); wbe16(p + 18, 1);
+    wbe16(p + 10, nat_cksum(p, 20, 0));
+    memcpy(p + 20, q, 29);
+    int u = RNC_BUSY;
+    for (int t = 0; t < 50 && u == RNC_BUSY; t++) u = rnc_up(&c, p, 49);
+    CHECK(u == RNC_OK);
+    int d = RNC_NONE;
+    for (int t = 0; t < 4 && d != RNC_OK; t++) d = rnc_down(&c, in, &len, false);
+    CHECK(d == RNC_OK && len == 49 + 16 && be16(in + 12) == 0x0A2A && be16(in + 14) == 1 && be16(in + 20) == 53 &&
+          be16(in + 22) == 0x0401 && !memcmp(in + len - 4, "\x01\x02\x03\x04", 4));
+    rnc_close(&c);
+    CHECK(image_whole() && R->state == RS_NONE && rnat.replies == 1 && rnat.out == 2 && rnat.in == 2);
+    pump = NULL;
+    // A Kickstart with no overlay: rnc_init says so
+    setup(1);
+    memset(&c, 0, sizeof c);
+    c.rd = c_rd;
+    c.line = c_line;
+    CHECK(!rnc_init(&c, false));
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -848,6 +975,7 @@ int main(void) {
         {"session: romnettest's result to the log", t_result_logged},
         {"link: NET STATS", t_link_stats},
         {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
+        {"phase 4: rn_client.c through the adapter, the router pump and net_nat.c: pings (gateway, Internet), DNS", t_client_through_router},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
