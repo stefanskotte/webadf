@@ -31,6 +31,9 @@ COPY tools/receive/dist/Transfer.info tools/receive/dist/Transfer.info
 # The PaulaNET.device variant (plan 2026-10-18): the committed pinned build; build.sh checks it against driver.sha256.
 COPY tools/paulanet-driver/dist/PaulaNET.device tools/paulanet-driver/dist/PaulaNET.device
 COPY tools/paulanet-driver/driver.sha256 tools/paulanet-driver/driver.sha256
+# romnet (webadf#9: one disk for both boards): romnet.device and NetProbe, the committed pinned builds, and romnet0.
+COPY wifi-rom/firmware/romnet/dist wifi-rom/firmware/romnet/dist
+COPY wifi-rom/firmware/romnet/install/romnet0 wifi-rom/firmware/romnet/install/romnet0
 RUN mkdir /out && bash tools/paulanet-disk/build.sh /out/paulanet.adf
 
 FROM node:24-bookworm-slim
