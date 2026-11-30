@@ -493,3 +493,16 @@ through utility.library in ROM, a stray read that closed every session right aft
 session), and romnet/session_check.py now fails the build if session code can reach a library call. Not yet benched:
 romnet.device under AmiTCP_NG (romnet-install.adf), TCP and DNS from AmiTCP; the router is off at every boot (`rom net
 on`), and net-drivers.yml's romnet job stays disabled until the driver has passed a bench.
+
+## 2026-11-30: romnet.device under Roadshow on the owner's Workbench: ping through the ROM socket, 0 % loss (wifirom#6)
+The owner's Workbench (A500+, Kickstart 3.1 from the wifirom, Roadshow; the system used for webadf/PaulaNET work),
+both boards on b7262f5d, `rom net on`. Temporary setup (nothing in DEVS:NetInterfaces, routes untouched): romnet.device
+into DEVS:Networks/, romnet0 into RAM:, `AddNetInterface RAM:romnet0` ("romnet0: up, address 10.42.0.2"), `AddNetRoute
+HOSTDESTINATION 8.8.8.8 VIA 10.42.0.1`. Roadshow's ping: 10.42.0.1 10/10, 30.1/31.2/32.6 ms; 8.8.8.8 6/6, 27.3/81.5/
+132.1 ms (NAT onto the board's Wi-Fi). The first try (d6dd223d) lost exactly every other reply and logged "down 0
+bad 1" on every idle session: the main board's DOWN arrived after the driver had stopped asking, and the close refused
+it; fixed by DOWNSOON (the POLL says how many DOWNs the main board holds, the adapter tells the driver to keep asking),
+UPWAIT re-asked each ms, the LOCK wait comparing raw words, no idle-session log lines. RTT ~31 ms is the driver's VBL
+cadence (a reply waits for the next frame's turn); a timer wake after each UP would cut it. Switching the adapter
+under the running Workbench crashed it (8000 0004), as the card's "reset the Amiga" note says; `rom restart 1` brought
+it back. Typing over the PiKVM: the converter drops Shift on keystrokes; PiKVM's Text paste (80 ms between keys) works.
