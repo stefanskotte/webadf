@@ -35,16 +35,36 @@ static bool char_ok(uint32_t c) { return c >= 0x20 && (c < 0x7f || c >= 0xa0) &&
 static bool countdown_ok(uint32_t v) { return v == 0 || (v >= MENU_COUNTDOWN_MIN && v <= MENU_COUNTDOWN_MAX); }
 static bool trigger_ok(uint32_t v) { return v <= MENU_TRIGGER_ALL; }
 static bool hold_ok(uint32_t v) { return v >= MENU_HOLD_MIN && v <= MENU_HOLD_MAX; }
+static bool layout_ok(uint32_t v) { return v <= MENU_LAYOUT_MAX; }
+static bool show_ok(uint32_t v) { return !(v & ~MENU_SHOW_ALL); }
 
-// The head every blob starts with: 'WMN1', 'WMN2' or 'WMN3' (*ver 1-3), and a length field equal to len. The head's
-// bytes after the length: the countdown, then the trigger (2+), then the hold (3). The smallest blob (no title, no
-// items) is 4 + 2 + ver + 1 + 1 + 4 bytes; the largest MENU_BLOB_MAX ('WMN3'; one less for each version before).
+// A look as menu_config_t holds it (menu_config.h): every field in range, colours 0 or SET | $RGB.
+static bool look_ok(const menu_look_t *l) {
+    if (!layout_ok(l->layout) || !show_ok(l->hide)) return false;
+    for (int i = 0; i < MENU_COLOURS; i++)
+        if (l->colour[i] & ~(MENU_COLOUR_SET | MENU_COLOUR_MAX)) return false;
+    return true;
+}
+
+bool menu_look_is_default(const menu_look_t *l) {
+    static const menu_look_t def;   // all zeros: the default look
+    if (l->layout != MENU_LAYOUT_LIST || menu_look_shows(l) != MENU_SHOW_ALL) return false;
+    for (int i = 0; i < MENU_COLOURS; i++)
+        if (menu_look_colour(l, i) != menu_look_colour(&def, i)) return false;
+    return true;
+}
+
+// The head every blob starts with: 'WMN1' to 'WMN4' (*ver 1-4), and a length field equal to len. The head's bytes
+// after the length (MENU_HEAD_BYTES(ver) of them): the countdown, then the trigger (2+), then the hold (3+), then the
+// look (4). The smallest blob (no title, no items) is 4 + 2 + MENU_HEAD_BYTES(ver) + 1 + 1 + 4 bytes; the largest
+// MENU_BLOB_MAX ('WMN4'), less the head bytes a version before it lacks.
 static bool head_ok(const volatile uint8_t *b, uint32_t len, int *ver) {
     if (!b || len < 4 + 2 + 1 + 1 + 1 + 4 || len > MENU_BLOB_MAX) return false;
     uint32_t m = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
-    *ver = m == MENU_MAGIC_V1 ? 1 : m == MENU_MAGIC ? 2 : m == MENU_MAGIC_V3 ? 3 : 0;
+    *ver = m == MENU_MAGIC_V1 ? 1 : m == MENU_MAGIC ? 2 : m == MENU_MAGIC_V3 ? 3 : m == MENU_MAGIC_V4 ? 4 : 0;
     if (!*ver) return false;
-    if (len < 4 + 2 + (uint32_t)*ver + 1 + 1 + 4 || len > MENU_BLOB_MAX - (3 - (uint32_t)*ver)) return false;
+    uint32_t head = MENU_HEAD_BYTES((uint32_t)*ver);
+    if (len < 4 + 2 + head + 1 + 1 + 4 || len > MENU_BLOB_MAX - (MENU_HEAD_BYTES(4) - head)) return false;
     return (uint32_t)(b[4] | b[5] << 8) == len;
 }
 
@@ -54,6 +74,10 @@ typedef struct { const volatile uint8_t *b; uint32_t len, pos; bool ok; } rd_t;
 static uint32_t rd8(rd_t *r) {
     if (r->pos >= r->len) { r->ok = false; return 0; }
     return r->b[r->pos++];
+}
+static uint32_t rd16(rd_t *r) {
+    uint32_t v = rd8(r);
+    return v | rd8(r) << 8;
 }
 static uint32_t rd32(rd_t *r) {
     uint32_t v = rd8(r);
@@ -85,6 +109,18 @@ bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out) {
     uint32_t cd = rd8(&r), tr = ver >= 2 ? rd8(&r) : MENU_TRIGGER_RMB;   // WMN1: the right button, as before WMN2
     uint32_t hd = ver >= 3 ? rd8(&r) : MENU_HOLD_DEF;
     if (!countdown_ok(cd) || !trigger_ok(tr) || !hold_ok(hd)) return false;
+    menu_look_t look = {0};   // WMN1-WMN3: the default look
+    if (ver >= 4) {
+        uint32_t ly = rd8(&r), sh = rd8(&r);
+        if (!layout_ok(ly) || !show_ok(sh)) return false;
+        look.layout = (uint8_t)ly;
+        menu_look_set_shows(&look, (uint8_t)sh);
+        for (int i = 0; i < MENU_COLOURS; i++) {
+            uint32_t col = rd16(&r);
+            if (col > MENU_COLOUR_MAX) return false;
+            menu_look_set_colour(&look, i, (uint16_t)col);
+        }
+    }
     rd_str(&r, out ? out->title : NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (!r.ok || n > MENU_ITEMS_MAX) return false;
@@ -96,7 +132,10 @@ bool menu_config_parse(const uint8_t *blob, uint32_t len, menu_config_t *out) {
         rd_str(&r, it ? it->note : NULL, MENU_NOTE_MAX);
     }
     if (!r.ok || r.pos != r.len) return false;   // every byte accounted for
-    if (out) { out->countdown = (uint8_t)cd; out->trigger = (uint8_t)tr; out->hold = (uint8_t)hd; out->n = (int)n; }
+    if (out) {
+        out->countdown = (uint8_t)cd; out->trigger = (uint8_t)tr; out->hold = (uint8_t)hd; out->n = (int)n;
+        out->look = look;
+    }
     return true;
 }
 
@@ -107,6 +146,7 @@ static void wr8(wr_t *w, uint32_t v) {
     if (w->pos >= w->cap) { w->ok = false; return; }
     w->b[w->pos++] = (uint8_t)v;
 }
+static void wr16(wr_t *w, uint32_t v) { wr8(w, v); wr8(w, v >> 8); }
 static void wr32(wr_t *w, uint32_t v) { wr8(w, v); wr8(w, v >> 8); wr8(w, v >> 16); wr8(w, v >> 24); }
 static bool wr_str(wr_t *w, const char *s, size_t field, uint32_t max) {
     size_t n = 0;
@@ -120,14 +160,21 @@ static bool wr_str(wr_t *w, const char *s, size_t field, uint32_t max) {
 
 uint32_t menu_config_build(const menu_config_t *c, uint8_t *out, uint32_t cap) {
     if (!c || !countdown_ok(c->countdown) || !trigger_ok(c->trigger) || !hold_ok(c->hold) || c->n < 0 ||
-        c->n > MENU_ITEMS_MAX) return 0;
-    bool v3 = c->hold != MENU_HOLD_DEF;   // (the default: 'WMN2', which older adapters take)
+        c->n > MENU_ITEMS_MAX || !look_ok(&c->look)) return 0;
+    // The lowest version that holds it: older adapters take 'WMN2' (and 'WMN3' from the hold on), so a config that
+    // needs no more is never one they refuse.
+    bool v4 = !menu_look_is_default(&c->look), v3 = v4 || c->hold != MENU_HOLD_DEF;
     wr_t w = {out, cap, 0, true};
-    wr32(&w, v3 ? MENU_MAGIC_V3 : MENU_MAGIC);
+    wr32(&w, v4 ? MENU_MAGIC_V4 : v3 ? MENU_MAGIC_V3 : MENU_MAGIC);
     wr8(&w, 0); wr8(&w, 0);   // the length, filled in below
     wr8(&w, c->countdown);
     wr8(&w, c->trigger);
     if (v3) wr8(&w, c->hold);
+    if (v4) {
+        wr8(&w, c->look.layout);
+        wr8(&w, menu_look_shows(&c->look));
+        for (int i = 0; i < MENU_COLOURS; i++) wr16(&w, menu_look_colour(&c->look, i));
+    }
     if (!wr_str(&w, c->title, sizeof c->title, MENU_TITLE_MAX)) return 0;
     wr8(&w, (uint32_t)c->n);
     for (int i = 0; i < c->n; i++) {
@@ -155,7 +202,7 @@ const menu_item_t *menu_config_find(const menu_config_t *c, uint32_t crc, uint32
 bool menu_config_blob_hidden(const uint8_t *blob, uint32_t len, uint32_t crc, uint32_t size) {
     int ver;
     if (!head_ok(blob, len, &ver)) return false;
-    rd_t r = {blob, len - 4, 4 + 2 + (uint32_t)ver, true};   // past the magic, the length, the countdown (trigger, hold)
+    rd_t r = {blob, len - 4, 4 + 2 + MENU_HEAD_BYTES((uint32_t)ver), true};   // past the magic, the length, the head
     rd_str(&r, NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (n > MENU_ITEMS_MAX) return false;
@@ -173,7 +220,7 @@ bool menu_config_blob_key(const uint8_t *blob, uint32_t len, int key, bool (*on)
                           void *ctx, uint32_t *crc, uint32_t *size) {
     int ver;
     if (key < 1 || key > MENU_KEY_MAX || !head_ok(blob, len, &ver)) return false;
-    rd_t r = {blob, len - 4, 4 + 2 + (uint32_t)ver, true};
+    rd_t r = {blob, len - 4, 4 + 2 + MENU_HEAD_BYTES((uint32_t)ver), true};
     rd_str(&r, NULL, MENU_TITLE_MAX);
     uint32_t n = rd8(&r);
     if (n > MENU_ITEMS_MAX) return false;
@@ -204,6 +251,20 @@ uint8_t menu_config_blob_hold(const uint8_t *blob, uint32_t len) {
     if (!head_ok(blob, len, &ver) || ver < 3) return MENU_HOLD_DEF;
     uint8_t h = ((const volatile uint8_t *)blob)[8];
     return hold_ok(h) ? h : MENU_HOLD_DEF;
+}
+
+void menu_config_blob_look(const uint8_t *blob, uint32_t len, menu_look_t *out) {
+    memset(out, 0, sizeof *out);   // the default look
+    int ver;
+    if (!head_ok(blob, len, &ver) || ver < 4) return;
+    rd_t r = {blob, len, 4 + 2 + 3, true};   // past the magic, the length, the countdown, the trigger and the hold
+    uint32_t ly = rd8(&r), sh = rd8(&r), col[MENU_COLOURS];
+    for (int i = 0; i < MENU_COLOURS; i++) col[i] = rd16(&r);
+    if (!r.ok || !layout_ok(ly) || !show_ok(sh)) return;
+    for (int i = 0; i < MENU_COLOURS; i++) if (col[i] > MENU_COLOUR_MAX) return;
+    out->layout = (uint8_t)ly;
+    menu_look_set_shows(out, (uint8_t)sh);
+    for (int i = 0; i < MENU_COLOURS; i++) menu_look_set_colour(out, i, (uint16_t)col[i]);
 }
 
 #ifndef MENU_CONFIG_NO_FLASH
