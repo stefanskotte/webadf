@@ -17,6 +17,7 @@
 #define SM_DATA  0
 #define SM_ADDR  0
 #define SM_COUNT 1
+#define SM_LOG   ROM_BUS_LOG_SM
 
 static int dma_addr = -1, dma_data = -1;
 
@@ -67,6 +68,9 @@ static void start_addr_sms(void) {
     pio_sm_init(PIO_ADDR, SM_COUNT, off_c, &cc);
     pio_sm_exec(PIO_ADDR, SM_COUNT, pio_encode_mov_not(pio_x, pio_null));
     pio_sm_set_enabled(PIO_ADDR, SM_COUNT, true);
+
+    // The read log's program (rom_bus_log_start), loaded now at its fixed offset; its state machine stays off.
+    pio_add_program(PIO_ADDR, &rom_log_program);
 }
 
 static void start_dma(void) {
@@ -125,6 +129,23 @@ static uint32_t sm_peek(PIO pio, uint sm, enum pio_src_dest reg) {
 
 uint32_t rom_bus_reads(void) { return ~sm_peek(PIO_ADDR, SM_COUNT, pio_x); }
 uint32_t rom_bus_late(void) { return ~sm_peek(PIO_DATA, SM_DATA, pio_y); }
+
+void rom_bus_log_start(void) {
+    uint off = (uint)rom_log_program.origin;
+    pio_sm_config c = rom_log_program_get_default_config(off);
+    sm_config_set_in_pins(&c, WIFIROM_A_BASE_PIN);
+    sm_config_set_jmp_pin(&c, WIFIROM_NOE_PIN);
+    sm_config_set_in_shift(&c, false, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);   // 8 deep: ~4.5 us of back-to-back 68000 reads
+    pio_sm_init(PIO_ADDR, SM_LOG, off, &c);           // (this state machine's registers only: SM0 and SM1 run on)
+    pio_sm_exec(PIO_ADDR, SM_LOG, pio_encode_mov(pio_x, pio_null));
+    pio_sm_set_enabled(PIO_ADDR, SM_LOG, true);
+}
+
+void rom_bus_log_stop(void) {
+    pio_sm_set_enabled(PIO_ADDR, SM_LOG, false);
+    pio_sm_clear_fifos(PIO_ADDR, SM_LOG);
+}
 
 uint32_t rom_bus_last_word_index(void) {
     if (dma_data < 0) return 0;
