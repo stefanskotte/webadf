@@ -307,12 +307,12 @@ static void cmd_xfer(int port) {
             if (!infos) printf("rom %c: driver: no INFO yet (a romnet.device before 64e8d3bc's successor, or none running)\n", 'A' + port);
             else {
                 printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs); turns: %u on a VBL, %u follow-on (timer), %u "
-                       "on a write, %u on a read waiting; %u cut by the budget with work left; at most %u datagrams waiting a read\n",
+                       "on a write, %u on a read waiting; %u cut by the budget with work left; busy -> idle %u times\n",
                        'A' + port, w[0], w[1], (unsigned long)infos, w[2], w[3], w[4], w[5], w[6], w[7]);
-                printf("rom %c: driver: follow-on timer %u sent, %u fired; its longest session %lu us: opening %lu, UPs %lu, "
-                       "DOWNs %lu, closing %lu; a frame costs it %lu us up, %lu us down; the knock's wait %s\n", 'A' + port,
+                printf("rom %c: driver: follow-on timer %u sent, %u fired (one that completes during a VBL's turn is not counted); its longest session %lu us: opening %lu, UPs %lu, "
+                       "DOWNs %lu, closing %lu; an UP frame costs it %lu us, a DOWN piece %lu us; the knock's wait %s\n", 'A' + port,
                        w[8], w[3], 64ul * w[10], 64ul * w[11], 64ul * w[12], 64ul * w[13], 64ul * w[14],
-                       64ul * (w[15] & 0x7fff), 64ul * w[9], w[15] & 0x8000 ? "under Disable() (an older adapter)" : "with interrupts on");
+                       64ul * (w[15] & 0x7fff), 64ul * w[9], w[15] & 0x8000 ? "under Disable() (the adapter hasn't said it may be otherwise)" : "with interrupts on");
             }
         }
     }

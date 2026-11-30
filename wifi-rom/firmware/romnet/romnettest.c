@@ -108,7 +108,8 @@ static int unlock(void) {
     rd(KEYS[1]);
     lines((RN_KNOCK_WAIT_US + 63) / 64);
     for (int i = 2; i < 8; i++) rd(KEYS[i]);
-    return poll_for(RN_ST_OPEN, RN_ST_OPEN, 100) == RN_ST_OPEN;   // (100 lines: 6 ms)
+    UWORD s = poll_for(RN_ST_OPEN, RN_ST_OPEN_KT, 100);   // (100 lines: 6 ms; OPEN_KT from a phase 5 adapter)
+    return s == RN_ST_OPEN || s == RN_ST_OPEN_KT;
 }
 
 static void lock(void) {

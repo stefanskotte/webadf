@@ -99,6 +99,7 @@ static bool session_open_now(void) { return R->state != RS_NONE; }
 // dbf 10 = 34; a status poll's read and the rest ~30 (C).
 static bool model;
 static unsigned model_slow = 1;   // (the 68000 this many times slower: code and data in chip RAM, the display's DMA)
+static unsigned model_class[3] = {10, 10, 10};   // (per kind of read, in tenths: UP words, DOWN words, the rest)
 static uint64_t model_ns;
 static uint32_t model_reads[3];
 static bool in_pump;
@@ -113,7 +114,7 @@ static uint16_t rd(uint32_t idx) {
         unsigned c = idx - RN_WIN < 0x10000u ? 0 : idx - OV - RN_OV_DATA < 0x400u ? 1 : 2;
         static const unsigned cost[3] = {7330, 4790, 4230};
         model_reads[c]++;
-        model_ns += cost[c] * model_slow;
+        model_ns += cost[c] * model_slow * model_class[c] / 10;
         now_us += model_ns / 1000;
         model_ns %= 1000;
         if (pump && !in_pump) { in_pump = true; pump(); in_pump = false; }   // (the main board runs meanwhile)
@@ -195,7 +196,8 @@ static bool open_session(void) {
     rd(KEYS[1]);
     wait_us(RN_KNOCK_WAIT_US);
     for (int i = 2; i < 8; i++) rd(KEYS[i]);
-    return poll_for(RN_ST_OPEN, RN_ST_OPEN, 100, NULL) == RN_ST_OPEN;
+    uint16_t s = poll_for(RN_ST_OPEN, RN_ST_OPEN_KT, 100, NULL);
+    return s == RN_ST_OPEN || s == RN_ST_OPEN_KT;
 }
 
 // UP: the frame as window reads. Returns the status it ended with (UPOK/UPBAD + seq, BUSY, or 0).
@@ -494,7 +496,7 @@ static void t_session_ends(void) {
         setup(0);
         fill(pattern, RN_MTU, 5);
         CHECK(open_session());
-        CHECK(table[OV] == RN_ST_OPEN);   // (the overlay is the adapter's now)
+        CHECK(table[OV] == RN_ST_OPEN_KT);   // (the overlay is the adapter's now; OPEN, and the knock may wait with interrupts on)
         CHECK(mb_poll(0, 1, pattern, 100) == 1);
         if (how == 0) rd(0x2a000);                       // an interrupt's code
         if (how == 1) rd(0);                             // a reset: the vector fetch
@@ -1202,6 +1204,19 @@ static void t_device_session_budget(void) {
            "DOWNs held across a session %s\n", (unsigned long)hd, (unsigned long)hdmax, c.down_cost, (unsigned long)R->ref_late,
            (unsigned long)R->ref_none, R->st_frames_max <= 1 ? "(one a session or parts)" : "");
     CHECK(hdmax <= 9000 && R->ref_late == 0 && hd > 0);
+    // The timings measured on the A500+ (bench 2026-11-30, 5fcdd0a5): an UP frame 2560 us (1.2 x the cycle counts), a
+    // DOWN piece 1024 us (2.2 x), the rest 2 x; the knock's wait out of Disable(). The rate to expect:
+    uint32_t bd, bdm, bu, bum;
+    model_class[0] = 12; model_class[1] = 22; model_class[2] = 20;
+    ping_setup(&c); model = true;
+    bd = dev_bulk(&c, true, 64, 86, &bdm);
+    unsigned dcost = c.down_cost;
+    ping_setup(&c); model = true;
+    bu = dev_bulk(&c, false, 64, 86, &bum);
+    model_class[0] = model_class[1] = model_class[2] = 10; model = false;
+    printf("    the A500+'s measured timings: down %lu KB/s (longest session %lu us; a piece %lu us), up %lu KB/s (%lu us; a frame %lu us)\n",
+           (unsigned long)bd, (unsigned long)bdm, 64ul * dcost, (unsigned long)bu, (unsigned long)bum, 64ul * c.up_cost);
+    CHECK(bdm <= 9500 && bum <= 9500 && bd > 0 && bu > 0);
     // The knock's wait with interrupts on (the driver: rnc_knock, its wait, then the session): the OS's reads between
     // (here a few of Kickstart's) are let by, and the session opens.
     ping_setup(&c);

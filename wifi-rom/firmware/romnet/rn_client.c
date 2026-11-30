@@ -60,13 +60,17 @@ void rnc_knock(rn_client_t *c) {
 }
 
 bool rnc_open(rn_client_t *c) {
-    if (c->knocked) c->knocked = false;   // (knocked and waited for by the caller, interrupts on: rnc_knock)
-    else {
+    if (c->knocked) {   // knocked and waited for by the caller, interrupts on (rnc_knock)
+        c->knocked = false;
+        ticks(c, 2);   // (the adapter through the OS's last reads before the unlock's first: ~128 us)
+    } else {
         rnc_knock(c);
         ticks(c, (RN_KNOCK_WAIT_US + 63) / 64);
     }
     for (int i = 2; i < 8; i++) c->rd(c, KEYS[i]);
-    if (poll_for(c, RN_ST_OPEN, RN_ST_OPEN, 100) != RN_ST_OPEN) { c->nosession++; return false; }
+    uint16_t s = poll_for(c, RN_ST_OPEN, RN_ST_OPEN_KT, 100);
+    if (s != RN_ST_OPEN && s != RN_ST_OPEN_KT) { c->nosession++; return false; }
+    c->adapter_kt = s == RN_ST_OPEN_KT;   // (the adapter says whether the knock's wait may be with interrupts on)
     c->sessions++;
     return true;
 }

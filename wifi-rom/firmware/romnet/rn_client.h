@@ -51,6 +51,7 @@ typedef struct rn_client {
     uint8_t dn_p;
     uint32_t dn_n, dn_sum, dn_total;
     bool knocked;   // the caller knocked and waited (rnc_knock): rnc_open goes straight to the unlock
+    bool adapter_kt;   // the last OPEN was RN_ST_OPEN_KT: the knock's wait may be with interrupts on
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).

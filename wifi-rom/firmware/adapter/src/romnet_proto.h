@@ -63,7 +63,7 @@
 // INFO (romnet phase 5): the driver says who it is and how it runs, RN_INFO_WORDS send-window reads after it: its build
 // id (two words, high first: a hash of its sources, build.sh), then its counters (16 bits, wrapping): turns on a VBL,
 // on its follow-on timer, on a write, on a read waiting; sessions its budget cut with work left; datagrams waiting for a
-// read (the most); follow-on timer requests sent; a DOWN's measured cost (64 us ticks); then its longest session (64 us
+// read... now busy -> idle transitions; follow-on timer requests sent; a DOWN piece's measured cost (64 us ticks); then its longest session (64 us
 // ticks): in all, opening it (knock, wait, unlock, OPEN), its UPs, its DOWNs, closing it (UPWAIT, LOCK); and an UP's
 // measured cost (ticks; bit 15: the knock's wait under Disable(), the adapter closing on the OS's reads). The adapter
 // keeps the last for NET STATS (`rom xfer stats`). Every 16th session, from a driver that knows its adapter has it.
@@ -93,6 +93,8 @@
 #define RN_ST_UPCLEAR  0x5205u
 #define RN_ST_DOWNSOON 0x5206u
 #define RN_ST_UPCLEAR_DOWN 0x5207u   // UPWAIT's UPCLEAR, and a DOWN is in or the main board holds one (more to come)
+#define RN_ST_OPEN_KT  0x5208u   // OPEN, from an adapter that lets the OS's reads by between the knock and the unlock (the
+                                 // driver may then wait out RN_KNOCK_WAIT_US with interrupts on; romnet phase 5)
 #define RN_HARD_TICKS 47             // the driver: every wait ends this far (64 us ticks, 3 ms) past a session's budget
 #define RN_ST_UPOK     0x5300u    // + useq
 #define RN_ST_UPBAD    0x5400u    // + useq

@@ -627,3 +627,17 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     after a turn with work left (4 before).
   - Model at the A500+'s pace (the 68000 4x the cycle counts): sessions at most 7.1 ms, 29 KB/s down, no late and no
     no-session refusals. At the cycle counts' pace: 90 KB/s down and 110 up, sessions at most 6.9 ms.
+- Bench of 5fcdd0a5 (driver 4595cedf): holding works (late refusals 0, refused 42 against 332), but 10 KB/s.
+  - The driver had fallen back to the knock's wait under Disable(). It inferred an older adapter from three failed
+    opens, and opens can fail for other reasons (the adapter still going through the OS's reads when the first unlock
+    word comes). The opening then cost 4.2 ms. Now the adapter says it (RN_ST_OPEN_KT at OPEN), the driver waits with
+    interrupts on only once it has heard that, never on a guess, and it waits ~128 us after Disable() before the unlock.
+  - The busy period collapsed: BeginIO's CMD_WRITE still set `busy = 1` (the old boolean), so since busy counts VBLs
+    each write cut it to one VBL (1320 gaps of 25-110 ms). Now a write raises it to the whole period, and INFO counts
+    the busy -> idle transitions.
+  - "fired" under-counts: a timer that completes during a VBL's turn is cleared at the re-arm without being counted.
+  - The 11 "check" refusals: the link's CRC (3 link errors) or a partial DOWN in a session that ended by a stray or
+    silence; to tell apart if they persist.
+  - Model at the A500+'s measured timings (an UP frame 2560 us, a DOWN piece 1024 us, the knock out of Disable()):
+    56 KB/s down and 96 KB/s up, sessions at most 7.9 and 9.0 ms. The bench's rate below that is then what the 68000
+    has left for Roadshow and Transfer, which the model doesn't run.

@@ -220,7 +220,7 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
         r->t_open = us;
         r->s_ups = r->s_upbad = r->s_downs = r->s_downbad = r->s_nodown = r->s_busy = 0;
         r->state = RS_OPEN;
-        status(r, RN_ST_OPEN);
+        status(r, RN_ST_OPEN_KT);   // (OPEN, and the knock's wait may be with interrupts on: the driver learns it here)
         return true;
     }
     if (idx - r->ov < r->ovn) return true;   // the driver polling the overlay

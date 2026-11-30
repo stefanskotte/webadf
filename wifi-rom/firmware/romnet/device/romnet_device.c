@@ -79,6 +79,7 @@ struct rnbase {
     // How it runs, for the board (INFO every 16th session; `rom xfer stats`): turns by what woke them, sessions the
     // budget cut with work left, the most datagrams waiting for a read.
     UWORD n_vbl, n_timer, n_write, n_read, n_cut, rx_wait_max, n_turns, n_arms;
+    volatile UWORD n_idle;   // busy -> idle (every fifth VBL) transitions (the VBL server; INFO)
     uint16_t info[RN_INFO_WORDS];
     UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
@@ -197,7 +198,7 @@ __attribute__((used)) void vbl_c(void) {
     if (!RB || !RB->task) return;
     // busy counts VBLs down, not turns (bench 2026-11-30: counted by turns, 25 empty turns between a transfer's bursts
     // took well under 500 ms, and the next came at the idle pace)
-    if (RB->busy) RB->busy--;
+    if (RB->busy && !--RB->busy) RB->n_idle++;
     UWORD every = RB->busy ? 1 : 5;
     if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; Signal(RB->task, 1UL << RB->sig_work); }
 }
@@ -216,7 +217,7 @@ static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *s
     // the main board: one with nowhere to go would be lost, and TCP waits out a retransmission for it).
     int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait,
                        SESSION_TICKS, ntried);
-    if (nrx < 0) { if (b->open_fails < 3) b->open_fails++; } else if (b->open_fails < 3) b->open_fails = 0;
+    if (nrx < 0 && b->open_fails < 255) b->open_fails++;   // (counted for INFO only)
     for (int i = 0; i < ntx; i++) sent[i] = ok[i];
     return nrx < 0 ? 0 : nrx;
 }
@@ -276,8 +277,9 @@ static void turn(void) {
     // The knock, then its wait with interrupts on (the adapter lets the OS's reads by until the unlock; bench 2026-11-30:
     // under Disable() the 2 ms were part of every session's interrupts-off time). The two knock reads go together
     // (interrupts off just for them: the knock is a pair in a row). An adapter that closes on the OS's reads (before
-    // romnet phase 5's): after three sessions that didn't open, the knock goes under Disable() again.
-    if (b->open_fails < 3) {
+    // romnet phase 5's) never says so: with it, or until the first OPEN says so (RN_ST_OPEN_KT), the wait is under
+    // Disable() as before (bench 2026-11-30: inferring the old adapter from failed opens misfired).
+    if (b->c.adapter_kt) {
         Disable();
         rnc_knock(&b->c);
         Enable();
@@ -349,10 +351,10 @@ static void task_main(void) {
         if (!(b->n_turns++ & 15)) {   // INFO with the next session (rnc_turn)
             uint16_t *w = b->info;
             w[0] = (uint16_t)((ULONG)RN_BUILD_ID >> 16); w[1] = (uint16_t)RN_BUILD_ID;
-            w[2] = b->n_vbl; w[3] = b->n_timer; w[4] = b->n_write; w[5] = b->n_read; w[6] = b->n_cut; w[7] = b->rx_wait_max;
+            w[2] = b->n_vbl; w[3] = b->n_timer; w[4] = b->n_write; w[5] = b->n_read; w[6] = b->n_cut; w[7] = b->n_idle;
             w[8] = b->n_arms; w[9] = b->c.down_cost;   // (fired = w[3]; a DOWN's measured cost, ticks)
             for (int k = 0; k < 5; k++) w[10 + k] = b->c.worst[k];
-            w[15] = (uint16_t)(b->c.up_cost | (b->open_fails >= 3 ? 0x8000u : 0));   // (an UP's cost; bit 15: knock under Disable)
+            w[15] = (uint16_t)(b->c.up_cost | (!b->c.adapter_kt ? 0x8000u : 0));   // (an UP's cost; bit 15: knock under Disable)
             b->c.info = w;
         }
         turn();
@@ -517,7 +519,7 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     case CMD_WRITE:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->writes, ior);
-        b->busy = 1;
+        b->busy = BUSY_TURNS;   // (the whole busy period: a 1 here cut it to one VBL, bench 2026-11-30)
         if (b->task) { b->why |= WHY_WRITE; Signal(b->task, 1UL << b->sig_work); }
         return;
     case S2_READORPHAN:
