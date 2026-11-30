@@ -587,7 +587,8 @@ static size_t pump_n;
 static uint8_t pump_a[LINK_TX_MAX];
 static uint32_t pump_alen;
 static link_status_t pump_st;
-static uint32_t pump_gap_us = 120;   // the main board's loop between POLLs (its console loop, the log drain)
+static uint32_t pump_gap_us = 120;
+static uint32_t pump_call_us;   // a link call's fixed cost on the main board beyond the bytes (calibration)   // the main board's loop between POLLs (its console loop, the log drain)
 static void pump_timed(void) {
     if (pump_phase == 0) {
         if (now_us < pump_free_at) return;
@@ -611,7 +612,7 @@ static void pump_timed(void) {
         memcpy(pump_a, lb.tx + 4, pump_alen);
         link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
         link_poll();
-        pump_done_at = now_us + 2 * (2 + len) + 60;
+        pump_done_at = now_us + 2 * (2 + len) + 60 + pump_call_us;
         pump_phase = 3;
     }
     if (pump_phase == 3) {
@@ -1358,6 +1359,7 @@ typedef struct {
     uint32_t tf_ns;     // Transfer's 68000 time a byte read (recv, CRC-32, Write), ns (0: none)
     uint32_t ss0;       // ssthresh at the start (0: lwIP's, TCP_SND_BUF)
     uint32_t poll_gap_us;   // the main board between POLLs (0: the model's 120 us)
+    uint32_t call_us;   // the main board's fixed cost a link call (calibration, bench b76a82c7)
     bool coalesce;      // the driver keeps only the newest pure ACK of those waiting to go up (option a)
     uint32_t cap;       // amiga_tcp's queued bytes at most (0: 4 x 1460)
     uint32_t app_sleep_us;   // net_main's sleep when nothing moved (0: 20 ms)
@@ -1689,6 +1691,7 @@ static void tm_run(const tm_param_t *p) {
     r_drops = 0;
     TP = *p;
     pump_gap_us = TP.poll_gap_us ? TP.poll_gap_us : 120;
+    pump_call_us = TP.call_us;
     memset(&TR, 0, sizeof TR);
     memset(&TM, 0, sizeof TM);
     tw_reset(&TW);
@@ -1726,6 +1729,7 @@ static void tm_run(const tm_param_t *p) {
     model_class[0] = model_class[1] = model_class[2] = 10;
     pump = NULL;
     pump_gap_us = 120;
+    pump_call_us = 0;
     echo.up_fn = r_up;
 }
 static void tm_print(const char *what) {
@@ -1811,25 +1815,15 @@ static void tm_line(const char *what) {
            (unsigned long)(TW.n.rtt_n ? TW.n.rtt_sum_ms / TW.n.rtt_n : 0), (unsigned long)TW.n.acks, (unsigned long)TW.n.wnd_min);
 }
 static void t_tcp_calibrate(void) {
-    static const uint32_t gaps[] = {120, 1000, 2000};
-    static const uint32_t rs[] = {20000, 30000};
-    for (int g = 0; g < 3; g++)
-        for (int r = 0; r < 2; r++) {
-            tm_param_t p = {.file = 200u * 1024u, .https_us = 300000, .rs_us = rs[r], .wake_us = 1300, .wnd = 65535,
-                            .ack_every = -1, .ss0 = 1072, .poll_gap_us = gaps[g]};
-            tm_run(&p);
-            char w[64];
-            snprintf(w, sizeof w, "POLL gap %lu us, Roadshow %lu ms a seg", (unsigned long)gaps[g], (unsigned long)rs[r] / 1000);
-            tm_line(w);
-        }
-    // Options on the same footing (POLL gap 1 ms, Roadshow and Transfer 30 ms a segment ~ 57 ms a KB: the bench's
-    // 54 ms a KB outside the sessions)
-    tm_param_t q = {.file = 200u * 1024u, .https_us = 300000, .rs_us = 30000, .wake_us = 1300, .wnd = 65535, .ack_every = -1,
-                    .ss0 = 1072, .poll_gap_us = 1000};
-    tm_run(&q); tm_line("as the bench");
-    q.coalesce = true; tm_run(&q); tm_line("(a) the driver coalesces pure ACKs");
-    q.coalesce = false; q.rs_us = 30000 - 25u * 536u; tm_run(&q); tm_line("(b) no CRC-32 on the Amiga (25 ms a KB less)");
-    q.coalesce = true; tm_run(&q); tm_line("(a) + (b)");
+    static const uint32_t call[] = {0, 500, 1000, 2000, 3000};
+    for (int g = 0; g < 5; g++) {
+        tm_param_t p = {.file = 200u * 1024u, .https_us = 300000, .rs_us = 30000, .wake_us = 1300, .wnd = 65535,
+                        .ack_every = -1, .ss0 = 1072, .call_us = call[g]};
+        tm_run(&p);
+        char w[64];
+        snprintf(w, sizeof w, "link call +%lu us", (unsigned long)call[g]);
+        tm_line(w);
+    }
 }
 
 static void t_e2e_echo(void) {

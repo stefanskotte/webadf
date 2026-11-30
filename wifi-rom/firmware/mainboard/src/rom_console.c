@@ -193,6 +193,7 @@ static net_echo_t s_echo;
 #define NETECHO_POLL_MS 200   // a POLL with a DOWN frame waits for the Amiga to take it: a few ms
 
 static void cmd_xfer(int port);
+static uint32_t s_poll_us_sum, s_poll_us_max, s_poll_n, s_poll_t0;
 static void cmd_netecho(int port, const char *p) {
     while_spaces(&p);
     if (!strcmp(p, "on")) {
@@ -282,6 +283,14 @@ static void cmd_xfer(int port) {
     printf("rom %c: link: %lu polls, %lu up, %lu down delivered, %lu refused, %lu link errors\n", 'A' + port,
            (unsigned long)s_echo.polls, (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.refused,
            (unsigned long)s_echo.errors);
+    {   // the POLL rate and turnaround since the last stats
+        uint32_t now = time_us_32(), span = now - s_poll_t0;
+        printf("rom %c: link: %lu POLLs in the last %lu ms (%lu a second), %lu us each on average, %lu at most (a POLL with a "
+               "DOWN waits for the Amiga to take it)\n", 'A' + port, (unsigned long)s_poll_n, (unsigned long)(span / 1000),
+               (unsigned long)(span >= 1000000 ? s_poll_n / (span / 1000000) : s_poll_n),
+               (unsigned long)(s_poll_n ? s_poll_us_sum / s_poll_n : 0), (unsigned long)s_poll_us_max);
+        s_poll_t0 = now; s_poll_n = s_poll_us_sum = s_poll_us_max = 0;
+    }
     uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[160];
     size_t got;
     link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
@@ -351,8 +360,16 @@ static void cmd_xfer(int port) {
     if (rom_console_xfer_print) rom_console_xfer_print();
 }
 
+// The POLLs' own time (calibrating the host model's main board, bench b76a82c7): each call's turnaround (a POLL with a
+// DOWN waits for the Amiga to take it), summed and at most, since the last `rom xfer stats`.
 static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
-    return link_call_ms(*(const int *)ctx, req, n, out, max, got, NETECHO_POLL_MS);
+    uint32_t t = time_us_32();
+    link_status_t s = link_call_ms(*(const int *)ctx, req, n, out, max, got, NETECHO_POLL_MS);
+    uint32_t d = time_us_32() - t;
+    s_poll_us_sum += d;
+    if (d > s_poll_us_max) s_poll_us_max = d;
+    s_poll_n++;
+    return s;
 }
 
 void rom_console_idle(void) {
