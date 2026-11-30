@@ -66,9 +66,13 @@ jobs:
         run: cmp "$RUNNER_TEMP/PaulaNET.device" tools/paulanet-driver/dist/PaulaNET.device
 
   # romnet install ADF (stefanskotte/wifirom#21): romnet.device, the AmiTCP-NG point-to-point settings and Install, for
-  # Kickstart 3.1+. Not built yet. When its sources exist: add their paths to the push/pull_request lists above, enable
-  # the `romnet` filter and output in `changes`, and uncomment this job. Build it from the same source as the
-  # ROM-resident install volume so the two never drift apart.
+  # Kickstart 2.0+ (romnet phase 4, docs/superpowers/specs/2026-11-30-romnet-design.md). Its sources exist now
+  # (wifi-rom/firmware/romnet: device/, rn_client.c, install/; built by wifi-rom/firmware/romnet/build.sh into
+  # build/romnet-install.adf), but the job stays off until the driver has passed a bench under AmiTCP_NG and its build
+  # is pinned (a sha256, as the PaulaNET driver's). Then: add wifi-rom/firmware/romnet/** and
+  # wifi-rom/firmware/adapter/src/romnet_proto.h to the paths above, enable the `romnet` filter and output in `changes`,
+  # and uncomment this job. Build it from the same source as the ROM-resident install volume so the two never drift
+  # apart.
   #
   # romnet-install-adf:
   #   needs: changes

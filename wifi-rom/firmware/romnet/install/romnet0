@@ -1,0 +1,11 @@
+# romnet: the Amiga on IPv4 through the Kickstart ROM socket (wifirom).
+# The Amiga is 10.42.0.2 on a point-to-point link; the wifirom main board is 10.42.0.1, its gateway and DNS server.
+# Turn the main board's router on first: in its console, rom net on.
+device=DEVS:Networks/romnet.device
+unit=0
+configure=static
+address=10.42.0.2
+netmask=255.255.255.252
+destination=10.42.0.1
+iptype=2048
+requiresinitdelay=no

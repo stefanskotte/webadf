@@ -1,0 +1,493 @@
+/*
+ * romnet.device: a SANA-II driver for romnet (docs/superpowers/specs/2026-11-30-romnet-design.md, "Phase 4"): IPv4
+ * through the Kickstart ROM socket to the wifirom main board, which routes it onto its Wi-Fi (`rom net on`).
+ *
+ * Raw IP on a point-to-point link: S2WireType_SLIP, no hardware address, packet type 2048 (IP) only, MTU 576. The
+ * Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1 (the main board; the addresses never change: it NATs).
+ *
+ * One unit (0). A task of its own moves the frames: woken by a vertical-blank interrupt server (every frame while
+ * there is traffic, every fifth when idle) and by every write. Each turn: the writes' data copied into its own buffers
+ * (the stack's CopyFromBuff: outside the session), then one session (rn_client.c: Disable(), knock, unlock, every
+ * write UP, every waiting datagram DOWN, UPWAIT, LOCK, Enable(); nothing in ROM is called inside it), then the writes
+ * replied to and the datagrams copied to the stack's reads (CopyToBuff).
+ *
+ * Built by ../build.sh with the toolchain the repo pins (m68k-amigaos-gcc, libnix, no startup code).
+ */
+#include <exec/types.h>
+#include <exec/devices.h>
+#include <exec/errors.h>
+#include <exec/execbase.h>
+#include <exec/interrupts.h>
+#include <exec/memory.h>
+#include <exec/resident.h>
+#include <exec/tasks.h>
+#include <hardware/intbits.h>
+#include <devices/sana2.h>
+#include <dos/dos.h>
+#include <utility/tagitem.h>
+#include <proto/exec.h>
+#include <string.h>
+#include "rn_client.h"
+
+#define NAME    "romnet.device"
+#define VERSION 1
+#define REVISION 0
+#define IDSTRING "romnet.device 1.0 (30.11.2026) wifirom"
+
+// The first code in the file: run as a program, it does nothing.
+int __start(void) { return -1; }
+
+struct ExecBase *SysBase;
+
+#define RX_MAX 8   // datagrams a session takes down at most (each RN_MTU bytes)
+#define TX_MAX 8   // writes a session sends at most
+
+struct opener {   // one per OpenDevice: the stack's buffer functions
+    struct MinNode node;
+    APTR copy_to, copy_from;
+};
+
+struct rnbase {
+    struct Device dev;
+    BPTR seglist;
+    struct MinList reads, writes, events, orphans;
+    struct Task *task;
+    APTR stack;
+    BYTE sig_work, sig_quit;
+    volatile UBYTE stop, busy, online;
+    UWORD vbl_count;
+    struct Interrupt vbl;
+    rn_client_t c;
+    BOOL have_overlay;
+    UBYTE rx[RX_MAX][RN_MTU];
+    UWORD rx_len[RX_MAX];
+    UBYTE tx[TX_MAX][RN_MTU];
+    struct IOSana2Req *tx_ior[TX_MAX];
+    struct Sana2DeviceStats stats;
+    ULONG dropped;
+};
+
+static struct rnbase *RB;   // (the one device base: the task and the interrupt find it here)
+
+// ---- the stack's buffer functions: called with to in a0, from in a1, n in d0 (SANA-II)
+static BOOL call_copy(APTR fn, APTR to, APTR from, ULONG n) {
+    register APTR a0 __asm("a0") = to;
+    register APTR a1 __asm("a1") = from;
+    register ULONG d0 __asm("d0") = n;
+    register APTR a2 __asm("a2") = fn;
+    __asm volatile("jsr (%4)" : "+r"(d0), "+r"(a0), "+r"(a1) : "0"(d0), "a"(a2) : "d1", "cc", "memory");
+    return (BOOL)(d0 != 0);
+}
+
+// ---- the session's ROM reads, clock and hot loops (no ROM code: all here, in RAM)
+#define ROM ((volatile UWORD *)0xF80000)
+static uint16_t c_rd(rn_client_t *c, uint32_t idx) { (void)c; return ROM[idx]; }
+static unsigned c_line(rn_client_t *c) { (void)c; return *(volatile UBYTE *)0xDFF006; }   // VHPOSR: the raster line
+
+static uint32_t c_up(rn_client_t *c, const uint16_t *src, unsigned n, uint32_t s) {   // 52 cycles a word
+    (void)c;
+    if (!n) return s;
+    register const uint16_t *a1 __asm("a1") = src;
+    register volatile UWORD *a0 __asm("a0") = ROM + RN_WIN;
+    register ULONG d2 __asm("d2") = s & 0xffff, d3 __asm("d3") = s >> 16;
+    register ULONG d7 __asm("d7") = (ULONG)n - 1;
+    __asm volatile(
+        "1: moveq #0,%%d0\n"
+        "   move.w (%0)+,%%d0\n"
+        "   add.w %%d0,%2\n"
+        "   add.w %2,%3\n"
+        "   add.l %%d0,%%d0\n"
+        "   tst.w 0(%1,%%d0.l)\n"
+        "   dbf %4,1b\n"
+        : "+a"(a1), "+a"(a0), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
+    return (d3 & 0xffff) << 16 | (d2 & 0xffff);
+}
+static uint32_t c_down(rn_client_t *c, uint32_t idx, uint16_t *dst, unsigned n, uint32_t s) {   // 34 cycles a word
+    (void)c;
+    if (!n) return s;
+    register volatile UWORD *a0 __asm("a0") = ROM + idx;
+    register uint16_t *a1 __asm("a1") = dst;
+    register ULONG d2 __asm("d2") = s & 0xffff, d3 __asm("d3") = s >> 16;
+    register ULONG d7 __asm("d7") = (ULONG)n - 1;
+    __asm volatile(
+        "1: move.w (%0)+,%%d0\n"
+        "   move.w %%d0,(%1)+\n"
+        "   add.w %%d0,%2\n"
+        "   add.w %2,%3\n"
+        "   dbf %4,1b\n"
+        : "+a"(a0), "+a"(a1), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
+    return (d3 & 0xffff) << 16 | (d2 & 0xffff);
+}
+
+static BOOL rom_is_256(void) {
+    for (ULONG i = 0x80; i < 0x480; i++) if (ROM[i] != ROM[i + 0x20000]) return FALSE;
+    return TRUE;
+}
+
+// exec's lists (NewList is amiga.lib's: inline here)
+static void new_list(struct List *l) {
+    l->lh_Head = (struct Node *)&l->lh_Tail;
+    l->lh_Tail = NULL;
+    l->lh_TailPred = (struct Node *)&l->lh_Head;
+}
+
+// ---- requests
+static void reply(struct IOSana2Req *ior, BYTE err, ULONG werr) {
+    ior->ios2_Error = err;
+    ior->ios2_WireError = werr;
+    if (!(ior->ios2_Req.io_Flags & IOF_QUICK)) ReplyMsg(&ior->ios2_Req.io_Message);
+}
+
+static void abort_list(struct MinList *l, BYTE err, ULONG werr) {
+    struct IOSana2Req *ior;
+    Disable();
+    while ((ior = (struct IOSana2Req *)RemHead((struct List *)l))) { Enable(); reply(ior, err, werr); Disable(); }
+    Enable();
+}
+
+static void event(ULONG ev) {   // the S2_ONEVENTs waiting for one of these
+    Disable();
+    struct IOSana2Req *ior = (struct IOSana2Req *)RB->events.mlh_Head, *next;
+    while ((next = (struct IOSana2Req *)ior->ios2_Req.io_Message.mn_Node.ln_Succ)) {
+        if (ior->ios2_WireError & ev) {
+            Remove((struct Node *)ior);
+            ior->ios2_WireError = ev;
+            ior->ios2_Error = 0;
+            ReplyMsg(&ior->ios2_Req.io_Message);
+        }
+        ior = next;
+    }
+    Enable();
+}
+
+// ---- the unit task
+
+void vbl_c(void);
+__attribute__((used)) void vbl_c(void) {
+    if (!RB || !RB->task) return;
+    UWORD every = RB->busy ? 1 : 5;
+    if (++RB->vbl_count >= every) { RB->vbl_count = 0; Signal(RB->task, 1UL << RB->sig_work); }
+}
+// The interrupt server: registers kept, Z set (the chain goes on).
+extern void vbl_server(void);
+__asm(".text\n.even\n_vbl_server:\n movem.l d2-d7/a2-a4,-(sp)\n jsr _vbl_c\n movem.l (sp)+,d2-d7/a2-a4\n moveq #0,d0\n rts\n");
+
+// One turn: the writes in, one session, the results out.
+static void turn(void) {
+    struct rnbase *b = RB;
+    int ntx = 0, nrx = 0;
+    // The writes: their data copied in here, outside the session (CopyFromBuff is the stack's code).
+    Disable();
+    while (ntx < TX_MAX) {
+        struct IOSana2Req *ior = (struct IOSana2Req *)RemHead((struct List *)&b->writes);
+        if (!ior) break;
+        Enable();
+        struct opener *o = ior->ios2_BufferManagement;
+        if (ior->ios2_PacketType != 2048 || ior->ios2_DataLength > RN_MTU) {
+            reply(ior, S2ERR_MTU_EXCEEDED, S2WERR_GENERIC_ERROR);
+        } else if (!call_copy(o->copy_from, b->tx[ntx], ior->ios2_Data, ior->ios2_DataLength)) {
+            reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+        } else {
+            b->tx_ior[ntx++] = ior;
+        }
+        Disable();
+    }
+    Enable();
+    if (!b->online || !b->have_overlay) {
+        for (int i = 0; i < ntx; i++) reply(b->tx_ior[i], S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        return;
+    }
+    BOOL sent[TX_MAX] = {0};
+    // The session: nothing in ROM from here to the Enable().
+    Disable();
+    if (rnc_open(&b->c)) {
+        for (int i = 0; i < ntx; i++) {
+            for (int t = 0; t < 40; t++) {
+                int u = rnc_up(&b->c, b->tx[i], (unsigned)b->tx_ior[i]->ios2_DataLength);
+                if (u == RNC_OK) { sent[i] = TRUE; break; }
+                if (u == RNC_LOST) break;
+                if (u == RNC_BUSY && nrx < RX_MAX) {   // (the last UP on the link: take a DOWN meanwhile)
+                    unsigned l;
+                    if (rnc_down(&b->c, b->rx[nrx], &l, TRUE) == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
+                }
+            }
+        }
+        for (int t = 0; nrx < RX_MAX && t < 32; t++) {
+            unsigned l;
+            int d = rnc_down(&b->c, b->rx[nrx], &l, TRUE);
+            if (d == RNC_OK) b->rx_len[nrx++] = (UWORD)l;
+            else if (d != RNC_DUP) break;
+        }
+        rnc_close(&b->c);
+    }
+    Enable();
+    // The results: the writes replied to, the datagrams to the reads waiting.
+    for (int i = 0; i < ntx; i++) {
+        if (sent[i]) { b->stats.PacketsSent++; reply(b->tx_ior[i], 0, 0); }
+        else reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES);
+    }
+    for (int i = 0; i < nrx; i++) {
+        Disable();
+        struct IOSana2Req *ior = (struct IOSana2Req *)RemHead((struct List *)&b->reads);
+        if (!ior) ior = (struct IOSana2Req *)RemHead((struct List *)&b->orphans);
+        Enable();
+        if (!ior) { b->dropped++; continue; }
+        struct opener *o = ior->ios2_BufferManagement;
+        ior->ios2_PacketType = 2048;
+        ior->ios2_DataLength = b->rx_len[i];
+        memset(ior->ios2_SrcAddr, 0, sizeof ior->ios2_SrcAddr);
+        memset(ior->ios2_DstAddr, 0, sizeof ior->ios2_DstAddr);
+        if (call_copy(o->copy_to, ior->ios2_Data, b->rx[i], b->rx_len[i])) { b->stats.PacketsReceived++; reply(ior, 0, 0); }
+        else reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+    }
+    b->busy = ntx || nrx;
+}
+
+static void task_main(void) {
+    struct rnbase *b = RB;
+    b->sig_work = AllocSignal(-1);
+    b->sig_quit = AllocSignal(-1);
+    b->vbl.is_Node.ln_Type = NT_INTERRUPT;
+    b->vbl.is_Node.ln_Pri = -60;
+    b->vbl.is_Node.ln_Name = NAME;
+    b->vbl.is_Code = (void (*)(void))vbl_server;
+    AddIntServer(INTB_VERTB, &b->vbl);
+    for (;;) {
+        ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit));
+        if (b->stop || (got & (1UL << b->sig_quit))) break;
+        turn();
+    }
+    RemIntServer(INTB_VERTB, &b->vbl);
+    Forbid();
+    b->task = NULL;   // (the closer waits for this; Forbid until the task is gone)
+}
+
+static BOOL start_task(void) {
+    struct rnbase *b = RB;
+    struct Task *t = AllocMem(sizeof *t, MEMF_PUBLIC | MEMF_CLEAR);
+    b->stack = AllocMem(8192, MEMF_PUBLIC);
+    if (!t || !b->stack) { if (t) FreeMem(t, sizeof *t); if (b->stack) FreeMem(b->stack, 8192); return FALSE; }
+    t->tc_Node.ln_Type = NT_TASK;
+    t->tc_Node.ln_Pri = 5;
+    t->tc_Node.ln_Name = NAME;
+    t->tc_SPLower = b->stack;
+    t->tc_SPUpper = (UBYTE *)b->stack + 8192;
+    t->tc_SPReg = t->tc_SPUpper;
+    new_list(&t->tc_MemEntry);
+    b->stop = 0;
+    b->task = t;
+    AddTask(t, (APTR)task_main, NULL);
+    return TRUE;
+}
+
+static void stop_task(void) {
+    struct rnbase *b = RB;
+    struct Task *t = b->task;
+    if (!t) return;
+    b->stop = 1;
+    Signal(t, 1UL << b->sig_quit);
+    while (b->task) { Signal(t, 1UL << b->sig_quit); for (volatile int i = 0; i < 2000; i++) {} }   // (the task leaves under Forbid)
+    FreeMem(t, sizeof *t);
+    FreeMem(b->stack, 8192);
+}
+
+// ---- the device's functions (a6: the device)
+
+static struct rnbase *dev_init(register struct rnbase *b __asm("d0"), register BPTR seg __asm("a0"),
+                               register struct ExecBase *sys __asm("a6")) {
+    SysBase = sys;
+    RB = b;
+    b->seglist = seg;
+    b->dev.dd_Library.lib_Node.ln_Type = NT_DEVICE;
+    b->dev.dd_Library.lib_Node.ln_Name = (char *)NAME;
+    b->dev.dd_Library.lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;
+    b->dev.dd_Library.lib_Version = VERSION;
+    b->dev.dd_Library.lib_Revision = REVISION;
+    b->dev.dd_Library.lib_IdString = (APTR)IDSTRING;
+    new_list((struct List *)&b->reads);
+    new_list((struct List *)&b->writes);
+    new_list((struct List *)&b->events);
+    new_list((struct List *)&b->orphans);
+    b->c.rd = c_rd;
+    b->c.line = c_line;
+    b->c.up_words = c_up;
+    b->c.down_words = c_down;
+    b->have_overlay = rnc_init(&b->c, rom_is_256());
+    b->online = 1;
+    return b;
+}
+
+static ULONG get_tag(struct TagItem *t, ULONG tag) {   // (no utility.library: the tags walked here)
+    while (t) {
+        switch (t->ti_Tag) {
+        case TAG_DONE: return 0;
+        case TAG_IGNORE: t++; continue;
+        case TAG_MORE: t = (struct TagItem *)t->ti_Data; continue;
+        case TAG_SKIP: t += t->ti_Data + 1; continue;
+        default: if (t->ti_Tag == tag) return t->ti_Data; t++;
+        }
+    }
+    return 0;
+}
+
+static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG unit __asm("d0"),
+                     register ULONG flags __asm("d1"), register struct rnbase *b __asm("a6")) {
+    (void)flags;
+    ior->ios2_Req.io_Error = IOERR_OPENFAIL;
+    if (unit != 0 || ior->ios2_Req.io_Message.mn_Length < sizeof *ior) return;
+    struct opener *o = AllocMem(sizeof *o, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!o) return;
+    struct TagItem *tags = ior->ios2_BufferManagement;
+    o->copy_to = (APTR)get_tag(tags, S2_CopyToBuff);
+    o->copy_from = (APTR)get_tag(tags, S2_CopyFromBuff);
+    if (!o->copy_to || !o->copy_from) { FreeMem(o, sizeof *o); return; }
+    if (!b->task && !start_task()) { FreeMem(o, sizeof *o); return; }
+    ior->ios2_BufferManagement = o;
+    ior->ios2_Req.io_Unit = (struct Unit *)b;
+    ior->ios2_Req.io_Error = 0;
+    b->dev.dd_Library.lib_OpenCnt++;
+    b->dev.dd_Library.lib_Flags &= ~LIBF_DELEXP;
+}
+
+static BPTR expunge(struct rnbase *b) {
+    if (b->dev.dd_Library.lib_OpenCnt) { b->dev.dd_Library.lib_Flags |= LIBF_DELEXP; return 0; }
+    BPTR seg = b->seglist;
+    Remove(&b->dev.dd_Library.lib_Node);
+    FreeMem((UBYTE *)b - b->dev.dd_Library.lib_NegSize, b->dev.dd_Library.lib_NegSize + b->dev.dd_Library.lib_PosSize);
+    RB = NULL;
+    return seg;
+}
+
+static BPTR dev_close(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
+    struct opener *o = ior->ios2_BufferManagement;
+    if (o) FreeMem(o, sizeof *o);
+    ior->ios2_Req.io_Device = (struct Device *)-1;
+    ior->ios2_Req.io_Unit = (struct Unit *)-1;
+    if (--b->dev.dd_Library.lib_OpenCnt == 0) {
+        stop_task();
+        abort_list(&b->reads, IOERR_ABORTED, 0);
+        abort_list(&b->writes, IOERR_ABORTED, 0);
+        abort_list(&b->events, IOERR_ABORTED, 0);
+        abort_list(&b->orphans, IOERR_ABORTED, 0);
+        if (b->dev.dd_Library.lib_Flags & LIBF_DELEXP) return expunge(b);
+    }
+    return 0;
+}
+
+static BPTR dev_expunge(register struct rnbase *b __asm("a6")) { return expunge(b); }
+static ULONG dev_null(void) { return 0; }
+
+static void queue(struct MinList *l, struct IOSana2Req *ior) {
+    ior->ios2_Req.io_Flags &= ~IOF_QUICK;
+    Disable();
+    AddTail((struct List *)l, (struct Node *)ior);
+    Enable();
+}
+
+static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
+    ior->ios2_Req.io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    ior->ios2_Error = 0;
+    ior->ios2_WireError = 0;
+    switch (ior->ios2_Command) {
+    case CMD_READ:
+        if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
+        queue(&b->reads, ior);
+        return;
+    case CMD_WRITE:
+        if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
+        queue(&b->writes, ior);
+        b->busy = 1;
+        if (b->task) Signal(b->task, 1UL << b->sig_work);
+        return;
+    case S2_READORPHAN:
+        queue(&b->orphans, ior);
+        return;
+    case S2_ONEVENT: {
+        ULONG ev = ior->ios2_WireError;
+        if ((ev & S2EVENT_ONLINE) && b->online) { ior->ios2_WireError = S2EVENT_ONLINE; reply(ior, 0, S2EVENT_ONLINE); return; }
+        if ((ev & S2EVENT_OFFLINE) && !b->online) { reply(ior, 0, S2EVENT_OFFLINE); return; }
+        queue(&b->events, ior);
+        return;
+    }
+    case S2_DEVICEQUERY: {
+        struct Sana2DeviceQuery *q = ior->ios2_StatData;
+        if (!q || q->SizeAvailable < sizeof *q) { reply(ior, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER); return; }
+        q->SizeSupplied = sizeof *q;
+        q->DevQueryFormat = 0;
+        q->DeviceLevel = 0;
+        q->AddrFieldSize = 0;
+        q->MTU = RN_MTU;
+        q->BPS = 800000;   // (~100 KB/s each way, the bench's)
+        q->HardwareType = S2WireType_SLIP;
+        reply(ior, 0, 0);
+        return;
+    }
+    case S2_GETSTATIONADDRESS:
+        memset(ior->ios2_SrcAddr, 0, sizeof ior->ios2_SrcAddr);
+        memset(ior->ios2_DstAddr, 0, sizeof ior->ios2_DstAddr);
+        reply(ior, 0, 0);
+        return;
+    case S2_CONFIGINTERFACE:
+        b->stats.Reconfigurations++;
+        reply(ior, 0, 0);
+        return;
+    case S2_ONLINE:
+        if (!b->have_overlay) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_GENERIC_ERROR); return; }   // no session on this ROM
+        b->online = 1;
+        reply(ior, 0, 0);
+        event(S2EVENT_ONLINE);
+        return;
+    case S2_OFFLINE:
+        b->online = 0;
+        abort_list(&b->reads, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        abort_list(&b->writes, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        reply(ior, 0, 0);
+        event(S2EVENT_OFFLINE);
+        return;
+    case S2_GETGLOBALSTATS:
+        if (!ior->ios2_StatData) { reply(ior, S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER); return; }
+        memcpy(ior->ios2_StatData, &b->stats, sizeof b->stats);
+        reply(ior, 0, 0);
+        return;
+    case CMD_FLUSH:
+        abort_list(&b->reads, IOERR_ABORTED, 0);
+        abort_list(&b->writes, IOERR_ABORTED, 0);
+        abort_list(&b->events, IOERR_ABORTED, 0);
+        abort_list(&b->orphans, IOERR_ABORTED, 0);
+        reply(ior, 0, 0);
+        return;
+    case S2_TRACKTYPE:
+    case S2_UNTRACKTYPE:
+        reply(ior, 0, 0);
+        return;
+    case S2_BROADCAST:
+    case S2_MULTICAST:
+    case S2_ADDMULTICASTADDRESS:
+    case S2_DELMULTICASTADDRESS:
+        reply(ior, S2ERR_NOT_SUPPORTED, S2WERR_GENERIC_ERROR);
+        return;
+    default:
+        reply(ior, IOERR_NOCMD, S2WERR_GENERIC_ERROR);
+        return;
+    }
+}
+
+static ULONG dev_abortio(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
+    (void)b;
+    Disable();
+    if (ior->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE) {   // (queued, not replied yet)
+        Remove((struct Node *)ior);
+        Enable();
+        ior->ios2_Error = IOERR_ABORTED;
+        ReplyMsg(&ior->ios2_Req.io_Message);
+        return 0;
+    }
+    Enable();
+    return 0;
+}
+
+static const APTR functions[] = {(APTR)dev_open, (APTR)dev_close, (APTR)dev_expunge, (APTR)dev_null,
+                                 (APTR)dev_beginio, (APTR)dev_abortio, (APTR)-1};
+static const ULONG inittab[] = {sizeof(struct rnbase), (ULONG)functions, 0, (ULONG)dev_init};
+const struct Resident romtag = {RTC_MATCHWORD, (struct Resident *)&romtag, (APTR)(&romtag + 1), RTF_AUTOINIT, VERSION,
+                                NT_DEVICE, 0, (char *)NAME, (char *)IDSTRING, (APTR)inittab};

@@ -1,0 +1,24 @@
+romnet: the Amiga on the network through the Kickstart ROM socket (wifirom)
+
+What it is
+  romnet.device is a SANA-II driver for AmiTCP_NG or Roadshow. It moves IP over the wifirom ROM adapter to the wifirom
+  main board, which routes it onto its Wi-Fi with NAT. The Amiga is always 10.42.0.2; its gateway and DNS server is
+  always 10.42.0.1 (the main board), whatever network the board is on.
+
+You need
+  - A wifirom adapter and main board with firmware 0.3 or newer (link protocol 9).
+  - A Kickstart with room for romnet's overlay: 2.0 and newer 512 KB ROMs, or any 256 KB one. romnettest says if not.
+  - A TCP/IP stack: AmiTCP_NG or Roadshow.
+
+Setting it up
+  1. On the main board (its USB console): rom net on   (off again at every board start, for now)
+  2. In a Shell: CD romnet: and Execute Install. It copies romnet.device to DEVS:Networks, romnet0 to DEVS:NetInterfaces, and
+     romnettest to C:, and adds the default route and the name server if none are set.
+  3. Test the link with no stack at all: romnettest ping 10.42.0.1, then romnettest ping 8.8.8.8
+  4. Start the stack, then: AddNetInterface romnet0
+
+Notes
+  - The driver turns interrupts off for about 2.5 ms each time it moves frames (every 20 ms with traffic, every
+    100 ms idle). A serial port at high speeds may drop bytes meanwhile.
+  - Untested on a real AmiTCP_NG yet: romnet0's keywords follow Roadshow's NetInterfaces files; adjust them to your
+    stack's documentation if it complains.

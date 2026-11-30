@@ -6,6 +6,9 @@
  *
  *   romnettest [frames]            each frame in a session of its own, sizes 1..576 (phase 3)
  *   romnettest [frames] stream     576-byte frames, many a session (up to 0.5 s), UP and DOWN interleaved: the rate
+ *   romnettest ping a.b.c.d [n]    n ICMP echoes (default 4) through the main board's router (`rom net on`), with no
+ *                                  TCP/IP stack at all: 10.42.0.1 is answered by the router, anything else goes out
+ *                                  on the Wi-Fi (romnet phase 4; the session code is rn_client.c, romnet.device's)
  *
  * Prints a line per failure (the first ten) and a summary, and tells the adapter the result (it lands in `rom log`).
  * AmigaOS 1.3 and up, any 68k. Built by build.sh with the m68k-amigaos toolchain the repo pins.
@@ -18,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "romnet_proto.h"
+#include "rn_client.h"
 
 #define ROM ((volatile UWORD *)0xF80000)
 #define VHPOSR (*(volatile UBYTE *)0xDFF006)   // the raster line's low 8 bits: one more every 64 us
@@ -297,7 +301,77 @@ static void tell(ULONG frames, ULONG ok, ULONG bad) {
     Enable();
 }
 
+// ---- ping (phase 4): rn_client.c, as romnet.device uses it
+
+static uint16_t pc_rd(rn_client_t *c, uint32_t idx) { (void)c; return ROM[idx]; }
+static unsigned pc_line(rn_client_t *c) { (void)c; return VHPOSR; }
+static uint32_t pc_up(rn_client_t *c, const uint16_t *w, unsigned n, uint32_t s) { (void)c; return up_words(w, (UWORD)n, s); }
+static uint32_t pc_down(rn_client_t *c, uint32_t idx, uint16_t *d, unsigned n, uint32_t s) {
+    (void)c;
+    return down_words(ROM + idx, d, (UWORD)n, s);
+}
+
+static UWORD ip_sum(const UBYTE *b, ULONG n) {
+    ULONG s = 0;
+    for (ULONG i = 0; i + 1 < n; i += 2) s += (ULONG)b[i] << 8 | b[i + 1];
+    if (n & 1) s += (ULONG)b[n - 1] << 8;
+    while (s >> 16) s = (s & 0xffff) + (s >> 16);
+    return (UWORD)~s;
+}
+
+static int ping(const char *host, ULONG count) {
+    unsigned a[4];
+    if (sscanf(host, "%u.%u.%u.%u", &a[0], &a[1], &a[2], &a[3]) != 4 || a[0] > 255 || a[1] > 255 || a[2] > 255 || a[3] > 255) {
+        printf("romnettest: ping a.b.c.d [count]\n");
+        return 20;
+    }
+    ULONG dst = (ULONG)a[0] << 24 | (ULONG)a[1] << 16 | (ULONG)a[2] << 8 | a[3];
+    static rn_client_t c;
+    memset(&c, 0, sizeof c);
+    c.rd = pc_rd;
+    c.line = pc_line;
+    c.up_words = pc_up;
+    c.down_words = pc_down;
+    if (!rnc_init(&c, rom_is_256())) { printf("romnettest: this Kickstart has no overlay for romnet: it can't run here\n"); return 20; }
+    printf("romnettest: PING %s from 10.42.0.2 over romnet (the main board's router: rom net on)\n", host);
+    static UBYTE p[RN_MTU], in[RN_MTU];
+    ULONG ok = 0;
+    for (ULONG k = 0; k < count; k++) {
+        memset(p, 0, 60);
+        p[0] = 0x45; p[3] = 60; p[8] = 64; p[9] = 1;
+        p[12] = 10; p[13] = 42; p[14] = 0; p[15] = 2;
+        p[16] = (UBYTE)(dst >> 24); p[17] = (UBYTE)(dst >> 16); p[18] = (UBYTE)(dst >> 8); p[19] = (UBYTE)dst;
+        UWORD h = ip_sum(p, 20); p[10] = (UBYTE)(h >> 8); p[11] = (UBYTE)h;
+        p[20] = 8; p[24] = 0x52; p[25] = 0x4E; p[26] = (UBYTE)(k >> 8); p[27] = (UBYTE)k;
+        for (int i = 28; i < 60; i++) p[i] = (UBYTE)('a' + i % 26);
+        UWORD ic = ip_sum(p + 20, 40); p[22] = (UBYTE)(ic >> 8); p[23] = (UBYTE)ic;
+        int got = 0;
+        ULONG ms = 0, t0 = 0;
+        Disable();
+        if (rnc_open(&c)) {
+            t0 = hsync();
+            int u = RNC_BUSY;
+            for (int t = 0; t < 50 && (u == RNC_BUSY || u == RNC_BAD); t++) u = rnc_up(&c, p, 60);
+            while (u == RNC_OK && !got && rn_hsync_ms(t0, hsync()) < 900) {
+                unsigned len;
+                if (rnc_down(&c, in, &len, FALSE) == RNC_OK && len >= 28 && in[9] == 1 && in[20] == 0 && in[24] == 0x52 &&
+                    in[25] == 0x4E && in[26] == (UBYTE)(k >> 8) && in[27] == (UBYTE)k)
+                    got = 1;
+            }
+            ms = rn_hsync_ms(t0, hsync());
+            rnc_close(&c);
+        }
+        Enable();
+        if (got) { ok++; printf("romnettest: reply from %s: seq %lu, %lu ms (inside the session)\n", host, (unsigned long)k, (unsigned long)ms); }
+        else printf("romnettest: seq %lu: %s\n", (unsigned long)k, t0 ? "no reply" : "no session (is the adapter's firmware romnet's?)");
+        lines(15625);   // (a second apart: 15625 lines of 64 us)
+    }
+    printf("romnettest: %lu of %lu answered: %s\n", (unsigned long)ok, (unsigned long)count, ok == count ? "PASS" : "FAIL");
+    return ok == count ? 0 : 10;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 2 && !strcmp(argv[1], "ping")) return ping(argv[2], argc > 3 ? (ULONG)atol(argv[3]) : 4);
     ULONG n = argc > 1 ? (ULONG)atol(argv[1]) : 100;
     int streaming = argc > 2 && !strcmp(argv[2], "stream");
     int is256 = rom_is_256();

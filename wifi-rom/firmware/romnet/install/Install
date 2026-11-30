@@ -1,0 +1,13 @@
+; romnet install: the driver, its interface file, romnettest
+Copy romnet.device DEVS:Networks/ QUIET
+If NOT EXISTS DEVS:NetInterfaces/romnet0
+  Copy romnet0 DEVS:NetInterfaces/ QUIET
+EndIf
+Copy romnettest C: QUIET
+If NOT EXISTS DEVS:Internet/routes
+  Echo "DEFAULT 10.42.0.1" >DEVS:Internet/routes
+EndIf
+If NOT EXISTS DEVS:Internet/name_resolution
+  Echo "NAMESERVER 10.42.0.1" >DEVS:Internet/name_resolution
+EndIf
+Echo "romnet installed. On the main board: rom net on. Then: romnettest ping 10.42.0.1, and AddNetInterface romnet0"
