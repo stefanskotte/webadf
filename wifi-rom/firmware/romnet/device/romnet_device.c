@@ -418,7 +418,10 @@ static void turn(void) {
         }
     BOOL sent[TX_MAX] = {0};
     deliver(b);   // what waits, to reads posted since (a CMD_READ woke this turn, perhaps)
-    if (!ntx && b->nrx_wait == RX_MAX) return;   // no room to take more down, nothing to send: no session
+    // No room to take more down, nothing to send: no session, and no follow-on turn either: the next read posted wakes
+    // the task (WHY_READ). (Bench c6d75a5a: `more` kept from the last turn re-armed the timer every turn, ~400 empty
+    // turns a second, the 68000 0% idle, and Roadshow, starved, never posted the reads that would have emptied it.)
+    if (!ntx && b->nrx_wait == RX_MAX) { b->more = FALSE; b->hot = FALSE; return; }
     // The knock, then its wait with interrupts on (the adapter lets the OS's reads by until the unlock; bench 2026-11-30:
     // under Disable() the 2 ms were part of every session's interrupts-off time). The two knock reads go together
     // (interrupts off just for them: the knock is a pair in a row). An adapter that closes on the OS's reads (before
