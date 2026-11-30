@@ -31,7 +31,9 @@ typedef struct {
     uint16_t ovn;         // the overlay's length, words
     uint32_t ov;          // ... its first word index
     uint16_t up_len, up_w;   // the UP frame's bytes (from its header) and words seen after the header
-    uint32_t up_crc;      // its CRC-32 so far (as crc32_update keeps it)
+    uint32_t up_crc;      // its CRC-32 so far (as crc32_update keeps it), for the link
+    uint32_t up_sum;      // its rn_sum so far (the Amiga's check)
+    uint32_t down_sum;    // the DOWN frame's rn_sum (romnet_down_sum, as it arrives)
     uint16_t up_hi;       // the received CRC's high word
     uint32_t t_knock, t_open, t_last, t_down;   // us
     uint32_t last_idx;
@@ -39,7 +41,7 @@ typedef struct {
     // counters (since the adapter started)
     uint32_t knocks, sessions, ups, upbad, downs, downbad, strays, updrop;
     // this session's, for its log line
-    uint8_t s_ups, s_upbad, s_downs, s_downbad, s_nodown, s_busy;
+    uint16_t s_ups, s_upbad, s_downs, s_downbad, s_nodown, s_busy;
 } romnet_t;
 
 // Where the overlay goes in image e (romnet_proto.h rn_overlay): its first word, *n its length; 0 if none.
@@ -53,6 +55,9 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us);
 
 // Time passing with no read (the log empty): the timeouts. False once the session has ended.
 bool romnet_poll(romnet_t *r, const rom_entry_t *e, uint32_t us);
+
+// The rn_sum the Amiga checks a DOWN frame by, from the waiting NET POLL's frame (link.c, once its CRC-32 checked).
+uint32_t romnet_down_sum(void);
 
 // The link brought a DOWN frame (a NET POLL, its answer deferred): to the Amiga if it waits for one.
 void romnet_down_arrived(romnet_t *r);

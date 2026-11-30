@@ -49,8 +49,17 @@ static uint16_t down_word(uint32_t j, const uint8_t *data, uint32_t len, uint8_t
         uint32_t b = 2 * (j - 2);
         return (uint16_t)(d[b] << 8 | (b + 1 < len ? d[b + 1] : 0));
     }
-    uint32_t crc = d[len] | d[len + 1] << 8 | d[len + 2] << 16 | (uint32_t)d[len + 3] << 24;   // (the link's: LE)
-    return j == 2 + D ? (uint16_t)(crc >> 16) : (uint16_t)crc;
+    return 0;   // (the sum's words: the caller's)
+}
+
+// The sum over the DOWN frame's words before the sum (rn_sum), worked out once as it arrives (link.c, its CRC checked).
+uint32_t romnet_down_sum(void) {
+    uint32_t len;
+    uint8_t seq;
+    const uint8_t *data = link_net_down(&len, &seq);
+    uint32_t s = 0, D = (len + 1) / 2;
+    for (uint32_t j = 0; j < 2 + D; j++) s = rn_sum_step(s, down_word(j, data, len, seq));
+    return s;
 }
 
 // Piece p into the overlay, then its status.
@@ -59,7 +68,10 @@ static void piece(romnet_t *r, uint8_t p) {
     uint8_t seq;
     const uint8_t *data = link_net_down(&len, &seq);
     uint32_t per = r->ovn - RN_OV_DATA, from = (uint32_t)p * per, total = down_words(len), n = 0;
-    for (uint32_t j = from; j < total && n < per; j++, n++) rom_table_put(r->ov + RN_OV_DATA + n, down_word(j, data, len, seq));
+    uint32_t D = (len + 1) / 2;
+    for (uint32_t j = from; j < total && n < per; j++, n++)
+        rom_table_put(r->ov + RN_OV_DATA + n, j == 2 + D ? (uint16_t)(r->down_sum >> 16) : j == 3 + D ? (uint16_t)r->down_sum
+                                                                                         : down_word(j, data, len, seq));
     rom_table_put(r->ov + RN_OV_COUNT, (uint16_t)n);
     r->piece = p;
     r->state = RS_DOWN;
@@ -81,9 +93,18 @@ static void down_end(romnet_t *r, bool ok) {
 
 // ---- the UP frame, into the link's send buffer
 
+// Each word in: the Amiga's sum over [useq, len, data words] (rn_sum), and for the link the CRC-32 of [useq, data
+// bytes], the data into the link's send buffer. After the data, the sum's two words.
 static void up_word(romnet_t *r, uint16_t v) {
     if (r->up_w == 0xffff) return;   // (far more words than any frame: refused at its end)
     uint32_t w = r->up_w++;
+    uint32_t D = ((uint32_t)r->up_len + 1) / 2;
+    if (w >= 2 && r->up_len <= RN_MTU && w - 2 >= D) {   // the sum: high word, then low
+        if (w - 2 == D) r->up_hi = v;
+        else if (w - 2 == D + 1) r->up_hi = (uint16_t)((r->up_hi ^ (uint16_t)(r->up_sum >> 16)) | (v ^ (uint16_t)r->up_sum));   // 0: it checks
+        return;
+    }
+    r->up_sum = rn_sum_step(r->up_sum, v);
     if (w == 0) {   // useq
         r->up_seq = (uint8_t)v;
         uint8_t b = (uint8_t)v;
@@ -91,20 +112,14 @@ static void up_word(romnet_t *r, uint16_t v) {
         return;
     }
     if (w == 1) { r->up_len = v; return; }
-    uint32_t D = ((uint32_t)r->up_len + 1) / 2, k = w - 2;
     if (r->up_len > RN_MTU) return;   // (refused at UPEND)
-    if (k < D) {
-        volatile uint8_t *o = link_net_up();
-        uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)v};
-        uint32_t m = 2 * k + 1 < r->up_len ? 2 : 1;
-        o[2 * k] = b[0];
-        if (m == 2) o[2 * k + 1] = b[1];
-        r->up_crc = crc32_update(r->up_crc, b, m);
-    } else if (k == D) {
-        r->up_hi = v;
-    } else if (k == D + 1) {
-        r->up_hi = (uint16_t)(r->up_hi ^ (uint16_t)(r->up_crc >> 16)) | (uint16_t)(v ^ (uint16_t)r->up_crc);   // 0: it checks
-    }
+    uint32_t k = w - 2;
+    volatile uint8_t *o = link_net_up();
+    uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)v};
+    uint32_t m = 2 * k + 1 < r->up_len ? 2 : 1;
+    o[2 * k] = b[0];
+    if (m == 2) o[2 * k + 1] = b[1];
+    r->up_crc = crc32_update(r->up_crc, b, m);
 }
 
 static void up_end(romnet_t *r) {
@@ -130,6 +145,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         r->up_w = 0;
         r->up_len = 0;
         r->up_hi = 0xffff;
+        r->up_sum = 0;
         r->up_bad = false;
         status(r, RN_ST_UPGO);
         return;
@@ -142,6 +158,12 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         r->state = RS_DOWNWAIT;
         r->t_down = us;
         status(r, RN_ST_OPEN);   // (not the last NODOWN still there: the driver waits for this one's answer)
+        return;
+    case RN_SAY_DOWNPOLL:   // (streaming: a DOWN frame if one is in, else NODOWN at once)
+        if (r->state != RS_OPEN) return;
+        if (r->down_in) { piece(r, 0); return; }
+        r->s_nodown++;
+        status(r, RN_ST_NODOWN);
         return;
     case RN_SAY_NEXT0:
     case RN_SAY_NEXT0 + 1: {
@@ -237,7 +259,7 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
                                       "a knock without its unlock", "no padding for its overlay"};
     if (unlocking || why == RN_END_NOWINDOW) {
         printf("romnet    knock: %s (read %05lx)\n", how[why], (unsigned long)r->last_idx);
-    } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || r->s_nodown || dropped || r->s_ups != r->s_downs)) {
+    } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || dropped || r->s_ups != r->s_downs)) {
         // Every session that didn't go as romnettest's should (one UP, its echo DOWN, locked): what it did, for the bench.
         printf("romnet    session: %s after %lu us; up %u (bad %u, busy %u%s), down %u (bad %u, none %u); last read %05lx\n",
                how[why], (unsigned long)us, r->s_ups, r->s_upbad, r->s_busy, dropped ? ", one DROPPED: not taken" : "",

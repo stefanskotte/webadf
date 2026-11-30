@@ -209,3 +209,53 @@ sim/test against the adapter's own code. Phase 4's router takes its place.
   frames echoed right and wrong; late stays 0.
 - Not yet: the WinUAE model (its source list needs netspike.c and romnet.c added, and its main-board stand-in a
   netecho pump), and a 32-bit pair.
+
+## Phase 3b: streaming
+
+**Phase 3's bench:** 200 frames, one knock and unlock per frame, 9.1 KB/s each way. The target is at least 100 KB/s
+each way on the A500+. Where the time went, and what changed:
+1. **A session per frame.**
+   - Cost per frame: a 2 ms knock wait, the unlock, a lock, and a blocking DOWN wait.
+   - Change: a session now carries any number of frames, within the 1 s cap and the 50 ms silence rule. romnettest's
+     stream mode keeps one open up to 0.5 s, then locks, `Enable()`s and knocks again.
+   - Every phase-3 safety rule stands: the overlay goes back on any stray read, and the link is never held outside an
+     open session.
+2. **UP and DOWN in turn, each waiting for the other.**
+   - `RN_SAY_DOWNPOLL` answers at once: the echo that is in, or NODOWN.
+   - The driver keeps up to four UP frames ahead of their echoes and takes DOWN frames whenever one is in.
+   - The main board queues up to 8 echoes. It acks an UP frame alone, in a 5-byte POLL straight after taking it, so the
+     adapter's send buffer is free for the Amiga's next UP about a millisecond sooner than if the ack rode behind a
+     576-byte echo.
+3. **CRC-32 on the 68000.**
+   - Cost: a table CRC-32 costs about 80 cycles a byte at 7 MHz, more than the whole budget of ~35 cycles a byte for
+     100 KB/s each way.
+   - Change: the Amiga-to-adapter hop now uses `rn_sum`, two running 16-bit sums. A word wrong, missing, doubled or out
+     of place changes it, and it costs 8 cycles a word. The adapter converts to and from the link's CRC-32 (it has the
+     cycles), so every hop is still checked.
+   - The driver's loops are 68000 asm: an UP word is 52 cycles (moveq, move.w (a1)+, two add.w, add.l, `tst.w
+     0(a0,d0.l)`, dbf); a DOWN word is 34 (move.w in, move.w out, two add.w, dbf).
+   - The stream checks each echo by its sum, adjusted for the sequence number, against the UP frame's: no second pass
+     over the data.
+
+### Expected rate (the host model)
+sim/test/test_romnet's `t_stream_rate` runs 200 frames of 576 bytes each way. It uses the adapter's own code, the main
+board's real net_echo.c, and a driver model with the loops' cycle counts (7.33 us an UP word, 4.79 us a DOWN word, 4.23
+us per other read). The link is modelled at 4 MHz: 2 us a byte, 60 us of turnaround, and 120 us of the main board's loop
+between POLLs.
+
+| Overlay | Rate each way |
+|---|---|
+| 42 words (3.1 A1200, 39-word pieces) | 109 KB/s |
+| 100 words | 111 KB/s |
+
+What is left per frame pair (~5.2 ms):
+- The Amiga's UP: 290 words, 2.1 ms.
+- The Amiga's DOWN: 292 words, 1.4 ms.
+- The UP frame's trip over the link before the next UP can go: the adapter's one send buffer, 1.2 ms.
+
+Beyond 100 KB/s the next steps are a second UP buffer (no USB RAM for it today), a faster SCK (5 MHz was clean on the
+bench), or full-duplex link exchanges.
+
+### Bench
+romnettest's ADF runs `romnettest 100` (a session a frame, sizes 1-576) and then `romnettest 500 stream`. The stream
+prints frames echoed right and wrong, the sessions used and bytes/s each way, and tells `rom log` the totals.

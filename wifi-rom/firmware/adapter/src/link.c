@@ -850,6 +850,7 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             bool good = frame_crc(a + 4, 1 + dlen) == get32(a + 5 + dlen);
             if (good && r->state >= RS_OPEN && !r->down_in) {
                 r->down_in = true;
+                r->down_sum = romnet_down_sum();
                 romnet_down_arrived(r);
                 return ST_DEFER;
             }

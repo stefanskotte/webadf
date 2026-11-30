@@ -91,8 +91,28 @@ static bool session_open_now(void) { return R->state != RS_NONE; }
 
 // A read: the word the 68000 gets, and the adapter's side of it: the knock watch while no session runs (then the
 // session from the knock on, as romserve.c starts it), the session's reads otherwise.
+// The bench model (the stream's rate): what a read costs the 68000 at 7.09 MHz (141 ns a cycle) in romnettest's
+// loops, in ns (else 1 us a read, as everywhere else). An UP word: its asm loop, moveq 4 + move.w (a1)+ 8 + two add.w 8
+// + add.l 8 + tst.w d8(a0,d0.l) 14 + dbf 10 = 52 cycles; a DOWN word: move.w (a0)+ 8, move.w to (a1)+ 8, two add.w 8,
+// dbf 10 = 34; a status poll's read and the rest ~30 (C).
+static bool model;
+static uint64_t model_ns;
+static uint32_t model_reads[3];
+static bool in_pump;
+static void (*pump)(void);
+static uint32_t OV;
+static unsigned OVN;
 static uint16_t rd(uint32_t idx) {
-    now_us += 1;
+    if (!model) now_us += 1;
+    else {
+        unsigned c = idx - RN_WIN < 0x10000u ? 0 : idx - OV - RN_OV_DATA < 0x400u ? 1 : 2;
+        static const unsigned cost[3] = {7330, 4790, 4230};
+        model_reads[c]++;
+        model_ns += cost[c];
+        now_us += model_ns / 1000;
+        model_ns %= 1000;
+        if (pump && !in_pump) { in_pump = true; pump(); in_pump = false; }   // (the main board runs meanwhile)
+    }
     uint16_t w = table[idx];
     if (session_open_now()) { romnet_read(R, E, idx, (uint32_t)now_us); return w; }
     unsigned before = knock.pushes;
@@ -138,15 +158,12 @@ static bool image_whole(void) {
 
 // ---- the driver (romnettest's transport, in C)
 
-static uint32_t OV;
-static unsigned OVN;
-
 static uint16_t status(void) {
     uint16_t s = rd(OV + RN_OV_STATUS), c = rd(OV + RN_OV_CHECK);
     return (uint16_t)~c == s ? s : 0;
 }
 // Polls STATUS until it is want (or want2), at most n times, calling tick between; returns what it read last.
-static void (*pump)(void);   // the main board meanwhile (the end-to-end tests: the real net_echo.c)
+// (pump: the main board meanwhile, in the end-to-end tests: the real net_echo.c)
 static uint16_t poll_for(uint16_t want, uint16_t want2, int n, void (*tick)(void)) {
     uint16_t s = 0;
     for (int t = 0; t < n; t++) {
@@ -177,30 +194,37 @@ static bool open_session(void) {
 
 // UP: the frame as window reads. Returns the status it ended with (UPOK/UPBAD + seq, BUSY, or 0).
 static int lose_word_at = -1;   // the adapter's log loses this data word (romnet_lost)
+static uint32_t up_sum_sent;   // the last UP frame's rn_sum
+static uint32_t up_data_sum;   // ... of its data alone, under seq 0 (its echo, whatever its dseq, must have the same)
 static uint16_t up(uint8_t seq, const uint8_t *d, uint16_t len, bool bad_crc) {
     rd(RN_SAY + RN_SAY_UPREQ);
     uint16_t s = poll_for(RN_ST_UPGO, RN_ST_BUSY, 100, NULL);
     if (s != RN_ST_UPGO) return s;
-    uint32_t crc = crc32_update(0, &seq, 1);
-    crc = crc32_update(crc, d, len);
-    if (bad_crc) crc ^= 1;
+    uint32_t sum = rn_sum_step(rn_sum_step(0, seq), len);
     rd(RN_WIN + seq);
     rd(RN_WIN + len);
     for (uint32_t i = 0; i < (len + 1u) / 2; i++) {
         uint16_t v = (uint16_t)(d[2 * i] << 8 | (2 * i + 1 < len ? d[2 * i + 1] : 0));
+        sum = rn_sum_step(sum, v);
         if ((int)i == lose_word_at) { now_us++; romnet_lost(R, 1); continue; }
         rd(RN_WIN + v);
     }
-    rd(RN_WIN + (crc >> 16));
-    rd(RN_WIN + (crc & 0xffff));
+    up_sum_sent = sum;
+    up_data_sum = rn_sum_step(rn_sum_step(0, 0), len);
+    for (uint32_t i = 0; i < (len + 1u) / 2; i++) up_data_sum = rn_sum_step(up_data_sum, (uint16_t)(d[2 * i] << 8 | (2 * i + 1 < len ? d[2 * i + 1] : 0)));
+    if (bad_crc) sum ^= 1;
+    rd(RN_WIN + (sum >> 16));
+    rd(RN_WIN + (sum & 0xffff));
     rd(RN_SAY + RN_SAY_UPEND);
     return poll_for((uint16_t)(RN_ST_UPOK | seq), (uint16_t)(RN_ST_UPBAD | seq), 100, NULL);
 }
 
-// DOWN: asks, then the pieces. Returns the frame's length (-1: none came, -2: its CRC failed), its data in out.
+// DOWN: asks (DOWNREQ, or DOWNPOLL when nowait), then the pieces. Returns the frame's length (-1: none came, -2: its
+// sum failed), its data in out, *sum the rn_sum of its data words alone (as the sender's, for the stream's check).
 static void (*down_tick)(void);
-static int down(uint8_t *out, uint8_t *seq, bool spoil) {
-    rd(RN_SAY + RN_SAY_DOWNREQ);
+static uint32_t down_data_sum;
+static int down_any(uint8_t *out, uint8_t *seq, bool spoil, bool nowait) {
+    rd(RN_SAY + (nowait ? RN_SAY_DOWNPOLL : RN_SAY_DOWNREQ));
     uint16_t s = poll_for(RN_ST_DOWN, RN_ST_NODOWN, 40000, down_tick);
     if (s != RN_ST_DOWN) return -1;
     static uint16_t w[RN_MTU];
@@ -213,17 +237,20 @@ static int down(uint8_t *out, uint8_t *seq, bool spoil) {
         if (n >= total) break;
         rd(RN_SAY + RN_SAY_NEXT0 + (p & 1));
     }
-    uint32_t len = w[1];
+    uint32_t len = w[1], D = (len + 1) / 2, sum = 0, dsum = 0;
     *seq = (uint8_t)w[0];
+    for (uint32_t j = 0; j < 2 + D; j++) sum = rn_sum_step(sum, w[j]);
+    dsum = rn_sum_step(rn_sum_step(0, 0), len);   // (the data's own, under seq 0: compared with the UP's below)
+    for (uint32_t j = 2; j < 2 + D; j++) dsum = rn_sum_step(dsum, w[j]);
+    down_data_sum = dsum;
     for (uint32_t i = 0; i < len; i++) out[i] = (uint8_t)(i & 1 ? w[2 + i / 2] : w[2 + i / 2] >> 8);
-    uint32_t crc = crc32_update(0, seq, 1);
-    crc = crc32_update(crc, out, len);
-    uint32_t got = (uint32_t)w[2 + (len + 1) / 2] << 16 | w[2 + (len + 1) / 2 + 1];
-    bool ok = crc == got && !spoil;
+    uint32_t got = (uint32_t)w[2 + D] << 16 | w[3 + D];
+    bool ok = sum == got && !spoil;
     rd(RN_SAY + (ok ? RN_SAY_DOWNOK : RN_SAY_DOWNBAD));
     poll_for(RN_ST_OPEN, RN_ST_OPEN, 100, NULL);
     return ok ? (int)len : -2;
 }
+static int down(uint8_t *out, uint8_t *seq, bool spoil) { return down_any(out, seq, spoil, false); }
 
 static bool lock(void) {
     rd(RN_SAY + RN_SAY_LOCK);
@@ -544,6 +571,124 @@ static int frames(int count, unsigned seed) {
     return ok;
 }
 
+// The main board in the model: a POLL takes 2 us a byte each way on the link (4 MHz) plus 60 us of turnaround, and
+// its loop 120 us between POLLs (rom_console_idle, then a 100 us wait for a character).
+static uint64_t pump_free_at, pump_arrive_at, pump_done_at;
+static int pump_phase;   // 0 idle, 1 request on the wire, 2 waiting (deferred), 3 answer on the wire
+static size_t pump_n;
+static uint8_t pump_a[LINK_TX_MAX];
+static uint32_t pump_alen;
+static link_status_t pump_st;
+static void pump_timed(void) {
+    if (pump_phase == 0) {
+        if (now_us < pump_free_at) return;
+        pump_n = net_echo_request(&echo, preq);
+        pump_arrive_at = now_us + 2 * pump_n;
+        pump_phase = 1;
+    }
+    if (pump_phase == 1) {
+        if (now_us < pump_arrive_at) return;
+        if (romnet_streaming(R)) return;   // (the adapter serves the link only between an UP frame's words: romnet.c)
+        memcpy(lb.rx, preq, pump_n);
+        link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (uint32_t)pump_n;
+        link_poll();
+        pump_phase = 2;
+    }
+    if (pump_phase == 2) {
+        if (!link_stub_ready) return;
+        uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+        pump_st = (link_status_t)lb.tx[3];
+        pump_alen = len - 2;
+        memcpy(pump_a, lb.tx + 4, pump_alen);
+        link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+        link_poll();
+        pump_done_at = now_us + 2 * (2 + len) + 60;
+        pump_phase = 3;
+    }
+    if (pump_phase == 3) {
+        if (now_us < pump_done_at) return;
+        net_echo_answer(&echo, pump_st, pump_a, pump_alen);
+        pump_free_at = now_us + 120;
+        pump_phase = 0;
+    }
+}
+
+// romnettest's stream: sessions of up to 500 ms (re-knocked), UP frames of RN_MTU bytes sent ahead by up to `win`,
+// DOWN frames taken whenever one is in (DOWNPOLL), each echo checked by its data's sum against the frame's. Returns
+// the frames echoed right; the bytes each way in *bytes.
+static int stream(int nframes, int win, uint32_t *bytes) {
+    static uint32_t sums[16];
+    int sent = 0, got = 0, bad = 0;
+    uint8_t seq = 0, dseq = 0;
+    *bytes = 0;
+    for (int sessions = 0; got + bad < nframes && sessions < 200; sessions++) {
+        if (!open_session()) continue;
+        uint64_t t0 = now_us;
+        int ahead_sent = sent;
+        while (got + bad < sent || (sent < nframes && now_us - t0 < 500000)) {
+            bool did = false;
+            if (sent < nframes && sent - (got + bad) < win && now_us - t0 < 500000) {
+                fill(pattern, RN_MTU, (unsigned)sent);
+                pattern[0] = (uint8_t)(sent >> 8); pattern[1] = (uint8_t)sent;
+                uint16_t u = up(seq, pattern, RN_MTU, false);
+                if (u == (RN_ST_UPOK | seq)) { sums[sent % 16] = up_data_sum; sent++; seq++; did = true; }
+            }
+            uint8_t g[RN_MTU];
+            int d = down_any(g, &dseq, false, true);
+            if (d >= 0) {
+                int k = g[0] << 8 | g[1];
+                if (d == RN_MTU && k == got + bad && down_data_sum == sums[k % 16]) { got++; *bytes += RN_MTU; } else bad++;
+                did = true;
+            }
+            if (!did) { if (pump) pump(); wait_us(5); }
+            if (now_us - t0 > 700000) break;   // (well inside the 1 s cap)
+        }
+        (void)ahead_sent;
+        CHECK(lock());
+        sent = got + bad;   // (frames sent but not echoed by the session's end: their echoes were dropped; sent again)
+    }
+    return got;
+}
+
+static void t_stream_rate(void) {
+    // The bench model: 200 frames of 576 bytes each way, UP and DOWN interleaved in sessions of many frames, the main
+    // board's real net_echo.c on a timed link; the KS 3.1 A1200's 42-word overlay (39-word pieces) and the A500+ bench
+    // ROM's 226 words both.
+    for (int ov = 0; ov < 2; ov++) {
+        setup(0);
+        if (ov == 0) {   // 42 words of padding, as 3.1 A1200: shorten the run
+            for (uint32_t i = RN_CHECKSUM_W - 100; i < RN_CHECKSUM_W - 42; i++) img512[2 * i] = 0x12;
+            host_reset_flash();
+            CHECK(host_add_image(img512, 2 * K256) != HOST_ADD_FAIL);
+            CHECK(romswitch_init(&sw) && romswitch_load(&sw, 0));
+            link_init(&lb, &sw);
+            R = link_net();
+            E = &sw.entries[0];
+        }
+        net_echo_reset(&echo, 0);
+        pump_phase = 0;
+        pump_free_at = 0;
+        pump = pump_timed;
+        model = true;
+        uint64_t t0 = now_us;
+        uint32_t bytes;
+        int ok = stream(200, 4, &bytes);
+        uint64_t us = now_us - t0;
+        model = false;
+        pump = NULL;
+        CHECK(ok == 200 && image_whole());
+        unsigned kbs = (unsigned)((uint64_t)bytes * 1000000u / 1024u / us);
+        printf("    model: overlay %u words: 200 x 576 bytes each way in %llu ms: %u KB/s each way (%lu sessions, %lu up, %lu down)\n",
+               OVN, (unsigned long long)(us / 1000), kbs, (unsigned long)R->sessions, (unsigned long)R->ups,
+               (unsigned long)R->downs);
+        printf("    model: reads: %lu up words, %lu down words, %lu others (polls); %lu busy, %lu nodown\n",
+               (unsigned long)model_reads[0], (unsigned long)model_reads[1], (unsigned long)model_reads[2],
+               (unsigned long)R->s_busy, (unsigned long)R->s_nodown);
+        memset(model_reads, 0, sizeof model_reads);
+        CHECK(kbs >= 100);
+    }
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -623,6 +768,7 @@ int main(void) {
         {"session: romnettest's result to the log", t_result_logged},
         {"link: NET STATS", t_link_stats},
         {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
+        {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"end to end: a main board started late, romnettest run again, no main board then one: in step", t_e2e_restart_and_late_poller},
         {"link: after LOCK, a stray, silence with an UP held and a DOWN waiting: both let go, HELLO and LOG answered", t_link_free_after_any_end},
     };

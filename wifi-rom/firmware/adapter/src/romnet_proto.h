@@ -15,14 +15,19 @@
  *      session the overlay is the image's words (padding: nothing reads them).
  *   4. Any number of UP and DOWN exchanges, then LOCK: read RN_SAY_LOCK, and poll STATUS until it reads the image's own
  *      word again (the driver read it before the knock); then Enable().
+ * A session carries any number of frames each way (phase 3b), within RN_SESSION_MAX_US and RN_IDLE_US: the driver may
+ * send UP frames and take DOWN frames in any order, so the main board's link work overlaps the Amiga's reads.
+ * The Amiga's check on this hop is rn_sum (below: two 16-bit running sums, a few cycles a word on a 68000, where a
+ * CRC-32 costs ~80 cycles a byte); the adapter turns it into the link's CRC-32 and back, so every hop is checked.
  * UP (a frame Amiga -> main board): read RN_SAY_UPREQ, poll for RN_ST_UPGO (or RN_ST_BUSY: the last one isn't out on
- *   the link yet; ask again). Then the frame as reads of the send window, RN_WIN + v for each 16-bit v: useq (low 8
- *   bits), len (bytes, <= RN_MTU), the data as big-endian words (the last byte padded with 0), the CRC-32 of [useq
- *   byte, data] as two words (high first); then RN_SAY_UPEND, and poll for RN_ST_UPOK + useq (taken) or RN_ST_UPBAD +
- *   useq (its CRC or length didn't check: send it again).
+ *   the link yet; take DOWN frames meanwhile, or ask again). Then the frame as reads of the send window, RN_WIN + v for
+ *   each 16-bit v: useq (low 8 bits), len (bytes, <= RN_MTU), the data as big-endian words (the last byte padded with
+ *   0), then rn_sum of those words (useq, len, data) as two words, high first; then RN_SAY_UPEND, and poll for
+ *   RN_ST_UPOK + useq (taken) or RN_ST_UPBAD + useq (its sum or length didn't check: send it again).
  * DOWN (a frame main board -> Amiga): read RN_SAY_DOWNREQ, poll for RN_ST_DOWN + 0 (piece 0 is in) or RN_ST_NODOWN
- *   (none came in RN_DOWN_WAIT_US). A piece: RN_OV_COUNT words of data at RN_OV_DATA. The pieces together are: dseq
- *   (one word, low 8 bits), dlen (one word), the data (big-endian words), the CRC-32 of [dseq byte, data] (two words).
+ *   (none came in RN_DOWN_WAIT_US); or RN_SAY_DOWNPOLL, which answers NODOWN at once when none is in (streaming). A
+ *   piece: RN_OV_COUNT words of data at RN_OV_DATA. The pieces together are: dseq (one word, low 8 bits), dlen (one
+ *   word), the data (big-endian words), rn_sum of those words (two words, high first).
  *   After piece p, read RN_SAY_NEXT0 + (p & 1); poll for RN_ST_DOWN + p + 1. After the last, RN_SAY_DOWNOK (the CRC
  *   checked) or RN_SAY_DOWNBAD; the main board learns which (it sends a frame again until delivered).
  * RESULT (for the adapter's log): RN_SAY_RESULT, then three send-window reads: frames tried, frames echoed right,
@@ -51,6 +56,7 @@
 #define RN_SAY_DOWNBAD 7
 #define RN_SAY_LOCK    8
 #define RN_SAY_RESULT  9
+#define RN_SAY_DOWNPOLL 10
 #define RN_SAY_COUNT   16
 
 // The overlay (the only words the session changes), found the same way by both sides (rn_overlay below).
@@ -68,6 +74,13 @@
 #define RN_ST_UPOK     0x5300u    // + useq
 #define RN_ST_UPBAD    0x5400u    // + useq
 #define RN_ST_DOWN     0x5600u    // + piece (low 8 bits)
+
+// rn_sum: over 16-bit words, a = the sum of the words, b = the sum of the a's, both mod 2^16; (b << 16) | a. A word
+// wrong, missing, doubled or out of place changes it.
+static inline unsigned long rn_sum_step(unsigned long s, unsigned w) {
+    unsigned a = (unsigned)((s + w) & 0xffffu), b = (unsigned)(((s >> 16) + a) & 0xffffu);
+    return (unsigned long)b << 16 | a;
+}
 
 #define RN_MTU         576        // a frame's data, at most: it goes on the link in one answer (link.h LINK_TX_MAX 600)
 #define RN_DOWN_WAIT_US 30000     // DOWNREQ: how long the adapter waits for the main board's frame
