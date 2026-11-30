@@ -1313,6 +1313,7 @@ static void net_follow(romswitch_t *s) {
         }
     }
     rom_bus_log_stop();
+    rom_bus_knock_start();   // (back to romnet's knock watch)
 }
 #endif
 

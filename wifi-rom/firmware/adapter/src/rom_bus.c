@@ -11,6 +11,7 @@
 #include "hardware/vreg.h"
 #include "pico/time.h"
 #include "rom_bus.pio.h"
+#include "romnet_proto.h"
 
 #define PIO_DATA pio0  // GPIOBASE 0: D0-D15 and /OE
 #define PIO_ADDR pio1  // GPIOBASE 16: /OE and A0-A17
@@ -71,6 +72,7 @@ static void start_addr_sms(void) {
 
     // The read log's program (rom_bus_log_start), loaded now at its fixed offset; its state machine stays off.
     pio_add_program(PIO_ADDR, &rom_log_program);
+    pio_add_program(PIO_ADDR, &rom_knock_program);   // (and romnet's knock watch: started by rom_bus_start)
 }
 
 static void start_dma(void) {
@@ -117,6 +119,7 @@ void rom_bus_start(void) {
     PIO_ADDR->input_sync_bypass |= 0x000ffffdu;                         // PIO1 window: GP16, GP18-35
 #endif
     pio_sm_set_enabled(PIO_ADDR, SM_ADDR, true);  // last: from here on, reads are answered
+    rom_bus_knock_start();                         // romnet's knock watch (PIO only)
 }
 
 // Reads X or Y of a running state machine by injecting "mov isr, reg; push". Only for SMs whose
@@ -130,11 +133,13 @@ static uint32_t sm_peek(PIO pio, uint sm, enum pio_src_dest reg) {
 uint32_t rom_bus_reads(void) { return ~sm_peek(PIO_ADDR, SM_COUNT, pio_x); }
 uint32_t rom_bus_late(void) { return ~sm_peek(PIO_DATA, SM_DATA, pio_y); }
 
-void rom_bus_log_start(void) {
+// The log with its skip pin: A17 (the netspike: only the first half), or the spare pin TP6 (GP39), held low by its
+// pull-down (romnet's session: every read).
+static void log_start(uint skip_pin) {
     uint off = (uint)rom_log_program.origin;
     pio_sm_config c = rom_log_program_get_default_config(off);
     sm_config_set_in_pins(&c, WIFIROM_NOE_PIN);           // pin 0 /OE, pin 2 A0
-    sm_config_set_jmp_pin(&c, WIFIROM_A_BASE_PIN + 17);   // A17 (GP35; inside PIO1's window from GPIO 16)
+    sm_config_set_jmp_pin(&c, skip_pin);                  // (inside PIO1's window from GPIO 16)
     sm_config_set_in_shift(&c, false, false, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);   // 8 deep
     pio_sm_init(PIO_ADDR, SM_LOG, off, &c);           // (this state machine's registers only: SM0 and SM1 run on)
@@ -142,9 +147,36 @@ void rom_bus_log_start(void) {
     pio_sm_set_enabled(PIO_ADDR, SM_LOG, true);
 }
 
+void rom_bus_log_start(void) { log_start(WIFIROM_A_BASE_PIN + 17); }
+
+void rom_bus_log_all_start(void) {
+    gpio_init(WIFIROM_SPARE_PIN);   // an input with its pull-down: reads 0, so the log skips no read
+    gpio_pull_down(WIFIROM_SPARE_PIN);
+    log_start(WIFIROM_SPARE_PIN);
+}
+
 void rom_bus_log_stop(void) {
     pio_sm_set_enabled(PIO_ADDR, SM_LOG, false);
     pio_sm_clear_fifos(PIO_ADDR, SM_LOG);
+}
+
+void rom_bus_knock_start(void) {
+    uint off = (uint)rom_knock_program.origin;
+    pio_sm_config c = rom_knock_program_get_default_config(off);
+    sm_config_set_in_pins(&c, WIFIROM_A_BASE_PIN);
+    sm_config_set_jmp_pin(&c, WIFIROM_NOE_PIN);
+    sm_config_set_in_shift(&c, true, false, 32);   // right
+    pio_sm_init(PIO_ADDR, SM_LOG, off, &c);
+    pio_sm_put(PIO_ADDR, SM_LOG, RN_K0);           // X = the knock's first address
+    pio_sm_exec(PIO_ADDR, SM_LOG, pio_encode_pull(false, true));
+    pio_sm_exec(PIO_ADDR, SM_LOG, pio_encode_mov(pio_x, pio_osr));
+    pio_sm_set_enabled(PIO_ADDR, SM_LOG, true);
+}
+
+bool rom_bus_knocked(void) {
+    if (pio_sm_is_rx_fifo_empty(PIO_ADDR, SM_LOG)) return false;
+    pio_sm_clear_fifos(PIO_ADDR, SM_LOG);   // (a second knock meanwhile is the same knock)
+    return true;
 }
 
 uint32_t rom_bus_last_word_index(void) {

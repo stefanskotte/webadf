@@ -78,3 +78,34 @@ low:
 skip:
     wait 1 pin 0            ; /OE high again: one word per read
 .wrap
+
+; ---------------------------------------------------------------------------------------------
+; Knock watch, for romnet's sessions (romnet_proto.h): PIO1 SM2 while the OS runs and nothing else uses SM2. Pushes a
+; word only for two reads in a row at RN_K0 and then RN_K1 (= RN_K0's 18 bits reversed), so the CPU looks at one FIFO
+; flag and nothing else while the OS reads the ROM. Only reads pins.
+;   in base = A0 (GP18)    jmp pin = /OE (GP16)    in shift RIGHT, no autopush    X = RN_K0 (18 bits), loaded once
+; A first read lands in ISR bits 31..14, the "in null" moves it to 17..0 (all 32 bits shifted in: nothing older left);
+; a second read's 18 bits land in 31..14 again, the first's shifted out, so the reversed ISR has the second read's
+; address reversed in 17..0 and zeros above.
+.program rom_knock
+.origin 8
+.wrap_target
+top:
+    jmp pin top             ; /OE high: wait for a read
+    in pins, 18
+    in null, 14             ; its address in 17..0
+    mov y, isr
+    jmp x!=y hold           ; not K0
+hold1:
+    jmp pin second          ; K0: wait for /OE to go high...
+    jmp hold1
+second:
+    jmp pin second          ; ...and for the next read
+    in pins, 18
+    mov y, ::isr            ; its address, reversed
+    jmp x!=y hold           ; not K1
+    push noblock            ; the knock: tell the CPU
+hold:
+    jmp pin top             ; this read out, then the next
+    jmp hold
+.wrap

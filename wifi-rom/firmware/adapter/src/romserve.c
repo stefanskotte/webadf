@@ -28,6 +28,7 @@
 #include "led.h"
 #include "link.h"
 #include "fw_slot.h"
+#include "romnet.h"
 
 #ifndef ROMSERVE_SYS_KHZ
 #define ROMSERVE_SYS_KHZ 200000  // 150 ns /OE-to-data with the sync bypass (benchtest); faster buys nothing
@@ -57,6 +58,9 @@ void romswitch_busy_ms(const romswitch_t *s) {
     // key and vector windows are sub-millisecond. Otherwise the main loop buys, as ever.
     if (s->phase == ROMSWITCH_ARMED || s->phase == ROMSWITCH_MENU) fw_slot_buy_early(FW_RAM);
 }
+
+// The housekeeping a romnet session does every ms (romnet_session): as the follow loops' (romswitch_busy_ms).
+static void net_busy(void) { romswitch_busy_ms(SW_RAM); }
 
 int main(void) {
     // First of all: which slot runs, and a staged update to take. The firmware slots' state lives in the USB
@@ -112,7 +116,13 @@ int main(void) {
         // The loop's idle half-millisecond, with the link polled all through it: a frame is answered within
         // microseconds, not up to 0.5 ms later (twice per exchange: the request, then the read of the answer), which
         // was most of the link's time per frame (romnet phase 2).
-        for (uint32_t t0 = time_us_32(); time_us_32() - t0 < 500;) link_poll();
+        for (uint32_t t0 = time_us_32(); time_us_32() - t0 < 500;) {
+            link_poll();
+            // romnet: a knock (rom_bus.h; the state machine watches for it): a driver wants a session. Taken only with an
+            // image served in phase 0 in a 16-bit role; otherwise dropped (its driver times out and says so).
+            if (serving && rom_bus_knocked() && sw.phase == ROMSWITCH_IDLE && sw.current >= 0 && !rom_role_is_32(rom_role()))
+                romnet_session(&sw.entries[sw.current], net_busy);
+        }
         if (now - report_at < 2000000u) continue;
         report_at = now;
         link_log_quiet(true);

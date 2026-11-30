@@ -1998,7 +1998,7 @@ static void t_link_once_upload(void) {
     setup(70, -1);
     link_init(&lb, &sw);
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 8);   // HELLO: protocol 8 (3: once images; 6: FW_*; 7: staged; 8: LINKTEST)
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 9);   // HELLO: protocol 9 (3: once images; 6: FW_*; 7: staged; 8: LINKTEST; 9: NET)
     for (int i = 0; i < 3; i++) make_payload(extra[i], K256, 40, (uint16_t)(70 + i), 700u + (unsigned)i);
     int idx = -1, cnt = 0;
     bool once = false;
@@ -2118,7 +2118,7 @@ static uint32_t le32_at(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16
 // NUL) is as before, and never exactly 8 bytes after the NUL (a proto-4 main board's want).
 static int hello(uint32_t *a, uint32_t *b) {
     uint32_t n;
-    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 8);
+    CHECK(link_call((uint8_t[]){0x01}, 1, &n) == 0 && lb.tx[4] == 9);
     const uint8_t *p = lb.tx + 4;
     size_t fl = strlen((const char *)p + 26);
     CHECK(fl > 9 && !memcmp(p + 26, "romserve ", 9));

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "romnet.h"
 #include "romswitch.h"
 
 struct fw_slot;   // fw_slot.h
@@ -32,7 +33,21 @@ typedef struct {
     struct fw_slot *fw;           // link_fw_init: the firmware slots (FW_*, HELLO's slot), or NULL
     // LINKTEST (link_test.h): the sink's next sequence number and its counters since RESET
     uint32_t lt_expected, lt_bytes, lt_crc, lt_gaps, lt_dups, lt_sourced;
+    // romnet phase 3: a session's state (romnet.h), and a NET POLL whose answer waits (link_net_answer)
+    romnet_t net;
+    bool deferred;
 } link_buf_t;
+
+// romnet's frames in the link's own buffers (romnet.h):
+romnet_t *link_net(void);
+// Where an UP frame's data goes: the send buffer, as the payload of the next NET POLL's answer (USB RAM: byte-wise).
+uint8_t *link_net_up(void);
+// The waiting NET POLL's DOWN frame: its data (*len bytes, then its CRC, little-endian) and *seq, in the receive buffer.
+const uint8_t *link_net_down(uint32_t *len, uint8_t *seq);
+// Answers the waiting NET POLL now (with romnet_t's down_done/down_ok, and an UP frame if one is held).
+void link_net_answer(void);
+// True while an answer is being read (the send buffer is the DMA's).
+bool link_responding(void);
 
 void link_init(link_buf_t *b, romswitch_t *sw);
 // The firmware slots' state (fw_slot.h), for FW_* and HELLO's slot, after link_init. Without it FW_* answer "unknown

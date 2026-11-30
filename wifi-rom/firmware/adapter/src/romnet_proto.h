@@ -1,0 +1,122 @@
+#pragma once
+/*
+ * romnet phase 3: the transport under a running AmigaOS (docs/superpowers/specs/2026-11-30-romnet-design.md, "Phase 3").
+ * What the Amiga side (a driver; for now romnettest, firmware/romnet/) and the adapter (romnet.c) agree on. Plain
+ * #defines and one inline function, so the Amiga's C includes it too. Word indices are A0-A17 (the ROM space's byte
+ * offset / 2); the 68000 reads $F80000 + 2 * index.
+ *
+ * A SESSION, all of it under Disable() with the driver's code in RAM (so the only ROM reads are the driver's own):
+ *   1. KNOCK: two reads in a row, RN_K0 then RN_K1 (nothing between them). PIO1 SM2 watches for exactly that pair
+ *      while the OS runs (rom_bus.pio rom_knock), at no cost to the CPU.
+ *   2. Wait RN_KNOCK_WAIT_US (a delay loop in RAM: no ROM reads), then UNLOCK: RN_K2..RN_K7, six reads in a row. The
+ *      adapter, woken by the knock, logs every read now and opens only if these six are the first six, with no other
+ *      read between them.
+ *   3. Poll the overlay's STATUS (RN_OV_STATUS) and its check word (RN_OV_CHECK, ~STATUS) until RN_ST_OPEN. Before the
+ *      session the overlay is the image's words (padding: nothing reads them).
+ *   4. Any number of UP and DOWN exchanges, then LOCK: read RN_SAY_LOCK, and poll STATUS until it reads the image's own
+ *      word again (the driver read it before the knock); then Enable().
+ * UP (a frame Amiga -> main board): read RN_SAY_UPREQ, poll for RN_ST_UPGO (or RN_ST_BUSY: the last one isn't out on
+ *   the link yet; ask again). Then the frame as reads of the send window, RN_WIN + v for each 16-bit v: useq (low 8
+ *   bits), len (bytes, <= RN_MTU), the data as big-endian words (the last byte padded with 0), the CRC-32 of [useq
+ *   byte, data] as two words (high first); then RN_SAY_UPEND, and poll for RN_ST_UPOK + useq (taken) or RN_ST_UPBAD +
+ *   useq (its CRC or length didn't check: send it again).
+ * DOWN (a frame main board -> Amiga): read RN_SAY_DOWNREQ, poll for RN_ST_DOWN + 0 (piece 0 is in) or RN_ST_NODOWN
+ *   (none came in RN_DOWN_WAIT_US). A piece: RN_OV_COUNT words of data at RN_OV_DATA. The pieces together are: dseq
+ *   (one word, low 8 bits), dlen (one word), the data (big-endian words), the CRC-32 of [dseq byte, data] (two words).
+ *   After piece p, read RN_SAY_NEXT0 + (p & 1); poll for RN_ST_DOWN + p + 1. After the last, RN_SAY_DOWNOK (the CRC
+ *   checked) or RN_SAY_DOWNBAD; the main board learns which (it sends a frame again until delivered).
+ * RESULT (for the adapter's log): RN_SAY_RESULT, then three send-window reads: frames tried, frames echoed right,
+ *   frames wrong (each up to 65535).
+ * Anything else read while a session is open (an interrupt's code, a crash's handler, a reset's vector fetch) ends it
+ * at once: the overlay goes back to the image's words. So does RN_IDLE_US with no read at all, or RN_SESSION_MAX_US.
+ */
+#define RN_K0          0x0A5C3u   // the knock: these two reads in a row (RN_K1 is RN_K0's 18 bits reversed, which the
+#define RN_K1          0x30E94u   // state machine checks with one mov)
+#define RN_K2          0x33061u   // the unlock: these six in a row, after the knock
+#define RN_K3          0x24F97u
+#define RN_K4          0x34DAEu
+#define RN_K5          0x05680u
+#define RN_K6          0x31082u
+#define RN_K7          0x029B4u
+#define RN_KNOCK_WAIT_US 2000     // the driver's wait between the knock and the unlock
+#define RN_UNLOCK_US     20000    // the adapter's: the unlock must come within this of the knock
+
+#define RN_WIN         0x10000u   // the send window, word index (64 K words, A16 = 1, A17 = 0: the phase-1 spike's)
+#define RN_SAY         0x0FE00u   // the say words: RN_SAY + code
+#define RN_SAY_UPREQ   1
+#define RN_SAY_UPEND   2
+#define RN_SAY_DOWNREQ 3
+#define RN_SAY_NEXT0   4          // + (piece & 1)
+#define RN_SAY_DOWNOK  6
+#define RN_SAY_DOWNBAD 7
+#define RN_SAY_LOCK    8
+#define RN_SAY_RESULT  9
+#define RN_SAY_COUNT   16
+
+// The overlay (the only words the session changes), found the same way by both sides (rn_overlay below).
+#define RN_OV_STATUS   0          // word offsets in it
+#define RN_OV_CHECK    1          // ~STATUS while it is the adapter's
+#define RN_OV_COUNT    2          // data words in this piece
+#define RN_OV_DATA     3
+#define RN_OV_MIN      16         // fewer words of padding than this: no session on this image
+#define RN_OV_MAX      256
+
+#define RN_ST_OPEN     0x5201u
+#define RN_ST_UPGO     0x5202u
+#define RN_ST_BUSY     0x5203u
+#define RN_ST_NODOWN   0x5204u
+#define RN_ST_UPOK     0x5300u    // + useq
+#define RN_ST_UPBAD    0x5400u    // + useq
+#define RN_ST_DOWN     0x5600u    // + piece (low 8 bits)
+
+#define RN_MTU         576        // a frame's data, at most: it goes on the link in one answer (link.h LINK_TX_MAX 600)
+#define RN_DOWN_WAIT_US 30000     // DOWNREQ: how long the adapter waits for the main board's frame
+#define RN_IDLE_US     50000      // a session with no read this long has lost its driver (or the Amiga was reset)
+#define RN_SESSION_MAX_US 1000000
+
+/*
+ * The overlay: where the session's status words and the down pieces go. Only words nothing reads while the OS runs:
+ *   - a 256 KB image (mirrored in the 512 KB space): RN_OV_MIRROR..+RN_OV_MAX in the half the CPU never runs (the
+ *     image runs at $FC0000, A17 = 1; its copy at $F80000 is read only at a reset's vector fetch, words 0-3);
+ *   - a 512 KB image: the run of 0xFFFF padding that ends at most two words before the ROM's checksum (word 0x3FFF4,
+ *     byte $7FFE8), its last min(run, RN_OV_MAX) words, if the run is RN_OV_MIN or more. (3.1 A1200: 42 words; 3.1
+ *     A4000 2628; 3.2 7098; 2.0 A500 1138.) Shorter: no session (the adapter never opens; the driver says why).
+ * word(i) reads word i of the image as the 68000 sees it. Returns the overlay's first word index and *n its length, or
+ * 0 with *n 0 for none.
+ */
+#define RN_OV_MIRROR   0x08000u
+#define RN_CHECKSUM_W  0x3FFF4u
+static inline unsigned long rn_overlay(unsigned (*word)(void *ctx, unsigned long i), void *ctx, int is256,
+                                       unsigned *n) {
+    *n = 0;
+    if (is256) { *n = RN_OV_MAX; return RN_OV_MIRROR; }
+    unsigned long end = RN_CHECKSUM_W;   // one past the run's last word
+    for (int skip = 0; skip < 2 && word(ctx, end - 1) != 0xFFFFu; skip++) end--;
+    unsigned long i = end;
+    while (i > RN_CHECKSUM_W - 0x4000u && word(ctx, i - 1) == 0xFFFFu && end - i < RN_OV_MAX) i--;
+    if (end - i < RN_OV_MIN) return 0;
+    *n = (unsigned)(end - i);
+    return i;
+}
+
+/*
+ * The link's side (adapter link.c, proto 9): NET 0x19, between the main board and the adapter, little-endian.
+ *   0x19 1 POLL uack u8, dlen u16 [, dseq u8, data[dlen], crc u32 (CRC-32 of dseq and data)]
+ *      uack: the next UP sequence number the main board wants (it has every one before): the adapter drops the UP frame
+ *      it holds once uack is past it. dlen not 0: a DOWN frame for the Amiga, taken only while a session is open and
+ *      no other DOWN waits (else answered at once with RN_NF_REFUSED); taken, the answer waits until the Amiga has it
+ *      (RN_NF_DELIVERED) or the session has ended without it (RN_NF_REFUSED): a few ms.
+ *      -> flags u8 (RN_NF_*), useq u8, ulen u16, then with RN_NF_UP data[ulen] and crc u32 (CRC-32 of useq and data,
+ *         the Amiga's own, checked by the adapter).
+ *   0x19 2 STATS -> knocks, sessions, ups, upbad, downs, downbad, strays (u32 each), state u8, end u8
+ * Other commands answer BUSY while an UP frame is held or a session is open (their answers would go where the UP frame
+ * is being written): a few ms at a time while a driver runs.
+ */
+#define RN_LINK_CMD    0x19
+#define RN_LINK_POLL   1
+#define RN_LINK_STATS  2
+#define RN_NF_OPEN      0x01   // a session is open
+#define RN_NF_UP        0x02   // an UP frame follows
+#define RN_NF_DELIVERED 0x04   // the DOWN frame sent went to the Amiga, checked
+#define RN_NF_REFUSED   0x08   // ... didn't (no session, another waits, its CRC, the Amiga's check): send it again
+#define RN_NF_WANTED    0x10   // the Amiga is waiting for a DOWN frame

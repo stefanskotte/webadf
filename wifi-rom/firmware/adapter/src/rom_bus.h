@@ -95,4 +95,11 @@ uint32_t rom_bus_last_word_index(void);  // the last word the DMA fetched (A0-A1
 #define ROM_BUS_LOG_HALF     0x20000u   // word index: the log takes reads below this (A17 = 0) only
 void rom_bus_log_start(void);
 void rom_bus_log_stop(void);
+// The same log of every read, whatever the half (romnet's session: the driver runs from RAM, so they are all its own).
+void rom_bus_log_all_start(void);
+// romnet's knock watch (romnet_proto.h; rom_bus.pio rom_knock) on the same state machine, while nothing logs: started
+// at rom_bus_start and after every log. rom_bus_knocked: true once for a knock seen (two reads in a row, RN_K0 then
+// RN_K1). Costs the CPU one register read.
+void rom_bus_knock_start(void);
+bool rom_bus_knocked(void);
 // (Drained straight from PIO1's registers, in romswitch.c: its FSTAT RX-empty bit for SM2, then RXF2.)

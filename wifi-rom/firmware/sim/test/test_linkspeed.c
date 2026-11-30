@@ -167,7 +167,7 @@ static void t_adapter_refuses_bad_frames(void) {
     CHECK(xfer(&w, (const uint8_t[]){0x18, 9}, 2, ans, sizeof ans, &got) == LINK_E_ARGS);
     CHECK(xfer(&w, (const uint8_t[]){0x18, 1, 0, 0, 0, 0, 4, 0, 1, 2}, 10, ans, sizeof ans, &got) == LINK_E_ARGS);   // short
     CHECK(xfer(&w, (const uint8_t[]){0x18, 2, 0, 0, 0, 0, 0x45, 0x02}, 8, ans, sizeof ans, &got) == LINK_E_ARGS);    // 581
-    CHECK(xfer(&w, (const uint8_t[]){0x01}, 1, ans, sizeof ans, &got) == LINK_OK && ans[0] == 8);   // HELLO: proto 8
+    CHECK(xfer(&w, (const uint8_t[]){0x01}, 1, ans, sizeof ans, &got) == LINK_OK && ans[0] == 9);   // HELLO: proto 9 (8: LINKTEST)
 }
 
 int main(void) {
@@ -178,7 +178,7 @@ int main(void) {
         {"linktest: answers lost: sent again, the sink says DUP, taken once", t_answers_lost},
         {"linktest: bytes damaged either way, a frame from the wrong place", t_damaged},
         {"linktest: the sink starting over (resync); an adapter that never answers", t_resync},
-        {"linktest: malformed frames refused; HELLO says proto 8", t_adapter_refuses_bad_frames},
+        {"linktest: malformed frames refused; HELLO says proto 9", t_adapter_refuses_bad_frames},
     };
     return run_tests(tests, sizeof tests / sizeof tests[0]);
 }

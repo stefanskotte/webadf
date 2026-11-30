@@ -14,7 +14,7 @@ test_%: test_%.c $(COMMON) $(DEPS)
 
 # The boot menu's program protocol (menu_run.c) through romswitch.c's trap and hand-over, with a C model of menu.S
 # and of the banner's keys; and the link (link.c, on stand-ins for DMA/SPI/GPIO: linkstub/) answering meanwhile.
-MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/netspike.c $(SRC)/link.c
+MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/netspike.c $(SRC)/romnet.c $(SRC)/link.c
 test_menu_run: test_menu_run.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
@@ -28,6 +28,16 @@ test_netspike: test_netspike.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SR
 MB := ../../mainboard/src
 test_linkspeed: test_linkspeed.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(MB)/link_stream.c $(MB)/link_stream.h $(MB)/adapter_link.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -I$(MB) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(MB)/link_stream.c $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
+
+# romnet phase 3: the knock watch (on an emulator of the words pioasm makes of rom_knock: when the adapter's build has
+# made rom_bus.pio.h, its words must be the test's), the session, link.c's NET.
+PIOH := ../../adapter/build/rom_bus.pio.h
+test_romnet: test_romnet.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
+	@if [ -f $(PIOH) ]; then \
+	  want=$$(awk '/rom_knock_program_instructions/,/};/' $(PIOH) | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
+	  have=$$(awk '/KNOCK\[\] =/,/};/' test_romnet.c | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
+	  [ "$$want" = "$$have" ] || { echo "test_romnet.c's KNOCK[] is not rom_bus.pio's rom_knock: $$want"; exit 1; }; fi
+	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
 # The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.
 test_fw: test_fw.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_slot.h $(SRC)/fw_sha256.c $(SRC)/fw_sha256.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)

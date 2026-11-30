@@ -126,6 +126,10 @@
  *   A proto-8 adapter answers in tens of microseconds between frames (romserve's main loop polls the link all through
  *   its idle half-millisecond), and takes the link's clock up to LINK_SCK_MAX_HZ: the SPI slave needs clk_peri (here
  *   clk_sys, 200 MHz) at least 12 times SCK. The main board stays at 1 MHz for adapters before proto 8.
+ * Proto 9 (romnet phase 3, the transport under a running OS): 0x19 NET, romnet_proto.h has the frames. A NET POLL
+ * carrying a DOWN frame for a session that is open is answered only once the Amiga has it (a few ms): the frame stays in
+ * the receive buffer meanwhile, and goes to the Amiga a piece at a time. While an UP frame waits in the send buffer, or
+ * a session is open, every other command answers BUSY (7), its answer only the 4-byte head: the frame isn't touched.
  * Status: 0 ok, 1 unknown command, 2 bad arguments, 3 no space, 4 CRC mismatch, 5 out of order,
  * 6 flash write failed, 7 busy (compacting, or the banner / boot menu: ask again later).
  *
@@ -187,12 +191,13 @@
 #endif
 
 #define LINK_SPI spi1
-#define PROTO 8   // 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
+#define PROTO 9   // 9: NET (romnet phase 3: romnet_proto.h); 3: WRITE_BEGIN's flags (once images), LIST's flag bit 2; 4: HELLO's want (the boot menu's fetch);
                   // 5: the want's kind (a fetch, or a page of the ROM: library: LIB_PAGE); 6: FW_*, HELLO's slot;
                   // 7: a staged image taken at the next power-on (HELLO fw bits 4-5, FW_INFO; FW_BEGIN drops a stale
                   // ROM upload); 8: LINKTEST, and the link taken up to LINK_SCK_MAX_HZ
 
 enum { ST_OK, ST_UNKNOWN, ST_ARGS, ST_SPACE, ST_CRC, ST_ORDER, ST_FLASH, ST_BUSY };
+#define ST_DEFER 0x80   // (internal) the answer waits: link_net_answer sends it
 
 // A response is [len u16][cmd][status] + payload in L->tx: the largest payloads must fit.
 #define TX_HEAD 4
@@ -201,6 +206,8 @@ _Static_assert(TX_HEAD + ROM_READ_MAX <= LINK_TX_MAX, "a READ answer of ROM_READ
 #define MENU_PIECE 512u   // MENU_SET's and MENU_GET's data per frame
 _Static_assert(TX_HEAD + 2 + MENU_PIECE <= LINK_TX_MAX, "a MENU_GET answer must fit in LINK_TX_MAX");
 _Static_assert(1 + 4 + MENU_PIECE <= LINK_RX_MAX, "a MENU_SET request must fit in LINK_RX_MAX");
+_Static_assert(TX_HEAD + 4 + RN_MTU + 4 <= LINK_TX_MAX && 1 + 4 + 1 + RN_MTU + 4 <= LINK_RX_MAX,
+               "a NET frame either way must fit the link's buffers");
 _Static_assert(LT_SINK_FRAME(LT_SINK_MAX) <= LINK_RX_MAX && TX_HEAD + LT_SOURCE_ANSWER(LT_SOURCE_MAX) <= LINK_TX_MAX,
                "LINKTEST's largest frames must fit the link's buffers");
 
@@ -442,12 +449,14 @@ static bool fetch_write(uint8_t cmd, const uint8_t *a, uint32_t na) {
 }
 
 static int handle_cmd(uint32_t n, uint32_t *plen, bool busy);
+static uint32_t net_answer(void);
 
 // Handles request rx[0..n) and leaves the response payload at tx+4; returns status, *plen = payload bytes.
 static int handle(uint32_t n, uint32_t *plen) {
     uint8_t cmd = L->rx[0];
     bool busy = romswitch_banner_up(SW), fetching = busy && fetch_write(cmd, L->rx + 1, n - 1);
     if (busy && busy_refused(cmd) && !fetching) return ST_BUSY;
+    if ((L->net.up_held || L->net.state != RS_NONE) && cmd != RN_LINK_CMD) return ST_BUSY;   // (romnet: see the top)
     int st = handle_cmd(n, plen, busy);
     if (fetching) {   // the menu's fetch: its progress, its failure, its image
         menu_run_t *r = menu_now();
@@ -817,6 +826,36 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         break;
     }
 #endif
+    case RN_LINK_CMD: {   // NET op ... (romnet_proto.h; proto 9)
+        romnet_t *r = &L->net;
+        if (na < 1) return ST_ARGS;
+        if (a[0] == RN_LINK_STATS) {
+            if (r->up_held) return ST_BUSY;   // (its answer would go over the frame)
+            const uint32_t v[7] = {r->knocks, r->sessions, r->ups, r->upbad, r->downs, r->downbad, r->strays};
+            for (int i = 0; i < 7; i++) p = put32(p, v[i]);
+            *(volatile uint8_t *)p++ = r->state;
+            *(volatile uint8_t *)p++ = r->end;
+            break;
+        }
+        if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;
+        uint32_t dlen = get16(a + 2);
+        if (dlen && (dlen > RN_MTU || na != 4 + 1 + dlen + 4)) return ST_ARGS;
+        if (!dlen && na != 4) return ST_ARGS;
+        if (r->up_held && a[1] == (uint8_t)(r->up_seq + 1)) r->up_held = false;   // the main board has it
+        r->down_done = false;
+        if (dlen) {
+            bool good = frame_crc(a + 4, 1 + dlen) == get32(a + 5 + dlen);
+            if (good && r->state >= RS_OPEN && !r->down_in) {
+                r->down_in = true;
+                romnet_down_arrived(r);
+                return ST_DEFER;
+            }
+            r->down_done = true;   // refused, answered now
+            r->down_ok = false;
+        }
+        *plen = net_answer();
+        return ST_OK;
+    }
     case LT_CMD: {   // LINKTEST op ... (link_test.h; proto 8)
         if (na < 1) return ST_ARGS;
         if (a[0] == LT_RESET) {
@@ -872,8 +911,54 @@ static stdio_driver_t log_driver = {.out_chars = log_out};
 
 void link_log_init(void) { stdio_set_driver_enabled(&log_driver, true); }
 
+// The NET POLL answer's payload (romnet_proto.h), at tx + 4: flags, useq, ulen, and the UP frame held, if any (its data
+// is in place already, written there as the Amiga read it out: only its head and CRC go in now).
+static uint32_t net_answer(void) {
+    romnet_t *r = &L->net;
+    volatile uint8_t *o = L->tx + 4;
+    uint8_t f = (r->state >= RS_OPEN ? RN_NF_OPEN : 0) | (r->up_held ? RN_NF_UP : 0) | (r->state == RS_DOWNWAIT ? RN_NF_WANTED : 0);
+    if (r->down_done) f |= r->down_ok ? RN_NF_DELIVERED : RN_NF_REFUSED;
+    o[0] = f;
+    o[1] = r->up_seq;
+    uint32_t ulen = r->up_held ? r->up_len : 0;
+    o[2] = (uint8_t)ulen;
+    o[3] = (uint8_t)(ulen >> 8);
+    if (!r->up_held) return 4;
+    put32(L->tx + 8 + ulen, r->up_crc);
+    return 4 + ulen + 4;
+}
+
+romnet_t *link_net(void) { return &L->net; }
+uint8_t *link_net_up(void) { return L->tx + 8; }
+bool link_responding(void) { return responding; }
+const uint8_t *link_net_down(uint32_t *len, uint8_t *seq) {
+    *len = get16(L->rx + 3);
+    *seq = *(volatile uint8_t *)(L->rx + 5);
+    return L->rx + 6;
+}
+
+// The answer, loaded: READY. (st, plen: as handle's.)
+static void respond(int st, uint32_t plen) {
+    if (st != ST_OK) { L->errors++; plen = 0; }
+    uint32_t len = 2 + plen;   // cmd, status, payload
+    L->tx[0] = (uint8_t)len;
+    L->tx[1] = (uint8_t)(len >> 8);
+    L->tx[2] = L->rx[0];
+    L->tx[3] = (uint8_t)st;
+    arm_rx();                  // the response read clocks bytes in too: catch them to see it end
+    arm_tx(2 + len);
+    responding = true;
+    gpio_put(WIFIROM_LINK_READY_PIN, 1);
+}
+
+void link_net_answer(void) {
+    if (!L->deferred) return;
+    L->deferred = false;
+    respond(ST_OK, net_answer());
+}
+
 void link_poll(void) {
-    if (rx_dma < 0) return;
+    if (rx_dma < 0 || L->deferred) return;   // (a NET POLL waits for its answer: link_net_answer)
     uint32_t n = rx_count();
     if (n == 0 || !gpio_get(WIFIROM_LINK_NCS_PIN)) return;   // nothing yet, or the transaction is still going
     if (responding) {   // the main board has read the response
@@ -886,14 +971,6 @@ void link_poll(void) {
     L->frames++;
     uint32_t plen = 0;
     int st = handle(n, &plen);
-    if (st != ST_OK) { L->errors++; plen = 0; }
-    uint32_t len = 2 + plen;   // cmd, status, payload
-    L->tx[0] = (uint8_t)len;
-    L->tx[1] = (uint8_t)(len >> 8);
-    L->tx[2] = L->rx[0];
-    L->tx[3] = (uint8_t)st;
-    arm_rx();                  // the response read clocks bytes in too: catch them to see it end
-    arm_tx(2 + len);
-    responding = true;
-    gpio_put(WIFIROM_LINK_READY_PIN, 1);
+    if (st == ST_DEFER) { L->deferred = true; return; }
+    respond(st, plen);
 }

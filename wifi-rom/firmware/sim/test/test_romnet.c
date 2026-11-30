@@ -1,0 +1,508 @@
+// romnet phase 3, the transport under a running OS (romnet.c, link.c's NET, rom_bus.pio's rom_knock): the knock watch
+// as the state machine runs it (a small PIO emulator over its assembled words), against near misses and Kickstart-like
+// read streams; the unlock; a session with a C model of the driver (UP and DOWN frames, the link's NET POLL from a C
+// model of the main board, its answer deferred); the overlay put back byte for byte however a session ends (LOCK, a
+// stray read, a reset's vector fetch, silence); the overlay's place in 512 KB and 256 KB images, and none.
+// Run: make -C wifi-rom/firmware/sim/test
+#include <stdlib.h>
+#include <string.h>
+#include "crc32.h"
+#include "flash_host.h"
+#include "harness.h"
+#include "link.h"
+#include "linkstub/link_stub.h"
+#include "rom_bus.h"
+#include "romnet.h"
+#include "romswitch.h"
+
+static uint16_t table[ROM_TABLE_WORDS];
+uint16_t *wifirom_sim_table = table;
+int wifirom_sim_role_cache = -1;
+static uint64_t now_us;
+uint64_t time_us_64(void) { return now_us; }
+uint32_t wifirom_sim_fine_us(void) { return (uint32_t)now_us; }
+void wifirom_sim_menu_event(int ev) { (void)ev; }
+uint32_t rom_bus_reads(void) { return 0; }
+uint32_t rom_bus_last_word_index(void) { return 0; }
+uint32_t rom_bus_late(void) { return 0; }
+void fw_hw_watchdog_start(uint32_t ms) { (void)ms; }
+void fw_hw_watchdog_feed(void) {}
+void fw_hw_watchdog_stop(void) {}
+int fw_hw_reboot_flash_update(uint32_t off, uint32_t ms) { (void)off; (void)ms; return 0; }
+static link_buf_t lb;
+link_stub_dma_t link_stub_dma;
+bool link_stub_ncs = true, link_stub_ready;
+static romswitch_t sw;
+
+// ---- rom_knock, as PIO1 SM2 runs it: the words pioasm makes of it (adapter build/rom_bus.pio.h, checked by the
+// Makefile when that header is there), on a small emulator of the instructions they use.
+
+static const uint16_t KNOCK[] = {0x00c0, 0x4012, 0x406e, 0xa046, 0x00ac, 0x00c7, 0x0005, 0x00c7,
+                                 0x4012, 0xa056, 0x00ac, 0x8000, 0x00c0, 0x000c};
+#define KN (sizeof KNOCK / sizeof KNOCK[0])
+
+typedef struct { uint32_t x, y, isr; unsigned pc, pushes; } pio_t;
+
+static uint32_t rev32(uint32_t v) { uint32_t r = 0; for (int i = 0; i < 32; i++) r |= (v >> i & 1u) << (31 - i); return r; }
+
+// One cycle: /OE (the jmp pin), the address (in base A0, 18 bits). Only the instructions rom_knock has.
+static void pio_step(pio_t *p, bool oe_high, uint32_t addr) {
+    uint16_t in = KNOCK[p->pc];
+    unsigned op = in >> 13, a = in & 0x1f, next = (p->pc + 1) % KN;
+    if (op == 0) {   // jmp cond, addr
+        unsigned cond = in >> 5 & 7;
+        bool take = cond == 0 || (cond == 5 && p->x != p->y) || (cond == 6 && oe_high);
+        if (cond != 0 && cond != 5 && cond != 6) abort();
+        p->pc = take ? a : next;
+        return;
+    }
+    if (op == 2) {   // in src, n: shift right, the data into the top
+        unsigned src = in >> 5 & 7, n = a ? a : 32;
+        uint32_t d = src == 0 ? addr & ((1u << n) - 1) : src == 3 ? 0 : (abort(), 0);
+        p->isr = (n == 32 ? 0 : p->isr >> n) | d << (32 - n);
+    } else if (op == 5) {   // mov y, isr / ::isr
+        unsigned dst = in >> 5 & 7, mop = in >> 3 & 3, src = in & 7;
+        if (dst != 2 || src != 6) abort();
+        p->y = mop == 2 ? rev32(p->isr) : p->isr;
+    } else if (op == 4) {   // push noblock
+        p->pushes++;
+        p->isr = 0;
+    } else {
+        abort();
+    }
+    p->pc = next;
+}
+
+// A read at word idx: /OE low for 12 cycles, then high for 12 (the state machine runs at 200 MHz, a read lasts ~250 ns).
+static void pio_read(pio_t *p, uint32_t idx) {
+    for (int c = 0; c < 12; c++) pio_step(p, false, idx);
+    for (int c = 0; c < 12; c++) pio_step(p, true, idx);
+}
+
+static pio_t knock_new(void) { pio_t p = {.x = RN_K0}; return p; }
+
+// ---- the bus: the driver's reads, as the adapter sees them
+
+static romnet_t *R;
+static const rom_entry_t *E;
+static pio_t knock;
+static bool session_open_now(void) { return R->state != RS_NONE; }
+
+// A read: the word the 68000 gets, and the adapter's side of it: the knock watch while no session runs (then the
+// session from the knock on, as romserve.c starts it), the session's reads otherwise.
+static uint16_t rd(uint32_t idx) {
+    now_us += 1;
+    uint16_t w = table[idx];
+    if (session_open_now()) { romnet_read(R, E, idx, (uint32_t)now_us); return w; }
+    unsigned before = knock.pushes;
+    pio_read(&knock, idx);
+    if (knock.pushes != before) romnet_knock(R, E, (uint32_t)now_us);
+    return w;
+}
+static void wait_us(uint32_t us) { now_us += us; romnet_poll(R, E, (uint32_t)now_us); }
+
+static uint8_t img512[K256 * 2], img512n[K256 * 2], img256[K256];
+
+static void make512(uint8_t *p, unsigned seed, unsigned pad) {
+    make_payload(p, 2 * K256, 40, 68, seed);
+    for (unsigned i = 0; i < 8; i++) p[2 * RN_CHECKSUM_W - 2 * 8 + 2 * i] = 0x4e, p[2 * RN_CHECKSUM_W - 2 * 8 + 2 * i + 1] = 0x71;
+    for (unsigned i = 0; i < pad; i++) p[2 * (RN_CHECKSUM_W - 1 - i)] = p[2 * (RN_CHECKSUM_W - 1 - i) + 1] = 0xff;
+}
+
+// Three images: 0 a 512 KB one with 100 words of padding before its checksum, 1 one with 10 (no overlay), 2 a 256 KB.
+static void setup(int serve) {
+    host_reset_flash();
+    memset(table, 0x5a, sizeof table);
+    now_us = 1000000;
+    make512(img512, 1, 100);
+    make512(img512n, 2, 10);
+    make_payload(img256, K256, 34, 5, 3);
+    CHECK(host_add_image(img512, 2 * K256) != HOST_ADD_FAIL);
+    CHECK(host_add_image(img512n, 2 * K256) != HOST_ADD_FAIL);
+    CHECK(host_add_image(img256, K256) != HOST_ADD_FAIL);
+    CHECK(romswitch_init(&sw));
+    CHECK(sw.count == 3);
+    CHECK(romswitch_load(&sw, serve));
+    link_init(&lb, &sw);
+    R = link_net();
+    E = &sw.entries[serve];
+    knock = knock_new();
+}
+
+static bool image_whole(void) {
+    for (uint32_t w = 0; w < ROM_TABLE_WORDS; w++)
+        if (table[w] != rom_entry_word(E, w)) return false;
+    return true;
+}
+
+// ---- the driver (romnettest's transport, in C)
+
+static uint32_t OV;
+static unsigned OVN;
+
+static uint16_t status(void) {
+    uint16_t s = rd(OV + RN_OV_STATUS), c = rd(OV + RN_OV_CHECK);
+    return (uint16_t)~c == s ? s : 0;
+}
+// Polls STATUS until it is want (or want2), at most n times, calling tick between; returns what it read last.
+static uint16_t poll_for(uint16_t want, uint16_t want2, int n, void (*tick)(void)) {
+    uint16_t s = 0;
+    for (int t = 0; t < n; t++) {
+        s = status();
+        if (s == want || s == want2) return s;
+        if (tick) tick();
+        wait_us(2);
+    }
+    return s;
+}
+
+static const uint32_t KEYS[8] = {RN_K0, RN_K1, RN_K2, RN_K3, RN_K4, RN_K5, RN_K6, RN_K7};
+static uint16_t ov_image0;
+
+static bool open_session(void) {
+    unsigned n;
+    OV = romnet_overlay(E, &n);
+    OVN = n;
+    if (!OV) return false;
+    ov_image0 = rd(OV + RN_OV_STATUS);
+    rd(KEYS[0]);
+    rd(KEYS[1]);
+    wait_us(RN_KNOCK_WAIT_US);
+    for (int i = 2; i < 8; i++) rd(KEYS[i]);
+    return poll_for(RN_ST_OPEN, RN_ST_OPEN, 100, NULL) == RN_ST_OPEN;
+}
+
+// UP: the frame as window reads. Returns the status it ended with (UPOK/UPBAD + seq, BUSY, or 0).
+static int lose_word_at = -1;   // the adapter's log loses this data word (romnet_lost)
+static uint16_t up(uint8_t seq, const uint8_t *d, uint16_t len, bool bad_crc) {
+    rd(RN_SAY + RN_SAY_UPREQ);
+    uint16_t s = poll_for(RN_ST_UPGO, RN_ST_BUSY, 100, NULL);
+    if (s != RN_ST_UPGO) return s;
+    uint32_t crc = crc32_update(0, &seq, 1);
+    crc = crc32_update(crc, d, len);
+    if (bad_crc) crc ^= 1;
+    rd(RN_WIN + seq);
+    rd(RN_WIN + len);
+    for (uint32_t i = 0; i < (len + 1u) / 2; i++) {
+        uint16_t v = (uint16_t)(d[2 * i] << 8 | (2 * i + 1 < len ? d[2 * i + 1] : 0));
+        if ((int)i == lose_word_at) { now_us++; romnet_lost(R, 1); continue; }
+        rd(RN_WIN + v);
+    }
+    rd(RN_WIN + (crc >> 16));
+    rd(RN_WIN + (crc & 0xffff));
+    rd(RN_SAY + RN_SAY_UPEND);
+    return poll_for((uint16_t)(RN_ST_UPOK | seq), (uint16_t)(RN_ST_UPBAD | seq), 100, NULL);
+}
+
+// DOWN: asks, then the pieces. Returns the frame's length (-1: none came, -2: its CRC failed), its data in out.
+static void (*down_tick)(void);
+static int down(uint8_t *out, uint8_t *seq, bool spoil) {
+    rd(RN_SAY + RN_SAY_DOWNREQ);
+    uint16_t s = poll_for(RN_ST_DOWN, RN_ST_NODOWN, 40000, down_tick);
+    if (s != RN_ST_DOWN) return -1;
+    static uint16_t w[RN_MTU];
+    uint32_t n = 0, total = 0xffffffffu;
+    for (uint8_t p = 0;; p++) {
+        if (p && poll_for((uint16_t)(RN_ST_DOWN | p), 0xffff, 100, NULL) != (RN_ST_DOWN | p)) return -1;
+        uint16_t c = rd(OV + RN_OV_COUNT);
+        for (uint16_t i = 0; i < c && n < RN_MTU; i++) w[n++] = rd(OV + RN_OV_DATA + i);
+        if (n >= 2) total = 2 + (w[1] + 1u) / 2 + 2;
+        if (n >= total) break;
+        rd(RN_SAY + RN_SAY_NEXT0 + (p & 1));
+    }
+    uint32_t len = w[1];
+    *seq = (uint8_t)w[0];
+    for (uint32_t i = 0; i < len; i++) out[i] = (uint8_t)(i & 1 ? w[2 + i / 2] : w[2 + i / 2] >> 8);
+    uint32_t crc = crc32_update(0, seq, 1);
+    crc = crc32_update(crc, out, len);
+    uint32_t got = (uint32_t)w[2 + (len + 1) / 2] << 16 | w[2 + (len + 1) / 2 + 1];
+    bool ok = crc == got && !spoil;
+    rd(RN_SAY + (ok ? RN_SAY_DOWNOK : RN_SAY_DOWNBAD));
+    poll_for(RN_ST_OPEN, RN_ST_OPEN, 100, NULL);
+    return ok ? (int)len : -2;
+}
+
+static bool lock(void) {
+    rd(RN_SAY + RN_SAY_LOCK);
+    return rd(OV + RN_OV_STATUS) == ov_image0 && !session_open_now();
+}
+
+// ---- the main board, on the link (NET POLL)
+
+static int mb_deferred;
+static uint8_t mb_ans[LINK_TX_MAX];
+static uint32_t mb_alen;
+
+// Sends a NET POLL (with a DOWN frame if len >= 0). Returns 0 answered (mb_ans), 1 deferred (no READY yet).
+static int mb_poll(uint8_t uack, uint8_t dseq, const uint8_t *d, int len) {
+    uint8_t req[1 + 4 + 1 + RN_MTU + 4];
+    uint32_t n = 0;
+    req[n++] = RN_LINK_CMD;
+    req[n++] = RN_LINK_POLL;
+    req[n++] = uack;
+    uint16_t dl = len > 0 ? (uint16_t)len : 0;
+    req[n++] = (uint8_t)dl;
+    req[n++] = (uint8_t)(dl >> 8);
+    if (dl) {
+        req[n++] = dseq;
+        memcpy(req + n, d, dl);
+        n += dl;
+        uint32_t c = crc32_update(0, req + 5, 1u + dl);
+        for (int i = 0; i < 4; i++) req[n++] = (uint8_t)(c >> 8 * i);
+    }
+    memcpy(lb.rx, req, n);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - n;
+    link_poll();
+    if (!link_stub_ready) { mb_deferred = 1; return 1; }
+    mb_deferred = 0;
+    return 0;
+}
+// Reads the answer once READY is up. True if there was one.
+static bool mb_read(void) {
+    if (!link_stub_ready) return false;
+    uint32_t len = lb.tx[0] | lb.tx[1] << 8;
+    CHECK(lb.tx[2] == RN_LINK_CMD);
+    mb_alen = len - 2;
+    memcpy(mb_ans, lb.tx + 4, mb_alen);
+    int st = lb.tx[3];
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
+    link_poll();
+    mb_deferred = 0;
+    return st == 0;
+}
+
+static uint8_t pattern[RN_MTU];
+static void fill(uint8_t *p, unsigned n, unsigned seed) { for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(seed * 7 + i * 13 + (i >> 3)); }
+
+// ---- tests: the knock watch
+
+static unsigned knock_stream(const uint32_t *a, unsigned n) {
+    pio_t p = knock_new();
+    for (unsigned i = 0; i < n; i++) pio_read(&p, a[i]);
+    return p.pushes;
+}
+
+static void t_knock_words(void) {
+    uint32_t k1 = 0;
+    for (int i = 0; i < 18; i++) k1 |= (RN_K0 >> i & 1u) << (17 - i);
+    CHECK(k1 == RN_K1 && RN_K0 != RN_K1 && RN_K0 < 0x40000 && RN_K1 < 0x40000);
+    CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K1}, 2) == 1);
+    CHECK(knock_stream((const uint32_t[]){0x1234, RN_K0, RN_K1, 0x4321}, 4) == 1);
+    CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K0, RN_K1}, 3) == 0);       // (the second K0 ends the first try,
+                                                                                //  it doesn't start one: send it once)
+    CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K1, RN_K0, RN_K1}, 4) == 2);
+}
+
+static void t_knock_near_misses(void) {
+    // K1 first; K0 with a read between; one bit off either way; K0 twice; K1 twice; the reverse of each
+    CHECK(knock_stream((const uint32_t[]){RN_K1, RN_K0}, 2) == 0);
+    CHECK(knock_stream((const uint32_t[]){RN_K0, 0x00400, RN_K1}, 3) == 0);
+    for (int b = 0; b < 18; b++) {
+        CHECK(knock_stream((const uint32_t[]){RN_K0 ^ (1u << b), RN_K1}, 2) == 0);
+        CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K1 ^ (1u << b)}, 2) == 0);
+    }
+    CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K0}, 2) == 0);
+    CHECK(knock_stream((const uint32_t[]){RN_K1, RN_K1}, 2) == 0);
+    CHECK(knock_stream((const uint32_t[]){RN_K0, RN_K0 + 1}, 2) == 0);   // a fetch on from K0
+}
+
+static void t_knock_kickstart_streams(void) {
+    // What the OS makes of the ROM: fetches running on from anywhere (K0's neighbourhood too), jumps, data reads in
+    // tables, a loop polling K0 itself: never the pair.
+    pio_t p = knock_new();
+    srand(11);
+    uint32_t pc = RN_K0 - 40;
+    for (int i = 0; i < 400000; i++) {
+        int r = rand() % 100;
+        if (r < 70) pc = (pc + 1) & 0x3ffff;                       // the next fetch
+        else if (r < 85) pc = (uint32_t)rand() & 0x3ffff;          // a branch, a jsr
+        else { pio_read(&p, (uint32_t)rand() & 0x3ffff); continue; }   // a data read
+        pio_read(&p, pc);
+    }
+    for (int i = 0; i < 1000; i++) { pio_read(&p, RN_K0); pio_read(&p, RN_K0 + 1); }   // code at K0, looping
+    for (int i = 0; i < 1000; i++) { pio_read(&p, RN_K1 - 1); pio_read(&p, RN_K1); }   // and at K1
+    for (uint32_t a = 0; a < 0x40000; a++) pio_read(&p, a);                            // a ROM checksum, all of it
+    CHECK(p.pushes == 0);
+}
+
+// ---- the unlock
+
+static void t_unlock(void) {
+    setup(0);
+    CHECK(open_session() && R->state == RS_OPEN && R->sessions == 1 && R->knocks == 1);
+    CHECK(OV == RN_CHECKSUM_W - 100 && OVN == 100);
+    CHECK(lock() && image_whole());
+    // a knock, then not the unlock (a read between, the wrong order, too few then silence): never open, nothing changed
+    static const uint32_t bad[][7] = {{RN_K2, RN_K3, 0x1000, RN_K4, RN_K5, RN_K6, RN_K7},
+                                      {RN_K3, RN_K2, RN_K4, RN_K5, RN_K6, RN_K7, 0},
+                                      {RN_K2, RN_K3, RN_K4, RN_K5, RN_K6, RN_K6, RN_K7}};
+    for (int k = 0; k < 3; k++) {
+        rd(RN_K0); rd(RN_K1);
+        CHECK(R->state == RS_UNLOCK);
+        for (int i = 0; i < 7; i++) rd(bad[k][i]);
+        CHECK(R->state == RS_NONE && R->end == RN_END_UNLOCK && R->sessions == 1 && image_whole());
+    }
+    rd(RN_K0); rd(RN_K1);
+    for (int i = 2; i < 7; i++) rd(KEYS[i]);
+    wait_us(RN_UNLOCK_US + 1);
+    CHECK(R->state == RS_NONE && R->end == RN_END_UNLOCK && image_whole());
+}
+
+static void t_no_window(void) {
+    setup(1);   // 10 words of padding: no session
+    rd(RN_K0); rd(RN_K1);
+    for (int i = 2; i < 8; i++) rd(KEYS[i]);
+    CHECK(R->state == RS_NONE && R->end == RN_END_NOWINDOW && image_whole());
+    unsigned n;
+    CHECK(romnet_overlay(E, &n) == 0 && n == 0);
+}
+
+static unsigned arr_word(void *ctx, unsigned long i) { return ((const uint16_t *)ctx)[i]; }
+
+static void t_overlay_places(void) {
+    setup(2);   // 256 KB: the mirror half
+    unsigned n;
+    CHECK(romnet_overlay(E, &n) == RN_OV_MIRROR && n == RN_OV_MAX);
+    CHECK(open_session() && lock() && image_whole());
+    // 512 KB: two words that aren't padding right before the checksum (2.0's) are passed over, three are not; the run
+    // is capped at RN_OV_MAX; shorter than RN_OV_MIN is none
+    static uint16_t w[0x40000];
+    for (int k = 0; k < 6; k++) {
+        static const unsigned gap[6] = {0, 2, 3, 0, 0, 1}, pad[6] = {42, 1138, 500, 7098, 15, 16};
+        memset(w, 0x12, sizeof w);
+        uint32_t end = RN_CHECKSUM_W - gap[k];
+        for (unsigned i = 0; i < pad[k]; i++) w[end - 1 - i] = 0xffff;
+        unsigned m;
+        unsigned long at = rn_overlay(arr_word, w, 0, &m);
+        if (k == 2 || k == 4) { CHECK(at == 0 && m == 0); continue; }
+        unsigned want = pad[k] < RN_OV_MAX ? pad[k] : RN_OV_MAX;
+        CHECK(m == want && at == end - want);
+    }
+}
+
+// ---- a session
+
+static void mb_down_now(void) {   // the main board's frame comes while the driver waits (DOWNWAIT)
+    if (R->state == RS_DOWNWAIT && !mb_deferred) mb_poll(0, 7, pattern, 300);
+}
+
+static void t_session_up_and_down(void) {
+    setup(0);
+    fill(pattern, RN_MTU, 1);
+    CHECK(open_session());
+    // UP: taken, held in the link's send buffer; the main board's POLL gets it, CRC and all
+    CHECK(up(3, pattern, 577 - 1, false) == (RN_ST_UPOK | 3) && R->up_held && R->ups == 1);
+    CHECK(mb_poll(0, 0, NULL, 0) == 0 && mb_read());
+    CHECK((mb_ans[0] & (RN_NF_OPEN | RN_NF_UP)) == (RN_NF_OPEN | RN_NF_UP) && mb_ans[1] == 3);
+    uint32_t ulen = mb_ans[2] | mb_ans[3] << 8;
+    CHECK(ulen == 576 && mb_alen == 4 + 576 + 4 && !memcmp(mb_ans + 4, pattern, 576));
+    uint8_t s3 = 3;
+    uint32_t c = crc32_update(crc32_update(0, &s3, 1), pattern, 576);
+    CHECK((uint32_t)(mb_ans[580] | mb_ans[581] << 8 | mb_ans[582] << 16 | (uint32_t)mb_ans[583] << 24) == c);
+    // a second UP before the main board has acked the first: BUSY; then acked, taken
+    CHECK(up(4, pattern, 10, false) == RN_ST_BUSY);
+    CHECK(mb_poll(4, 0, NULL, 0) == 0 && mb_read() && !(mb_ans[0] & RN_NF_UP) && !R->up_held);
+    CHECK(up(4, pattern, 11, false) == (RN_ST_UPOK | 4));
+    CHECK(mb_poll(4, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP) && mb_ans[1] == 4);   // (acked by the next)
+    CHECK(mb_poll(5, 0, NULL, 0) == 0 && mb_read() && !(mb_ans[0] & RN_NF_UP) && !R->up_held);
+    // DOWN, the frame first: the POLL waits; the driver asks, gets it in pieces of OVN - 3 words, checks it
+    fill(pattern, RN_MTU, 2);
+    CHECK(mb_poll(5, 9, pattern, 500) == 1 && R->down_in);
+    uint8_t got[RN_MTU], seq;
+    CHECK(down(got, &seq, false) == 500 && seq == 9 && !memcmp(got, pattern, 500));
+    CHECK(mb_read() && (mb_ans[0] & RN_NF_DELIVERED) && !R->down_in && R->downs == 1);
+    // DOWN, the driver first: it waits, the frame comes meanwhile
+    fill(pattern, RN_MTU, 3);
+    down_tick = mb_down_now;
+    CHECK(down(got, &seq, false) == 300 && seq == 7 && !memcmp(got, pattern, 300));
+    down_tick = NULL;
+    CHECK(mb_read() && (mb_ans[0] & RN_NF_DELIVERED));
+    // DOWN that fails the driver's check: refused, the main board sends it again
+    CHECK(mb_poll(5, 10, pattern, 40) == 1);
+    CHECK(down(got, &seq, true) == -2);
+    CHECK(mb_read() && (mb_ans[0] & RN_NF_REFUSED) && R->downbad == 1);
+    // none comes: NODOWN after RN_DOWN_WAIT_US
+    CHECK(down(got, &seq, false) == -1);
+    CHECK(lock() && image_whole());
+    // a DOWN frame with no session: refused at once
+    CHECK(mb_poll(5, 11, pattern, 40) == 0 && mb_read() && (mb_ans[0] & RN_NF_REFUSED) && !(mb_ans[0] & RN_NF_OPEN));
+}
+
+static void t_session_up_errors(void) {
+    setup(0);
+    fill(pattern, RN_MTU, 4);
+    CHECK(open_session());
+    CHECK(up(1, pattern, 100, true) == (RN_ST_UPBAD | 1) && !R->up_held && R->upbad == 1);   // its CRC
+    lose_word_at = 20;
+    CHECK(up(1, pattern, 100, false) == (RN_ST_UPBAD | 1) && !R->up_held);                   // a word lost
+    lose_word_at = -1;
+    CHECK(up(1, pattern, 100, false) == (RN_ST_UPOK | 1) && R->up_held);                     // again: taken
+    // while it waits for the main board, the link's other commands are BUSY, their answers only the head
+    uint8_t keep[16];
+    memcpy(keep, lb.tx + 8, 16);
+    memcpy(lb.rx, (const uint8_t[]){0x01}, 1);   // HELLO
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 1;
+    link_poll();
+    CHECK(link_stub_ready && lb.tx[3] == 7 && !memcmp(keep, lb.tx + 8, 16));
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 4;
+    link_poll();
+    CHECK(lock());
+    CHECK(mb_poll(1, 0, NULL, 0) == 0 && mb_read() && (mb_ans[0] & RN_NF_UP) && mb_ans[1] == 1 && !memcmp(mb_ans + 4, pattern, 100));
+    CHECK(mb_poll(2, 0, NULL, 0) == 0 && mb_read() && !R->up_held && image_whole());
+}
+
+static void t_session_ends(void) {
+    // A stray read (an interrupt's code, outside the session's words), a reset's vector fetch, silence, a session
+    // that runs on: the overlay goes back at once, a DOWN waiting is answered (not delivered)
+    for (int how = 0; how < 4; how++) {
+        setup(0);
+        fill(pattern, RN_MTU, 5);
+        CHECK(open_session());
+        CHECK(table[OV] == RN_ST_OPEN);   // (the overlay is the adapter's now)
+        CHECK(mb_poll(0, 1, pattern, 100) == 1);
+        if (how == 0) rd(0x2a000);                       // an interrupt's code
+        if (how == 1) rd(0);                             // a reset: the vector fetch
+        if (how == 2) wait_us(RN_IDLE_US + 1);           // the driver gone
+        if (how == 3) for (int i = 0; i < 50; i++) { wait_us(RN_IDLE_US / 2); status(); }   // on past a second
+        CHECK(R->state == RS_NONE && image_whole());
+        CHECK(R->end == (how == 0 || how == 1 ? RN_END_STRAY : how == 2 ? RN_END_IDLE : RN_END_MAX));
+        CHECK(mb_read() && (mb_ans[0] & RN_NF_REFUSED));
+    }
+}
+
+static void t_result_logged(void) {
+    setup(0);
+    CHECK(open_session());
+    rd(RN_SAY + RN_SAY_RESULT);
+    rd(RN_WIN + 100); rd(RN_WIN + 99); rd(RN_WIN + 1);
+    CHECK(R->state == RS_OPEN && R->res[0] == 100 && R->res[1] == 99 && R->res[2] == 1);
+    CHECK(lock() && image_whole());
+}
+
+static void t_link_stats(void) {
+    setup(0);
+    CHECK(open_session() && lock());
+    memcpy(lb.rx, (const uint8_t[]){RN_LINK_CMD, RN_LINK_STATS}, 2);
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 2;
+    link_poll();
+    CHECK(link_stub_ready && lb.tx[3] == 0 && lb.tx[4] == 1 && lb.tx[8] == 1);   // knocks 1, sessions 1
+    link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - 34;
+    link_poll();
+}
+
+int main(void) {
+    static const harness_test_t tests[] = {
+        {"knock: K1 is K0 reversed; the pair, anywhere in a stream", t_knock_words},
+        {"knock: near misses never knock (order, a read between, one bit off, doubles)", t_knock_near_misses},
+        {"knock: Kickstart-like streams (fetches, branches, data, loops at K0 and K1, a checksum) never knock", t_knock_kickstart_streams},
+        {"unlock: K2-K7 in a row opens; a read between, the wrong order, a double, too slow: never, nothing changed", t_unlock},
+        {"overlay: none on an image without padding: no session", t_no_window},
+        {"overlay: a 256 KB image's mirror half; 512 KB: the padding before the checksum, its gaps, caps, minimum", t_overlay_places},
+        {"session: UP into the link's buffer, BUSY until acked; DOWN in pieces, either order; refused; none", t_session_up_and_down},
+        {"session: UP with a bad CRC or a lost word refused; the link BUSY meanwhile, the frame untouched", t_session_up_errors},
+        {"session: a stray read, a reset, silence, too long: the overlay back at once, a waiting DOWN refused", t_session_ends},
+        {"session: romnettest's result to the log", t_result_logged},
+        {"link: NET STATS", t_link_stats},
+    };
+    return run_tests(tests, sizeof tests / sizeof tests[0]);
+}
