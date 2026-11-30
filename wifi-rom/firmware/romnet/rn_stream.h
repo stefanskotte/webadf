@@ -36,6 +36,8 @@ enum {
     RN_STR_FIN,           // the sender's stream ends at pos (after its data)
     RN_STR_RESET,         // the connection is gone (or refused: no listener)
     RN_STR_LISTEN,        // Amiga -> board: a listener (Transfer) is there; said at its start and every so often
+    RN_STR_PROBE,         // the window closed with data waiting and nothing heard for probe ticks: say your edge again
+                          // (bench c71534f7+: a lost window update left both sides waiting at 63 KB)
 };
 
 enum { RNS_CLOSED, RNS_LISTEN, RNS_CONNECTING, RNS_OPEN };
@@ -60,6 +62,7 @@ typedef struct {
     uint8_t *rbuf;
     uint32_t rmask, r_pos, r_read, adv_edge, fin_pos;
     uint32_t rto, t_prog;      // go back after rto ticks with no progress (the caller's tick: ms, VBLs...)
+    uint32_t probe, t_probe;   // a closed window probed every probe ticks (rns_init: rto, or the caller's)
     uint32_t again, dropped;   // counters: go-backs, frames dropped (a repeat, past a gap, another conn)
 } rns_t;
 

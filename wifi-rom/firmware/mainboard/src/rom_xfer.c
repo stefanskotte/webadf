@@ -252,7 +252,8 @@ static void print_stats(void) {
     // romnet's file channel (option c): a listener heard, the connection on it, its frames and bytes each way
     rom_stream_t *fc = &s_stream;
     printf("transfer: file channel: %s, %s; %lu frames down (%lu bytes), %lu up (%lu bytes), %lu sent again\n",
-           rs_listener(fc) ? "a listener (Transfer 2.16) heard" : "no listener heard",
+           fc->s.state == RNS_OPEN ? "connected (a listener says LISTEN only while unconnected)"
+           : rs_listener(fc) ? "a listener (Transfer 2.16) heard" : "no listener heard",
            s_dual.on_stream ? "Transfer reached over it" : "Transfer reached over TCP", (unsigned long)fc->frames_down,
            (unsigned long)fc->bytes_down, (unsigned long)fc->frames_up, (unsigned long)fc->bytes_up, (unsigned long)fc->s.again);
     amiga_tcp_stats_t t;

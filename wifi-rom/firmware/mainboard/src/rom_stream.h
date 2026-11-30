@@ -23,6 +23,7 @@
 #define RS_LISTEN_MS 35000u     // a listener heard this lately: connect over the stream (the driver says it every 10 s)
 #define RS_CONNECT_MS 3000u     // no ACCEPT by then: closed (amiga_send.c tries again; the dual ops fall back to TCP)
 #define RS_RTO_MS 5000u         // the board's go-back (the link loses nothing this way: only a pathological case)
+#define RS_PROBE_MS 1000u       // ... and its probe for a window update the Amiga's UP lost (rn_stream.h RN_STR_PROBE)
 
 typedef struct rom_stream_s {
     rns_t s;

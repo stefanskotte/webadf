@@ -1896,6 +1896,25 @@ static void t_stream_endpoint(void) {
     CHECK(r == sizeof src && !memcmp(src, dst, sizeof src));
     printf("    100 KB down: %lu UPs (TCP over romnet: ~1.3 a KB, ~130)\n", (unsigned long)s_up_frames);
     CHECK(s_up_frames <= 30);
+    // Bench (option c, 63 KB then a stall): the Amiga's window updates lost (UPs dropped after their UPOK), the board's
+    // window closed: its probe gets the edge said again, and the file goes on
+    s_drop_up_every = 0;
+    {
+        uint32_t w2 = 0, r2 = 0, lost_acks = 0;
+        for (int k = 0; k < 40000 && r2 < sizeof src; k++) {
+            w2 += rns_write(&SB, src + w2, sizeof src - w2);
+            static uint8_t ff[RN_MTU];
+            for (size_t n; (n = rns_frame(&SB, ff, s_now)) != 0;) rns_input(&SA, ff, n, s_now);
+            for (size_t n; (n = rns_frame(&SA, ff, s_now)) != 0;) {
+                if (ff[1] == RN_STR_ACK && k < 20000) { lost_acks++; continue; }   // every window update lost for a while
+                rns_input(&SB, ff, n, s_now);
+            }
+            s_now++;
+            r2 += rns_read(&SA, dst + r2, 4096);
+        }
+        CHECK(r2 == sizeof src && !memcmp(src, dst, sizeof src) && lost_acks > 0);
+        printf("    window updates lost (%lu): 100 KB through by the board's probes\n", (unsigned long)lost_acks);
+    }
     // A frame built but not sent (the session's budget): owed again, nothing lost
     static uint8_t f[RN_MTU];
     rns_write(&SB, src, 1000);

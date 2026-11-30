@@ -823,3 +823,37 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   drains the log, hard-faulted at its first idle pass. Now it reads at XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE as the other
   stores do, once (then kept in RAM). The host tests' `make` greps the main board's and the floppy's sources for
   `XIP_BASE +` and fails on one (it catches 939892eb's line).
+- Option (c) on the A500+ (main board 4777d13b, adapter b76a82c7, driver ad29bcdc, Transfer 2.16): the stream works
+  (tcp 0 segments for the file), 11 KB/s, and it stopped after 63 KB. With the WiFi floppy (1.25.0, no stand-back)
+  holding Transfer over eth0, the wifirom stood by until eth0 was taken down.
+  - The stall: the Amiga acknowledges only with its window's updates, and one was lost (an UP dropped after its UPOK:
+    the old adapter's hold, and the main board's new drain takes held UPs). The board's window was closed, the Amiga
+    thought it had said its edge, so both waited. Now a sender with a closed window, or everything out
+    unacknowledged, and nothing heard for a while sends RN_STR_PROBE, and the receiver answers with its edge (board: every
+    1 s; Amiga: 25 VBLs). Host: every window update lost for a while, 100 KB through. Driver 8f607622, driver disk
+    1aeee93d (cb016905 the previous). "No listener heard" during a file was only the stats: LISTEN is said while
+    unconnected; it now reads "connected".
+  - The ceiling on a stock 7 MHz 68000 (A500+, Kickstart 3.1 40.63, chip RAM only), from the measured costs:
+    - The overlay on 40.63 is 78 words (Kickstart's padding: 2.04 has 256): a DOWN piece is 75 words, 150 bytes.
+      Measured 1024 us a piece: 6.8 us a byte, ~7 ms a KB, just reading the ROM window (the 68000 summing each word,
+      its writes into chip RAM slowed by the display's DMA). A 576-byte frame is four pieces, each with a NEXT and a
+      status poll.
+    - The bench's sessions cost 22 ms a KB with interrupts off: ~7 reading, ~3 unpacking words into bytes (rnc_down's
+      byte loop, in the session), the rest the per-piece and per-frame handshakes and each session's ~1.1 ms opening
+      and closing, spread over few frames.
+    - Outside the sessions the channel copies byte by byte twice more (the frame into the stream's buffer, the buffer
+      into Transfer's read), ~3 ms a KB each; Transfer's Write to RAM: ~2-3 ms a KB.
+    - So ~35-40 ms a KB now: ~25-30 KB/s at 100% of the 68000, ~20 with Workbench and Transfer's window running. The
+      bench's 11 KB/s (the 68000 0% idle) is the rest: waits inside sessions (DOWNPOLL, piece status), and the stall.
+    - What would move it:
+      1. No byte loops: frames copied as words straight into the stream's buffer, CopyMem (outside a session) into
+         Transfer's buffer: ~-8 ms a KB.
+      2. Reading the window with a tighter loop: the sum taken in a second pass, or movem.l from the window: the read
+         itself is ~1 us a word at the bus's pace against the measured ~14: up to ~-5 ms a KB.
+      3. More data a session: a DOWN taken whole when the budget allows, the next one's pieces asked for without a
+         DOWNPOLL round trip.
+      4. A bigger overlay: not ours (the Kickstart's padding).
+      5. A faster CPU card: the copy becomes bus-bound (~0.5 ms a KB), and the link (~100 KB/s raw) and HTTPS (~50 KB/s)
+         bound it instead.
+      - With 1-3: ~15 ms a KB, i.e. ~40-45 KB/s of CPU and HTTPS's ~50 the ceiling; realistic ~30-35 KB/s on a stock
+        A500 while Workbench runs. Without them the channel stays near TCP's rate, as the bench shows.

@@ -21,6 +21,7 @@ void rns_init(rns_t *s, uint8_t *tbuf, uint32_t tcap, uint8_t *rbuf, uint32_t rc
     s->tbuf = tbuf; s->tmask = tcap - 1;
     s->rbuf = rbuf; s->rmask = rcap - 1;
     s->rto = rto;
+    s->probe = rto;
     fresh(s);
 }
 
@@ -52,6 +53,7 @@ int rns_input(rns_t *s, const uint8_t *f, size_t n, uint32_t now) {
     uint32_t pos = get32(f + 4), ack = get32(f + 8), ed = get32(f + 12);
     int ev = 0;
     if (kind == RN_STR_LISTEN) return RNS_EV_LISTEN;
+    if (kind == RN_STR_PROBE) { if (s->state == RNS_OPEN && conn == s->conn) s->ack_owed = true; return 0; }   // (lazy or not)
     if (kind == RN_STR_CONNECT) {
         if (!s->listening) { s->rst_conn = conn; s->ctl |= BIT(RN_STR_RESET); return 0; }   // refused: nobody listens
         if (s->state == RNS_OPEN && conn == s->conn) { s->ctl |= BIT(RN_STR_ACCEPT); return 0; }   // (said again)
@@ -86,7 +88,7 @@ int rns_input(rns_t *s, const uint8_t *f, size_t n, uint32_t now) {
         s->t_prog = now;
         ev |= RNS_EV_ACKED;
     }
-    if (AFTER(ed, s->peer_edge)) { s->peer_edge = ed; ev |= RNS_EV_ACKED; }
+    if (AFTER(ed, s->peer_edge)) { s->peer_edge = ed; s->t_prog = now; ev |= RNS_EV_ACKED; }
     if (kind == RN_STR_DATA) {
         uint32_t len = (uint32_t)(n - RN_STR_HDR);
         if (pos != s->r_pos || s->fin_rcvd) {   // a repeat (the sender went back), or past a gap: dropped, where we are said
@@ -168,6 +170,14 @@ size_t rns_frame(rns_t *s, uint8_t *out, uint32_t now) {
         for (uint32_t i = 0; i < len; i++) out[h + i] = s->tbuf[(s->t_nxt + i) & s->tmask];
         s->t_nxt += len;
         return h + len;
+    }
+    // The window closed with data waiting, or all of it out unacknowledged, and nothing heard: the peer's update may have been lost (an UP dropped after its
+    // UPOK); ask for it again, every probe ticks
+    // (and with everything sent but not acknowledged: the lazy peer's update, not our data, is the likelier loss)
+    if (s->state == RNS_OPEN && s->t_una != s->t_end && (s->t_nxt == s->t_end || !AFTER(s->peer_edge, s->t_nxt)) &&
+        now - s->t_prog >= s->probe && now - s->t_probe >= s->probe) {
+        s->t_probe = now;
+        return head(s, out, RN_STR_PROBE, s->conn, s->t_nxt);
     }
     if (fin_due(s)) {
         if (s->t_una == s->t_end) s->t_prog = now;

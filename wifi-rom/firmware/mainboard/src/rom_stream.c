@@ -9,6 +9,7 @@ static void unlock(rom_stream_t *r) { if (r->unlock) r->unlock(); }
 void rs_init(rom_stream_t *r, uint8_t *ring, int ring_bytes, uint32_t (*now)(void), void (*lk)(void), void (*ul)(void)) {
     memset(r, 0, sizeof *r);
     rns_init(&r->s, r->tbuf, RS_TBUF, r->rbuf, RS_RBUF, RS_RTO_MS);
+    r->s.probe = RS_PROBE_MS;
     rr_init(&r->ring, ring, ring_bytes);
     r->now = now; r->lock = lk; r->unlock = ul;
     r->next_conn = (uint16_t)(now() | 1u);
