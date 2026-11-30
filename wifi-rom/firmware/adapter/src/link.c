@@ -845,6 +845,8 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
             // then the driver's last INFO (RN_INFO_WORDS u16) and how many came (u32)
             for (int i = 0; i < RN_INFO_WORDS; i++) { *(volatile uint8_t *)p++ = (uint8_t)r->drv[i]; *(volatile uint8_t *)p++ = (uint8_t)(r->drv[i] >> 8); }
             p = put32(p, r->drv_infos);
+            p = put32(p, r->ref_badsum);    // (then the refusals the check word used to hold together)
+            p = put32(p, r->ref_aborted);
             break;
         }
         if (a[0] != RN_LINK_POLL || na < 4) return ST_ARGS;

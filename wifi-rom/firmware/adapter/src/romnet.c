@@ -87,7 +87,7 @@ void romnet_down_arrived(romnet_t *r) {
 // a race, not a fault): refused all the same (the main board sends it again), not counted bad.
 static void down_end_as(romnet_t *r, bool ok, bool late) {
     if (!r->down_in) return;
-    if (!ok) { if (late) r->ref_late++; else r->ref_check++; }
+    if (!ok) { if (late) r->ref_late++; else if (r->state == RS_DOWN) r->ref_badsum++; else r->ref_aborted++; }
     r->down_done = true;
     r->down_ok = ok;
     if (ok) { r->downs++; r->s_downs++; } else if (!late) { r->downbad++; r->s_downbad++; }

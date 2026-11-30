@@ -73,7 +73,8 @@
 // Past it, refused (the main board sends it again; its POLL waits 200 ms for an answer). Bench 2026-11-30: a full DOWN
 // took 7.3 ms of interrupts off on the A500+; read in parts over sessions it needn't, and none is refused "late".
 #define RN_HOLD_US     100000
-#define RN_INFO_WORDS  16
+#define RN_INFO_WORDS  20   // (16-19: the driver's wake latency, longest and average (64 us lines), the 68000's idle
+                            //  loops a frame now and at their most: its idle share is now / most)
 #define RN_SESSION_HARD 140   // the driver: no wait in a session goes past this from its start (64 us ticks, 9 ms)
                                   // (an UP the main board hasn't taken by then would be dropped)
 #define RN_SAY_COUNT   16

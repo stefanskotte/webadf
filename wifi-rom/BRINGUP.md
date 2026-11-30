@@ -641,3 +641,17 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - Model at the A500+'s measured timings (an UP frame 2560 us, a DOWN piece 1024 us, the knock out of Disable()):
     56 KB/s down and 96 KB/s up, sessions at most 7.9 and 9.0 ms. The bench's rate below that is then what the 68000
     has left for Roadshow and Transfer, which the model doesn't run.
+- Bench of 0e3dc54f (driver d8a87c91): the knock's wait with interrupts on (OPEN_KT works), only 8 busy -> idle
+  transitions (the busy fix works), refusals 26, 11 KB/s; but a session of 14.9 ms (UPs 7.0 + DOWNs 6.7 ms).
+  - The budget is now the session's, across its phases: the UP loop takes no DOWN while BUSY once it is spent, the DOWN
+    phase does nothing once it is spent, and every DOWN piece, the first too, starts only if it fits (else the read
+    stops there and the adapter holds it at that piece).
+  - Instruments for the CPU question (INFO 16-19, `rom xfer stats`): the driver's wake latency (from the first signal,
+    or the follow-on's due time, to the turn: beam lines, longest and average) and an idle task at priority -127
+    counting loops a frame, now and at their most (the idle share is the ratio). If the 68000 is saturated during a
+    copy, this shows it; PaulaNET's ~47 KB/s on this machine says TCP and Transfer fit.
+  - The "check" refusals are split: the link's CRC, the Amiga's check (DOWNBAD), and a read cut by a session that
+    ended without a LOCK.
+  - The web card no longer says "An adapter isn't answering properly" while an adapter takes staged firmware ("updating
+    NN%": its update, not a fault).
+  - Model at the A500+'s measured timings: 56 KB/s down (sessions at most 6.8 ms), 97 up (9.0 ms).

@@ -217,7 +217,7 @@ static void cmd_netecho(int port, const char *p) {
                (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.dups,
                (unsigned long)s_echo.upbad, (unsigned long)s_echo.refused, (unsigned long)s_echo.dropped,
                (unsigned long)s_echo.errors);
-        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[128];   // (82 bytes from romnet phase 5)
+        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[160];   // (82 bytes from romnet phase 5)
         size_t got;
         link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
         if (s || got < 30) { printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "short answer"); return; }
@@ -282,7 +282,7 @@ static void cmd_xfer(int port) {
     printf("rom %c: link: %lu polls, %lu up, %lu down delivered, %lu refused, %lu link errors\n", 'A' + port,
            (unsigned long)s_echo.polls, (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.refused,
            (unsigned long)s_echo.errors);
-    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[128];
+    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[160];
     size_t got;
     link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
     if (s || got < 34 + 48) {
@@ -296,8 +296,12 @@ static void cmd_xfer(int port) {
                (unsigned long)(n ? v[2] * 10 / n % 10 : 0), (unsigned long)v[3]);
         printf("rom %c: gaps between sessions: %lu under 6 ms (follow-on turns), %lu under 25 (a VBL), %lu under 110, %lu more\n",
                'A' + port, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6], (unsigned long)v[7]);
-        printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (after the last ask), %lu check\n", 'A' + port,
-               (unsigned long)v[8], (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11]);
+        const uint8_t *e = a + 82 + 2 * RN_INFO_WORDS + 4;   // (after the driver's INFO: the rest of the refusals)
+        uint32_t badsum = got >= (size_t)(e + 8 - a) ? (e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24) : 0;
+        uint32_t aborted = got >= (size_t)(e + 8 - a) ? (e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24) : 0;
+        printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (held, no session came), %lu the link's CRC, "
+               "%lu the Amiga's check, %lu read when its session ended without a LOCK\n", 'A' + port, (unsigned long)v[8],
+               (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11], (unsigned long)badsum, (unsigned long)aborted);
         // the driver's last INFO (romnet_proto.h RN_SAY_INFO): which romnet.device runs, and how it turns
         if (got >= 82 + 2 * RN_INFO_WORDS + 4) {
             uint16_t w[RN_INFO_WORDS];
@@ -313,6 +317,9 @@ static void cmd_xfer(int port) {
                        "DOWNs %lu, closing %lu; an UP frame costs it %lu us, a DOWN piece %lu us; the knock's wait %s\n", 'A' + port,
                        w[8], w[3], 64ul * w[10], 64ul * w[11], 64ul * w[12], 64ul * w[13], 64ul * w[14],
                        64ul * (w[15] & 0x7fff), 64ul * w[9], w[15] & 0x8000 ? "under Disable() (the adapter hasn't said it may be otherwise)" : "with interrupts on");
+                printf("rom %c: driver: wake latency (signal to turn) %lu us at most, %lu us on average; the 68000 idle: %u loops a "
+                       "frame now, %u at the most (%lu%% left)\n", 'A' + port, 64ul * w[16], 64ul * w[17], w[18], w[19],
+                       (unsigned long)(w[19] ? 100ul * w[18] / w[19] : 0));
             }
         }
     }

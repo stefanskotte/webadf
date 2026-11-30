@@ -1249,7 +1249,7 @@ static void t_device_session_budget(void) {
 static void t_driver_info(void) {
     static rn_client_t c;
     ping_setup(&c);
-    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2, 60, 50, 130, 40, 30, 50, 10, 999};
+    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2, 60, 50, 130, 40, 30, 50, 10, 999, 40, 12, 300, 900};
     c.info = info;
     static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
     uint16_t txlen[1] = {40}, rxlen[8];
@@ -1265,7 +1265,7 @@ static void t_driver_info(void) {
     link_poll();
     CHECK(link_stub_ready && lb.tx[3] == 0);
     uint32_t len = lb.tx[0] | lb.tx[1] << 8;
-    CHECK(len - 2 == 82 + 2 * RN_INFO_WORDS + 4);
+    CHECK(len - 2 == 82 + 2 * RN_INFO_WORDS + 4 + 8);
     CHECK(lb.tx[4 + 82] == 0xe8 && lb.tx[4 + 83] == 0x64 && lb.tx[4 + 84] == 0xbc && lb.tx[4 + 85] == 0xd3);
     link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
     link_poll();

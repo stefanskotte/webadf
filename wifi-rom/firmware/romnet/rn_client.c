@@ -155,6 +155,12 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     c->dn_part = false;   // (a fresh one from piece 0: the main board sent it again, the held one went)
     for (unsigned first_p = p;; p++) {
         if (p != first_p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
+        // Each piece, the first too, only if it fits the session's budget; else the rest next session from this piece
+        // (the adapter holds it presented: RN_HOLD_US)
+        if (c->budget_on && (spent(c) || (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2)) {
+            c->dn_part = true; c->dn_p = (uint8_t)p; c->dn_n = n; c->dn_sum = sum; c->dn_total = total;
+            return RNC_PARTIAL;
+        }
         uint16_t k = c->rd(c, c->ov + RN_OV_COUNT);
         if (n + k > sizeof c->w / 2) return RNC_LOST;
         clk(c);
@@ -169,11 +175,6 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
         if (n >= 2) total = 2 + (c->w[1] + 1u) / 2 + 2;
         if (n >= total || c->w[1] > RN_MTU) break;
         c->rd(c, RN_SAY + RN_SAY_NEXT0 + (p & 1));
-        // The next piece only if it fits the session's budget; else the rest next session (the adapter holds it)
-        if (c->budget_on && (spent(c) || (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2)) {
-            c->dn_part = true; c->dn_p = (uint8_t)(p + 1); c->dn_n = n; c->dn_sum = sum; c->dn_total = total;
-            return RNC_PARTIAL;
-        }
     }
     unsigned L = c->w[1], D = (L + 1) / 2;
     if (L > RN_MTU || n != total) { c->rd(c, RN_SAY + RN_SAY_DOWNBAD); c->downbad++; return RNC_BAD; }
@@ -245,7 +246,9 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
                 break;
             }
             if (u == RNC_LOST) break;
-            if (u == RNC_BUSY && nrx < rxmax && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;   // (the last UP on the link: a DOWN meanwhile)
+            // (the last UP on the link: a DOWN meanwhile, within the budget: bench 2026-11-30, this loop's DOWNs ran
+            // the UP phase to 7 ms)
+            if (u == RNC_BUSY && nrx < rxmax && !spent(c) && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;
         }
         if (!sent[i] && u == RNC_BUSY) { *ntried = i; break; }   // not taken for the budget: untried, next turn
     }
@@ -257,7 +260,9 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
     int last = RNC_NONE;
     // (one DOWNPOLL always: a reply waiting); another only if a DOWN fits what is left, at this machine's pace
-    for (int t = 0; nrx < rxmax && t < 32 && !(t && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 4))); t++) {
+    // (the budget is the session's, across its phases: none of the DOWN phase once it is spent; bench 2026-11-30, UPs 7.0
+    // ms and DOWNs 6.7 ms in one session)
+    for (int t = 0; nrx < rxmax && t < 32 && !spent(c) && !(t && c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 4); t++) {
         int d = last = rnc_down(c, rx[nrx], &l, true);
         if (d == RNC_OK) rxlen[nrx++] = (uint16_t)l;
         else if (d != RNC_DUP) break;   // (RNC_PARTIAL: the rest next session)

@@ -45,7 +45,11 @@ export type RomBoardStatus =
 export function romBoardStatus(lastSeenAt: Date | null, state: RomState | null, now: number): RomBoardStatus {
   if (!lastSeenAt || now - lastSeenAt.getTime() > ONLINE_MS) return { ok: false, reason: 'offline', words: JOB_WORDS.offline };
   if (!state) return { ok: false, reason: 'no_report', words: JOB_WORDS.no_report };
-  const a = state.adapters;
+  // An adapter taking new firmware ("updating NN%", staged over the link) answers the watch late or not at all: that is
+  // its update, said by the firmware line, not a fault (bench 2026-11-30: the card said "isn't answering properly"
+  // during a staging). Its port counts as ok here.
+  const updating = (i: number) => /^updating\b/.test(state.adapterFwState?.[i] ?? '');
+  const a = state.adapters.map((x, i) => (x === 'error' && updating(i) ? 'ok' : x));
   if (a.includes('error')) return { ok: false, reason: 'adapter_error', words: JOB_WORDS.adapter_error };
   if (a.length === 0 || a.some((x) => x !== 'ok')) return { ok: false, reason: 'amiga_off', words: JOB_WORDS.amiga_off };
   return { ok: true };

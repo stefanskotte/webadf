@@ -52,6 +52,9 @@ describe('romBoardStatus', () => {
     expect(romBoardStatus(new Date(NOW), state({ adapters: ['ok', 'error'] }), NOW))
       .toMatchObject({ ok: false, reason: 'adapter_error', words: "An adapter isn't answering properly" });
     expect(romBoardStatus(new Date(NOW), state({ adapters: ['unpowered', 'error'] }), NOW)).toMatchObject({ reason: 'adapter_error' });
+    // an adapter taking new firmware over the link answers the watch late: its update, not a fault
+    expect(romBoardStatus(new Date(NOW), state({ adapters: ['error'], adapterFwState: ['updating 40%'] }), NOW)).toEqual({ ok: true });
+    expect(romBoardStatus(new Date(NOW), state({ adapters: ['error'], adapterFwState: ['failed'] }), NOW)).toMatchObject({ reason: 'adapter_error' });
   });
   it('says the same words as the job refusals', () => {
     for (const reason of ['offline', 'no_report', 'amiga_off', 'adapter_error'] as const) {

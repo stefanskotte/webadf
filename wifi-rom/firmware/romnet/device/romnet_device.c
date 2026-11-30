@@ -80,6 +80,16 @@ struct rnbase {
     // budget cut with work left, the most datagrams waiting for a read.
     UWORD n_vbl, n_timer, n_write, n_read, n_cut, rx_wait_max, n_turns, n_arms;
     volatile UWORD n_idle;   // busy -> idle (every fifth VBL) transitions (the VBL server; INFO)
+    // Where the 68000's time goes (bench 2026-11-30; INFO 16-19): the wake latency (the first signal since the last turn,
+    // or the follow-on timer's due time, to the turn's start: beam lines), and an idle task's loops a frame.
+    volatile ULONG frames;          // VBLs (the VBL server)
+    volatile ULONG t_sig;           // the first wake's time since the last turn (lines: frames x 312 + line), 0 none
+    ULONG t_due;                    // the follow-on timer's due time (lines)
+    ULONG lat_sum, lat_n, lat_max;
+    volatile ULONG idle_loops;      // the idle task's count
+    ULONG idle_at, idle_frames, idle_now, idle_most;
+    struct Task *idle_task;
+    APTR idle_stack;
     uint16_t info[RN_INFO_WORDS];
     UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
@@ -106,7 +116,7 @@ static BOOL call_copy(APTR fn, APTR to, APTR from, ULONG n) {
 #define ROM ((volatile UWORD *)0xF80000)
 static uint16_t c_rd(rn_client_t *c, uint32_t idx) { (void)c; return ROM[idx]; }
 // The beam's line, 0-311 (PAL): V8 from VPOSR, V7-V0 from VHPOSR, read again until VPOSR agrees on both sides (the line
-// may turn over between the two words).
+// may turn over between the two words). now_lines: lines since the device started (the VBL server's frames x 312).
 static unsigned c_line(rn_client_t *c) {
     (void)c;
     volatile UWORD *v = (volatile UWORD *)0xDFF004;
@@ -114,6 +124,8 @@ static unsigned c_line(rn_client_t *c) {
     do { a = v[0]; h = v[1]; b = v[0]; } while ((a ^ b) & 1);
     return (unsigned)((a & 1u) << 8 | h >> 8);
 }
+static ULONG now_lines(void) { return RB->frames * 312u + c_line(NULL); }
+static void woke(void) { if (!RB->t_sig) RB->t_sig = now_lines() | 1; }   // (interrupts or BeginIO: the first only)
 
 static uint32_t c_up(rn_client_t *c, const uint16_t *src, unsigned n, uint32_t s) {   // 52 cycles a word
     (void)c;
@@ -198,9 +210,10 @@ __attribute__((used)) void vbl_c(void) {
     if (!RB || !RB->task) return;
     // busy counts VBLs down, not turns (bench 2026-11-30: counted by turns, 25 empty turns between a transfer's bursts
     // took well under 500 ms, and the next came at the idle pace)
+    RB->frames++;
     if (RB->busy && !--RB->busy) RB->n_idle++;
     UWORD every = RB->busy ? 1 : 5;
-    if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; Signal(RB->task, 1UL << RB->sig_work); }
+    if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; woke(); Signal(RB->task, 1UL << RB->sig_work); }
 }
 // The interrupt server: registers kept, Z set (the chain goes on).
 extern void vbl_server(void);
@@ -343,7 +356,18 @@ static void task_main(void) {
         Disable();
         UBYTE why = b->why;
         b->why = 0;
+        ULONG t_sig = b->t_sig;
+        b->t_sig = 0;
         Enable();
+        {   // the wake latency: from the first signal, or the follow-on's due time, to now (lines)
+            ULONG now = now_lines(), from = timer_turn ? b->t_due : t_sig;
+            if (timer_turn && t_sig && (LONG)(t_sig - from) < 0) from = t_sig;
+            if (from) {
+                ULONG lat = (LONG)(now - from) > 0 ? now - from : 0;
+                b->lat_sum += lat; b->lat_n++;
+                if (lat > b->lat_max) b->lat_max = lat;
+            }
+        }
         if (timer_turn) b->n_timer++;
         if (why & WHY_VBL) b->n_vbl++;
         if (why & WHY_WRITE) b->n_write++;
@@ -355,6 +379,17 @@ static void task_main(void) {
             w[8] = b->n_arms; w[9] = b->c.down_cost;   // (fired = w[3]; a DOWN's measured cost, ticks)
             for (int k = 0; k < 5; k++) w[10 + k] = b->c.worst[k];
             w[15] = (uint16_t)(b->c.up_cost | (!b->c.adapter_kt ? 0x8000u : 0));   // (an UP's cost; bit 15: knock under Disable)
+            // wake latency (lines: longest, average) and the idle task's loops a frame (now, at their most)
+            ULONG f = b->frames, il = b->idle_loops;
+            if (f != b->idle_frames) {
+                b->idle_now = (il - b->idle_at) / (f - b->idle_frames);   // (outside any session: libnix's divide is fine here)
+                if (b->idle_now > b->idle_most) b->idle_most = b->idle_now;
+            }
+            b->idle_at = il; b->idle_frames = f;
+            w[16] = (uint16_t)(b->lat_max > 65535 ? 65535 : b->lat_max);
+            w[17] = (uint16_t)(b->lat_n ? b->lat_sum / b->lat_n : 0);
+            w[18] = (uint16_t)(b->idle_now > 65535 ? 65535 : b->idle_now);
+            w[19] = (uint16_t)(b->idle_most > 65535 ? 65535 : b->idle_most);
             b->c.info = w;
         }
         turn();
@@ -371,6 +406,7 @@ static void task_main(void) {
             SendIO((struct IORequest *)treq);
             tpending = TRUE;
             b->n_arms++;
+            b->t_due = now_lines() + MORE_US / 64;
         }
     }
     if (tpending) { AbortIO((struct IORequest *)treq); WaitIO((struct IORequest *)treq); }
@@ -382,6 +418,15 @@ static void task_main(void) {
     RemIntServer(INTB_VERTB, &b->vbl);
     Forbid();
     b->task = NULL;   // (the closer waits for this; Forbid until the task is gone)
+}
+
+// The idle task (lowest priority): counts while nothing else runs. Its loops a frame against their most say what share
+// of the 68000 is left (INFO 18-19).
+static void idle_main(void) {
+    struct rnbase *b = RB;
+    while (!b->stop) b->idle_loops++;
+    Forbid();
+    b->idle_task = NULL;   // (the stopper waits for this; Forbid until the task is gone)
 }
 
 static BOOL start_task(void) {
@@ -399,6 +444,22 @@ static BOOL start_task(void) {
     b->stop = 0;
     b->task = t;
     AddTask(t, (APTR)task_main, NULL);
+    struct Task *it = AllocMem(sizeof *it, MEMF_PUBLIC | MEMF_CLEAR);
+    b->idle_stack = AllocMem(1024, MEMF_PUBLIC);
+    if (it && b->idle_stack) {
+        it->tc_Node.ln_Type = NT_TASK;
+        it->tc_Node.ln_Pri = -127;
+        it->tc_Node.ln_Name = (char *)"romnet.device idle";
+        it->tc_SPLower = b->idle_stack;
+        it->tc_SPUpper = (UBYTE *)b->idle_stack + 1024;
+        it->tc_SPReg = it->tc_SPUpper;
+        new_list(&it->tc_MemEntry);
+        b->idle_task = it;
+        AddTask(it, (APTR)idle_main, NULL);
+    } else {
+        if (it) FreeMem(it, sizeof *it);
+        if (b->idle_stack) { FreeMem(b->idle_stack, 1024); b->idle_stack = NULL; }
+    }
     return TRUE;
 }
 
@@ -411,6 +472,13 @@ static void stop_task(void) {
     while (b->task) { Signal(t, 1UL << b->sig_quit); for (volatile int i = 0; i < 2000; i++) {} }   // (the task leaves under Forbid)
     FreeMem(t, sizeof *t);
     FreeMem(b->stack, 8192);
+    struct Task *it = b->idle_task;
+    if (it) {   // (b->stop is set: it leaves at its next loop once it runs, which at -127 it wouldn't while we wait here)
+        SetTaskPri(it, 127);
+        while (b->idle_task) for (volatile int i = 0; i < 2000; i++) {}
+        FreeMem(it, sizeof *it);
+    }
+    if (b->idle_stack) { FreeMem(b->idle_stack, 1024); b->idle_stack = NULL; }
 }
 
 // ---- the device's functions (a6: the device)
@@ -514,13 +582,13 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     case CMD_READ:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->reads, ior);
-        if (b->nrx_wait && b->task) { b->why |= WHY_READ; Signal(b->task, 1UL << b->sig_work); }   // datagrams wait for it: now, not at the VBL
+        if (b->nrx_wait && b->task) { b->why |= WHY_READ; woke(); Signal(b->task, 1UL << b->sig_work); }   // datagrams wait for it: now, not at the VBL
         return;
     case CMD_WRITE:
         if (!b->online) { reply(ior, S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE); return; }
         queue(&b->writes, ior);
         b->busy = BUSY_TURNS;   // (the whole busy period: a 1 here cut it to one VBL, bench 2026-11-30)
-        if (b->task) { b->why |= WHY_WRITE; Signal(b->task, 1UL << b->sig_work); }
+        if (b->task) { b->why |= WHY_WRITE; woke(); Signal(b->task, 1UL << b->sig_work); }
         return;
     case S2_READORPHAN:
         queue(&b->orphans, ior);
