@@ -23,6 +23,7 @@
 #include <exec/tasks.h>
 #include <hardware/intbits.h>
 #include <devices/sana2.h>
+#include <devices/timer.h>
 #include <dos/dos.h>
 #include <utility/tagitem.h>
 #include <proto/exec.h>
@@ -42,6 +43,11 @@ struct ExecBase *SysBase;
 #define RX_MAX 8   // datagrams a session takes down at most (each RN_MTU bytes)
 #define TX_MAX 8   // writes a session sends at most
 #define BUSY_TURNS 10   // turns on every frame after one that moved anything
+// A session's frame work stops after this (64 us ticks), so its Disable() stays short: ~2 ms of knock wait, this, and
+// the close (bench 2026-11-30: 60-90 ms with interrupts off, 8 DOWNs waited for one by one). What it leaves goes in
+// the next turn, MORE_US later (the others run meanwhile).
+#define SESSION_TICKS 86   // 5.5 ms
+#define MORE_US 4000
 
 struct opener {   // one per OpenDevice: the stack's buffer functions
     struct MinNode node;
@@ -60,6 +66,7 @@ struct rnbase {
     struct Interrupt vbl;
     rn_client_t c;
     BOOL have_overlay;
+    BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
     UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
     int nrx_wait;
@@ -177,13 +184,14 @@ __asm(".text\n.even\n_vbl_server:\n movem.l d2-d7/a2-a4,-(sp)\n jsr _vbl_c\n mov
 // One turn: the writes in, one session, the results out.
 // One session: the writes UP, the waiting datagrams DOWN (up to RX_MAX). Called under Disable(): nothing it reaches may be
 // in ROM (no library call, no libnix 32-bit multiply or divide helper); build.sh checks the code. Returns how many came.
-static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *sent) {
+static __attribute__((noinline)) int ses_turn(struct rnbase *b, int ntx, BOOL *sent, int *ntried) {
     uint16_t txlen[TX_MAX];
     bool ok[TX_MAX];
     for (int i = 0; i < ntx; i++) txlen[i] = (uint16_t)b->tx_ior[i]->ios2_DataLength;
     // Down only as many as there is room for beside those still waiting for a read (each one taken is acknowledged to
     // the main board: one with nowhere to go would be lost, and TCP waits out a retransmission for it).
-    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait);
+    int nrx = rnc_turn(&b->c, b->tx, txlen, ntx, ok, b->rx + b->nrx_wait, b->rx_len + b->nrx_wait, RX_MAX - b->nrx_wait,
+                       SESSION_TICKS, ntried);
     for (int i = 0; i < ntx; i++) sent[i] = ok[i];
     return nrx < 0 ? 0 : nrx;
 }
@@ -242,8 +250,15 @@ static void turn(void) {
     if (!ntx && b->nrx_wait == RX_MAX) return;   // no room to take more down, nothing to send: no session
     // The session: nothing in ROM from here to the Enable() (ses_turn; build.sh checks it).
     Disable();
-    nrx = ses_turn(b, ntx, sent);
+    int ntried = 0, room = RX_MAX - b->nrx_wait;
+    nrx = ses_turn(b, ntx, sent, &ntried);
     Enable();
+    // Writes the budget left untried: back at the head of the queue, in order, for the next turn (not failed).
+    Disable();
+    for (int i = ntx - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
+    Enable();
+    b->more = ntried < ntx || (room > 0 && nrx == room);   // (all room filled: more may be waiting down)
+    ntx = ntried;
     // The results: the writes replied to, the datagrams to the reads waiting.
     for (int i = 0; i < ntx; i++) {
         if (sent[i]) { b->stats.PacketsSent++; reply(b->tx_ior[i], 0, 0); }
@@ -266,11 +281,28 @@ static void task_main(void) {
     b->vbl.is_Node.ln_Name = NAME;
     b->vbl.is_Code = (void (*)(void))vbl_server;
     AddIntServer(INTB_VERTB, &b->vbl);
+    // The short wait between turns while work is left (b->more): timer.device's microsecond unit. Without it, every VBL.
+    struct MsgPort *tport = CreateMsgPort();
+    struct timerequest *treq = tport ? (struct timerequest *)CreateIORequest(tport, sizeof *treq) : NULL;
+    BOOL timer = treq && OpenDevice((STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)treq, 0) == 0, tpending = FALSE;
+    ULONG tsig = timer ? 1UL << tport->mp_SigBit : 0;
     for (;;) {
-        ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit));
+        ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit) | tsig);
         if (b->stop || (got & (1UL << b->sig_quit))) break;
+        if (tpending && (got & tsig) && CheckIO((struct IORequest *)treq)) { WaitIO((struct IORequest *)treq); tpending = FALSE; }
         turn();
+        if (timer && b->more && !tpending) {
+            treq->tr_node.io_Command = TR_ADDREQUEST;
+            treq->tr_time.tv_secs = 0;
+            treq->tr_time.tv_micro = MORE_US;
+            SendIO((struct IORequest *)treq);
+            tpending = TRUE;
+        }
     }
+    if (tpending) { AbortIO((struct IORequest *)treq); WaitIO((struct IORequest *)treq); }
+    if (timer) CloseDevice((struct IORequest *)treq);
+    if (treq) DeleteIORequest((struct IORequest *)treq);
+    if (tport) DeleteMsgPort(tport);
     RemIntServer(INTB_VERTB, &b->vbl);
     Forbid();
     b->task = NULL;   // (the closer waits for this; Forbid until the task is gone)

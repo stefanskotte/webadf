@@ -848,7 +848,9 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         r->down_done = false;
         if (dlen) {
             bool good = frame_crc(a + 4, 1 + dlen) == get32(a + 5 + dlen);
-            if (good && r->state >= RS_OPEN && !r->down_in) {
+            // Taken from the knock on (RS_UNLOCK): the driver's 2 ms knock wait then covers the main board's POLL, and
+            // its first DOWNPOLL finds the frame in (bench 2026-11-30: sessions kept short have time for few DOWNs).
+            if (good && r->state >= RS_UNLOCK && !r->down_in) {
                 r->down_in = true;
                 r->down_sum = romnet_down_sum();
                 romnet_down_arrived(r);
@@ -920,7 +922,8 @@ void link_log_init(void) { stdio_set_driver_enabled(&log_driver, true); }
 static uint32_t net_answer(void) {
     romnet_t *r = &L->net;
     volatile uint8_t *o = L->tx + 4;
-    uint8_t f = (r->state >= RS_OPEN ? RN_NF_OPEN : 0) | (r->up_held ? RN_NF_UP : 0) | (r->state == RS_DOWNWAIT ? RN_NF_WANTED : 0);
+    // OPEN from the knock on: the main board brings its DOWN during the driver's knock wait (link.c's NET POLL).
+    uint8_t f = (r->state >= RS_UNLOCK ? RN_NF_OPEN : 0) | (r->up_held ? RN_NF_UP : 0) | (r->state == RS_DOWNWAIT ? RN_NF_WANTED : 0);
     if (r->down_done) f |= r->down_ok ? RN_NF_DELIVERED : RN_NF_REFUSED;
     o[0] = f;
     o[1] = r->up_seq;

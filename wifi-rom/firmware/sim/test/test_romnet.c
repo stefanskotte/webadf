@@ -1024,7 +1024,8 @@ static int dev_pings(rn_client_t *c, int count, uint32_t delay_us, uint32_t step
         if (now_us >= next_vbl) { next_vbl += 20000; if (++vbl >= (busy ? 1 : 5)) { vbl = 0; want = 1; } }
         if (!want) { pump(); wait_us(20); continue; }
         int wrote = ntx;
-        int n = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8);
+        int nt;
+        int n = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, 70, &nt);
         if (ntx && n >= 0 && sent[0]) ntx = 0;
         for (int i = 0; i < n; i++)
             if (rxlen[i] == 40 && rx[i][20] == 0 && be16(rx[i] + 24) == 0x524E && be16(rx[i] + 26) == k && !rtt[k]) {
@@ -1078,7 +1079,8 @@ static int bulk_down(rn_client_t *c, int n, int reads_per_turn, bool keep, uint3
         reads += reads_per_turn;   // the stack's reads, posted again between turns (at most a few out at once)
         if (reads > 3) reads = 3;
         int take = keep ? 8 - waiting : 8;
-        int k = take > 0 ? rnc_turn(c, tx, txlen, 0, sent, rx, rxlen, take) : 0;
+        int nt;
+        int k = take > 0 ? rnc_turn(c, tx, txlen, 0, sent, rx, rxlen, take, 0, &nt) : 0;
         if (k < 0) k = 0;
         if (keep) waiting += k;
         else { int to = k < reads ? k : reads; got += to; reads -= to; lost += k - to; }
@@ -1100,6 +1102,62 @@ static void t_device_bulk_down_with_few_reads(void) {
            lost_old, lost_new, (unsigned long)ms_new, (unsigned long)(64u * 576u / (ms_new ? ms_new : 1)));
     CHECK(lost_old > 0);    // the bench's losses, on the model
     CHECK(lost_new == 0);   // none now: each one waits for a read
+    pump = NULL;
+}
+
+// Bench 2026-11-30 (473c14ac): a copy at 14 KB/s, its sessions 62-91 ms under Disable() (8 DOWNs waited for one by
+// one), ~3 a second. The device's loop on the model with the 68000's costs per read (model): a turn on the timer
+// (MORE_US, 4 ms) while one left work, else at the next VBL; the stack posts reads as fast as they are used. budget:
+// SESSION_TICKS (0: none, as before). Returns KB/s; *max_us the longest session (all of it under Disable()).
+static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint32_t *max_us) {
+    static uint8_t rx[8][RN_MTU], tx[8][RN_MTU], d[RN_MTU];
+    uint16_t rxlen[8], txlen[8];
+    bool sent[8];
+    for (int i = 0; i < 8; i++) {   // UP: UDP to 8.8.8.8 (routed out; the model's Internet drops it)
+        memset(tx[i], 0, 28); tx[i][0] = 0x45; wbe16(tx[i] + 2, RN_MTU); tx[i][8] = 64; tx[i][9] = 17;
+        wbe16(tx[i] + 12, 0x0A2A); wbe16(tx[i] + 14, 2); wbe16(tx[i] + 16, 0x0808); wbe16(tx[i] + 18, 0x0808);
+        wbe16(tx[i] + 10, nat_cksum(tx[i], 20, 0)); wbe16(tx[i] + 20, 4000); wbe16(tx[i] + 22, 9); wbe16(tx[i] + 24, RN_MTU - 20);
+        txlen[i] = RN_MTU;
+    }
+    int done = 0, queued = 0;
+    *max_us = 0;
+    uint64_t t0 = now_us, next = now_us;
+    while (done < n && now_us - t0 < 20000000) {
+        for (; down && queued < n && rn_ < 16; queued++) { memset(d, 0, 40); d[0] = 0x45; wbe16(d + 2, RN_MTU); d[9] = 17; rput(d, RN_MTU); }
+        while (now_us < next) { pump(); now_us += 20; }
+        int ntx = down ? 0 : (n - done < 8 ? n - done : 8), nt = 0;
+        uint64_t s0 = now_us;
+        int k = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, budget, &nt);
+        uint32_t us = (uint32_t)(now_us - s0);
+        if (us > *max_us) *max_us = us;
+        if (k < 0) k = 0;
+        bool more;
+        if (down) { done += k; more = k == 8; } else { for (int i = 0; i < nt; i++) done += sent[i]; more = nt < ntx || ntx == 8; }
+        next = now_us + (more ? 4000 : 20000 - (now_us - s0) % 20000);
+    }
+    uint32_t ms = (uint32_t)((now_us - t0) / 1000);
+    return ms ? (uint32_t)((uint64_t)n * (RN_MTU - 28) / ms) : 0;
+}
+
+static void t_device_session_budget(void) {
+    static rn_client_t c;
+    uint32_t md0, md1, mu0, mu1;
+    ping_setup(&c); model = true;
+    uint32_t down0 = dev_bulk(&c, true, 96, 0, &md0);
+    ping_setup(&c); model = true;
+    uint32_t down1 = dev_bulk(&c, true, 96, 86, &md1);
+    ping_setup(&c); model = true;
+    uint32_t up0 = dev_bulk(&c, false, 96, 0, &mu0);
+    ping_setup(&c); model = true;
+    uint32_t up1 = dev_bulk(&c, false, 96, 86, &mu1);
+    model = false;
+    printf("    no budget: down %lu KB/s (longest session %lu us), up %lu KB/s (%lu us)\n", (unsigned long)down0,
+           (unsigned long)md0, (unsigned long)up0, (unsigned long)mu0);
+    printf("    5.5 ms budget: down %lu KB/s (longest session %lu us), up %lu KB/s (%lu us)\n", (unsigned long)down1,
+           (unsigned long)md1, (unsigned long)up1, (unsigned long)mu1);
+    CHECK(md1 <= 10000 && mu1 <= 10000);   // Disable() at most ~10 ms a session
+    CHECK(md0 > md1 && mu0 > mu1);
+    CHECK(down1 > 0 && up1 > 0);
     pump = NULL;
 }
 
@@ -1186,6 +1244,7 @@ int main(void) {
         {"phase 4 bench: ping the gateway (reply in 1-3 ms): a ROM read in the wait ends every session; without, all answered", t_ping_gateway_bench},
         {"phase 4 bench: romnet.device (its own session code) on a Roadshow-like flow: ping -c 10 the gateway, all answered", t_device_ping_bench},
         {"phase 5 bench: a bulk transfer down to a stack with few reads: none lost (romnet.device kept them; it dropped them)", t_device_bulk_down_with_few_reads},
+        {"phase 5 bench: a session's Disable() bounded (5.5 ms of frame work), the rest on the next turn 4 ms later", t_device_session_budget},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},

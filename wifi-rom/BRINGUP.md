@@ -530,3 +530,17 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   logs each file's start and end with its KB/s ("transfer: to the Amiga ... in ... ms: ... KB/s").
 - Ping 10.42.0.1 was still ~26 ms (the model's 4 ms is the reply taken in the ping's own session): to check on the
   next bench whether Roadshow's ping times by the VBL, or the reply misses the session.
+- Bench of 473c14ac: romnet0 from S:User-Startup works; Transfer said "Board connected (key BF59)" after a reboot with
+  no work sent (the trust fixes work, and trust survives a reboot). The copy stayed at 14 KB/s, and the adapter's log
+  showed why: "session locked 68-91 ms: up 0-5, down 8 bad 1". Each session waited for 8 DOWNs one by one, at the main
+  board's pace (~8-11 ms each), all under Disable(): far past the spec's few ms, and VBLs lost meanwhile left ~3
+  sessions a second. Now (feat/romnet after 473c14ac):
+  - A session's frame work has a budget (5.5 ms). It starts another UP only if that fits, and asks for DOWNs only
+    until the budget is spent. Writes it didn't try go back to the head of the queue. While work is left, the next
+    turn comes 4 ms later (timer.device), not at the next VBL.
+  - The adapter takes a DOWN, and tells the main board the session is open, from the knock on, so the driver's 2 ms
+    knock wait covers the main board's POLL (the adapter must be flashed for this).
+  - On the host model (the driver's session code, the 68000's costs per read): the longest session 8.4 ms down and
+    8.9 ms up (31 ms with no budget, and 60-90 ms on the bench); 55 KB/s down and 85 KB/s up; the gateway ping still 4 ms.
+  - "down 8 bad 1" is the DOWN that arrives after a session's last DOWNPOLL, refused at the LOCK and sent again; the
+    adapter from 9aa77d03 on doesn't count it bad (the bench adapter was b7262f5d).

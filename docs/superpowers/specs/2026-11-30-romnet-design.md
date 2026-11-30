@@ -482,7 +482,15 @@ frames of ACKs.
    Fixed in the driver (datagrams wait in its buffer, a session takes only what fits, a read arriving wakes it). Host
    model: 64 datagrams down with 2 reads posted a turn, 48 lost before and 0 after, 42 KB/s at the VBL even then.
    Still to measure on the bench: the rate with the fix, and the 68000's share (the device's session reads ~26 cycles a
-   byte up and 17 down; Roadshow and Transfer need theirs). The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+   byte up and 17 down; Roadshow and Transfer need theirs).
+6. **Bench of 473c14ac: still 14 KB/s, and sessions of 60-90 ms under Disable().** A session waited for each DOWN the
+   main board said was coming, at the main board's pace. Now:
+   - A session's frame work has a budget (5.5 ms; another UP only if its words fit), and what it leaves goes in the
+     next turn 4 ms later.
+   - The adapter takes a DOWN from the knock on, so the knock wait covers the main board's POLL.
+   - Host model: Disable() at most 8.4 ms down and 8.9 ms up a session; 55 KB/s down and 85 KB/s up.
+   - What bounds the rate down: about two DOWNs fit a session (~2 ms each on the link). Raising it means more per
+     session (a longer budget) or more sessions (a shorter gap), both against the 68000's time for everything else. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
 
 ### Proof
 - Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the

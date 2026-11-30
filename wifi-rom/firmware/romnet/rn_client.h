@@ -26,6 +26,10 @@ typedef struct rn_client {
     bool have_dseq;
     uint16_t w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];   // a DOWN frame's words
     uint32_t sessions, ups, upbad, busy, downs, downbad, dups, nosession;
+    // A session's time budget (rnc_turn): the 64 us clock kept from line() by every wait, and the deadline on it.
+    unsigned clk_last;
+    uint32_t clk, deadline;
+    bool budget_on;
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).
@@ -40,8 +44,10 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait);
 // UPWAIT (the last UP taken), LOCK, and the image's word back.
 void rnc_close(rn_client_t *c);
-// romnet.device's session (one a turn of its task), here so the host test runs the driver's own code: open, every
-// frame tx[i] (txlen[i] bytes) UP (sent[i]: taken), the DOWN frames waiting into rx[] (rxlen[]), up to rxmax, close.
+// romnet.device's session (one a turn of its task), here so the host test runs the driver's own code: open, the frames
+// tx[i] (txlen[i] bytes) UP (sent[i]: taken), the DOWN frames waiting into rx[] (rxlen[]), up to rxmax, close.
+// budget (64 us ticks, 0: none): the frame work stops once it is spent, so a session's Disable() stays short (bench
+// 2026-11-30: 60-90 ms); *ntried: the frames tried (those after are untouched: the caller sends them next turn).
 // Returns how many came down; -1 no session.
 int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int ntx, bool *sent, uint8_t (*rx)[RN_MTU],
-             uint16_t *rxlen, int rxmax);
+             uint16_t *rxlen, int rxmax, unsigned budget, int *ntried);
