@@ -5,6 +5,7 @@
 #include "banner_layout.h"
 #include "hardware/sync.h"
 #ifndef WIFIROM_SIM
+#include "hardware/structs/pio.h"
 #include "hardware/structs/sio.h"
 #endif
 #include "pico/time.h"
@@ -15,6 +16,8 @@
 #include "menu_layout.h"
 #include "menu_run.h"
 #include "menu_rom.h"
+#include "netspike.h"
+#include "netspike_rom.h"
 #include "peek_rom.h"
 
 #ifdef WIFIROM_SIM   // the model: emulated time to the cycle, and a hook for chip RAM dumps (wifirom_sim.c)
@@ -33,8 +36,10 @@ void wifirom_sim_menu_event(int ev);   // 0: the boot menu starts, 1: it hands b
 // romswitch_t.trap_prog: which program the trap leads to, or the quick-switch banner's state (1 was the spike's).
 // PROG_BANNER: the banner (menu.S in banner mode) is in the table, its next start not seen yet (installed at the second
 // reset of a pair, re-armed after a reset while it ran, or parked by the trap); PROG_BANNER_RUN: it runs (its state is
-// menu_run_state(), in the table).
-enum { PROG_NONE, PROG_MENU = 2, PROG_BANNER = 3, PROG_BANNER_RUN = 4 };
+// menu_run_state(), in the table). PROG_NET: romnet's transport spike (netspike.h; its state netspike_state(), in the
+// table too).
+enum { PROG_NONE, PROG_MENU = 2, PROG_BANNER = 3, PROG_BANNER_RUN = 4, PROG_NET = 5 };
+#define NS_IDLE_US 5000000u   // SW_NET: no sign of the program this long (it is lost): handed back
 
 #define BLOCK_IDX   (BANNER_BLOCK / 2)
 #define BLOCK_WORDS (BANNER_BLOCK_SIZE / 2)
@@ -251,7 +256,8 @@ static void remove_banner(const romswitch_t *s) { put_entry_range(&s->entries[s-
 //   RELEASING -> IDLE   the CPU reset and left the loop: its words are filled in too. Switched.
 
 enum { SW_IDLE = ROMSWITCH_IDLE, SW_ARMED = ROMSWITCH_ARMED, SW_SHOWING = ROMSWITCH_SHOWING,
-       SW_RELEASING = ROMSWITCH_RELEASING, SW_TRAP = ROMSWITCH_TRAP, SW_PEEK = ROMSWITCH_PEEK, SW_MENU = ROMSWITCH_MENU };
+       SW_RELEASING = ROMSWITCH_RELEASING, SW_TRAP = ROMSWITCH_TRAP, SW_PEEK = ROMSWITCH_PEEK, SW_MENU = ROMSWITCH_MENU,
+       SW_NET = ROMSWITCH_NET };
 typedef enum { RUN_SWITCHED, RUN_NOT_BANNER, RUN_TIMEOUT } run_result_t;
 
 // A word the banner's program reads: words 0-3, the block, its screen, the backup and the channel (MENU_SCREEN up to the
@@ -349,8 +355,9 @@ static void trap_catch(romswitch_t *s, uint32_t x) {
                                                             //   violation, whose handler is in ROM: caught again)
     if (s->trap_banner) code[n++] = TRAP_LOOP;              // bra.s *: parked, see TRAP_MENU_WAIT
     if (s->trap_banner) {
+        const uint16_t *head = s->trap_prog == PROG_NET ? netspike_head : menu_head;
         code[n++] = 0x4e70;                                 // reset             (the chips, as at power-on)
-        code[n++] = 0x4ef9; code[n++] = menu_head[2]; code[n++] = menu_head[3];   // jmp the program's entry
+        code[n++] = 0x4ef9; code[n++] = head[2]; code[n++] = head[3];   // jmp the program's entry
     } else {
         uint32_t final = BANNER_ROM_BASE + BANNER_FINAL;
         code[n++] = 0x41f9; code[n++] = 0x00f8; code[n++] = 0x0002;                       // lea $F80002,a0
@@ -451,6 +458,54 @@ bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx) {
     s->phase = SW_TRAP;
     s->phase_since = now_ms();
     return true;
+}
+
+bool romswitch_netspike(romswitch_t *s, uint32_t kb) {
+    if (s->phase != SW_IDLE || s->current < 0 || rom_role_is_32(rom_role()) || kb < 1 || kb > NS_KB_MAX) return false;
+    // As the boot menu's trap from the link: RESET, then JMP to the block's entry; back to the running image at the end.
+    s->trap_banner = true;
+    s->trap_prog = PROG_NET;
+    s->restarting = true;
+    s->next = s->current;
+    s->net_kb = (uint16_t)kb;
+    s->peek = PEEK_NONE;
+    // The field (romswitch_trap): the whole table, the block too. The program goes in at the catch, never under the OS.
+    for (uint32_t w = 0; w < TRAP_VECTORS; w += 2) { rom_table_put(w, 0x00f8); rom_table_put(w + 1, 0x0400); }
+    for (uint32_t w = TRAP_VECTORS; w < ROM_TABLE_WORDS; w++) rom_table_put(w, TRAP_LOOP);
+    s->trap_n = 0;
+    s->trap_at = s->trap_lo = s->trap_hi = ~0u;
+    s->trap_reads = rom_bus_reads();
+    s->traps++;
+    s->phase = SW_TRAP;
+    s->phase_since = now_ms();
+    printf("switch    trap: restarting into romnet's transport spike (%lu KB each way)\n", (unsigned long)kb);
+    return true;
+}
+
+// The spike's program has started (its first fetch in the block): its state set up in the table's scratch.
+static void net_start(romswitch_t *s, uint32_t idx) {
+    netspike_t *r = netspike_state();
+    netspike_start(r, s->net_kb, fine_us(), rom_bus_reads(), rom_bus_late());
+    s->phase = SW_NET;
+    s->phase_since = now_ms();
+    s->prog_in_reset = false;
+#ifdef WIFIROM_SIM
+    netspike_logging(r);   // the model sees every read already: the log is on from the start
+#endif
+    printf("netspike  running, %u KB each way (entry seen at word %05lx)\n", (unsigned)s->net_kb, (unsigned long)idx);
+}
+
+// The spike's program is in its FINAL loop (or lost): the result to the log, the receive window's image words back from
+// flash, then the running image around the loop, released (it boots again, as after the menu's Cancel).
+static void net_hand_over(romswitch_t *s) {
+    netspike_t *r = netspike_state();
+    s->shown_ms = now_ms() - s->phase_since;
+    netspike_log(r, rom_bus_reads(), rom_bus_late());
+    netspike_restore(&s->entries[s->current]);
+    s->restarting = true;
+    s->next = s->current;
+    s->trap_prog = PROG_NONE;
+    hand_over(s);
 }
 
 // Where the menu's entry i (an index into its copy) is in the list now, if it is still there and servable; else -1.
@@ -576,6 +631,10 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         banner_start(s, idx);   // the banner (RESTART 0xfc), the same way in
         return;
     }
+    if (s->trap_prog == PROG_NET && s->trap_at == TRAP_MENU_IN && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
+        net_start(s, idx);      // the transport spike (RESTART 0xfb), the same way in
+        return;
+    }
     if (s->trap_prog == PROG_MENU && s->trap_at == TRAP_MENU_IN && idx >= BLOCK_IDX && idx < BANNER_PARAMS / 2) {
         wifirom_sim_menu_event(0);
         s->phase_since = now_ms();
@@ -595,7 +654,8 @@ static void trap_read(romswitch_t *s, uint32_t idx) {
         uint32_t w = s->trap_lo + TRAP_MENU_WAIT;
         if (idx != w && idx != w + 1) { s->trap_n = 0; return; }
         if (++s->trap_n < TRAP_STEADY) return;
-        menu_run_install(false, s->trap_prog == PROG_BANNER ? MENU_MODE_BANNER : MENU_MODE_MENU);
+        if (s->trap_prog == PROG_NET) netspike_install(s->net_kb);
+        else menu_run_install(false, s->trap_prog == PROG_BANNER ? MENU_MODE_BANNER : MENU_MODE_MENU);
         rom_table_put(w, NOP);
         s->trap_at = TRAP_MENU_IN;
         s->trap_n = 0;
@@ -877,6 +937,11 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
     if (s->peek == PEEK_WATCH) { peek_first(s, idx); return; }
     if (s->phase == SW_PEEK) { peek_read(s, idx); return; }
     if (s->phase == SW_TRAP) { trap_read(s, idx); return; }
+    if (s->phase == SW_NET) {
+        if (idx == MAGIC_IDX) net_hand_over(s);   // in its last loop
+        else netspike_read(netspike_state(), idx, fine_us());
+        return;
+    }
     if (s->phase == SW_MENU) {
         if (idx == MAGIC_IDX) menu_hand_over(s);   // in its last loop
         else if (idx - MENU_CHAN / 2 < MENU_CHAN_WORDS) menu_run_read(menu_run_state(), idx, fine_us());
@@ -1007,6 +1072,25 @@ static void poll_core(romswitch_t *s) {
                                                             : "lost the CPU: reset the Amiga", (unsigned long)s->catches);
             s->last_reads = reads;
             s->quiet_since = t;
+        }
+        return;
+    }
+    if (s->phase == SW_NET) {
+        // A reset while it runs: aborted, NS_ACK cleared, so the program, started again from its words 0-3, finds none and
+        // leaves through FINAL (it wrote no RAM: nothing to put back). No sign of it for NS_IDLE_US: lost, handed back.
+        netspike_t *r = netspike_state();
+        if (moved) {
+            s->last_reads = reads;
+            s->quiet_since = t;
+        } else if (!r->reset && quiet >= ROMSWITCH_ARM_MS) {
+            netspike_reset(r);
+            printf("netspike  a reset while it ran: aborted\n");
+        }
+        if (fine_us() - r->t_last > NS_IDLE_US) {
+            s->aborts++;
+            printf("netspike  no sign of the program for %u s: handing back (reset the Amiga if it hangs)\n",
+                   NS_IDLE_US / 1000000u);
+            net_hand_over(s);
         }
         return;
     }
@@ -1183,7 +1267,49 @@ __attribute__((weak)) void romswitch_busy_ms(const romswitch_t *s) { (void)s; }
 #ifndef WIFIROM_SIM
 static bool followed(const romswitch_t *s) {
     return s->phase == SW_SHOWING || s->phase == SW_RELEASING || s->phase == SW_TRAP || s->phase == SW_PEEK ||
-           s->phase == SW_MENU || s->peek == PEEK_WATCH;
+           s->phase == SW_MENU || s->phase == SW_NET || s->peek == PEEK_WATCH;
+}
+
+// The spike runs: every read from the read log (rom_bus.h), in order, instead of samples of the DMA's last address. The
+// log has 8 words of room (~4.5 us of back-to-back reads), so while a measured phase runs (the send, the receive) the
+// loop does nothing else: no LED, no link, no poll (the link's requests wait in their DMA; a phase is ~1.7 s at most),
+// only a check that the phase hasn't run on for NS_PHASE_MAX_US. Between phases (the program waiting for an answer),
+// the housekeeping every ms as ever: what the log loses then is the program polling, and is not counted.
+static inline bool log_empty(void) { return pio1_hw->fstat & (1u << (PIO_FSTAT_RXEMPTY_LSB + ROM_BUS_LOG_SM)); }
+static inline uint32_t log_pop(void) { return pio1_hw->rxf[ROM_BUS_LOG_SM]; }
+static void net_follow(romswitch_t *s) {
+    netspike_t *r = netspike_state();
+    netspike_warm();       // (the check's code into the cache first)
+    rom_bus_log_start();
+    netspike_logging(r);   // NS_ACK: the program may send
+    uint32_t prev = 0, tick = fine_us(), n = 0;
+    bool first = true;
+    while (s->phase == SW_NET) {
+        if (!log_empty()) {
+            uint32_t w = log_pop(), idx = ROM_BUS_LOG_IDX(w);
+            uint32_t gap = first ? 0 : ROM_BUS_LOG_GAP(prev, w);
+            if (gap) netspike_lost(r, gap);
+            first = false;
+            prev = w;
+            if (idx == MAGIC_IDX) net_hand_over(s);
+            else netspike_read(r, idx, fine_us());
+            if (++n & 255) continue;   // (the clock every 256 words too: a log that never runs dry can't hold it)
+        }
+        uint32_t now = fine_us();
+        if (netspike_timed(r)) {
+            if (now - r->t_last > NS_PHASE_MAX_US) {
+                netspike_abort(r, now);
+                printf("netspike  a measured phase ran past %u s: aborted\n", NS_PHASE_MAX_US / 1000000u);
+            }
+            continue;
+        }
+        if (now - tick >= 1000) {
+            tick = now;
+            poll_core(s);
+            romswitch_busy_ms(s);
+        }
+    }
+    rom_bus_log_stop();
 }
 #endif
 
@@ -1196,6 +1322,7 @@ void romswitch_poll(romswitch_t *s) {
     uint32_t irq = save_and_disable_interrupts();
     uint64_t tick = time_us_64();
     while (followed(s)) {
+        if (s->phase == SW_NET) { net_follow(s); tick = time_us_64(); continue; }
         // While the start-up check watches a quiet bus, the DMA's last address is the last read before the quiet: the
         // first that differs is the first read after it (the reset's vector fetch, or not). Some 1.5 us to answer it.
         uint32_t idx = rom_bus_last_word_index();

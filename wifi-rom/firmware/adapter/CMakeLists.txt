@@ -67,7 +67,7 @@ endfunction()
 function(romserve_target name)
     wifirom_rom_target(${name} src/romserve.c ${ARGN})
     target_sources(${name} PRIVATE src/led.c src/link.c src/menu_config.c src/menu_model.c src/menu_render.c src/menu_run.c
-                   src/fw_slot.c src/fw_rp2350.c src/fw_sha256.c)
+                   src/netspike.c src/fw_slot.c src/fw_rp2350.c src/fw_sha256.c)
     target_link_libraries(${name} hardware_pwm hardware_spi pico_bootrom)
     # The firmware must fit an A/B slot with its stage sector (FW_IMAGE_MAX, fw_slot.h): an implicit linker script with
     # an ASSERT on __flash_binary_end.
@@ -95,6 +95,8 @@ set_source_files_properties(src/romswitch.c src/topaz.c PROPERTIES COMPILE_OPTIO
 # The boot menu: menu_run.c copies romswitch's entries out of the USB RAM, and the model and renderer get pointers
 # that started there; all three built the same way, so no merged access can be unaligned whatever they are given.
 set_source_files_properties(src/menu_run.c src/menu_model.c src/menu_render.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
+# romnet's spike (netspike.c) restores its window from an entry that lives in the USB RAM (romswitch's): the same.
+set_source_files_properties(src/netspike.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # romserve.c too: it reads the switch state and the link's counters in the USB RAM (romserve's status report).
 set_source_files_properties(src/romserve.c PROPERTIES COMPILE_OPTIONS -mno-unaligned-access)
 # fw_slot.c and fw_rp2350.c keep their state (fw_slot_t) in the USB RAM, and the buy's page is the link's buffer there.

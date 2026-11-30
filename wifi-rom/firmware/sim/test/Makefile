@@ -14,8 +14,13 @@ test_%: test_%.c $(COMMON) $(DEPS)
 
 # The boot menu's program protocol (menu_run.c) through romswitch.c's trap and hand-over, with a C model of menu.S
 # and of the banner's keys; and the link (link.c, on stand-ins for DMA/SPI/GPIO: linkstub/) answering meanwhile.
-MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/link.c
+MENU_RUN_SRC := $(SRC)/romswitch.c $(SRC)/rom_image.c $(SRC)/topaz.c $(SRC)/menu_run.c $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/netspike.c $(SRC)/link.c
 test_menu_run: test_menu_run.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
+	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
+
+# romnet's transport spike (netspike.c, through romswitch.c's trap and hand-over and link.c's RESTART 0xfb), with a C
+# model of banner/netspike.S as the 68000; and the checker alone against read streams with faults put in.
+test_netspike: test_netspike.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
 # The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.

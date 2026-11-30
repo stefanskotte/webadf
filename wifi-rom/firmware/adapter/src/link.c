@@ -25,7 +25,8 @@
  *                        phase (romswitch.h ROMSWITCH_*): 0 serving, 1 banner armed (held in reset), 2 banner showing,
  *                        3 handing over to the image chosen, 4 restarting the Amiga (the trap), 5 the start-up check
  *                        runs (at a reset: well under a ms, or until the keyboard's power-up stream ends), 6 the boot
- *                        menu runs (backing up, showing, restoring). Not 0: BUSY (below). (While the machine is held
+ *                        menu runs (backing up, showing, restoring), 7 romnet's transport spike runs (RESTART 0xfb).
+ *                        Not 0: BUSY (below). (While the machine is held
  *                        in reset the check only watches: phase 0.)
  *   0x02 LIST         -> count u8, selected i8, current i8, then per image, in menu order: offset u32,
  *                        size u32, crc u32, ver u16, rev u16, flags u8 (bit 0 Kickstart, bit 1 servable
@@ -41,6 +42,11 @@
  *                     reset: a once image restarted into runs on, and goes only at the next reset. Answered at once;
  *                     the restart takes a frame or two (the menu: until the Amiga has chosen; the countdown ends it),
  *                     and the adapter is BUSY until it is done.
+ *                     0xfb [kb u16]: romnet's transport spike (netspike.h, banner/netspike.S; romswitch_netspike): kb
+ *                     KB each way (1..512; left out: 64), sent by the Amiga as the addresses it reads and read back out
+ *                     of the table, both checked; then the running image boots again (RAM untouched). Its result is in
+ *                     the LOG: "netspike  send: ...", "netspike  receive: ...", "netspike  done: ...". Bad arguments
+ *                     on a 32-bit pair, for kb out of range, or with nothing running. HELLO's phase is 7 meanwhile.
  *   0x08 ARRANGE      n u8, n x {crc u32, size u32}, has_default u8, {crc u32, size u32}: the menu order
  *                     (images not named follow in store order) and, if has_default, the default; one
  *                     settings write. A once image named is not placed by the order (it follows the named ones);
@@ -166,6 +172,7 @@
 #include "rom_bus.h"
 #include "menu_config.h"
 #include "menu_run.h"
+#include "netspike.h"
 #include "rom_store.h"
 #ifndef LINK_NO_FW   // the WinUAE model (sim/rom_image_sim.h) has no firmware slots: FW_* answer "unknown command"
 #include "fw_slot.h"
@@ -519,8 +526,13 @@ static int handle_cmd(uint32_t n, uint32_t *plen, bool busy) {
         L->log_tail += n;
         break;
     }
-    case 0x07:   // RESTART i (0xff: the boot menu, 0xfc: the banner): restart the running Amiga, see romswitch_trap
+    case 0x07:   // RESTART i (0xff: the boot menu, 0xfc: the banner, 0xfb: the spike): restart the running Amiga, see romswitch_trap
         rescan();
+        if (na >= 1 && a[0] == 0xfb) {   // the transport spike: kb KB each way
+            if (na != 1 && na != 3) return ST_ARGS;
+            if (!romswitch_netspike(SW, na == 3 ? get16(a + 1) : NS_KB_DEFAULT)) return ST_ARGS;
+            break;
+        }
         if (na != 1) return ST_ARGS;
         if (a[0] == 0xff) { if (!romswitch_menu(SW, false, SW->current)) return ST_ARGS; break; }
         if (!romswitch_trap(SW, a[0] == 0xfc ? -1 : a[0], a[0] == 0xfc)) return ST_ARGS;

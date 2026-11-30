@@ -58,6 +58,7 @@ typedef struct {
     int next;
     bool started, reset_seen, probing, gave_up, banner_in_reset;
     bool peek_off;  // a check that never answered: not served again until the adapter restarts (in padding too)
+    uint16_t net_kb;   // romswitch_netspike's size, KB each way, from the RESTART to the catch (in the padding too)
     uint32_t last_reads, quiet_since, reset_end, probe_at, probe_reads, recheck_at, phase_since;
     // trap (romswitch_trap): catching a running CPU in the ROM
     bool trap_banner, restarting;
@@ -141,6 +142,16 @@ bool romswitch_trap(romswitch_t *s, int i, bool banner);
  */
 bool romswitch_menu(romswitch_t *s, bool from_banner, int start_idx);
 
+/*
+ * romnet's transport spike (netspike.h, banner/netspike.S; link RESTART 0xfb): as romswitch_menu from the link, the
+ * trap catches the running CPU and sends it through RESET + JMP into the spike's program, which sends kb KB to the
+ * adapter as the addresses it reads and reads kb KB back out of the table, checking both, and hands back through FINAL
+ * to the running image (it boots again; RAM untouched: the program writes none). While it runs, every read is logged
+ * (rom_bus.h, the read log) and checked; the result goes to the log ("netspike  ..." lines). kb: 1..NS_KB_MAX.
+ * False if it can't (32-bit pair, already switching, nothing running, kb out of range).
+ */
+bool romswitch_netspike(romswitch_t *s, uint32_t kb);
+
 // Makes entry i the image for the next reset.
 void romswitch_request(romswitch_t *s, int i);
 
@@ -162,6 +173,7 @@ enum {
     ROMSWITCH_TRAP = 4,       // restarting the running Amiga (catching the CPU), into an image, the banner or the menu
     ROMSWITCH_PEEK = 5,       // the start-up check runs (a few hundred us; with Help, until the keyboard's stream ends)
     ROMSWITCH_MENU = 6,       // the boot menu runs (backing up, showing, restoring)
+    ROMSWITCH_NET = 7,        // romnet's transport spike runs (well under a second for 64 KB each way)
 };
 
 // entries[] is in menu order (rom_store_order), so stepping, the 1-9 keys and these follow it.

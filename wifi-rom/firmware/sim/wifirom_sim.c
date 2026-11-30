@@ -21,6 +21,7 @@
 #include "hardware/flash.h"
 #include "link.h"
 #include "link_stub.h"
+#include "netspike.h"
 #include "rom_bus.h"
 #include "rom_image_sim.h"
 #include "romswitch.h"
@@ -205,14 +206,15 @@ void wifirom_sim_set_role(int k, int role) {
 }
 
 // As the link's RESTART: restart the running machine into image i, or into the boot menu (i == -1, RESTART 0xff),
-// or the banner (i == -4, RESTART 0xfc).
+// the banner (i == -4, RESTART 0xfc) or romnet's transport spike, 64 KB each way (i == -5, RESTART 0xfb; the script's
+// `restart -5`; a 32-bit pair refuses it).
 int wifirom_sim_restart(int i) {
     int ok = 1;
     for (int k = 0; k < n_ad; k++) {
         select_adapter(&ad[k]);
         romswitch_t *s = &ad[k].sw;
         ok &= i == -1 ? romswitch_menu(s, false, s->current) : i == -4 ? romswitch_trap(s, -1, true)
-            : i < 0 ? 0 : romswitch_trap(s, i, false);
+            : i == -5 ? romswitch_netspike(s, NS_KB_DEFAULT) : i < 0 ? 0 : romswitch_trap(s, i, false);
     }
     return ok;
 }
