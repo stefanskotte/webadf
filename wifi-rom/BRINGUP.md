@@ -423,3 +423,13 @@ from 78 M to 370 M: no restart), still runs 0.2.2+g399e1983, and the main board 
 nothing due; the Amiga stayed at its Kickstart screen. The half-written idle slot is never started (FW_END never came).
 Caveat: the main board doesn't log copy progress, so "midway" rests on the timing (18 s into a ~30 s copy). The 2 late
 reads counted since 02:11:27 come from "Update adapters now" (the adapter restarts under a running Amiga), before the cut.
+
+**romnet phase 2: the link at 4 MHz (2026-11-30, A500+; wifirom#6).** Proto 8: the adapter polls the link through its
+idle wait (answers in microseconds, not after its 500 us sleep), a LINKTEST sink/source with sequence and CRC per
+frame, and `rom linkspeed [kb] [mhz]`. 1 MB each way:
+- 1 MHz 116 / 113 KB/s; **4 MHz (3947 kHz) 425 / 404 KB/s, clean in 5 runs**; 5 MHz 525 / 495 clean; 5.8 MHz
+  596 / 557 with 1 lost frame (resent); 7.5, 10.7 and 15 MHz: garbled, nothing through (the boards' cable).
+- Default: 4 MHz for proto-8 adapters after their HELLO (1 MHz before, and for older adapters), dropping to 1 MHz
+  for that adapter after 3 failures in a row. Real traffic at 4 MHz: the adapter's own update image copied and
+  SHA-256 checked, `rom list`, `rom menu-get`, `rom readtest` 512 KB in 1438 ms (~356 KB/s, was ~66 KB/s), a boot
+  menu run (32 KB backup confirmed, restore PASS), late 0, no fallback.
