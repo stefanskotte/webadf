@@ -764,3 +764,15 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - PaulaNET for comparison: the same queued 200 KB file to the WiFi floppy, Transfer "done, 7 KB/s" (to SYS:Downloads
     on the hard drive), against romnet's 11-12 KB/s (to Ram Disk). Not quite like for like (hard drive against RAM:),
     but romnet is already the faster link for Transfer here: the Amiga's 68000 bounds both.
+- 2026-11-30, both boards on one Amiga, verified on hardware (owner's A500+ after a plain reboot; main board and adapter
+  from the b76a82c7 line, romnet.device 7e41fa0c and Transfer 2.15 from the network driver disk 9ac6cd83):
+  - Both interfaces up from S:User-Startup with no manual step. ShowNetStatus: "Local host address = 10.42.0.2 (on
+    interface 'romnet0')", "Default gateway address = 172.16.10.1", "Domain name system servers = 172.16.10.1": eth0's
+    DHCP owns the route and the name server, romnet0 is point-to-point only. romnet's sessions run (the counter rises).
+  - An upload: `Transfer SEND SYS:Downloads/romnet-hello.txt` went through the wifirom ("Board connected (key BF59)",
+    "romnet-hello.txt 1 KB to web: done"); STASH: has romnet-hello.txt (59 B) exactly once.
+  - Linked boards: the wifirom's card says "Same Amiga as: wififloppy" and "Files go through: the faster link (this
+    board)". NET: shows one row, "wifirom · online · Transfer running · browsable · key BF59 · wififloppy standing by";
+    the Send box says "To wifirom"; a send (linked-test.txt, 1 KB) arrived.
+  - Both boards stay trusted across reboots (keys 2143 and BF59).
+  - Not benched yet: "prefer the floppy" making them swap, and the wifirom off with the floppy serving.
