@@ -36,7 +36,9 @@ static void sh_event(void *u, const rx_event *e, rx_session *s) {
         sh.heard = 1;
         rx_key4(e->key, k4); a[0] = (LONG)k4;
         if (!strcmp(e->code, "new")) {
-            if (cfg_key_save(e->key) != 0) PutStr((STRPTR)"Could not save the board key to ENVARC:\n");
+            char keys[RX_TRUST_LIST];
+            rx_trust_list(q, keys);
+            if (cfg_key_save(keys, q->trusted) != 0) PutStr((STRPTR)"Could not save the board key to ENVARC:\n");
             VPrintf((STRPTR)"Trusted board %s\n", a);
         } else if (!strcmp(e->code, "ok")) VPrintf((STRPTR)"Board key %s\n", a);
         else if (!strcmp(e->code, "other")) { PutStr((STRPTR)"Another board or computer connected -- not sending\n"); if (sh.send_mode) sh.quit = 1; }
@@ -81,7 +83,7 @@ static int send_rc(void) { return sh.ok == sh.asked ? RETURN_OK : sh.ok ? RETURN
 int shell_main(const char *dir, STRPTR *send, int trust, int browse, int write) {
     static afs_ctx ctx; static rx_fs fs;
     net_ui ui = { NULL, sh_event, sh_status, 0, sh_signal, sh_pass, NULL, NULL };
-    char key[RX_KEY_HEX + 8];
+    char key[RX_TRUST_LIST + 8];
     LONG args[2];
     int i, rc;
     q = calloc(1, sizeof *q); sess = calloc(1, sizeof *sess);

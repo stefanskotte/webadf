@@ -148,6 +148,37 @@ static int hex_key(const char *t, unsigned n, char *out) {
     return 1;
 }
 static void emit_trust(rx_session *s, const char *code) { emit_full(s, RX_EV_TRUST, 0, 0, 0, 0, 0, 0, code, s->peer_key); }
+/* Several boards trusted at once (2.15; romnet spec phase 5): a WiFiFloppy and a wifirom on one Amiga each connect with
+   their own key, and the owner accepts each once; nothing flips between them. Only keys the owner accepted (or the
+   very first board, trust on first use, as before) are ever trusted. */
+int rx_key_trusted(const rx_upq *q, const char *key) {
+    unsigned i;
+    if (!key[0]) return 0;
+    if (q->trusted[0] && !strcmp(q->trusted, key)) return 1;
+    for (i = 0; i < q->n_others; i++) if (!strcmp(q->others[i], key)) return 1;
+    return 0;
+}
+/* key becomes the newest: out of the older ones if there, the newest before it moves down, the oldest past the limit goes. */
+static void trust_add(rx_upq *q, const char *key) {
+    unsigned i, j;
+    if (!strcmp(q->trusted, key)) return;
+    for (i = j = 0; i < q->n_others; i++) if (strcmp(q->others[i], key)) { if (i != j) strcpy(q->others[j], q->others[i]); j++; }
+    q->n_others = j;
+    if (q->trusted[0]) {
+        if (q->n_others == RX_TRUST_MAX - 1) q->n_others--;
+        for (i = q->n_others; i > 0; i--) strcpy(q->others[i], q->others[i - 1]);
+        strcpy(q->others[0], q->trusted);
+        q->n_others++;
+    }
+    strcpy(q->trusted, key);
+}
+void rx_trust_list(const rx_upq *q, char *out) {
+    unsigned i;
+    out[0] = 0;
+    if (!q->trusted[0]) return;
+    strcpy(out, q->trusted);
+    for (i = 0; i < q->n_others; i++) { strcat(out, " "); strcat(out, q->others[i]); }
+}
 /* "WEBADF <v> [<key>]": READY 1 to a protocol 1 board (or a stray WEBADF), READY 2 to a protocol 2 one, READY 3 <b> to
    protocol 3 and newer (spec 2026-10-30 §2.1: b = 1 while requests will be answered); then the key decides whether
    this connection may upload and browse. Downloads work either way. */
@@ -166,11 +197,11 @@ static void on_hello(rx_session *s, cur *c) {
     if (!tok(c, &t, &n) || !hex_key(t, n, s->peer_key)) s->peer_key[0] = 0;
     if (!s->upq) s->trust = RX_TRUST_NONE;
     else if (!s->peer_key[0]) { s->trust = RX_TRUST_OTHER; code = "other"; }
+    else if (rx_key_trusted(s->upq, s->peer_key)) { s->trust = RX_TRUST_OK; code = "ok"; }   /* (TRUST waiting stays for an unknown one) */
     else if (!s->upq->trusted[0] || s->upq->trust_next) {
-        strcpy(s->upq->trusted, s->peer_key); s->upq->trust_next = 0;
+        trust_add(s->upq, s->peer_key); s->upq->trust_next = 0;
         s->trust = RX_TRUST_OK; code = "new";
-    } else if (strcmp(s->upq->trusted, s->peer_key) == 0) { s->trust = RX_TRUST_OK; code = "ok"; }
-    else { s->trust = RX_TRUST_OTHER; code = "other"; }
+    } else { s->trust = RX_TRUST_OTHER; code = "other"; }
     if (s->peer_v >= 4) {   /* spec 2026-10-31 §2.1: READY 4 <b> <w>, w only with b; §9: READY 5 alike; 6 (drawer icons) too */
         s->hello_browse = rx_browse_on(s); s->hello_write = rx_write_on(s);
         puts_(s, s->peer_v == 6 ? "READY 6 " : s->peer_v == 5 ? "READY 5 " : "READY 4 ");
@@ -187,7 +218,7 @@ void rx_attach(rx_session *s, rx_upq *q) { s->upq = q; }
 int rx_uploads_on(const rx_session *s) { return s->upq && s->peer_v >= 2 && s->trust == RX_TRUST_OK; }
 int rx_trust_now(rx_session *s) {
     if (!s->upq || s->peer_v < 2 || !s->peer_key[0]) return -1;
-    strcpy(s->upq->trusted, s->peer_key);
+    trust_add(s->upq, s->peer_key);
     s->upq->trust_next = 0;
     s->trust = RX_TRUST_OK;
     emit_trust(s, "new");
@@ -643,7 +674,21 @@ static void on_request(rx_session *s, cur *c, int kind) {
 void rx_upq_init(rx_upq *q, const char *trusted) {
     if (q->n <= RX_UP_MAX) rx_upq_clear(q);   /* a queue used before: its items go (spec 2026-10-31 §2.5) */
     memset(q, 0, sizeof *q);
-    if (trusted && !hex_key(trusted, (unsigned)strlen(trusted), q->trusted)) q->trusted[0] = 0;
+    if (!trusted) return;
+    {   /* newest first; a token that isn't a key is skipped; past RX_TRUST_MAX dropped */
+        const char *p = trusted; char k[RX_KEY_HEX + 1];
+        while (*p) {
+            unsigned n = 0;
+            while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+            while (p[n] && p[n] != ' ' && p[n] != '\n' && p[n] != '\r' && p[n] != '\t') n++;
+            if (!n) break;
+            if (hex_key(p, n, k) && !rx_key_trusted(q, k)) {
+                if (!q->trusted[0]) strcpy(q->trusted, k);
+                else if (q->n_others < RX_TRUST_MAX - 1) strcpy(q->others[q->n_others++], k);
+            }
+            p += n;
+        }
+    }
 }
 void rx_upq_clear(rx_upq *q) { while (q->n) rx_free(q->q[--q->n]); }
 static unsigned up_add_at(rx_upq *q, unsigned at, const char *local, const char *name, const char *rid) {

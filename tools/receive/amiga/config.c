@@ -36,15 +36,21 @@ int cfg_save(const char *dir) {
     write_one("ENV:", "ReceiveDir", dir);
     return write_one("ENVARC:", "ReceiveDir", dir);
 }
-/* The trusted board's key (spec 2026-10-18 §6): ENVARC:webadf/BoardKey, copied to ENV:. */
-void cfg_key_load(char *key, unsigned cap) {
-    if (read_file("ENV:webadf/BoardKey", key, cap)) return;
-    if (read_file("ENVARC:webadf/BoardKey", key, cap)) return;
-    key[0] = 0;
+/* The trusted boards' keys (spec 2026-10-18 §6; several from 2.15, romnet spec phase 5): webadf/BoardKeys, newest
+   first, space-separated; webadf/BoardKey keeps the newest alone, which is all a Transfer before 2.15 reads (it then
+   trusts that one board, never a stranger). A 2.15 with no BoardKeys yet starts from BoardKey. ENVARC:, copied to ENV:. */
+void cfg_key_load(char *keys, unsigned cap) {
+    if (read_file("ENV:webadf/BoardKeys", keys, cap)) return;
+    if (read_file("ENVARC:webadf/BoardKeys", keys, cap)) return;
+    if (read_file("ENV:webadf/BoardKey", keys, cap)) return;
+    if (read_file("ENVARC:webadf/BoardKey", keys, cap)) return;
+    keys[0] = 0;
 }
-int cfg_key_save(const char *key) {
-    write_one("ENV:", "BoardKey", key);
-    return write_one("ENVARC:", "BoardKey", key);
+int cfg_key_save(const char *keys, const char *newest) {
+    write_one("ENV:", "BoardKeys", keys);
+    write_one("ENV:", "BoardKey", newest);
+    if (write_one("ENVARC:", "BoardKeys", keys) != 0) return -1;
+    return write_one("ENVARC:", "BoardKey", newest);
 }
 /* The browsing switch (spec 2026-10-30 §2.3): webadf/Browse holds "1" or "0"; anything else, or no file, is off. */
 int cfg_browse_load(void) {

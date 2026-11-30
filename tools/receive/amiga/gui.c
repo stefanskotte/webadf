@@ -288,7 +288,8 @@ static void on_event(void *u, const rx_event *e, rx_session *s) {
     case RX_EV_TRUST:
         rx_key4(e->key, k4);
         if (!strcmp(e->code, "new")) {
-            sprintf(t, cfg_key_save(e->key) == 0 ? "Trusted board %s" : "Trusted board %s (not saved: ENVARC:)", k4);
+            { char keys[RX_TRUST_LIST]; rx_trust_list(G->q, keys);
+              sprintf(t, cfg_key_save(keys, G->q->trusted) == 0 ? "Trusted board %s" : "Trusted board %s (not saved: ENVARC:)", k4); }
             set_status(G, t); strcpy(G->okstatus, t); set_trust_button(G, 0);
         } else if (!strcmp(e->code, "ok")) {
             sprintf(t, "Board connected (key %s)", k4); set_status(G, t); strcpy(G->okstatus, t); set_trust_button(G, 0);
@@ -635,7 +636,7 @@ int gui_main(const char *dir, struct WBArg *wbargs, long nwb, STRPTR *send, int 
     static afs_ctx ctx; static rx_fs fs; static rx_upq q;
     gui *G = calloc(1, sizeof *G); rx_session *s = calloc(1, sizeof *s);
     net_ui ui;
-    char key[RX_KEY_HEX + 8];
+    char key[RX_TRUST_LIST + 8];
     long i;
     int rc = RETURN_FAIL, k;
     if (!G || !s) { PrintFault(ERROR_NO_FREE_STORE, (STRPTR)"Transfer"); return RETURN_FAIL; }

@@ -238,15 +238,68 @@ static void a_protocol_1_board_is_old_and_uploads_stay_off(void) {
     CHECK(strcmp(out(), "READY 2\n") == 0, "no queue attached: READY 2, no trust event");
     CHECK_EQ_INT(last_kind(RX_EV_TRUST), -1);
 }
-static void trust_now_and_trust_next_replace_the_saved_key(void) {
+static void trust_now_and_trust_next_make_the_key_the_newest(void) {
     char k4[5];
     setup2(KEY); hello2(KEY2); out();
     CHECK_EQ_INT(rx_trust_now(&S), 0);
-    CHECK(strcmp(Q.trusted, KEY2) == 0, "replaced"); CHECK(rx_uploads_on(&S), "on"); CHECK(strcmp(trust_code(), "new") == 0, "saved again");
+    CHECK(strcmp(Q.trusted, KEY2) == 0, "the newest"); CHECK(rx_key_trusted(&Q, KEY), "the first kept (2.15)"); CHECK(rx_uploads_on(&S), "on"); CHECK(strcmp(trust_code(), "new") == 0, "saved again");
     setup2(KEY); CHECK_EQ_INT(rx_trust_now(&S), -1);   /* no board yet */
     Q.trust_next = 1; hello2(KEY2); out();
     CHECK(strcmp(Q.trusted, KEY2) == 0, "the next board's key"); CHECK_EQ_INT(Q.trust_next, 0);
     rx_key4(KEY2, k4); CHECK(strcmp(k4, "FEDC") == 0, "four digits, upper case");
+}
+/* 2.15 (romnet spec phase 5): a WiFiFloppy and a wifirom on one Amiga each connect with their own key; each is
+   accepted once, and then both are trusted: nothing flips between them. */
+static const char *KEY3 = "00112233445566778899aabbccddeeff";
+static const char *KEY4 = "ffeeddccbbaa99887766554433221100";
+static const char *KEY5 = "13579bdf02468ace13579bdf02468ace";
+static void a_second_board_trusted_joins_the_first(void) {
+    char list[RX_TRUST_LIST];
+    setup2(KEY); hello2(KEY2); out();
+    CHECK(strcmp(trust_code(), "other") == 0, "an unknown board: other, until the owner accepts it");
+    CHECK_EQ_INT(rx_trust_now(&S), 0);
+    CHECK(strcmp(Q.trusted, KEY2) == 0, "the newest"); CHECK(rx_key_trusted(&Q, KEY), "the first one stays trusted");
+    rx_trust_list(&Q, list);
+    { char want[80]; snprintf(want, sizeof want, "%s %s", KEY2, KEY); CHECK(strcmp(list, want) == 0, "newest first"); }
+    /* the next run: both connect as ok, in either order */
+    setup2(list); hello2(KEY); out(); CHECK(strcmp(trust_code(), "ok") == 0, "the floppy: ok"); CHECK(rx_uploads_on(&S), "on");
+    setup2(list); hello2(KEY2); out(); CHECK(strcmp(trust_code(), "ok") == 0, "the wifirom: ok");
+    CHECK(strcmp(Q.trusted, KEY2) == 0, "the order unchanged by a connection");
+    /* a stranger is still refused */
+    setup2(list); hello2(KEY3); out(); CHECK(strcmp(trust_code(), "other") == 0, "a third, unknown board: other");
+    CHECK(!rx_uploads_on(&S), "off"); CHECK(!rx_key_trusted(&Q, KEY3), "not trusted");
+}
+static void again(void) { setup(); rx_attach(&S, &Q); }   /* the next connection, the same queue (one Transfer run) */
+static void trusting_again_moves_a_key_to_the_front_and_the_oldest_goes_past_four(void) {
+    char list[RX_TRUST_LIST], want[200];
+    setup2(KEY);
+    again(); hello2(KEY2); out(); CHECK_EQ_INT(rx_trust_now(&S), 0);
+    again(); hello2(KEY3); out(); CHECK_EQ_INT(rx_trust_now(&S), 0);
+    rx_trust_list(&Q, list); snprintf(want, sizeof want, "%s %s %s", KEY3, KEY2, KEY); CHECK(strcmp(list, want) == 0, "three, newest first");
+    again(); hello2(KEY); out(); CHECK(strcmp(trust_code(), "ok") == 0, "known"); CHECK_EQ_INT(rx_trust_now(&S), 0);
+    rx_trust_list(&Q, list); snprintf(want, sizeof want, "%s %s %s", KEY, KEY3, KEY2); CHECK(strcmp(list, want) == 0, "to the front, once");
+    again(); hello2(KEY4); out(); CHECK_EQ_INT(rx_trust_now(&S), 0);
+    again(); hello2(KEY5); out(); CHECK_EQ_INT(rx_trust_now(&S), 0);
+    rx_trust_list(&Q, list); snprintf(want, sizeof want, "%s %s %s %s", KEY5, KEY4, KEY, KEY3); CHECK(strcmp(list, want) == 0, "four: the oldest went");
+    CHECK(!rx_key_trusted(&Q, KEY2), "the oldest is no longer trusted");
+    again(); hello2(KEY2); out(); CHECK(strcmp(trust_code(), "other") == 0, "and is asked again");
+}
+static void the_saved_text_parses_as_an_older_transfers_single_key_too(void) {
+    char l[200];
+    setup2(KEY); CHECK(strcmp(Q.trusted, KEY) == 0 && Q.n_others == 0, "one key (BoardKey, before 2.15)");
+    snprintf(l, sizeof l, "  %s\n%s \n", KEY2, KEY); setup2(l);
+    CHECK(strcmp(Q.trusted, KEY2) == 0 && Q.n_others == 1 && strcmp(Q.others[0], KEY) == 0, "line ends and spaces");
+    snprintf(l, sizeof l, "%s junk %s %s", KEY, KEY, KEY2); setup2(l);
+    CHECK(strcmp(Q.trusted, KEY) == 0 && Q.n_others == 1 && strcmp(Q.others[0], KEY2) == 0, "junk and repeats skipped");
+    snprintf(l, sizeof l, "%s %s %s %s %s", KEY, KEY2, KEY3, KEY4, KEY5); setup2(l);
+    CHECK(Q.n_others == RX_TRUST_MAX - 1 && !rx_key_trusted(&Q, KEY5), "at most four");
+}
+static void trust_next_waits_for_an_unknown_board_while_a_known_one_connects(void) {
+    setup2(KEY); Q.trust_next = 1;
+    hello2(KEY); out(); CHECK(strcmp(trust_code(), "ok") == 0, "the known board: ok"); CHECK_EQ_INT(Q.trust_next, 1);
+    setup2(""); { char l[80]; snprintf(l, sizeof l, "%s", KEY); rx_upq_init(&Q, l); } Q.trust_next = 1;
+    hello2(KEY2); out(); CHECK(strcmp(trust_code(), "new") == 0, "the unknown one: added"); CHECK_EQ_INT(Q.trust_next, 0);
+    CHECK(rx_key_trusted(&Q, KEY) && rx_key_trusted(&Q, KEY2), "both");
 }
 static void the_queue_takes_64_good_names(void) {
     char nm[20];
@@ -611,7 +664,9 @@ int main(void) {
     RUN(long_path_keeps_comment); RUN(refusals_are_events); RUN(huge_decimal_refused);
     RUN(v2_hello_answers_ready_2_and_trusts_the_first_key); RUN(the_same_key_again_is_ok_and_another_is_refused);
     RUN(a_malformed_key_is_never_saved); RUN(a_protocol_1_board_is_old_and_uploads_stay_off);
-    RUN(trust_now_and_trust_next_replace_the_saved_key); RUN(the_queue_takes_64_good_names);
+    RUN(trust_now_and_trust_next_make_the_key_the_newest); RUN(a_second_board_trusted_joins_the_first);
+    RUN(trusting_again_moves_a_key_to_the_front_and_the_oldest_goes_past_four); RUN(the_saved_text_parses_as_an_older_transfers_single_key_too);
+    RUN(trust_next_waits_for_an_unknown_board_while_a_known_one_connects); RUN(the_queue_takes_64_good_names);
     RUN(a_dropped_drawer_is_walked_and_icons_skipped); RUN(a_volume_root_joins_without_a_slash_and_a_walk_stops_at_64);
     RUN(put_goes_out_once_the_board_is_trusted); RUN(no_put_while_a_file_comes_down);
     RUN(no_put_to_a_protocol_1_board_or_another_key); RUN(bytes_never_pass_the_credit_then_end);

@@ -33,6 +33,11 @@ Transfer 2.14 shows how far and how fast (`receiving 25%, 219 KB, 42 KB/s`, then
 or 2 s), keeps the file on the move in view (on Kickstart 3.x it leaves you be if you scrolled up), and says the file now on the
 status line during a copy to a volume (`Web: copying to Work:a.adf`). All of it stays within the list's 5 s draw. The binary is
 63,120 B; fixed buffers grow 1,536 B (16 B a row).
+Transfer 2.15 trusts up to four boards at once (a WiFiFloppy and a wifirom on one Amiga, romnet spec phase 5): **Trust this
+board** adds the connected board's key instead of replacing the one trusted before, so the boards never take turns. The keys
+are kept in `ENVARC:webadf/BoardKeys`, newest first; `ENVARC:webadf/BoardKey` still holds the newest alone, which is all an
+older Transfer reads (it trusts that one board, never a stranger). A fifth board accepted drops the oldest. The binary is
+63,976 B.
 
 ## Using it
 
@@ -75,7 +80,7 @@ status line during a copy to a volume (`Web: copying to Work:a.adf`). All of it 
   `webadf.Transfer`); otherwise that run listens itself and waits 60 s for the board. It prints a line per file and
   returns 0 (all sent), 5 (some) or 10 (none). A drawer sends its files with their paths under it (64 at most; `.info` files
   only when the icon itself is dropped). Files go only to the board whose key Transfer trusts: the first board it hears
-  (saved in `ENVARC:webadf/BoardKey`); `TRUST` (or **Trust this board**) accepts another one.
+  (saved in `ENVARC:webadf/BoardKeys`); `TRUST` (or **Trust this board**) accepts another one beside it (up to four).
 - **Browsing from the web app (protocol 3, spec 2026-10-30 §2):** with **Web App: Read** ticked (2.6 and older:
   *Let the web app browse my disks (read-only)*), or `Transfer BROWSE`, the web app's Files can list the Amiga's volumes and drawers (NET:) and copy files from
   them. The board asks with `VOLS`, `DIR` and `GET`; Transfer answers only the board it trusts, reads with shared locks,

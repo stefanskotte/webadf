@@ -13,6 +13,8 @@
 #define RX_IDLE_SECS 75   /* a connection silent this long is dropped: the board pings every 30 s */
 /* Protocol 2 (spec 2026-10-18 §3): files go up to the web app over the same connection. */
 #define RX_KEY_HEX 32            /* the board key in the hello: 32 hex digits (spec §6) */
+#define RX_TRUST_MAX 4           /* boards trusted at once (2.15: a WiFiFloppy and a wifirom on one Amiga; romnet spec phase 5) */
+#define RX_TRUST_LIST (RX_TRUST_MAX * (RX_KEY_HEX + 1))   /* their keys as text, newest first, space-separated, NUL */
 #define RX_UP_MAX 64             /* files waiting to go up; a drop adds at most this many (spec §2) */
 #define RX_LOCAL_MAX 255         /* an Amiga path to read, such as DH0:Work/foo.lha */
 #define RX_UP_BLOCK 8192UL       /* files are read in 8 KB blocks (spec §2) */
@@ -134,8 +136,10 @@ typedef struct rx_up_item {
    is malloc'd when it joins and freed when it leaves: 64 items in place were 35 KB held while idle (512 KB bench). */
 typedef struct rx_upq {
     rx_up_item *q[RX_UP_MAX]; unsigned n, next_tag;
-    char trusted[RX_KEY_HEX + 1];   /* "" until the first board: trust on first use */
-    int trust_next;                 /* TRUST before the board connected: its key replaces the saved one */
+    char trusted[RX_KEY_HEX + 1];   /* the newest trusted key; "" until the first board: trust on first use */
+    char others[RX_TRUST_MAX - 1][RX_KEY_HEX + 1];   /* the ones trusted before it, newest first (2.15) */
+    unsigned n_others;
+    int trust_next;                 /* TRUST before the board connected: the next unknown board's key is added */
     int browse;                     /* 1: the owner lets the web app browse (ENVARC:webadf/Browse; spec 2026-10-30 §2.3) */
     int write;                      /* 1: ... and change the disks (ENVARC:webadf/Write; spec 2026-10-31 §2.4); needs browse */
     int why;                        /* why the last add failed: RX_ADD_* (spec 2026-10-31 §2.5) */
@@ -198,8 +202,12 @@ void rx_disconnected(rx_session *s);   /* the peer went away: drop a half-writte
 int rx_busy(const rx_session *s);      /* 1 while a file is being received */
 
 /* Protocol 2 (spec 2026-10-18). */
-/* trusted: ENVARC:webadf/BoardKey, or "". q is zeroed or initialized before: what it still holds is freed. */
+/* trusted: the trusted keys, newest first, separated by spaces or line ends (ENVARC:webadf/BoardKeys, or an older
+   Transfer's single ENVARC:webadf/BoardKey), or "". q is zeroed or initialized before: what it still holds is freed. */
 void rx_upq_init(rx_upq *q, const char *trusted);
+/* The trusted keys as rx_upq_init takes them (out: RX_TRUST_LIST bytes): newest first, space-separated. */
+void rx_trust_list(const rx_upq *q, char *out);
+int rx_key_trusted(const rx_upq *q, const char *key);   /* 1: one of the trusted keys */
 void rx_upq_clear(rx_upq *q);                                  /* frees every waiting file */
 unsigned rx_up_add(rx_upq *q, const char *local, const char *name);  /* tag, or 0: full, no memory, or a bad name */
 /* A GET's file (spec 2026-10-30 §2.2): first in the queue; rid ties its PUT to the request. Tag, or 0. */
@@ -211,7 +219,8 @@ typedef void (*rx_added_fn)(void *u, const rx_up_item *it);
 int rx_up_add_tree(rx_upq *q, const rx_fs *fs, const char *local, const char *name, rx_added_fn added, void *u);
 void rx_attach(rx_session *s, rx_upq *q);   /* after rx_init: this connection may upload from q */
 int rx_uploads_on(const rx_session *s);     /* 1: a protocol 2 board with the trusted key */
-int rx_trust_now(rx_session *s);            /* TRUST: the connected board's key becomes the saved one; -1 none */
+int rx_trust_now(rx_session *s);            /* TRUST: the connected board's key joins the trusted ones (the newest;
+                                               the oldest goes past RX_TRUST_MAX); -1 none */
 void rx_key4(const char *key, char out[5]); /* its first 4 digits, upper case, as the window and the web app show */
 /* Protocol 3 (spec 2026-10-30). */
 int rx_browse_on(const rx_session *s);    /* 1: requests are answered (switch on, protocol 3, the trusted key) */
