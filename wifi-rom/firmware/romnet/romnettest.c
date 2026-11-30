@@ -363,7 +363,7 @@ static UWORD ip_sum(const UBYTE *b, ULONG n) {
 }
 
 static rn_client_t pc;
-static UBYTE p[RN_MTU], in[RN_MTU];
+static UBYTE p[RN_MTU], in[RN_MTU] __attribute__((aligned(4)));   // (in: rnc_down puts words in it)
 
 // One echo request up and its reply waited for, up to 900 ms: *t0, *t1 the CIA-B ticks it began and ended at (0: no session).
 static SESSION int ses_ping(ULONG k, ULONG *t0, ULONG *t1) {

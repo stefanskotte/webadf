@@ -857,3 +857,25 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
          bound it instead.
       - With 1-3: ~15 ms a KB, i.e. ~40-45 KB/s of CPU and HTTPS's ~50 the ceiling; realistic ~30-35 KB/s on a stock
         A500 while Workbench runs. Without them the channel stays near TCP's rate, as the bench shows.
+- Optimisations 1-3 for the file channel (owner's go), driver 1d0a6c7d, driver disk 586e51c0 (1aeee93d the previous):
+  1. No byte loops: a DOWN's data goes straight into the caller's buffer as 16-bit words (the 68000's byte order is the
+     frame's: no unpacking pass), a partial read's part kept in rn_client's w between sessions. The file channel copies
+     with memcpy (exec's CopyMem, outside the sessions) instead of byte loops. The device builds with
+     -fno-tree-loop-distribute-patterns, so the compiler can't turn a loop into a library call inside a session (the
+     session check stays green).
+  2. The DOWN loop (rn_copy68k.h): ten words per movem.l read and write, the sum from the registers. Checked on a 68000
+     under vamos against the C reference (602 lengths and alignments, test/copytest.sh) and under a memory trace (no odd
+     access).
+  3. More data a session: in a budgeted session, a DOWN the main board says is coming is waited for briefly (DOWNPOLL
+     again, up to ~5 times) while a whole DOWN still fits the budget, instead of ending the session.
+  - INFO 28-33 (RN_INFO_WORDS and RN_INFO_MAX 34: the adapter's STATS grew by 12 bytes, the adapter and main board go
+    together) and `rom xfer stats` print, per KB in the last data window: the sessions' time split into reading the
+    window, DOWNPOLL and the wait for a DOWN said coming, placing partial frames, and the rest (opening, closing, UPs,
+    handshakes); the file channel's copies outside the sessions; the pieces (and bytes each) and the sessions.
+  - Expected per KB (estimates for the bench to confirm with the breakdown):
+    - Reading: ~7 -> ~5 ms (the loop's instruction fetches from chip RAM cut ~1.3x; the per-word sum stays).
+    - Unpacking: ~3 -> 0.
+    - The file channel's copies: ~6 -> ~1.
+    - Handshakes and the sessions' overhead: down by the frames a session now takes after a "soon".
+    - So ~35-40 -> ~20 ms a KB in all: ~50 KB/s of CPU, HTTPS's ~50 the other bound; ~30 KB/s expected on the A500+
+      with Workbench and Transfer's window.

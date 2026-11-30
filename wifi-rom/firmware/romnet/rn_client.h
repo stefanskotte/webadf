@@ -30,6 +30,10 @@ typedef struct rn_client {
     uint16_t w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];   // a DOWN frame's words
     uint32_t sessions, ups, upbad, busy, downs, downbad, dups, nosession;
     uint16_t piece_late;   // a DOWN's next piece not presented within the wait (rnc_down): the read stopped there
+    // Where a session's time goes (64 us ticks, summed; INFO): reading DOWN pieces from the window, copying UP frames
+    // into it, placing a frame's data (a partial read's, kept in w between sessions), waiting briefly for a DOWN the main
+    // board says is coming; and the DOWN pieces read.
+    uint32_t t_rom, t_upc, t_place, t_soon, pieces;
     // A session's time budget (rnc_turn): the 64 us clock kept from line() by every wait, and the deadline on it.
     unsigned clk_last, lines_max;   // (lines_max: the frame's last line seen, for its length)
     uint32_t clk, deadline;
@@ -68,6 +72,7 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len);
 // One DOWN frame into out (RN_MTU bytes), *len its length. nowait: DOWNPOLL (RNC_NONE at once if none), else waits up
 // to RN_DOWN_WAIT_US. RNC_DUP: one had already (the main board sent it again: drop it). RNC_PARTIAL (in rnc_turn's
 // budget): read in part, the rest in the next session (dn_*).
+// out must be 2-byte aligned: the data's words go straight into it (on the 68000 the bytes in order; no unpacking).
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait);
 // UPWAIT (the last UP taken), LOCK, and the image's word back.
 void rnc_close(rn_client_t *c);

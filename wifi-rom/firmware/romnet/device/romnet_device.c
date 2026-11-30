@@ -31,6 +31,7 @@
 #include "rn_client.h"
 #include "rn_stream.h"
 #include "rn_stream_dev.h"
+#include "rn_copy68k.h"
 
 #define NAME    "romnet.device"
 #define VERSION 1
@@ -80,7 +81,10 @@ struct rnbase {
     ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
     // INFO 17-22 from the last window (16 turns) that moved 1 KB or more (bench 634a5cda: `rom xfer stats` after a copy
     // showed the idle after it: 97% idle, and no CPU per KB at all, as that window moved nothing)
-    uint16_t busy_w[6];
+    uint16_t busy_w[12];   // (6-11: the cost breakdown, the same window: rn_client.h t_*, the file channel's copies)
+    ULONG st_lines;        // the file channel's copies outside the sessions (frames into its buffer, its buffer into
+                           // Transfer's reads), lines since the last INFO
+    uint32_t last_rom, last_soon, last_place, last_pieces, last_sessions;
     UWORD n_rxdrop, n_txfail;   // datagrams the stack refused (CopyToBuff failed: lost after the board was told they
                                 // came, as TCP sees it); writes tried that failed (an UP lost)
     UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
@@ -102,7 +106,8 @@ struct rnbase {
     struct Task *idle_task;
     APTR idle_stack;
     uint16_t info[RN_INFO_WORDS];
-    UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
+    UBYTE rx[RX_MAX][RN_MTU] __attribute__((aligned(4)));   // datagrams come down, waiting for the stack's reads:
+                                                           // rx[0..nrx_wait-1] (aligned: rnc_down puts words in)
     uint16_t rx_len[RX_MAX];
     int nrx_wait;
     UBYTE tx[TX_MAX][RN_MTU];
@@ -169,21 +174,9 @@ static uint32_t c_up(rn_client_t *c, const uint16_t *src, unsigned n, uint32_t s
         : "+a"(a1), "+a"(a0), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
     return (d3 & 0xffff) << 16 | (d2 & 0xffff);
 }
-static uint32_t c_down(rn_client_t *c, uint32_t idx, uint16_t *dst, unsigned n, uint32_t s) {   // 34 cycles a word
+static uint32_t c_down(rn_client_t *c, uint32_t idx, uint16_t *dst, unsigned n, uint32_t s) {   // rn_copy68k.h
     (void)c;
-    if (!n) return s;
-    register volatile UWORD *a0 __asm("a0") = ROM + idx;
-    register uint16_t *a1 __asm("a1") = dst;
-    register ULONG d2 __asm("d2") = s & 0xffff, d3 __asm("d3") = s >> 16;
-    register ULONG d7 __asm("d7") = (ULONG)n - 1;
-    __asm volatile(
-        "1: move.w (%0)+,%%d0\n"
-        "   move.w %%d0,(%1)+\n"
-        "   add.w %%d0,%2\n"
-        "   add.w %2,%3\n"
-        "   dbf %4,1b\n"
-        : "+a"(a0), "+a"(a1), "+d"(d2), "+d"(d3), "+d"(d7) : : "d0", "cc", "memory");
-    return (d3 & 0xffff) << 16 | (d2 & 0xffff);
+    return rn_down_words68k(ROM + idx, dst, n, s);
 }
 
 static BOOL rom_is_256(void) {
@@ -467,10 +460,12 @@ static void turn(void) {
         else { if (b->n_txfail != 0xffff) b->n_txfail++; reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES); }
     }
     int moved = nrx;
+    unsigned c0 = c_line(&b->c);
     nrx = st_input(b, b->nrx_wait, nrx);   // (the file channel's frames out; the datagrams stay)
     b->nrx_wait += nrx;
     deliver(b);
     st_serve(b);
+    { unsigned e = c_line(&b->c); b->st_lines += e >= c0 ? e - c0 : e + 312 - c0; }   // (deliver's datagrams too)
     if (b->st && rns_pending(&b->st->s)) b->more = TRUE;
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
@@ -534,7 +529,18 @@ static void task_main(void) {
             w[16] = (uint16_t)(b->lat_max > 65535 ? 65535 : b->lat_max);
             // 17-22: this window's, if it moved 1 KB or more (or none has yet), else the last that did: the copy's, not
             // the idle after it (bench 634a5cda)
+            // the session's cost by step (rn_client.h t_*), this window's
+            uint32_t d_rom = b->c.t_rom - b->last_rom, d_soon = b->c.t_soon - b->last_soon, d_place = b->c.t_place - b->last_place;
+            uint32_t d_pieces = b->c.pieces - b->last_pieces, d_ses = b->c.sessions - b->last_sessions;
+            b->last_rom = b->c.t_rom; b->last_soon = b->c.t_soon; b->last_place = b->c.t_place;
+            b->last_pieces = b->c.pieces; b->last_sessions = b->c.sessions;
             if (b->ses_bytes >= 1024 || !b->busy_w[5]) {
+                b->busy_w[6] = (uint16_t)(d_rom > 65535 ? 65535 : d_rom);
+                b->busy_w[7] = (uint16_t)(d_soon > 65535 ? 65535 : d_soon);
+                b->busy_w[8] = (uint16_t)(d_place > 65535 ? 65535 : d_place);
+                b->busy_w[9] = (uint16_t)(b->st_lines > 65535 ? 65535 : b->st_lines);
+                b->busy_w[10] = (uint16_t)(d_pieces > 65535 ? 65535 : d_pieces);
+                b->busy_w[11] = (uint16_t)(d_ses > 65535 ? 65535 : d_ses);
                 b->busy_w[0] = (uint16_t)(b->lat_sum > 65535 ? 65535 : b->lat_sum);
                 b->busy_w[1] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
                 b->busy_w[2] = (uint16_t)(dl > 65535 ? 65535 : dl);
@@ -547,6 +553,8 @@ static void task_main(void) {
             w[23] = b->n_rxdrop; w[24] = b->n_txfail; w[25] = b->c.piece_late;
             w[26] = (uint16_t)(dl > 65535 ? 65535 : dl);   // (this window's idle loops and frames: the baseline when idle)
             w[27] = (uint16_t)(df > 65535 ? 65535 : df);
+            for (int k = 0; k < 6; k++) w[28 + k] = b->busy_w[6 + k];   // the cost breakdown (romnet_proto.h)
+            b->st_lines = 0;
             b->ses_lines = b->ses_bytes = 0;
             b->lat_sum = b->lat_n = 0;
             b->c.info = w;

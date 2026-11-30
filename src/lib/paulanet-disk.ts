@@ -6,15 +6,15 @@
  * (tools/paulanet-driver/, plan 2026-10-18) and its PaulaNET Config is his, unmodified: both used by his permission
  * under his terms (third-party/paulanet/); they are not MIT.
  */
-export const PAULANET_DISK_SHA256 = '1aeee93d7cc29b3af85694c8abee14c20724c35ae634c60794d72f231392815e';
+export const PAULANET_DISK_SHA256 = '586e51c04b0465ae7d45040b60f91be1d4d46f8fb207df1886a2f5c222dccbf2';
 export const PAULANET_DISK_BYTES = 901_120;
 /**
- * The driver disk before this one (2026-11-30, option c: Transfer 2.16 and romnet.device ad29bcdc with the file channel;
- * this one's romnet.device 8f607622 probes a closed window).
+ * The driver disk before this one (2026-11-30, option c: romnet.device 8f607622, the file channel probing a closed
+ * window); this one's romnet.device 1d0a6c7d reads DOWNs with movem.l, puts their words in place, and reports its costs.
  */
-export const PAULANET_DISK_PREVIOUS = 'cb01690518c88f9532281170c078dfcb43d776c8cd6456cb89ec4e2966a46a21';
+export const PAULANET_DISK_PREVIOUS = '1aeee93d7cc29b3af85694c8abee14c20724c35ae634c60794d72f231392815e';
 /**
- * Every older driver disk, newest first: PAULANET_DISK_PREVIOUS, then the first network disk for both boards, then the PaulaNET-only disk with `Transfer TRUST`, then Transfer 2.15 as first deployed, then the disk before Transfer 2.15 (Transfer 2.14), then the disk before Transfer 2.14 (Transfer 2.13), then the disk before Transfer 2.13 (Transfer 2.12), then the disk before Transfer 2.12 (Transfer 2.11), then
+ * Every older driver disk, newest first: PAULANET_DISK_PREVIOUS, then the file channel's first (romnet.device ad29bcdc), then the first network disk for both boards, then the PaulaNET-only disk with `Transfer TRUST`, then Transfer 2.15 as first deployed, then the disk before Transfer 2.15 (Transfer 2.14), then the disk before Transfer 2.14 (Transfer 2.13), then the disk before Transfer 2.13 (Transfer 2.12), then the disk before Transfer 2.12 (Transfer 2.11), then
  * the disk before Transfer 2.11 (Transfer 2.10), then
  * the disk before Transfer 2.10 (Transfer 2.9), then
  * the disk before Transfer 2.9 (Transfer 2.8), then
@@ -26,7 +26,7 @@ export const PAULANET_DISK_PREVIOUS = 'cb01690518c88f9532281170c078dfcb43d776c8c
  * (ALWAYS_REFERENCED_BLOBS) and named on the card (driverDiskLine).
  */
 export const PAULANET_DISK_OLDER: readonly string[] = [
-  PAULANET_DISK_PREVIOUS, '9ac6cd83b7ca080c0b9d668cd2eefccb151cde8a276ec7bc253f16d97672503a', '9e1a29f758f51bc62d86a22a0fac63c5a1cf5ad6cccf755f2f75f0ff28b8b96f', '0256185b5b834a8b308da4c715bf442649e702e84b37335fca3a59f71a1d572f', 'd485a4a2482974f714c70b9fb6a8c7bb23c26afcb9210fa34b36152bb9c61ad2', '6003773e42651f89f0c165d6111039f46b462d929f4a8877fe07187b73963439', '49d45f6ebf2fb4182db9844422905b9769030cfd238e7481502e1c0e69d65dab', '2a5a80e574cc1e483a8adb2fb995dea47ed94c2ed18ad0ef0134a3a607fbc288', '4ad243e909b3df3b5ccde80e345ec3537871bb091c5f55a4dbd65b7e303a6c7e', 'e427a3d780b4aaf80b1fe5baf307bbb30608c53c0d7b5ffd1d83e1b2c4d30865', 'd480590e6ed2b791be3ad9ef9f7c3972c72321cd2035a1ef18d38f78e3adb2cb', '184ca84b8fb9b158e84ae0199ee658a2d2946a8b48800a7a4b91f21763a50306', '026ed784c18d9709ab52cdfa0f25b30f9b21198ce82fa00794f5196aa7c17698', '3c8c037d471cebfff2078b7952d400b46fb3a0ab69b57518ca62aa0916264a98',
+  PAULANET_DISK_PREVIOUS, 'cb01690518c88f9532281170c078dfcb43d776c8cd6456cb89ec4e2966a46a21', '9ac6cd83b7ca080c0b9d668cd2eefccb151cde8a276ec7bc253f16d97672503a', '9e1a29f758f51bc62d86a22a0fac63c5a1cf5ad6cccf755f2f75f0ff28b8b96f', '0256185b5b834a8b308da4c715bf442649e702e84b37335fca3a59f71a1d572f', 'd485a4a2482974f714c70b9fb6a8c7bb23c26afcb9210fa34b36152bb9c61ad2', '6003773e42651f89f0c165d6111039f46b462d929f4a8877fe07187b73963439', '49d45f6ebf2fb4182db9844422905b9769030cfd238e7481502e1c0e69d65dab', '2a5a80e574cc1e483a8adb2fb995dea47ed94c2ed18ad0ef0134a3a607fbc288', '4ad243e909b3df3b5ccde80e345ec3537871bb091c5f55a4dbd65b7e303a6c7e', 'e427a3d780b4aaf80b1fe5baf307bbb30608c53c0d7b5ffd1d83e1b2c4d30865', 'd480590e6ed2b791be3ad9ef9f7c3972c72321cd2035a1ef18d38f78e3adb2cb', '184ca84b8fb9b158e84ae0199ee658a2d2946a8b48800a7a4b91f21763a50306', '026ed784c18d9709ab52cdfa0f25b30f9b21198ce82fa00794f5196aa7c17698', '3c8c037d471cebfff2078b7952d400b46fb3a0ab69b57518ca62aa0916264a98',
   '4b1cc536e5ca9347c322eccbc191f3af14d295195c3210ec04735d922a5159da',
   '7b0c7ed5557f72d84e21f03fd7c54eccc773fd1d3dc4d749e60eede081b4fc12', '05a898caa137cb2e24f1aa0f30784126a3e88276aaf80387af446d1e204bbb45', '9f58337d1a8bde3da2cce4fc26e97eed9ca77f9c16b12c58fea0373e898699fa',
   '36bce70c114ad2eff6cdbb720ffaeabdbf79856592211080b437f7ac3110f796',

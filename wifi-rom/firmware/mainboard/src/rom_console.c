@@ -368,6 +368,18 @@ static void cmd_xfer(int port) {
                     printf("rom %c: driver: sessions cost %lu us with interrupts off per KB moved (%lu%% of the 68000 at "
                            "47 KB/s)\n", 'A' + port, (unsigned long)us_kb, (unsigned long)(us_kb * 47u / 10000u));
                 }
+                if (dn >= 34 && w[22]) {   // the session's cost by step, the same window (romnet_proto.h INFO 28-33)
+                    uint32_t kb64 = w[22];   // (bytes / 64)
+#define USKB(l) ((unsigned long)((uint32_t)(l) * 1024u / kb64))   // (64 us lines a KB: lines x 64 x 1024 / (kb64 x 64))
+                    uint32_t steps = (uint32_t)w[28] + w[29] + w[30];
+                    printf("rom %c: driver: us a KB in that window: sessions %lu = reading the window %lu + DOWNPOLL and the "
+                           "wait for a DOWN said coming %lu + placing partial frames %lu + the rest (opening, closing, UPs, "
+                           "handshakes) %lu; the file channel's copies outside the sessions %lu; %u pieces (%lu bytes each), "
+                           "%u sessions\n", 'A' + port, USKB(w[21]), USKB(w[28]), USKB(w[29]), USKB(w[30]),
+                           w[21] > steps ? USKB(w[21] - steps) : 0ul, USKB(w[31]), w[32],
+                           w[32] ? (unsigned long)((uint32_t)kb64 * 64u / w[32]) : 0ul, w[33]);
+#undef USKB
+                }
                 if (dn >= 26)
                     printf("rom %c: driver: %u datagrams the stack refused (no buffer: lost after the board was told they came), "
                            "%u writes failed (UPs lost), %u DOWN piece waits ran out\n", 'A' + port, w[23], w[24], w[25]);

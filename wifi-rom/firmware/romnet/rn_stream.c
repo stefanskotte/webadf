@@ -46,6 +46,22 @@ void rns_reset(rns_t *s) {
 
 static uint32_t edge(const rns_t *s) { return s->r_read + s->rmask + 1; }
 
+// Copies into and out of a ring (mask + 1 bytes) at position pos, in at most two pieces: memcpy, not a byte loop (option
+// c, optimisation 1: three byte loops cost the A500+ ~3 ms a KB each). Never in a session: the caller's turn calls these
+// before or after it, where a library call is allowed.
+static void ring_in(uint8_t *ring, uint32_t mask, uint32_t pos, const uint8_t *src, uint32_t n) {
+    uint32_t at = pos & mask, first = mask + 1 - at;
+    if (first > n) first = n;
+    memcpy(ring + at, src, first);
+    if (n > first) memcpy(ring, src + first, n - first);
+}
+static void ring_out(const uint8_t *ring, uint32_t mask, uint32_t pos, uint8_t *dst, uint32_t n) {
+    uint32_t at = pos & mask, first = mask + 1 - at;
+    if (first > n) first = n;
+    memcpy(dst, ring + at, first);
+    if (n > first) memcpy(dst + first, ring, n - first);
+}
+
 int rns_input(rns_t *s, const uint8_t *f, size_t n, uint32_t now) {
     if (n < RN_STR_HDR || f[0] != RN_STR_TAG) return 0;
     uint8_t kind = f[1];
@@ -97,7 +113,7 @@ int rns_input(rns_t *s, const uint8_t *f, size_t n, uint32_t now) {
             return ev;
         }
         uint32_t room = edge(s) - s->r_pos, take = len < room ? len : room;
-        for (uint32_t i = 0; i < take; i++) s->rbuf[(s->r_pos + i) & s->rmask] = f[RN_STR_HDR + i];
+        ring_in(s->rbuf, s->rmask, s->r_pos, f + RN_STR_HDR, take);
         s->r_pos += take;
         if (take) ev |= RNS_EV_DATA;
         if (!s->lazy_ack || take < len) s->ack_owed = true;
@@ -116,7 +132,7 @@ uint32_t rns_writable(const rns_t *s) {
 uint32_t rns_write(rns_t *s, const uint8_t *src, uint32_t n) {
     uint32_t k = rns_writable(s);
     if (k > n) k = n;
-    for (uint32_t i = 0; i < k; i++) s->tbuf[(s->t_end + i) & s->tmask] = src[i];
+    ring_in(s->tbuf, s->tmask, s->t_end, src, k);
     s->t_end += k;
     return k;
 }
@@ -126,7 +142,7 @@ uint32_t rns_readable(const rns_t *s) { return s->r_pos - s->r_read; }
 uint32_t rns_read(rns_t *s, uint8_t *dst, uint32_t n) {
     uint32_t k = rns_readable(s);
     if (k > n) k = n;
-    for (uint32_t i = 0; i < k; i++) dst[i] = s->rbuf[(s->r_read + i) & s->rmask];
+    ring_out(s->rbuf, s->rmask, s->r_read, dst, k);
     s->r_read += k;
     return k;
 }
@@ -167,7 +183,7 @@ size_t rns_frame(rns_t *s, uint8_t *out, uint32_t now) {
         if (len > RN_STR_MAXP) len = RN_STR_MAXP;
         if (s->t_una == s->t_nxt) s->t_prog = now;   // (the first out: the clock starts)
         size_t h = head(s, out, RN_STR_DATA, s->conn, s->t_nxt);
-        for (uint32_t i = 0; i < len; i++) out[h + i] = s->tbuf[(s->t_nxt + i) & s->tmask];
+        ring_out(s->tbuf, s->tmask, s->t_nxt, out + h, len);
         s->t_nxt += len;
         return h + len;
     }

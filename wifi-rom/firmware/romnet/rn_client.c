@@ -134,29 +134,61 @@ int rnc_up(rn_client_t *c, const uint8_t *d, unsigned len) {
     return RNC_LOST;
 }
 
+// A frame's words as they come from the window: its header (dseq, length) into w[0..1], its data straight into the
+// caller's buffer (16-bit words: the 68000's byte order is the frame's, so no unpacking pass), its sum's two words into
+// w[2..3]. at: the frame's word the piece starts at; *dw: data words (from the header, once read). The sum carried.
+static uint32_t place(rn_client_t *c, uint32_t idx, unsigned at, unsigned k, uint16_t *data, unsigned *dw, uint32_t sum) {
+    while (k) {
+        unsigned m;
+        uint16_t *dst;
+        if (at < 2) { m = 2 - at; dst = c->w + at; }
+        else if (at < 2 + *dw) { m = 2 + *dw - at; dst = data + (at - 2); }
+        else { m = 2 + *dw + 2 - at; dst = c->w + 2 + (at - 2 - *dw); }
+        if (m > k) m = k;
+        if (!m) break;   // (past the frame: the caller's count says so)
+        sum = (c->down_words ? c->down_words : down_c)(c, idx, dst, m, sum);
+        idx += m; at += m; k -= m;
+        if (at == 2) *dw = c->w[1] > RN_MTU ? 0 : (c->w[1] + 1u) / 2;   // (the header in: the data's length known)
+    }
+    return sum;
+}
+
 int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     uint16_t s;
+    uint16_t *data = (uint16_t *)(void *)out;   // (2-byte aligned: rn_client.h)
     // The piece that comes first: 0, or where a DOWN read in part stopped (the adapter held it: RN_HOLD_US)
     uint16_t first = (uint16_t)(RN_ST_DOWN | (c->dn_part ? c->dn_p : 0));
-    if (nowait) {   // DOWNPOLL: none, one, or soon (the main board has one coming: asked again each ms, up to 30 ms)
-        // In a budgeted session (the driver's) "soon" ends the asking at once: the frame comes over the link during the
-        // next turn's knock wait, interrupts on, instead of being waited for with them off (bench 2026-11-30: a DOWN
-        // waited for in a session cost 11.8 ms of interrupts off a KB on the model)
+    if (nowait) {   // DOWNPOLL: none, one, or soon (the main board has one coming)
+        // In a budgeted session (the driver's) "soon" is waited for a little, while the budget has room for a whole DOWN
+        // after it: the next frame's POLL takes ~0.1 ms on the board (bench: 64 us a POLL), and a new session costs ~1 ms
+        // of opening and closing plus the turn's wake and knock (option c, optimisation 3). Unbudgeted: up to 30 ms.
+        clk(c);
+        uint32_t w0 = c->clk;
         for (int i = 0;; i++) {
             c->rd(c, RN_SAY + RN_SAY_DOWNPOLL);
             s = poll_for(c, first, RN_ST_NODOWN, c->budget_on ? 2 : 16);
-            if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c) || c->budget_on) break;
+            if (s != RN_ST_DOWNSOON || i == RN_DOWN_WAIT_US / 1000 || spent(c)) break;
+            if (c->budget_on && ((int32_t)(c->deadline - c->clk) < (int32_t)(4u * c->down_cost + 8u) || i >= 4)) break;
         }
+        clk(c);
+        c->t_soon += c->clk - w0;
     } else {
         c->rd(c, RN_SAY + RN_SAY_DOWNREQ);
         s = poll_for(c, first, RN_ST_NODOWN, (RN_DOWN_WAIT_US + 20000) / 64);
     }
     c->soon = s == RN_ST_DOWNSOON;   // (none yet, but the main board holds one: rnc_turn's more_down)
     if ((s & 0xff00) != RN_ST_DOWN) return s == RN_ST_NODOWN || s == RN_ST_DOWNSOON ? RNC_NONE : RNC_LOST;
-    unsigned p = s & 0xff;
+    unsigned p = s & 0xff, dw = 0;
     uint32_t n = 0, total = 0xffffffffu, sum = 0;
-    if (c->dn_part && p == c->dn_p) { n = c->dn_n; total = c->dn_total; sum = c->dn_sum; }   // the rest of it
-    else if (p != 0) { c->dn_part = false; return RNC_LOST; }                                 // (not a piece we can take)
+    if (c->dn_part && p == c->dn_p) {   // the rest of it: what came before, back from w into this buffer
+        clk(c);
+        uint32_t t0 = c->clk;
+        n = c->dn_n; total = c->dn_total; sum = c->dn_sum;
+        dw = n >= 2 && c->w[1] <= RN_MTU ? (c->w[1] + 1u) / 2 : 0;
+        for (unsigned i = 0; n > 2 && i < n - 2 && i < dw; i++) data[i] = c->w[4 + i];
+        clk(c);
+        c->t_place += c->clk - t0;
+    } else if (p != 0) { c->dn_part = false; return RNC_LOST; }   // (not a piece we can take)
     c->dn_part = false;   // (a fresh one from piece 0: the main board sent it again, the held one went)
     for (unsigned first_p = p;; p++) {
         // The next piece comes within microseconds of its NEXT. In a budgeted session the wait for it ends with the
@@ -169,30 +201,37 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
             return RNC_LOST;
         }
         // Each piece, the first too, only if it fits the session's budget; else the rest next session from this piece
-        // (the adapter holds it presented: RN_HOLD_US)
+        // (the adapter holds it presented: RN_HOLD_US). What came so far is kept in w (the next session's buffer differs).
         if (c->budget_on && (spent(c) || (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2)) {
+            clk(c);
+            uint32_t t0 = c->clk;
+            for (unsigned i = 0; n > 2 && i < n - 2 && i < dw; i++) c->w[4 + i] = data[i];
+            clk(c);
+            c->t_place += c->clk - t0;
             c->dn_part = true; c->dn_p = (uint8_t)p; c->dn_n = n; c->dn_sum = sum; c->dn_total = total;
             return RNC_PARTIAL;
         }
         uint16_t k = c->rd(c, c->ov + RN_OV_COUNT);
-        if (n + k > sizeof c->w / 2) return RNC_LOST;
+        if (n + k > 2u + RN_MTU / 2u + 2u) return RNC_LOST;
         clk(c);
         uint32_t r0 = c->clk;
-        sum = (c->down_words ? c->down_words : down_c)(c, c->ov + RN_OV_DATA, c->w + n, k, sum);
+        sum = place(c, c->ov + RN_OV_DATA, (unsigned)n, k, data, &dw, sum);
         clk(c);
+        c->t_rom += c->clk - r0;
+        c->pieces++;
         if (k + RN_OV_DATA == c->ovn) {   // (a full piece says the pace, averaged in: shifts, no divide)
             uint32_t t = c->clk - r0;
             c->down_cost = (uint16_t)(((uint32_t)c->down_cost * 3u + (t > 400 ? 400 : t)) >> 2);
         }
         n += k;
-        if (n >= 2) total = 2 + (c->w[1] + 1u) / 2 + 2;
+        if (n >= 2) total = 2 + dw + 2;
         if (n >= total || c->w[1] > RN_MTU) break;
         c->rd(c, RN_SAY + RN_SAY_NEXT0 + (p & 1));
     }
-    unsigned L = c->w[1], D = (L + 1) / 2;
+    unsigned L = c->w[1];
     if (L > RN_MTU || n != total) { c->rd(c, RN_SAY + RN_SAY_DOWNBAD); c->downbad++; return RNC_BAD; }
     // the sum carried over every word: take the last two (the sum's own) back out (romnettest.c sum_drop_last2)
-    uint16_t t1 = c->w[2 + D], t2 = c->w[3 + D];
+    uint16_t t1 = c->w[2], t2 = c->w[3];
     uint16_t a = (uint16_t)(sum - t1 - t2), b = (uint16_t)((sum >> 16) - 2u * a - 2u * t1 - t2);
     bool ok = ((uint32_t)b << 16 | a) == ((uint32_t)t1 << 16 | t2);
     c->rd(c, RN_SAY + (ok ? RN_SAY_DOWNOK : RN_SAY_DOWNBAD));
@@ -201,7 +240,9 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     if (c->have_dseq && dseq == c->last_dseq) { c->dups++; return RNC_DUP; }
     c->have_dseq = true;
     c->last_dseq = dseq;
-    for (unsigned i = 0; i < L; i++) out[i] = (uint8_t)(i & 1 ? c->w[2 + i / 2] : c->w[2 + i / 2] >> 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    for (unsigned i = 0; i < dw; i++) data[i] = (uint16_t)(data[i] >> 8 | data[i] << 8);   // (the host: its words, swapped)
+#endif
     *len = L;
     c->downs++;
     return RNC_OK;

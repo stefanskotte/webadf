@@ -2172,6 +2172,41 @@ static void t_link_answers_with_up_held_and_no_poller(void) {
     CHECK(lock());
 }
 
+// Optimisation 1 (option c): a DOWN's data goes straight into the caller's buffer as words, a partial read's part kept in
+// w between sessions. With the 68000 four times slower, DOWNs go over sessions in pieces: every byte must arrive right.
+static void t_down_words_in_place(void) {
+    static rn_client_t c;
+    ping_setup(&c); model = true; model_slow = 4;
+    static uint8_t d[RN_MTU], rx[8][RN_MTU], tx[1][RN_MTU];
+    uint16_t rxlen[8], txlen[1] = {0};
+    bool sent[1];
+    int queued = 0, got = 0, bad = 0, partial_seen = 0;
+    for (int k = 0; k < 400 && got < 24; k++) {
+        for (; queued < 24 && rn_ < 16; queued++) {
+            unsigned len = 40 + (unsigned)queued * 23 % (RN_MTU - 40);   // odd and even lengths
+            for (unsigned i = 0; i < len; i++) d[i] = (uint8_t)(queued * 31 + i * 7 + (i >> 5));
+            d[0] = 0x45; wbe16(d + 2, (uint16_t)len); rput(d, len);
+        }
+        int nt;
+        rnc_knock(&c);
+        for (uint64_t w = now_us + RN_KNOCK_WAIT_US; now_us < w;) { pump(); now_us += 20; }
+        c.knocked = true;
+        int n = rnc_turn(&c, tx, txlen, 0, sent, rx, rxlen, 8, 86, &nt);
+        if (c.dn_part) partial_seen++;
+        for (int i = 0; i < n; i++, got++) {
+            unsigned len = 40 + (unsigned)got * 23 % (RN_MTU - 40);
+            int ok = rxlen[i] == len;
+            for (unsigned j = 4; ok && j < len; j++) ok = rx[i][j] == (uint8_t)(got * 31 + j * 7 + (j >> 5));
+            if (!ok) bad++;
+        }
+        for (int i = 0; i < 100; i++) { pump(); wait_us(50); }
+    }
+    model = false; model_slow = 1; pump = NULL;
+    printf("    24 DOWNs, the 68000 4x slower: %d whole, %d wrong, %d sessions ended mid-frame; %lu pieces, %lu ticks reading, %lu placing\n",
+           got, bad, partial_seen, (unsigned long)c.pieces, (unsigned long)c.t_rom, (unsigned long)c.t_place);
+    CHECK(got == 24 && bad == 0 && partial_seen > 0);
+}
+
 int main(void) {
     static const harness_test_t tests[] = {
         {"knock: K1 is K0 reversed; the pair, anywhere in a stream", t_knock_words},
@@ -2195,6 +2230,7 @@ int main(void) {
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
         {"the model calibrated to bench b76a82c7, and the offload options on it", t_tcp_calibrate},
+        {"DOWN: the data in place as words, a partial read's part kept between sessions: every byte right", t_down_words_in_place},
         {"file channel: a 200 KB file's rate on the model (the same link and A500+ costs as TCP's 12-13 KB/s)", t_stream_rate_model},
         {"file channel: the stream endpoint both ways, UPs lost, a frame not sent, FIN, a new connection, an old one's frame", t_stream_endpoint},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},

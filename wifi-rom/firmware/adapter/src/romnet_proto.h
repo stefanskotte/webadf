@@ -73,17 +73,20 @@
 // Past it, refused (the main board sends it again; its POLL waits 200 ms for an answer). Bench 2026-11-30: a full DOWN
 // took 7.3 ms of interrupts off on the A500+; read in parts over sessions it needn't, and none is refused "late".
 #define RN_HOLD_US     100000
-#define RN_INFO_WORDS  28   // (16: the driver's longest wake latency (64 us lines); 17-22 from the last INFO window (16
+#define RN_INFO_WORDS  34   // (16: the driver's longest wake latency (64 us lines); 17-22 from the last INFO window (16
                             //  turns) that moved 1 KB or more, so `rom xfer stats` after a copy shows the copy, not the
                             //  idle after it: the wake latency's sum and count, the idle task's loops / 16 and the
                             //  frames, lines with a session open and bytes it moved / 64; 23-25 since the driver started:
                             //  datagrams the stack refused (no buffer: lost after the board was told they came), writes
                             //  that failed (an UP lost), DOWN piece waits that ran out; 26-27 the idle task's loops / 16
-                            //  and the frames of this window, whatever it moved: the idle baseline)
+                            //  and the frames of this window, whatever it moved: the idle baseline; 28-33 the cost
+                            //  breakdown in the window 17-22 come from (64 us lines): reading DOWN pieces from the window,
+                            //  DOWNPOLL and the short wait for a DOWN said coming, placing a partial frame's data, the
+                            //  file channel's copies outside the sessions; then the pieces read and the sessions)
 // The record's form (bench 2026-11-30: a 20-word adapter waited out a 16-word driver's INFO): RN_SAY_INFO, then its
 // word count (<= RN_INFO_MAX), then the words. A first word over RN_INFO_MAX is an older driver's 16-word record without
 // a count (its build id's high half). Any SAY read ends an INFO in progress.
-#define RN_INFO_MAX    28
+#define RN_INFO_MAX    34
 #define RN_SESSION_HARD 140   // the driver: no wait in a session goes past this from its start (64 us ticks, 9 ms)
                                   // (an UP the main board hasn't taken by then would be dropped)
 #define RN_SAY_COUNT   16
