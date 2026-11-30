@@ -2,31 +2,44 @@
 /*
  * romnet phase 3's far end, for now (the router is phase 4): the main board returns every UP frame the Amiga sends as a
  * DOWN frame, through the adapter's NET POLL (adapter romnet_proto.h), so the transport can be benched end to end.
- * `rom netecho on|off|stats` (rom_console.c) runs it; net_echo_step is one exchange, over any exchange function (the
- * link's, or a host test's). Pure.
- *   - An UP frame is taken once: its sequence number must be the one wanted (uack); one seen again (the driver sent it
- *     again, its answer lost) is acked, not echoed twice; one whose CRC fails isn't acked (the adapter offers it again).
- *   - The echo goes in the next POLL while a session is open, and again until the adapter says it was delivered (a
- *     refusal: no session, the Amiga's check failed). A new UP frame isn't taken (acked) while an echo waits.
+ * `rom netecho on|off|stats` (rom_console.c) runs it. Pure: net_echo_request builds a POLL, net_echo_answer takes what
+ * came back (apart, so a host test can drive the adapter's deferred answers); net_echo_step does both over an exchange.
+ *   - Every UP frame is acked at once (uack = its seq + 1), whatever else waits: the adapter never holds one for us.
+ *     A frame is taken once: the same seq and CRC again (its ack lost) is a repeat. Any other seq is new, so a driver
+ *     that starts over at 0 (romnettest run again), or a main board started late, is in step from its first frame.
+ *   - Its echo goes in the next POLL while the session is open, and again until the adapter says it was delivered. One
+ *     a session ended without (the Amiga gone, its check failed) is dropped, counted: an echo belongs to its session.
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "link_status.h"
 #include "link_stream.h"
 #include "romnet_proto.h"
 
+#define NET_ECHO_REQ_MAX (1 + 4 + 1 + RN_MTU + 4)
+#define NET_ECHO_ANS_MAX (4 + RN_MTU + 4)
+
 typedef struct {
     bool on;
     int port;
-    uint8_t uack;                 // the next UP sequence number wanted
+    uint8_t uack;                 // what the next POLL acks
     bool open;                    // the last answer said a session is open
     bool have_down;               // an echo waiting to be delivered
+    bool sent;                    // ... and the POLL out now carries it
+    bool have_last;               // the last UP taken: its seq and CRC (a repeat is recognised by both)
+    uint8_t last_useq;
+    uint32_t last_crc;
     uint8_t dseq, next_dseq;
     uint16_t dlen;
     uint8_t d[RN_MTU];
-    uint32_t polls, ups, dups, upbad, downs, refused, errors;
+    uint32_t polls, ups, dups, upbad, downs, refused, dropped, errors;
 } net_echo_t;
 
 void net_echo_reset(net_echo_t *e, int port);
-// One NET POLL: the ack, the echo if one waits and a session is open; then what came back. The status of the exchange.
+// The next NET POLL into req (NET_ECHO_REQ_MAX bytes): its length.
+size_t net_echo_request(net_echo_t *e, uint8_t *req);
+// Its answer: status s, payload ans[0..got).
+void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t got);
+// Both, over x. The exchange's status.
 link_status_t net_echo_step(net_echo_t *e, ls_xfer_t x, void *ctx);

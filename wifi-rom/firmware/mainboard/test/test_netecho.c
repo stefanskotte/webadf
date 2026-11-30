@@ -26,6 +26,8 @@ typedef struct {
     uint16_t got_len[64];
     int ngot;
     uint8_t next_useq;
+    bool have_dseq;
+    uint8_t last_dseq;
 } adapter_t;
 
 static void amiga_send(adapter_t *a, const uint8_t *d, uint16_t len) {   // the driver's UP, taken by the adapter
@@ -49,7 +51,12 @@ static link_status_t xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out,
         uint32_t c = crc32_update(0, req + 5, 1u + dl);
         bool good = n == 5u + 1 + dl + 4 && c == (uint32_t)(req[6 + dl] | req[7 + dl] << 8 | req[8 + dl] << 16 | (uint32_t)req[9 + dl] << 24);
         if (!good || !a->open || a->refuse_downs) { f |= RN_NF_REFUSED; if (a->refuse_downs) a->refuse_downs--; }
-        else { f |= RN_NF_DELIVERED; memcpy(a->got[a->ngot], req + 6, dl); a->got_len[a->ngot++] = dl; }
+        else {   // the Amiga has it; one with the dseq it had last is a repeat (romnettest drops it, as here)
+            f |= RN_NF_DELIVERED;
+            if (!a->have_dseq || req[5] != a->last_dseq) { memcpy(a->got[a->ngot], req + 6, dl); a->got_len[a->ngot++] = dl; }
+            a->have_dseq = true;
+            a->last_dseq = req[5];
+        }
     }
     out[0] = f;
     out[1] = a->useq;
@@ -80,7 +87,13 @@ static void run(adapter_t *a, int count, int pumps) {
     e.on = true;
     int sent = 0;
     for (int t = 0; t < pumps; t++) {
-        if (!a->held && sent < count) { uint8_t d[RN_MTU]; uint16_t l = (uint16_t)(1 + (sent * 97) % RN_MTU); frame(d, l, sent); amiga_send(a, d, l); sent++; }
+        if (!a->held && sent < count && a->ngot == sent) {   // (the driver: the next frame once this one's echo is in)
+            uint8_t d[RN_MTU];
+            uint16_t l = (uint16_t)(1 + (sent * 97) % RN_MTU);
+            frame(d, l, sent);
+            amiga_send(a, d, l);
+            sent++;
+        }
         net_echo_step(&e, xfer, a);
     }
     CHECK(a->ngot == count);
@@ -107,7 +120,8 @@ static void test_faults(void) {
 }
 
 static void test_no_session(void) {
-    // no session: the echo waits (nothing sent), then goes once one opens
+    // No session when the UP comes: acked at once (the adapter holds nothing for us), its echo dropped (it belongs to
+    // a session that is gone), never delivered into a later one
     adapter_t a = {.open = false};
     net_echo_t e;
     net_echo_reset(&e, 0);
@@ -115,16 +129,42 @@ static void test_no_session(void) {
     frame(d, 10, 0);
     amiga_send(&a, d, 10);
     for (int t = 0; t < 10; t++) net_echo_step(&e, xfer, &a);
-    CHECK(a.ngot == 0 && e.have_down && e.ups == 1 && e.refused == 0);
+    CHECK(!a.held && a.ngot == 0 && !e.have_down && e.ups == 1 && e.dropped == 1);
     a.open = true;
     for (int t = 0; t < 3; t++) net_echo_step(&e, xfer, &a);
-    CHECK(a.ngot == 1 && !e.have_down && e.downs == 1 && !memcmp(a.got[0], d, 10));
+    CHECK(a.ngot == 0);
+}
+
+static void test_in_step(void) {
+    // A main board started late (uack from long ago) and a driver run again (seq back to 0): every frame taken
+    adapter_t a = {.open = true};
+    net_echo_t e;
+    net_echo_reset(&e, 0);
+    e.uack = 77;
+    e.on = true;
+    uint8_t d[20];
+    for (int k = 0; k < 6; k++) {
+        if (k == 3) a.next_useq = 0;   // romnettest again
+        frame(d, 20, k);
+        amiga_send(&a, d, 20);
+        for (int t = 0; t < 3; t++) net_echo_step(&e, xfer, &a);
+        CHECK(!a.held && a.ngot == k + 1 && !memcmp(a.got[k], d, 20));
+    }
+    CHECK(e.ups == 6 && e.dups == 0);
+    // the same frame offered again (its ack lost): a repeat, not echoed twice
+    amiga_send(&a, d, 20);
+    a.useq = (uint8_t)(a.next_useq - 2);   // (the seq of the last one)
+    a.next_useq--;
+    e.uack = 2;   // (as if the ack hadn't got there: the adapter offers it again)
+    net_echo_step(&e, xfer, &a);
+    CHECK(e.dups == 1 && e.ups == 6 && a.ngot == 6);
 }
 
 int main(void) {
     test_clean();
     test_faults();
     test_no_session();
+    test_in_step();
     printf("%s (%d failures)\n", failures ? "FAILED" : "ok", failures);
     return failures != 0;
 }

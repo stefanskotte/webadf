@@ -340,8 +340,14 @@ static void test_netecho(void) {
     CHECK(rom_console_busy());
     run("rom netecho stats");
     CHECK_HAS(out, "rom A: netecho on: 0 polls");
+    lt_calls = 0;
+    rom_console_idle();
+    CHECK(lt_calls == 1);   // one NET POLL per turn while on
     run("rom netecho off");
     CHECK(!rom_console_busy());
+    lt_calls = 0;
+    for (int i = 0; i < 5; i++) rom_console_idle();
+    CHECK(lt_calls == 0);   // off: no more polls
     hello_proto = 8;
     run("rom b netecho on");
     CHECK_HAS(out, "has no NET (link protocol 8, needs 9)");

@@ -209,19 +209,22 @@ static void cmd_netecho(int port, const char *p) {
         s_echo.on = false;
         printf("rom %c: netecho off\n", 'A' + port);
     } else if (!strcmp(p, "stats") || !*p) {
-        printf("rom %c: netecho %s: %lu polls, %lu frames echoed (%lu delivered), %lu again, %lu bad CRC, %lu refused, %lu link errors\n",
-               'A' + port, s_echo.on ? "on" : "off", (unsigned long)s_echo.polls, (unsigned long)s_echo.ups,
-               (unsigned long)s_echo.downs, (unsigned long)s_echo.dups, (unsigned long)s_echo.upbad,
-               (unsigned long)s_echo.refused, (unsigned long)s_echo.errors);
-        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[32];
+        printf("rom %c: netecho %s: %lu polls, %lu frames echoed (%lu delivered), %lu again, %lu bad CRC, %lu refused, "
+               "%lu dropped, %lu link errors\n", 'A' + port, s_echo.on ? "on" : "off", (unsigned long)s_echo.polls,
+               (unsigned long)s_echo.ups, (unsigned long)s_echo.downs, (unsigned long)s_echo.dups,
+               (unsigned long)s_echo.upbad, (unsigned long)s_echo.refused, (unsigned long)s_echo.dropped,
+               (unsigned long)s_echo.errors);
+        uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[40];
         size_t got;
         link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
         if (s || got < 30) { printf("rom %c: adapter: %s\n", 'A' + port, s ? link_status_str(s) : "short answer"); return; }
         uint32_t v[7];
         for (int i = 0; i < 7; i++) v[i] = a[4 * i] | a[4 * i + 1] << 8 | a[4 * i + 2] << 16 | (uint32_t)a[4 * i + 3] << 24;
-        printf("rom %c: adapter: %lu knocks, %lu sessions, %lu up (%lu bad), %lu down (%lu bad), %lu stray reads\n",
-               'A' + port, (unsigned long)v[0], (unsigned long)v[1], (unsigned long)v[2], (unsigned long)v[3],
-               (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6]);
+        uint32_t drop = got >= 34 ? a[30] | a[31] << 8 | a[32] << 16 | (uint32_t)a[33] << 24 : 0;
+        printf("rom %c: adapter: %lu knocks, %lu sessions, %lu up (%lu bad, %lu dropped), %lu down (%lu bad), %lu stray "
+               "reads; session %s\n", 'A' + port, (unsigned long)v[0], (unsigned long)v[1], (unsigned long)v[2],
+               (unsigned long)v[3], (unsigned long)drop, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6],
+               a[28] ? "open" : "none");
     } else {
         printf("usage: rom [a|b] netecho on|off|stats\n");
     }
