@@ -159,7 +159,15 @@ int rnc_down(rn_client_t *c, uint8_t *out, unsigned *len, bool nowait) {
     else if (p != 0) { c->dn_part = false; return RNC_LOST; }                                 // (not a piece we can take)
     c->dn_part = false;   // (a fresh one from piece 0: the main board sent it again, the held one went)
     for (unsigned first_p = p;; p++) {
-        if (p != first_p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, 50) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) return RNC_LOST;
+        // The next piece comes within microseconds of its NEXT. In a budgeted session the wait for it ends with the
+        // budget (8 ticks at least): bench 2026-11-30, a DOWN phase of 8.6 ms was one such wait run to its 50 ticks
+        // past the budget (86 + 50 ticks from the opening); counted (INFO), the read stops there (RNC_LOST, as before).
+        int32_t left = (int32_t)(c->deadline - c->clk);
+        unsigned w = !c->budget_on ? 50 : left < 8 ? 8 : left > 50 ? 50 : (unsigned)left;
+        if (p != first_p && poll_for(c, (uint16_t)(RN_ST_DOWN | (p & 0xff)), 0xffff, w) != (uint16_t)(RN_ST_DOWN | (p & 0xff))) {
+            c->piece_late++;
+            return RNC_LOST;
+        }
         // Each piece, the first too, only if it fits the session's budget; else the rest next session from this piece
         // (the adapter holds it presented: RN_HOLD_US)
         if (c->budget_on && (spent(c) || (int32_t)(c->deadline - c->clk) < (int32_t)c->down_cost + 2)) {

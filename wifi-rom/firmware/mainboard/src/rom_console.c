@@ -322,19 +322,27 @@ static void cmd_xfer(int port) {
                            64ul * w[10], 64ul * w[11], 64ul * w[12], 64ul * w[13], 64ul * w[14], 64ul * (w[15] & 0x7fff),
                            64ul * w[9], w[15] & 0x8000 ? "under Disable() (the adapter hasn't said it may be otherwise)" : "with interrupts on");
                 if (dn >= 21) {
+                    // 17-22 (driver 28 words): the last 16 turns that moved 1 KB or more, i.e. the copy, not the idle after
+                    // it (bench 634a5cda: read after a copy, 97% idle and no CPU per KB: that window had moved nothing)
                     static uint32_t idle_most;   // loops a frame at their most (the board's own record: the baseline)
                     uint32_t per = w[20] ? ((uint32_t)w[19] << 4) / w[20] : 0;
+                    uint32_t now = dn >= 28 && w[27] ? ((uint32_t)w[26] << 4) / w[27] : per;   // (this window's: idle now)
                     if (per > idle_most) idle_most = per;
-                    printf("rom %c: driver: wake latency (signal to turn) %lu us at most, %lu us on average lately; the 68000 "
-                           "idle: %lu loops a frame lately, %lu at the most seen (%lu%% left)\n", 'A' + port, 64ul * w[16],
-                           w[18] ? 64ul * w[17] / w[18] : 0ul, (unsigned long)per, (unsigned long)idle_most,
+                    if (now > idle_most) idle_most = now;
+                    printf("rom %c: driver: %s: wake latency (signal to turn) %lu us on average, %lu us at most ever; the "
+                           "68000 idle %lu loops a frame against %lu at the most seen: %lu%% idle\n", 'A' + port,
+                           dn >= 28 ? "during its last data (16 turns that moved 1 KB or more)" : "lately",
+                           w[18] ? 64ul * w[17] / w[18] : 0ul, 64ul * w[16], (unsigned long)per, (unsigned long)idle_most,
                            (unsigned long)(idle_most ? 100ul * per / idle_most : 0));
                 }
                 if (dn >= 23 && w[22]) {   // interrupts-off time per KB moved (us), and what that is at PaulaNET's 47 KB/s
-                    uint32_t us_kb = (uint32_t)w[21] * 1024u / w[22];
-                    printf("rom %c: driver: sessions cost %lu us with interrupts off per KB moved lately (%lu%% of the 68000 at "
+                    uint32_t us_kb = (uint32_t)w[21] * 1024u / w[22];   // (lines of 64 us over bytes / 64)
+                    printf("rom %c: driver: sessions cost %lu us with interrupts off per KB moved (%lu%% of the 68000 at "
                            "47 KB/s)\n", 'A' + port, (unsigned long)us_kb, (unsigned long)(us_kb * 47u / 10000u));
                 }
+                if (dn >= 26)
+                    printf("rom %c: driver: %u datagrams the stack refused (no buffer: lost after the board was told they came), "
+                           "%u writes failed (UPs lost), %u DOWN piece waits ran out\n", 'A' + port, w[23], w[24], w[25]);
             }
         }
     }

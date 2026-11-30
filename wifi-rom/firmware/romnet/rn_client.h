@@ -29,6 +29,7 @@ typedef struct rn_client {
     bool have_dseq;
     uint16_t w[2 + RN_MTU / 2 + 2 + RN_OV_MAX];   // a DOWN frame's words
     uint32_t sessions, ups, upbad, busy, downs, downbad, dups, nosession;
+    uint16_t piece_late;   // a DOWN's next piece not presented within the wait (rnc_down): the read stopped there
     // A session's time budget (rnc_turn): the 64 us clock kept from line() by every wait, and the deadline on it.
     unsigned clk_last, lines_max;   // (lines_max: the frame's last line seen, for its length)
     uint32_t clk, deadline;

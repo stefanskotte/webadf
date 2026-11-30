@@ -75,6 +75,11 @@ struct rnbase {
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
     volatile BOOL hot;  // the last turn moved a frame or left work: the VBL turns stay every frame (the VBL server)
     ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
+    // INFO 17-22 from the last window (16 turns) that moved 1 KB or more (bench 634a5cda: `rom xfer stats` after a copy
+    // showed the idle after it: 97% idle, and no CPU per KB at all, as that window moved nothing)
+    uint16_t busy_w[6];
+    UWORD n_rxdrop, n_txfail;   // datagrams the stack refused (CopyToBuff failed: lost after the board was told they
+                                // came, as TCP sees it); writes tried that failed (an UP lost)
     UBYTE open_fails;   // sessions in a row that didn't open after a knock with interrupts on (3: knock under Disable)
     struct timerequest *kreq;   // the knock's wait (timer.device, its own port): the task sleeps through it
     volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
@@ -262,7 +267,7 @@ static void deliver(struct rnbase *b) {
         memset(ior->ios2_SrcAddr, 0, sizeof ior->ios2_SrcAddr);
         memset(ior->ios2_DstAddr, 0, sizeof ior->ios2_DstAddr);
         if (call_copy(o->copy_to, ior->ios2_Data, b->rx[i], b->rx_len[i])) { b->stats.PacketsReceived++; reply(ior, 0, 0); }
-        else reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
+        else { if (b->n_rxdrop != 0xffff) b->n_rxdrop++; reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR); }
     }
     if (!i) return;
     for (int j = i; j < b->nrx_wait; j++) { memcpy(b->rx[j - i], b->rx[j], b->rx_len[j]); b->rx_len[j - i] = b->rx_len[j]; }
@@ -282,6 +287,7 @@ static void turn(void) {
         if (ior->ios2_PacketType != 2048 || ior->ios2_DataLength > RN_MTU) {
             reply(ior, S2ERR_MTU_EXCEEDED, S2WERR_GENERIC_ERROR);
         } else if (!call_copy(o->copy_from, b->tx[ntx], ior->ios2_Data, ior->ios2_DataLength)) {
+            if (b->n_txfail != 0xffff) b->n_txfail++;
             reply(ior, S2ERR_NO_RESOURCES, S2WERR_BUFF_ERROR);
         } else {
             b->tx_ior[ntx++] = ior;
@@ -335,7 +341,7 @@ static void turn(void) {
     // The results: the writes replied to, the datagrams to the reads waiting.
     for (int i = 0; i < ntx; i++) {
         if (sent[i]) { b->stats.PacketsSent++; reply(b->tx_ior[i], 0, 0); }
-        else reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES);
+        else { if (b->n_txfail != 0xffff) b->n_txfail++; reply(b->tx_ior[i], S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES); }
     }
     b->nrx_wait += nrx;
     deliver(b);
@@ -399,13 +405,21 @@ static void task_main(void) {
             ULONG f = b->frames, il = b->idle_loops, dl = (il - b->idle_at) >> 4, df = f - b->idle_frames;
             b->idle_at = il; b->idle_frames = f;
             w[16] = (uint16_t)(b->lat_max > 65535 ? 65535 : b->lat_max);
-            w[17] = (uint16_t)(b->lat_sum > 65535 ? 65535 : b->lat_sum);
-            w[18] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
-            w[19] = (uint16_t)(dl > 65535 ? 65535 : dl);
-            w[20] = (uint16_t)(df > 65535 ? 65535 : df);
-            // CPU per KB: lines with a session open, and bytes moved (/ 64), since the last INFO (the board divides)
-            w[21] = (uint16_t)(b->ses_lines > 65535 ? 65535 : b->ses_lines);
-            w[22] = (uint16_t)((b->ses_bytes >> 6) > 65535 ? 65535 : b->ses_bytes >> 6);
+            // 17-22: this window's, if it moved 1 KB or more (or none has yet), else the last that did: the copy's, not
+            // the idle after it (bench 634a5cda)
+            if (b->ses_bytes >= 1024 || !b->busy_w[5]) {
+                b->busy_w[0] = (uint16_t)(b->lat_sum > 65535 ? 65535 : b->lat_sum);
+                b->busy_w[1] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
+                b->busy_w[2] = (uint16_t)(dl > 65535 ? 65535 : dl);
+                b->busy_w[3] = (uint16_t)(df > 65535 ? 65535 : df);
+                // CPU per KB: lines with a session open, and bytes moved (/ 64) (the board divides)
+                b->busy_w[4] = (uint16_t)(b->ses_lines > 65535 ? 65535 : b->ses_lines);
+                b->busy_w[5] = (uint16_t)((b->ses_bytes >> 6) > 65535 ? 65535 : b->ses_bytes >> 6);
+            }
+            for (int k = 0; k < 6; k++) w[17 + k] = b->busy_w[k];
+            w[23] = b->n_rxdrop; w[24] = b->n_txfail; w[25] = b->c.piece_late;
+            w[26] = (uint16_t)(dl > 65535 ? 65535 : dl);   // (this window's idle loops and frames: the baseline when idle)
+            w[27] = (uint16_t)(df > 65535 ? 65535 : df);
             b->ses_lines = b->ses_bytes = 0;
             b->lat_sum = b->lat_n = 0;
             b->c.info = w;
