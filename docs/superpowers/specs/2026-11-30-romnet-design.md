@@ -431,3 +431,55 @@ code: wifi-floppy amiga_send.h, the PaulaNET phase-4 spec's D2, lwipopts.h.
 **Verdict:** reuse PaulaNET's Transfer path as it is. The one place it can cap romnet is (2), and only if the server's
 chunk turnaround is over ~113 ms. The fix is a change to the shared path (a whole chunk queued, or the next one
 prefetched) that helps PaulaNET as much, not a romnet-only path.
+
+## Phase 5: Transfer over romnet (webadf#9's first step; owner: reuse PaulaNET's Transfer and board code)
+
+The wifirom main board serves Transfer's protocol to the Amiga over romnet exactly as a WiFiFloppy does over PaulaNET,
+and the web app shows it under NET: as one more board. Nothing new on the Amiga (Transfer as it is, through any
+SANA-II stack on romnet.device), on the wire (Transfer's protocol), or on the server's device API.
+
+### What runs where (main board, core0: the network core, which owns the HTTPS connection)
+- **amiga_send.c** (wifi-floppy, compiled in place): the protocol engine, unchanged. Its inputs: Network on = the
+  router on (`rom net on`), the Amiga's address = 10.42.0.2 (fixed), the poll's `xfer.v` and `req.v`; "the Amiga's
+  driver is live" = a romnet session within the last 10 s (the router's link counters moving).
+- **amiga_tcp.c** (wifi-floppy, compiled in place), split in two: its lwIP socket half (`amiga_tcp_sock_ops`: the
+  connection to Transfer's port 6800, the line ring, the upload's raw ring) is shared; its HTTPS half stays the
+  floppy's (device_client.c). The main board's HTTPS half is **rom_xfer.c**: the same eight requests (send queue,
+  chunk, done; upload open, chunk, close; request queue, answer), on rom_client.c's connection and framing. The
+  socket reaches 10.42.0.2 through the rn0 netif (phase 4), so lwIP's TCP to the Amiga goes down the link.
+- **The board key** (the trust key Transfer checks for uploads and NET: volumes): key_store.c (wifi-floppy) in the
+  sector the floppy uses, 8 from the top; free on the main board (it uses 2-6). Generated at the first boot, as on the
+  floppy; its first four digits go in the status report (`upKey`).
+- **The loop** (net_main.c): as_tick every pass; while as_has_work, one as_step instead of the long poll (one HTTPS
+  request per pass, as on the floppy); a reconnect due ends a held poll (the transport's interrupted hook). The poll
+  says `xferAck`, `rx`, `reqAck` and, with Transfer 2+, `rxv`, `browse`, `write`, so the server sends `xfer` and `req`
+  as it does to a floppy (/api/device/poll is shared).
+- **Buffers in PSRAM:** the queue (6 KB), the chunk ring (32 KB), the line ring (48 KB), the upload and request state.
+
+### The server
+`listSendTargets` (src/lib/send-targets.ts) takes rom boards as well as floppies: a rom board is a target once it has
+reported Transfer's state (`sendRxAt` set: only firmware with this phase sends `rx`). Its `network` is always on (romnet
+is its one way to the Amiga; `rx` says whether Transfer answers). Everything after (Queue, volumes, Read and Write, the
+key) is the floppy's code path, keyed by device id.
+
+### What it costs (the model; measured on the bench)
+The transport carries ~101 KB/s each way (bench 3b). On top of that:
+1. **TCP over romnet:** 576-byte datagrams, MSS 536: 93 % of the link is payload (~94 KB/s).
+2. **The device's cadence sets the round trip:** a datagram to the Amiga waits for the next session, one per VBL
+   while busy, so the Amiga's ACKs come back one or two frames later (20-40 ms).
+3. **amiga_tcp.c's send cap: 4 MSS in flight** (the floppy's: its link drains slowly, and every queued byte is in the
+   16 KB lwIP heap). Over romnet that is 4 x 536 = 2,144 bytes per 20-40 ms round trip: **54-107 KB/s**, so at
+   worst it halves the rate. The cap becomes a parameter, `AMIGA_TCP_INFLIGHT_MSS`: 4 on the floppy (unchanged), 12
+   on the main board (6.4 KB: 160-320 KB/s, above the link, so no cap; still within lwIP's TCP_SND_BUF of 11,680).
+4. **The web side** (fetch, then forward; the 113 ms overlap) is as modelled in phase 4: no cap while the server's
+   chunk turnaround is under ~113 ms.
+
+**Expected:** about 90 KB/s each way for a file, against ~47 KB/s on PaulaNET, if the device's cadence holds two
+frames of ACKs. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+
+### Proof
+- Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the
+  Transfer parameters; key handling; the server's target list with a rom board (tests next to send-targets).
+- amiga_send.c's own host tests (wifi-floppy) already cover the protocol; nothing in it changes.
+- Bench: a file to the Amiga from Queue, a file from the Amiga, a NET: volume listed, read and written, all over
+  romnet on the owner's Workbench (Roadshow, romnet0 started by hand beside PaulaNET).
