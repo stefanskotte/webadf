@@ -12,6 +12,8 @@ import { DC_TITLE_MAX } from '@/lib/device-limits';
 import { getDb } from '@/db';
 import { failWritesWhenOff, recordSendRx } from '@/lib/transfers';
 import { PAULANET_NEXT, driverDiskFor, netApplied, netKeepsDriverDisk } from '@/lib/paulanet-disk';
+import { servedDriverDisk } from '@/lib/driver-disk-store';
+import { diskStore } from '@/lib/storage';
 import { parseBoot } from '@/lib/boot-disk';
 import { nextRomJob, ROM_BOOT_RE } from '@/lib/rom/jobs';
 import { buildRomJob } from '@/lib/rom/job-wire';
@@ -302,7 +304,9 @@ export async function GET(request: Request) {
       // body that first names the driver disk carries a cursor the board has not acked.
       const netNext = netNow || (driveAck !== null && netKeepsDriverDisk(tick));
       // Which driver disk (R16): an older one stays while the Amiga's driver talks, never swapped under it.
-      const driverSha = driverDiskFor(tick, Date.now());
+      // ... and one the disk store holds (driver-disk-store.ts: a pinned disk never uploaded must not leave DF1 empty)
+      const driverSha = netNext ? await servedDriverDisk(driverDiskFor(tick, Date.now()), (sha) => diskStore.stat(sha))
+        : driverDiskFor(tick, Date.now());
       const next = netNext && !netPick ? { ...PAULANET_NEXT, sha256: driverSha }
         : state.desired ? await readNextForPoll(device.deviceId, device.orgId)
         : undefined;

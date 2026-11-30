@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "tsx scripts/paulanet-disk-check.ts && next build",
+    "paulanet-disk:check": "dotenv -e .env.local -- tsx scripts/paulanet-disk-check.ts --strict",
     "start": "next start",
     "lint": "eslint",
     "display:wasm": "bash scripts/display-wasm.sh",

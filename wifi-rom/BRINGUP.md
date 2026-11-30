@@ -744,3 +744,23 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     (60 -> 50 -> 40 ms a KB: 13 -> 16 -> 19 KB/s). The candidate is the CRC-32's byte loop, which a 68000 assembly loop
     brings from 108 to about 84 cycles a byte (the 24-cycle shift stays): ~5 ms a KB on chip RAM, ~1.5 KB/s. TCP
     tuning, the send cap and the RTO would gain nothing: the model has none of them binding.
+- 2026-11-30, the network driver disk for both boards (9ac6cd83, deployed with 70ae3bcb) on the owner's A500+ (KS 3.1):
+  - Production incident first, fixed by the coordinator: the merge of 3adde55e pinned driver disk 0256185b without
+    uploading it, so /api/paulanet-disk answered 503 and floppies in Network mode sat at "Driver disk: loading" with DF1
+    empty. 9ac6cd83 was uploaded (stored, read back) and deployed; /api/paulanet-disk is 200 again and the owner's
+    floppy shows "Driver disk: in DF1". Guard since: the poll and /api/paulanet-disk name the newest driver disk the
+    store holds when the pinned one isn't there (driver-disk-store.ts, logged), and `pnpm build` fails a Vercel
+    production build whose pinned disk isn't stored (scripts/paulanet-disk-check.ts; `pnpm paulanet-disk:check` by hand).
+  - `Execute PaulaNET:Install` found both boards: "NetProbe: DF1 holds PaulaNET: (a WiFi floppy board in Network mode)",
+    "NetProbe: a wifirom answered". It wrote DEVS:NetInterfaces/romnet0, added `AddNetInterface eth0` to S:User-Startup
+    and found romnet0's line there already. The three eth0 lines it printed are the existing-eth0 branch: the owner's
+    eth0 (45 bytes, from before) was left as it is, unread; the lines say what PaulaNET needs if it were another
+    driver's. `AddNetInterface eth0` then came up ("eth0: up, address 172.16.10.200 (DHCP)").
+  - One `list DF1: ALL` hit "No disk present" while DF1's disk was still loading (the board empties DF1 before a load).
+  - Both boards trusted by Transfer 2.15: NET: shows the WiFi floppy "online · Transfer running · browsable · key 2143"
+    and Transfer says "Board connected (key 2143)"; the wifirom (BF59), trusted earlier, stays trusted. The both-boards
+    setup is partly verified: Install's detection, both trusted, both browsable. Still to bench: both interfaces up from
+    S:User-Startup after a reboot, a send through the serving board, an upload landing once.
+  - PaulaNET for comparison: the same queued 200 KB file to the WiFi floppy, Transfer "done, 7 KB/s" (to SYS:Downloads
+    on the hard drive), against romnet's 11-12 KB/s (to Ram Disk). Not quite like for like (hard drive against RAM:),
+    but romnet is already the faster link for Transfer here: the Amiga's 68000 bounds both.

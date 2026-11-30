@@ -2,6 +2,7 @@ import { requireOrg } from '@/lib/session';
 import { diskStore } from '@/lib/storage';
 import { contentDisposition } from '@/lib/download-name';
 import { PAULANET_DISK_SHA256, isDriverDisk } from '@/lib/paulanet-disk';
+import { servedDriverDisk } from '@/lib/driver-disk-store';
 
 // Reads ~880 KB out of Blob storage and streams it back.
 export const maxDuration = 60;
@@ -22,7 +23,9 @@ const CACHE_CONTROL = 'private, no-cache';
  */
 export async function GET(request: Request) {
   await requireOrg();
-  const sha256 = new URL(request.url).searchParams.get('sha256') ?? PAULANET_DISK_SHA256;
+  const asked = new URL(request.url).searchParams.get('sha256');
+  // The current disk, or the newest one the store holds if it doesn't (driver-disk-store.ts); a named one as named.
+  const sha256 = asked ?? await servedDriverDisk(PAULANET_DISK_SHA256, (sha) => diskStore.stat(sha));
   if (!isDriverDisk(sha256)) return Response.json({ error: 'not_found' }, { status: 404 });
   const etag = `"${sha256}"`;
   const held = request.headers.get('if-none-match');
