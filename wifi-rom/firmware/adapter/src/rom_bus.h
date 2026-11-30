@@ -83,15 +83,16 @@ uint32_t rom_bus_late(void);   // words that arrived after /OE had already gone 
 uint32_t rom_bus_last_word_index(void);  // the last word the DMA fetched (A0-A17 of the last read)
 
 /*
- * The read log, for romnet's transport spike (netspike.h; rom_bus.pio: rom_log): while it runs, every ROM read pushes
- * one word into PIO1 SM2's RX FIFO (8 deep), ROM_BUS_LOG_IDX(w) its A0-A17 and ROM_BUS_LOG_COUNT(w) a count of the
- * reads that goes down by one each (mod 2^14), so a gap says how many the FIFO had no room for. The CPU must drain it
+ * The read log, for romnet's transport spike (netspike.h; rom_bus.pio: rom_log): while it runs, every ROM read with
+ * A17 = 0 pushes one word into PIO1 SM2's RX FIFO (8 deep), ROM_BUS_LOG_IDX(w) its A0-A17 and ROM_BUS_LOG_COUNT(w) a
+ * count of those reads that goes down by one each (mod 2^12), so a gap says how many the FIFO had no room for. The CPU must drain it
  * (romswitch.c's net_follow). Reads pins only: the bus is served as ever. Off unless a run is on.
  */
 #define ROM_BUS_LOG_SM 2
-#define ROM_BUS_LOG_IDX(w)   ((w) & 0x3ffffu)
-#define ROM_BUS_LOG_COUNT(w) ((w) >> 18)
-#define ROM_BUS_LOG_GAP(prev, w) ((ROM_BUS_LOG_COUNT(prev) - ROM_BUS_LOG_COUNT(w) - 1) & 0x3fffu)   // reads lost between
+#define ROM_BUS_LOG_IDX(w)   ((w) >> 2 & 0x3ffffu)
+#define ROM_BUS_LOG_COUNT(w) ((w) >> 20)
+#define ROM_BUS_LOG_GAP(prev, w) ((ROM_BUS_LOG_COUNT(prev) - ROM_BUS_LOG_COUNT(w) - 1) & 0xfffu)   // reads lost between
+#define ROM_BUS_LOG_HALF     0x20000u   // word index: the log takes reads below this (A17 = 0) only
 void rom_bus_log_start(void);
 void rom_bus_log_stop(void);
 // (Drained straight from PIO1's registers, in romswitch.c: its FSTAT RX-empty bit for SM2, then RXF2.)

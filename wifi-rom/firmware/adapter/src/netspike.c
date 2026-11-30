@@ -16,18 +16,19 @@
 #define P_IDX (NS_PARAMS / 2)
 #define SAY(code) (NS_SAY_IDX + (code))
 
-_Static_assert(NS_WIN + NS_WIN_BYTES <= NS_RX && NS_RX + 2 * NS_RX_WORDS <= BANNER_BLOCK,
-               "the windows lie between the vectors and the block, apart");
-_Static_assert(NS_WIN >= 0x400 * 2, "the send window clear of the trap's vector words");
-_Static_assert(NS_SAY + 2 * 8 <= 0x80000 && NS_SAY >= BANNER_MAGIC + 2, "the say words after MAGIC, in the ROM");
-_Static_assert(sizeof(netspike_t) + 16 <= NS_WIN_BYTES, "netspike_t fits the scratch area at the window's start");
+_Static_assert(NS_RX >= 0x400 && NS_RX + 2 * NS_RX_WORDS <= NS_SAY && NS_SAY + 2 * 8 <= NS_WIN &&
+               NS_WIN + NS_WIN_BYTES <= NS_LOGGED, "the receive window, the say words, the send window: apart, clear of "
+               "the vectors, all where the log takes reads (A17 = 0)");
+_Static_assert(NS_LOGGED == 0x40000 && BANNER_BLOCK >= NS_LOGGED && BANNER_PARAMS >= NS_LOGGED && BANNER_MAGIC >= NS_LOGGED,
+               "the program, its parameters and FINAL where the log takes nothing (A17 = 1)");
+_Static_assert(NS_STATE >= NS_LOGGED && NS_STATE + sizeof(netspike_t) + 16 <= BANNER_BLOCK, "netspike_t fits the scratch area");
 _Static_assert((NS_KB_MAX * 512u) % NS_UNROLL == 0 && NS_KB_MAX * 512u / NS_UNROLL <= 0xffff, "NS_SBLK fits a word");
 _Static_assert((NS_LOOK & (NS_LOOK - 1)) == 0 && NS_LOOK <= 8, "the ring is a power of two, the holes a byte");
 
 static void put(uint32_t off, uint16_t v) { rom_table_put(P_IDX + off / 2, v); }
 
 netspike_t *netspike_state(void) {
-    uintptr_t p = ((uintptr_t)ROM_TABLE + NS_WIN + 15) & ~(uintptr_t)15;
+    uintptr_t p = ((uintptr_t)ROM_TABLE + NS_STATE + 15) & ~(uintptr_t)15;
     return (netspike_t *)p;
 }
 
@@ -89,11 +90,10 @@ void netspike_warm(void) {
     w.acked = true;   // (not netspike_logging: that would tell the program)
     netspike_read(&w, SAY(NS_SAY_START), 0);
     uint16_t v = NS_SEED_TX;
-    for (int i = 0; i < 16; i++, v = ns_lfsr(v)) {
-        netspike_read(&w, BANNER_BLOCK / 2, 0);
-        netspike_read(&w, NS_WIN_IDX + v, 0);
-    }
+    for (int i = 0; i < 16; i++, v = ns_lfsr(v)) netspike_read(&w, NS_WIN_IDX + v, 0);
     netspike_read(&w, SAY(NS_SAY_END), 0);
+    w.phase = NSP_RECV;   // (the receive's window path too: no fill, no table write)
+    for (int i = 0; i < 4; i++) netspike_read(&w, NS_RX_IDX + i, 0);
 }
 
 // ---- the send's check

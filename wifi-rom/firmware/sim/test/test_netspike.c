@@ -234,8 +234,8 @@ static void t_install(void) {
     CHECK(P(NS_SBLK) == 8 * 512 / NS_UNROLL && P(NS_CHUNKS) == 4);
     CHECK(P(NS_ACK) == 1 && P(NS_SEQ) == 0 && P(NS_DONE) == 0);   // (the model sees every read: the log is on at once)
     netspike_t *r = netspike_state();
-    CHECK(((uintptr_t)r & 15) == 0 && (uint8_t *)r >= (uint8_t *)table + NS_WIN &&
-          (uint8_t *)(r + 1) <= (uint8_t *)table + NS_WIN + NS_WIN_BYTES);
+    CHECK(((uintptr_t)r & 15) == 0 && (uint8_t *)r >= (uint8_t *)table + NS_STATE &&
+          (uint8_t *)(r + 1) <= (uint8_t *)table + BANNER_BLOCK);
     CHECK(r->kb == 8 && r->phase == NSP_HELLO && r->acked);
     // the cache warm-up (before the log starts, on the adapter) touches neither the table nor the run's state
     static uint16_t before[ROM_TABLE_WORDS];
@@ -253,7 +253,7 @@ static void t_clean_run(void) {
     CHECK(snap.phase == NSP_DONE && snap.result == 'P');
     CHECK(snap.s_words == 64 * 512 && snap.ok == snap.s_words && snap.data == snap.s_words);
     CHECK(snap.dropped == 0 && snap.dups == 0 && snap.reordered == 0 && snap.bad == 0 && snap.extra == 0 && snap.lost == 0);
-    CHECK(snap.fetches == c.fetches);   // every fetch between the data, dropped from the check
+    CHECK(c.fetches > 0 && snap.fetches == 0);   // the program's fetches (A17 = 1) never reach the log, nor the check
     CHECK(snap.chunks == 32 && snap.filled == 32 && snap.r_reads == 32 * NS_RX_WORDS);
     CHECK(snap.s_t1 > snap.s_t0 && snap.r_t1 > snap.r_t0);
     CHECK(serving(0));   // the image whole again, word for word: the receive window, the scratch, the block, all of it
@@ -428,6 +428,15 @@ static void stream(uint32_t n, uint32_t at, char what) {
     }
 }
 
+static void t_log_word_layout(void) {   // rom_log's word: the count in 31..20, /OE in 0, GP17 in 1, A0-A17 in 19..2
+    uint32_t a = 0xabcu << 20 | 0x1abcdu << 2 | 2u, b = 0xabbu << 20 | 0x10002u << 2, c = 0xab8u << 20;
+    CHECK(ROM_BUS_LOG_IDX(a) == 0x1abcd && ROM_BUS_LOG_IDX(b) == 0x10002 && ROM_BUS_LOG_COUNT(a) == 0xabc);
+    CHECK(ROM_BUS_LOG_GAP(a, b) == 0 && ROM_BUS_LOG_GAP(b, c) == 2);
+    CHECK(ROM_BUS_LOG_GAP(0u << 20, 0xfffu << 20) == 0);   // (the count wraps)
+    CHECK(NS_WIN_IDX + 0xffff < ROM_BUS_LOG_HALF && NS_SAY_IDX + 8 < ROM_BUS_LOG_HALF && NS_RX_IDX + NS_RX_WORDS < ROM_BUS_LOG_HALF);
+    CHECK(BANNER_BLOCK / 2 >= ROM_BUS_LOG_HALF && BANNER_MAGIC / 2 >= ROM_BUS_LOG_HALF);
+}
+
 static void t_check_clean_and_fetches(void) {
     chk_start(2);
     stream(1024, ~0u, 'f');
@@ -544,6 +553,7 @@ int main(void) {
         {"spike: a reset while it runs: aborted, the program leaves, the image back", t_reset_while_it_runs},
         {"spike: the program lost: handed back after NS_IDLE_US", t_lost_program_handed_back},
         {"spike: the link's RESTART 0xfb [kb]: arguments, BUSY, HELLO's phase 7, a 32-bit pair refused", t_link_restart_0xfb},
+        {"log: the word's layout, the count's gaps; the windows logged, the program not", t_log_word_layout},
         {"check: a clean stream, the fetches between dropped", t_check_clean_and_fetches},
         {"check: a dropped word (first, middle, last)", t_check_drop},
         {"check: a duplicated word", t_check_duplicate},

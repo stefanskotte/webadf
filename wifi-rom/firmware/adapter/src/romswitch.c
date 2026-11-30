@@ -939,7 +939,7 @@ void romswitch_read(romswitch_t *s, uint32_t idx) {
     if (s->phase == SW_TRAP) { trap_read(s, idx); return; }
     if (s->phase == SW_NET) {
         if (idx == MAGIC_IDX) net_hand_over(s);   // in its last loop
-        else netspike_read(netspike_state(), idx, fine_us());
+        else if (idx < ROM_BUS_LOG_HALF) netspike_read(netspike_state(), idx, fine_us());   // (what the log takes)
         return;
     }
     if (s->phase == SW_MENU) {
@@ -1270,8 +1270,9 @@ static bool followed(const romswitch_t *s) {
            s->phase == SW_MENU || s->phase == SW_NET || s->peek == PEEK_WATCH;
 }
 
-// The spike runs: every read from the read log (rom_bus.h), in order, instead of samples of the DMA's last address. The
-// log has 8 words of room (~4.5 us of back-to-back reads), so while a measured phase runs (the send, the receive) the
+// The spike runs: every read the read log takes (rom_bus.h: A17 = 0, the windows and the say words), in order. The
+// program's own fetches never reach it, so in the send a data word comes every ~6 us and the log's 8 words of room are
+// ~50 us. Still, while a measured phase runs (the send, the receive) the
 // loop does nothing else: no LED, no link, no poll (the link's requests wait in their DMA; a phase is ~1.7 s at most),
 // only a check that the phase hasn't run on for NS_PHASE_MAX_US. Between phases (the program waiting for an answer),
 // the housekeeping every ms as ever: what the log loses then is the program polling, and is not counted.
@@ -1291,8 +1292,7 @@ static void net_follow(romswitch_t *s) {
             if (gap) netspike_lost(r, gap);
             first = false;
             prev = w;
-            if (idx == MAGIC_IDX) net_hand_over(s);
-            else netspike_read(r, idx, fine_us());
+            netspike_read(r, idx, fine_us());
             if (++n & 255) continue;   // (the clock every 256 words too: a log that never runs dry can't hold it)
         }
         uint32_t now = fine_us();
@@ -1303,6 +1303,9 @@ static void net_follow(romswitch_t *s) {
             }
             continue;
         }
+        // MAGIC is in the half the log doesn't take: the program in its FINAL loop is seen as the menu's is, by the DMA's
+        // last address (it reads nothing else there).
+        if (rom_bus_last_word_index() == MAGIC_IDX) { net_hand_over(s); break; }
         if (now - tick >= 1000) {
             tick = now;
             poll_core(s);

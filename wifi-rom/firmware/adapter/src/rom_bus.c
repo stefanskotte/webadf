@@ -133,10 +133,10 @@ uint32_t rom_bus_late(void) { return ~sm_peek(PIO_DATA, SM_DATA, pio_y); }
 void rom_bus_log_start(void) {
     uint off = (uint)rom_log_program.origin;
     pio_sm_config c = rom_log_program_get_default_config(off);
-    sm_config_set_in_pins(&c, WIFIROM_A_BASE_PIN);
-    sm_config_set_jmp_pin(&c, WIFIROM_NOE_PIN);
+    sm_config_set_in_pins(&c, WIFIROM_NOE_PIN);           // pin 0 /OE, pin 2 A0
+    sm_config_set_jmp_pin(&c, WIFIROM_A_BASE_PIN + 17);   // A17 (GP35; inside PIO1's window from GPIO 16)
     sm_config_set_in_shift(&c, false, false, 32);
-    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);   // 8 deep: ~4.5 us of back-to-back 68000 reads
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);   // 8 deep
     pio_sm_init(PIO_ADDR, SM_LOG, off, &c);           // (this state machine's registers only: SM0 and SM1 run on)
     pio_sm_exec(PIO_ADDR, SM_LOG, pio_encode_mov(pio_x, pio_null));
     pio_sm_set_enabled(PIO_ADDR, SM_LOG, true);

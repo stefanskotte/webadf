@@ -8,19 +8,24 @@
  *
  * THE TABLE while it runs (no image: the trap's field, then this; hand_over reloads the image from flash):
  *   0x00000-0x00007  words 0-3: SSP, JMP, the entry (a reset while it runs starts it again: it then finds no ACK)
- *   0x40000-0x5FFFF  NS_WIN, the send window (128 KB, 64 K words). The 68000 sends a 16-bit value v as a read of the
- *                    word at NS_WIN + 2v; what it reads there is ignored. The adapter's state for the run (netspike_t)
- *                    lives at its start, as the menu's lives in the same scratch area: the reads land on it, harmlessly.
- *   0x60000-0x607FF  NS_RX, the receive window (2 KB, 1024 words): the adapter puts the pattern here, a chunk at a time
+ *   0x10000-0x107FF  NS_RX, the receive window (2 KB, 1024 words): the adapter puts the pattern here, a chunk at a time
+ *   0x1FC00-         NS_SAY: the program reads NS_SAY + 2 * NS_SAY_* to tell the adapter something
+ *   0x20000-0x3FFFF  NS_WIN, the send window (128 KB, 64 K words). The 68000 sends a 16-bit value v as a read of the
+ *                    word at NS_WIN + 2v; what it reads there is ignored.
+ *   0x40000-         NS_STATE: the adapter's state for the run (netspike_t), in the scratch area the menu uses
  *   0x7E000-0x7EBFF  the program (BANNER_BLOCK, the entry first, as the menu's)
  *   0x7EC00          NS_PARAMS (= BANNER_PARAMS): the words below, written by the adapter
  *   0x7EE00, 0x7EF00 FINAL loop and MAGIC, in the banner's places, so romswitch's hand_over works unchanged
- *   0x7FC00-         NS_SAY: the program reads NS_SAY + 2 * NS_SAY_* to tell the adapter something
+ * Everything the adapter must see in the log (the windows, the say words) lies in the ROM space's first half (A17 = 0),
+ * clear of words 0-3 and the vectors; the program, its parameters and FINAL in the second (A17 = 1). The log's state
+ * machine pushes only reads with A17 = 0, so the program's own fetches (6 of every 7 reads in the send) never reach the
+ * FIFO, and the drain has a read's worth of time (~6 us in the send) per word it takes. MAGIC is in the second half:
+ * the hand-over is seen by sampling the DMA's last address, as for the menu.
  *
  * THE LOG. The adapter's usual follow loop samples the DMA's last address, which misses most reads. For the run a
  * third state machine on PIO1 (rom_bus.pio: rom_log) samples A0-A17 at every /OE fall into its own RX FIFO (joined, 8
- * deep), with a count of the /OE falls beside it, and the CPU drains that in a tight loop (romswitch.c, net_follow):
- * every read, in order, and a gap in the count says how many the FIFO lost. The state machine only reads pins; the bus
+ * deep), with a count beside it, and the CPU drains that in a tight loop (romswitch.c, net_follow): every read with
+ * A17 = 0, in order, and a gap in the count says how many the FIFO lost. The state machine only reads pins; the bus
  * is served by SM0, the DMA pair and PIO0 exactly as ever. It runs only while a run does.
  *
  * THE RUN, as the program sees it:
@@ -28,7 +33,8 @@
  *      NS_POLLS: FINAL, nothing done.
  *   2. SEND: reads NS_SAY_START once, then NS_SBLK x NS_UNROLL reads in NS_WIN carrying the pattern (below), then
  *      NS_SAY_END once. The adapter checks each against its own copy of the pattern and times START to END. Its own
- *      instruction fetches (the block) are reads too, between the data: the adapter drops every read outside NS_WIN.
+ *      instruction fetches (the block) are reads too, between the data: the log never takes them (A17 = 1), and the
+ *      check drops any other read outside NS_WIN.
  *   3. RECEIVE: for chunk c = 0, 1, ... NS_CHUNKS - 1, reads NS_SAY_REQ + (c & 1) until NS_SEQ is c + 1 (the adapter
  *      has put chunk c, the next NS_RX_WORDS words of the receive pattern, into NS_RX), then reads the window and
  *      checks it against its own copy of the pattern. Timed by the adapter from the first window read to the last.
@@ -46,9 +52,11 @@
  */
 #include "banner_layout.h"
 
-#define NS_WIN          0x40000   // the send window (= MENU_SCRATCH: the adapter's state lives at its start)
+#define NS_WIN          0x20000   // the send window (A16 = 1, A17 = 0)
 #define NS_WIN_BYTES    0x20000
-#define NS_RX           0x60000   // the receive window (= MENU_SCREEN's place)
+#define NS_RX           0x10000   // the receive window
+#define NS_STATE        0x40000   // the adapter's state (= MENU_SCRATCH)
+#define NS_LOGGED       0x40000   // the log takes reads below this (A17 = 0) only
 #define NS_RX_WORDS     1024
 #define NS_PARAMS       BANNER_PARAMS
 #define NS_ACK          0x00      // 1: the adapter logs every read (the program may send)
@@ -56,7 +64,7 @@
 #define NS_DONE         0x04      // not 0 once the adapter has taken the result
 #define NS_SBLK         0x06      // the send: this many blocks of NS_UNROLL words
 #define NS_CHUNKS       0x08      // the receive: this many chunks of NS_RX_WORDS words
-#define NS_SAY          BANNER_KEYS
+#define NS_SAY          0x1FC00
 #define NS_SAY_HELLO    1
 #define NS_SAY_START    2
 #define NS_SAY_END      3
@@ -144,7 +152,7 @@ void netspike_read(netspike_t *r, uint32_t idx, uint32_t us);
 // program polling); in the result, FAIL's values are taken again from its next turn.
 void netspike_lost(netspike_t *r, uint32_t n);
 
-// Runs the send's check over a few words on a state of its own (on the stack), so its code is in the XIP cache before
+// Runs the send's check (and the receive's window path) over a few words on a state of its own (on the stack), so its code is in the XIP cache before
 // the send starts: a cache miss there costs about a microsecond, and the log holds 8 reads (~4.5 us).
 void netspike_warm(void);
 

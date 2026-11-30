@@ -57,24 +57,24 @@ low:
 
 ; ---------------------------------------------------------------------------------------------
 ; Read log, for romnet's transport spike only (netspike.h): PIO1 SM2, started for a run and stopped after it. Every
-; /OE fall pushes one word into its own RX FIFO (joined, 8 deep): a count of the falls in bits 31..18 (X, counting
-; down) and A0-A17 in bits 17..0. The CPU drains it; a gap in the count is reads the FIFO had no room for (noblock: the
-; state machine never stalls, so it never misses an edge). It only reads pins: the bus is served by rom_addr and
-; rom_data exactly as ever.
-;   jmp pin = /OE (GP16)    in base = A0 (GP18)    in shift left, no autopush    X = 0 at the start
+; read in the ROM space's first half (A17 = 0: the spike's windows and say words; never the program's own fetches,
+; which are in the second) pushes one word into its own RX FIFO (joined, 8 deep): a count of those reads in bits 31..20
+; (X, counting down), then the pins from /OE up, so A0-A17 in bits 19..2. The CPU drains it; a gap in the count is
+; reads the FIFO had no room for (noblock: the state machine never stalls, so it never misses an edge). It only reads
+; pins: the bus is served by rom_addr and rom_data exactly as ever.
+;   in base = /OE (GP16): pin 0    jmp pin = A17 (GP35)    in shift left, no autopush    X = 0 at the start
 ; At offset 0, out of the way of rom_addr and oe_count (loaded first: the SDK puts them at the top), so its offset
 ; needs no RAM to remember.
 .program rom_log
 .origin 0
 .wrap_target
-idle:
-    jmp pin idle            ; /OE high: not our cycle
+    wait 0 pin 0            ; /OE low: a read (the address is stable well before)
+    jmp pin skip            ; A17 high: not the logged half
     mov isr, null           ; (a push the FIFO had no room for leaves nothing behind)
-    in x, 14                ; the count, bits 31..18
-    in pins, 18             ; A0-A17, bits 17..0
+    in x, 12                ; the count, bits 31..20
+    in pins, 20             ; /OE, GP17, A0-A17: bits 19..0
     push noblock
-    jmp x-- held            ; (either way, on to held)
-held:
-    jmp pin idle            ; wait for /OE to go high again: one word per read
-    jmp held
+    jmp x-- skip            ; (either way, on to skip)
+skip:
+    wait 1 pin 0            ; /OE high again: one word per read
 .wrap
