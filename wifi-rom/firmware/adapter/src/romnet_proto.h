@@ -57,6 +57,8 @@
 #define RN_SAY_LOCK    8
 #define RN_SAY_RESULT  9
 #define RN_SAY_DOWNPOLL 10
+#define RN_SAY_UPWAIT  11         // RN_ST_UPCLEAR once no UP frame waits for the link (else RN_ST_BUSY): before a LOCK
+                                  // (an UP the main board hasn't taken by then would be dropped)
 #define RN_SAY_COUNT   16
 
 // The overlay (the only words the session changes), found the same way by both sides (rn_overlay below).
@@ -71,6 +73,7 @@
 #define RN_ST_UPGO     0x5202u
 #define RN_ST_BUSY     0x5203u
 #define RN_ST_NODOWN   0x5204u
+#define RN_ST_UPCLEAR  0x5205u
 #define RN_ST_UPOK     0x5300u    // + useq
 #define RN_ST_UPBAD    0x5400u    // + useq
 #define RN_ST_DOWN     0x5600u    // + piece (low 8 bits)
@@ -81,6 +84,10 @@ static inline unsigned long rn_sum_step(unsigned long s, unsigned w) {
     unsigned a = (unsigned)((s + w) & 0xffffu), b = (unsigned)(((s >> 16) + a) & 0xffffu);
     return (unsigned long)b << 16 | a;
 }
+
+// The driver's clock under Disable(): CIA-B's time-of-day counter counts horizontal syncs in hardware (64 us each on
+// PAL, 63.6 on NTSC; 24 bits), whatever the interrupts do (DateStamp stops with them). ms between two readings.
+static inline unsigned long rn_hsync_ms(unsigned long t0, unsigned long t1) { return ((t1 - t0) & 0xFFFFFFul) * 64ul / 1000ul; }
 
 #define RN_MTU         576        // a frame's data, at most: it goes on the link in one answer (link.h LINK_TX_MAX 600)
 #define RN_DOWN_WAIT_US 30000     // DOWNREQ: how long the adapter waits for the main board's frame

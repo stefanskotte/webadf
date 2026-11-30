@@ -259,3 +259,18 @@ bench), or full-duplex link exchanges.
 ### Bench
 romnettest's ADF runs `romnettest 100` (a session a frame, sizes 1-576) and then `romnettest 500 stream`. The stream
 prints frames echoed right and wrong, the sessions used and bytes/s each way, and tells `rom log` the totals.
+
+### Bench 1 of 3b, and what it changed
+- **Result:** `romnettest 500 stream` gave 374 right and 126 wrong, and claimed 600 ms.
+- **The clock:** romnettest timed with DateStamp, which stops while interrupts are off, so only the gaps between
+  sessions were counted. Now it reads CIA-B's time-of-day counter, which counts horizontal syncs in hardware (64 us a
+  tick, `rn_hsync_ms`, across its 24-bit wrap). That clock covers both modes.
+- **The 126 wrong:** echoes were matched by position, so one duplicate threw every later echo out of step. A duplicate
+  is an echo the main board sent again because the answer saying it was delivered got lost. Echoes are now matched by
+  the frame number in their first word. A duplicate is ignored. A frame whose echo its session ended without goes again
+  in the next session.
+- **The dropped UP frame:** before its LOCK the driver now waits for its last UP frame to be taken
+  (`RN_SAY_UPWAIT` -> `RN_ST_UPCLEAR`), so the adapter has none to drop.
+- **Host tests:** the stream with the main board stopping mid-session (an UP not taken by the LOCK, dropped, sent
+  again); with every 7th answer to an echo-carrying POLL lost (duplicates, all ignored); the clock's arithmetic. The
+  model's rate is unchanged: 109 and 111 KB/s each way.

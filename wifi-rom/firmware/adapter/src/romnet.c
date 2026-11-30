@@ -165,6 +165,9 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         r->s_nodown++;
         status(r, RN_ST_NODOWN);
         return;
+    case RN_SAY_UPWAIT:
+        if (r->state == RS_OPEN) status(r, r->up_held ? RN_ST_BUSY : RN_ST_UPCLEAR);
+        return;
     case RN_SAY_NEXT0:
     case RN_SAY_NEXT0 + 1: {
         if (r->state != RS_DOWN || (code & 1) != (r->piece & 1)) return;   // (the other parity: the last NEXT again)
@@ -261,9 +264,8 @@ void romnet_close(romnet_t *r, const rom_entry_t *e, int why) {
         printf("romnet    knock: %s (read %05lx)\n", how[why], (unsigned long)r->last_idx);
     } else if (opened && (why != RN_END_LOCK || r->s_upbad || r->s_downbad || dropped || r->s_ups != r->s_downs)) {
         // Every session that didn't go as romnettest's should (one UP, its echo DOWN, locked): what it did, for the bench.
-        printf("romnet    session: %s after %lu us; up %u (bad %u, busy %u%s), down %u (bad %u, none %u); last read %05lx\n",
-               how[why], (unsigned long)us, r->s_ups, r->s_upbad, r->s_busy, dropped ? ", one DROPPED: not taken" : "",
-               r->s_downs, r->s_downbad, r->s_nodown, (unsigned long)r->last_idx);
+        printf("romnet    session %s %lu ms: up %u bad %u busy %u%s, down %u bad %u\n", how[why], (unsigned long)(us / 1000),
+               r->s_ups, r->s_upbad, r->s_busy, dropped ? " DROP" : "", r->s_downs, r->s_downbad);
     }
 }
 

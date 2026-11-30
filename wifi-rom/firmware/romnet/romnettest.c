@@ -211,47 +211,68 @@ out_nolock:
 
 // ---- stream mode: 576-byte frames, many a session, UP and DOWN interleaved (phase 3b)
 
-#define WIN 4
-static ULONG sums[WIN];
+// The clock under Disable() (DateStamp stops with the interrupts): CIA-B's time of day, counting horizontal syncs.
+static ULONG hsync(void) {
+    volatile UBYTE *cia = (volatile UBYTE *)0xBFD000;
+    ULONG hi = cia[0xA00], mid = cia[0x900], lo = cia[0x800];   // (reading the high byte latches until the low one)
+    return hi << 16 | mid << 8 | lo;
+}
 
-// Frames [*sent..n) up and their echoes down, in sessions of up to 0.5 s. Returns the frames echoed right; *bad the
-// wrong ones; *sessions how many it took.
-static ULONG stream(ULONG n, ULONG *bad, ULONG *sessions) {
-    ULONG sent = 0, got = 0;
-    *bad = 0;
-    for (ULONG z = 0; got + *bad < n && z < n + 20; z++) {
+#define WIN 4
+#define MAXN 8192
+static UBYTE done[MAXN];
+static struct { UWORD k; ULONG sum; } fl[WIN];
+static UWORD resend[WIN];
+
+// Frames 0..n-1 up and their echoes down, in sessions of up to 0.5 s. Each echo is matched by the frame number in its
+// first word and checked by its sum: a duplicate (an echo the main board sent again, its "delivered" answer lost) is
+// ignored; a frame whose echo its session ended without goes again in the next. Before its LOCK the driver waits for
+// its last UP to be taken (UPWAIT). Returns the frames echoed right; *wrong, *again, *sessions.
+static ULONG stream(ULONG n, ULONG *wrong, ULONG *again, ULONG *sessions) {
+    ULONG got = 0, next = 0;
+    int nfl = 0, nres = 0;
+    *wrong = *again = 0;
+    if (n > MAXN) n = MAXN;
+    for (ULONG z = 0; got < n && z < n / 8 + 40; z++) {
         Disable();
         if (!unlock()) { Enable(); lines(50); continue; }
         (*sessions)++;
-        ULONG lines_used = 0, idle = 0;
-        UBYTE l = VHPOSR;
-        while (got + *bad < sent || (sent < n && lines_used < 7800)) {   // (7800 lines: 0.5 s)
-            int did = 0;
-            if (sent < n && sent - (got + *bad) < WIN && lines_used < 7800) {
+        ULONG t0 = hsync();
+        for (;;) {
+            ULONG t = (hsync() - t0) & 0xFFFFFF;
+            int sending = t < 7800 && (nres || next < n);   // (7800 lines: 0.5 s)
+            if ((!sending && nfl == 0) || t > 11000) break;  // (well inside the session's 1 s)
+            if (sending && nfl < WIN) {
+                UWORD k = nres ? resend[0] : (UWORD)next;
                 w_up[0] = useq;
-                w_up[2] = (UWORD)sent;   // (the frame's number in its first word: its echo is found by it)
+                w_up[2] = k;   // (the frame's number in its first word: its echo is found by it)
                 ULONG ds;
                 if (up(w_up, &ds) == 0) {
-                    sums[sent % WIN] = ds;
+                    fl[nfl].k = k;
+                    fl[nfl].sum = ds;
+                    nfl++;
+                    if (nres) { for (int i = 1; i < nres; i++) resend[i - 1] = resend[i]; nres--; } else next++;
                     useq++;
-                    sent++;
-                    did = 1;
                 }
             }
             if (down(1) == 0) {
-                ULONG k = w_down[2];
-                if (w_down[1] == RN_MTU && k == got + *bad && down_dsum == sums[k % WIN]) got++;
-                else (*bad)++;
-                did = 1;
+                UWORD k = w_down[2];
+                int i = 0;
+                while (i < nfl && fl[i].k != k) i++;
+                if (i < nfl) {
+                    if (w_down[1] == RN_MTU && down_dsum == fl[i].sum) { got++; done[k] = 1; } else (*wrong)++;
+                    fl[i] = fl[--nfl];
+                } else {
+                    (*again)++;   // a duplicate, or an echo of a frame since sent again: its number says
+                }
             }
-            UBYTE m = VHPOSR;
-            if (m != l) { lines_used += (UBYTE)(m - l); l = m; }
-            idle = did ? 0 : idle + 1;
-            if (idle > 2000 || lines_used > 10000) break;   // (an echo that isn't coming; well inside the 1 s cap)
         }
+        rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK (else it would be dropped)
+        poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 300);
         lock();
         Enable();
-        sent = got + *bad;   // (frames whose echoes the session ended without: sent again)
+        for (int i = 0; i < nfl; i++) if (!done[fl[i].k] && nres < WIN) resend[nres++] = fl[i].k;   // again, next session
+        nfl = 0;
     }
     return got;
 }
@@ -268,13 +289,6 @@ static void tell(ULONG frames, ULONG ok, ULONG bad) {
     Enable();
 }
 
-static ULONG ms_since(struct DateStamp *t0) {
-    struct DateStamp t1;
-    DateStamp(&t1);
-    return (ULONG)((t1.ds_Days - t0->ds_Days) * 24 * 60 * 3000 + (t1.ds_Minute - t0->ds_Minute) * 3000 +
-                   (t1.ds_Tick - t0->ds_Tick)) * 20;
-}
-
 int main(int argc, char **argv) {
     ULONG n = argc > 1 ? (ULONG)atol(argv[1]) : 100;
     int streaming = argc > 2 && !strcmp(argv[2], "stream");
@@ -289,12 +303,11 @@ int main(int argc, char **argv) {
     }
     printf("at $%06lx, %u words\n", (unsigned long)(0xF80000UL + 2 * OV), OVN);
     ov_image0 = rd(OV + RN_OV_STATUS);
-    ULONG ok = 0, bad = 0, why[5] = {0}, bytes = 0, sessions = 0;
-    struct DateStamp t0;
-    DateStamp(&t0);
+    ULONG ok = 0, bad = 0, why[5] = {0}, bytes = 0, sessions = 0, again = 0;
+    ULONG t0 = hsync();
     if (streaming) {
         make_frame(0, RN_MTU);
-        ok = stream(n, &bad, &sessions);
+        ok = stream(n, &bad, &again, &sessions);
         bytes = ok * RN_MTU;
     } else {
         for (ULONG k = 0; k < n; k++) {
@@ -306,14 +319,15 @@ int main(int argc, char **argv) {
             if (r == R_NOSESSION && why[R_NOSESSION] >= 5 && ok == 0) { printf("romnettest: giving up\n"); break; }
         }
     }
-    ULONG ms = ms_since(&t0);
+    ULONG ms = rn_hsync_ms(t0, hsync());   // (the whole run, sessions and the gaps between: CIA-B, not DateStamp)
     if (streaming)
-        printf("romnettest: %lu of %lu frames echoed right, %lu wrong, in %lu sessions\n", (unsigned long)ok,
-               (unsigned long)n, (unsigned long)bad, (unsigned long)sessions);
+        printf("romnettest: %lu of %lu frames echoed right, %lu wrong, %lu duplicates ignored, in %lu sessions\n",
+               (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)again, (unsigned long)sessions);
     else
         printf("romnettest: %lu of %lu frames echoed right, %lu wrong (no session %lu, UP %lu, no echo %lu, differs %lu)\n",
                (unsigned long)ok, (unsigned long)n, (unsigned long)bad, (unsigned long)why[R_NOSESSION],
                (unsigned long)why[R_UP], (unsigned long)why[R_DOWN], (unsigned long)why[R_WRONG]);
+    if (!ms) printf("romnettest: CIA-B's time-of-day counter didn't move: no time taken\n");
     if (ms) printf("romnettest: %lu ms, %lu bytes each way, %lu bytes/s each way\n", (unsigned long)ms,
                    (unsigned long)bytes, (unsigned long)(bytes / ms * 1000 + bytes % ms * 1000 / ms));
     tell(ok + bad, ok, bad);

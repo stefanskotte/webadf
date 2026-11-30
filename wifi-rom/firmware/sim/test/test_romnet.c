@@ -99,6 +99,8 @@ static bool model;
 static uint64_t model_ns;
 static uint32_t model_reads[3];
 static bool in_pump;
+static int lose_answer_every;   // (the model's main board loses every n-th answer to a POLL carrying an echo: it sends
+                                //  that echo again, already delivered)
 static void (*pump)(void);
 static uint32_t OV;
 static unsigned OVN;
@@ -607,46 +609,72 @@ static void pump_timed(void) {
     }
     if (pump_phase == 3) {
         if (now_us < pump_done_at) return;
-        net_echo_answer(&echo, pump_st, pump_a, pump_alen);
+        static int deferred_answers;
+        bool lose = lose_answer_every && echo.sent && ++deferred_answers % lose_answer_every == 0;
+        net_echo_answer(&echo, lose ? LINK_E_TIMEOUT : pump_st, pump_a, pump_alen);
         pump_free_at = now_us + 120;
         pump_phase = 0;
     }
 }
 
-// romnettest's stream: sessions of up to 500 ms (re-knocked), UP frames of RN_MTU bytes sent ahead by up to `win`,
-// DOWN frames taken whenever one is in (DOWNPOLL), each echo checked by its data's sum against the frame's. Returns
-// the frames echoed right; the bytes each way in *bytes.
+// romnettest's stream (romnettest.c's, in C): sessions of up to 500 ms (re-knocked), UP frames of RN_MTU bytes, up to
+// `win` in flight, DOWN frames taken whenever one is in (DOWNPOLL). Each echo is matched by the frame number in its
+// first word and checked by its data's sum: a duplicate (an echo sent again, its "delivered" answer lost) is ignored,
+// one whose session ended before it came is sent again in the next. Before its LOCK the driver waits (UPWAIT) for
+// its last UP to be taken. Returns the frames echoed right; *bytes, *wrong, *again.
+static int pause_pump_after;   // (a test: the main board stops this many us into each session)
+static uint32_t st_wrong, st_again;
 static int stream(int nframes, int win, uint32_t *bytes) {
-    static uint32_t sums[16];
-    int sent = 0, got = 0, bad = 0;
-    uint8_t seq = 0, dseq = 0;
+    static uint8_t done[4096];
+    static struct { int k; uint32_t sum; } fl[16];
+    static int resend[16];
+    int nfl = 0, nres = 0, next = 0, got = 0;
+    uint8_t seq = 0, dseq;
     *bytes = 0;
-    for (int sessions = 0; got + bad < nframes && sessions < 200; sessions++) {
+    st_wrong = st_again = 0;
+    memset(done, 0, sizeof done);
+    void (*saved)(void) = pump;
+    for (int sessions = 0; got < nframes && sessions < 200; sessions++) {
+        pump = saved;
         if (!open_session()) continue;
         uint64_t t0 = now_us;
-        int ahead_sent = sent;
-        while (got + bad < sent || (sent < nframes && now_us - t0 < 500000)) {
+        for (;;) {
+            if (pause_pump_after && now_us - t0 > (uint64_t)pause_pump_after) pump = NULL;
+            bool sending = now_us - t0 < 500000 && (nres || next < nframes);
+            if (!sending && nfl == 0) break;
             bool did = false;
-            if (sent < nframes && sent - (got + bad) < win && now_us - t0 < 500000) {
-                fill(pattern, RN_MTU, (unsigned)sent);
-                pattern[0] = (uint8_t)(sent >> 8); pattern[1] = (uint8_t)sent;
-                uint16_t u = up(seq, pattern, RN_MTU, false);
-                if (u == (RN_ST_UPOK | seq)) { sums[sent % 16] = up_data_sum; sent++; seq++; did = true; }
+            if (sending && nfl < win && (nres || next < nframes)) {
+                int k = nres ? resend[0] : next;
+                fill(pattern, RN_MTU, 7);
+                pattern[0] = (uint8_t)(k >> 8); pattern[1] = (uint8_t)k;
+                if (up(seq, pattern, RN_MTU, false) == (RN_ST_UPOK | seq)) {
+                    fl[nfl].k = k; fl[nfl].sum = up_data_sum; nfl++;
+                    if (nres) memmove(resend, resend + 1, sizeof resend[0] * (size_t)--nres); else next++;
+                    seq++;
+                    did = true;
+                }
             }
             uint8_t g[RN_MTU];
             int d = down_any(g, &dseq, false, true);
             if (d >= 0) {
-                int k = g[0] << 8 | g[1];
-                if (d == RN_MTU && k == got + bad && down_data_sum == sums[k % 16]) { got++; *bytes += RN_MTU; } else bad++;
+                int k = g[0] << 8 | g[1], i = 0;
+                while (i < nfl && fl[i].k != k) i++;
+                if (i < nfl) {
+                    if (d == RN_MTU && down_data_sum == fl[i].sum) { got++; done[k] = 1; *bytes += RN_MTU; } else st_wrong++;
+                    fl[i] = fl[--nfl];
+                } else st_again++;   // (a duplicate, or one whose frame went again: the frame number says)
                 did = true;
             }
             if (!did) { if (pump) pump(); wait_us(5); }
-            if (now_us - t0 > 700000) break;   // (well inside the 1 s cap)
+            if (now_us - t0 > 700000) break;
         }
-        (void)ahead_sent;
+        rd(RN_SAY + RN_SAY_UPWAIT);   // the last UP taken before the LOCK
+        poll_for(RN_ST_UPCLEAR, RN_ST_UPCLEAR, 2000, NULL);
         CHECK(lock());
-        sent = got + bad;   // (frames sent but not echoed by the session's end: their echoes were dropped; sent again)
+        for (int i = 0; i < nfl; i++) if (!done[fl[i].k] && nres < 16) resend[nres++] = fl[i].k;   // again, next session
+        nfl = 0;
     }
+    pump = saved;
     return got;
 }
 
@@ -676,7 +704,7 @@ static void t_stream_rate(void) {
         uint64_t us = now_us - t0;
         model = false;
         pump = NULL;
-        CHECK(ok == 200 && image_whole());
+        CHECK(ok == 200 && st_wrong == 0 && image_whole());
         unsigned kbs = (unsigned)((uint64_t)bytes * 1000000u / 1024u / us);
         printf("    model: overlay %u words: 200 x 576 bytes each way in %llu ms: %u KB/s each way (%lu sessions, %lu up, %lu down)\n",
                OVN, (unsigned long long)(us / 1000), kbs, (unsigned long)R->sessions, (unsigned long)R->ups,
@@ -687,6 +715,49 @@ static void t_stream_rate(void) {
         memset(model_reads, 0, sizeof model_reads);
         CHECK(kbs >= 100);
     }
+}
+
+static void stream_setup(void) {
+    setup(0);
+    net_echo_reset(&echo, 0);
+    pump_phase = 0;
+    pump_free_at = 0;
+    pump = pump_timed;
+    model = true;
+}
+
+static void t_stream_lock_with_up_held(void) {
+    // The main board stops polling 400 ms into each session (as if busy): the last UP isn't taken, UPWAIT runs out,
+    // the LOCK drops it and its echo never comes: the frame goes again in the next session, matched by its number
+    stream_setup();
+    pause_pump_after = 400000;
+    uint32_t bytes;
+    int ok = stream(150, 4, &bytes);
+    pause_pump_after = 0;
+    model = false;
+    pump = NULL;
+    CHECK(ok == 150 && st_wrong == 0 && R->updrop > 0 && image_whole());
+    printf("    lock with an UP held: %lu dropped and sent again, %lu duplicates ignored\n", (unsigned long)R->updrop,
+           (unsigned long)st_again);
+}
+
+static void t_stream_duplicate_echoes(void) {
+    stream_setup();
+    lose_answer_every = 7;
+    uint32_t bytes;
+    int ok = stream(150, 4, &bytes);
+    lose_answer_every = 0;
+    model = false;
+    pump = NULL;
+    CHECK(ok == 150 && st_wrong == 0 && st_again > 0 && image_whole());
+    printf("    echoes sent again (an answer lost): %lu duplicates ignored, none counted wrong\n", (unsigned long)st_again);
+}
+
+static void t_hsync_time(void) {
+    // romnettest's clock: CIA-B's 24-bit HSYNC count, 64 us a tick, across its wrap
+    CHECK(rn_hsync_ms(0, 15625) == 1000);
+    CHECK(rn_hsync_ms(0xFFFF00, 0x000100) == 32);              // 512 ticks across the wrap
+    CHECK(rn_hsync_ms(100, 100 + 7 * 15625u) == 7000);         // 7 sessions of ~1 s: seconds, not the gaps
 }
 
 static void t_e2e_echo(void) {
@@ -769,6 +840,9 @@ int main(void) {
         {"link: NET STATS", t_link_stats},
         {"end to end: 30 frames echoed by the main board's net_echo.c, none dropped", t_e2e_echo},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
+        {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
+        {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
+        {"stream: the clock (CIA-B HSYNC count) across its wrap", t_hsync_time},
         {"end to end: a main board started late, romnettest run again, no main board then one: in step", t_e2e_restart_and_late_poller},
         {"link: after LOCK, a stray, silence with an UP held and a DOWN waiting: both let go, HELLO and LOG answered", t_link_free_after_any_end},
     };
