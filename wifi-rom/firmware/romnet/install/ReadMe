@@ -12,13 +12,21 @@ You need
 
 Setting it up
   1. On the main board (its USB console): rom net on   (off again at every board start, for now)
-  2. In a Shell: CD romnet: and Execute Install. It copies romnet.device to DEVS:Networks, romnet0 to DEVS:NetInterfaces, and
-     romnettest to C:, and adds the default route and the name server if none are set.
+  2. In a Shell: CD romnet: and Execute Install. It copies romnet.device to DEVS:Networks and romnettest to C:, then
+     asks whether romnet is to be this Amiga's network:
+     - No (the default; choose it if the Amiga has another network, such as PaulaNET or a network card): romnet0 goes to
+       SYS:Storage/NetInterfaces, where the stack doesn't start it at boot, and the routes and name servers are left
+       alone. Two interfaces would otherwise both start, and the default route and DNS must stay the other network's.
+     - Yes: romnet0 goes to DEVS:NetInterfaces (the stack starts it at boot), and the default route and name server go
+       through 10.42.0.1 if none are set (DEVS:Internet/routes, DEVS:Internet/name_resolution).
   3. Test the link with no stack at all: romnettest ping 10.42.0.1, then romnettest ping 8.8.8.8
-  4. Start the stack, then: AddNetInterface romnet0
+  4. If not started at boot: start the stack, then AddNetInterface SYS:Storage/NetInterfaces/romnet0
+     With another network's default route in place, reach a host through romnet by a route of its own:
+       AddNetRoute HOSTDESTINATION 8.8.8.8 VIA 10.42.0.1
+     or make romnet the default for now: AddNetRoute DEFAULT 10.42.0.1 (after taking the other network's down).
 
 Notes
-  - The driver turns interrupts off for about 2.5 ms each time it moves frames (every 20 ms with traffic, every
-    100 ms idle). A serial port at high speeds may drop bytes meanwhile.
+  - The driver turns interrupts off for 2-4 ms each time it moves frames (every 20 ms with traffic and for 200 ms
+    after, every 100 ms idle). A serial port at high speeds may drop bytes meanwhile.
   - Untested on a real AmiTCP_NG yet: romnet0's keywords follow Roadshow's NetInterfaces files; adjust them to your
     stack's documentation if it complains.

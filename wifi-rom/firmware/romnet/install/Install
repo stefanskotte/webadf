@@ -1,13 +1,25 @@
-; romnet install: the driver, its interface file, romnettest
+; romnet install: the driver, its interface file, romnettest.
+; romnet0 starts at boot only if chosen here: an Amiga with another network (PaulaNET, a card) keeps its own interface,
+; default route and name server, and romnet is started by hand (see ReadMe).
 Copy romnet.device DEVS:Networks/ QUIET
-If NOT EXISTS DEVS:NetInterfaces/romnet0
-  Copy romnet0 DEVS:NetInterfaces/ QUIET
-EndIf
 Copy romnettest C: QUIET
-If NOT EXISTS DEVS:Internet/routes
-  Echo "DEFAULT 10.42.0.1" >DEVS:Internet/routes
+Ask "Make romnet this Amiga's network: start it at boot, default route and DNS through it? (y/N)"
+If WARN
+  If NOT EXISTS DEVS:NetInterfaces/romnet0
+    Copy romnet0 DEVS:NetInterfaces/ QUIET
+  EndIf
+  If NOT EXISTS DEVS:Internet/routes
+    Echo "DEFAULT 10.42.0.1" >DEVS:Internet/routes
+  EndIf
+  If NOT EXISTS DEVS:Internet/name_resolution
+    Echo "NAMESERVER 10.42.0.1" >DEVS:Internet/name_resolution
+  EndIf
+  Echo "romnet installed, started at boot. On the main board: rom net on. Test: romnettest ping 10.42.0.1"
+Else
+  If NOT EXISTS SYS:Storage/NetInterfaces
+    MakeDir SYS:Storage/NetInterfaces ALL
+  EndIf
+  Copy romnet0 SYS:Storage/NetInterfaces/ QUIET
+  Echo "romnet installed, not started at boot. On the main board: rom net on. Then, when you want it:"
+  Echo "  AddNetInterface SYS:Storage/NetInterfaces/romnet0"
 EndIf
-If NOT EXISTS DEVS:Internet/name_resolution
-  Echo "NAMESERVER 10.42.0.1" >DEVS:Internet/name_resolution
-EndIf
-Echo "romnet installed. On the main board: rom net on. Then: romnettest ping 10.42.0.1, and AddNetInterface romnet0"
