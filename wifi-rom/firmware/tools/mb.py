@@ -59,9 +59,10 @@ def main():
             sys.stdout.flush()
     for line in args:
         os.write(fd, line.encode() + b"\r")
-        # (netspike: a long run is quiet for seconds between its lines; the console ends it with "done" or "no result")
-        quiet = 20.0 if "netspike" in line else 1.5 if "restart" in line or "menu" in line else 0.6
-        sys.stdout.write(drain(fd, quiet=quiet, limit=60.0 if "netspike" in line else 30.0))
+        # (netspike and linkspeed: a long run is quiet for seconds between its lines; netspike ends with "done" or "no
+        # result", linkspeed with its "from the adapter" line)
+        quiet = 20.0 if "netspike" in line or "linkspeed" in line else 1.5 if "restart" in line or "menu" in line else 0.6
+        sys.stdout.write(drain(fd, quiet=quiet, limit=90.0 if "netspike" in line or "linkspeed" in line else 30.0))
 
 
 if __name__ == "__main__":
