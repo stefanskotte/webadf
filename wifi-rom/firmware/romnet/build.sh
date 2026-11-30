@@ -21,8 +21,9 @@ echo "romnet.device build id $id"
 docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -I adapter/src -I romnet -s \
     -o romnet/build/romnettest romnet/romnettest.c romnet/rn_client.c
-  m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -fomit-frame-pointer -nostartfiles -I adapter/src \
-    -I romnet -s -DRN_BUILD_ID=0x$id -o romnet/build/romnet.device romnet/device/romnet_device.c romnet/rn_client.c'
+  m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -Wcast-align -fomit-frame-pointer -nostartfiles \
+    -I adapter/src -I romnet -s -DRN_BUILD_ID=0x$id -o romnet/build/romnet.device romnet/device/romnet_device.c \
+    romnet/rn_client.c'
 # Nothing a session runs may be in ROM (session_check.py: a library call, or libnix's 32-bit multiply/divide helpers, which
 # call utility.library; bench 2026-11-30). Each object's listing, checked from the functions its sessions start at.
 docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
@@ -40,6 +41,19 @@ docker run --rm -v "$fw:/w" -w /w "$img" sh -euc '
 python3 "$here/session_check.py" "$out/romnettest.dis" "$out/romnettest-linked.dis" '^_(ses_|pc_)'
 python3 "$here/session_check.py" "$out/rn_client.dis" "$out/romnettest-linked.dis" '.'
 python3 "$here/session_check.py" "$out/romnet_device.dis" "$out/romnet_device-linked.dis" '^_(ses_|c_)'
+# romnet.device has no startup code (-nostartfiles): nothing opens utility.library, and libnix's 32-bit multiply and
+# divide go through it. None anywhere in the device, sessions or not (bench 2026-11-30, 945b55d8: a multiply in the VBL
+# server crashed the Amiga at AddNetInterface, 8000 0003). And no packed structure in the driver (a misaligned word is an
+# address error on a 68000; -Wcast-align above).
+if grep -nE "^[0-9a-f]+ <(___(u?(div|mod)|mul)si3|_UtilityBase|___UtilityBase)>:" "$out/romnet_device-linked.dis"; then
+  echo "romnet.device links libnix's arithmetic (utility.library, never opened in a device): no 32-bit * or / in it" >&2
+  exit 1
+fi
+if grep -nE "__attribute__\s*\(\(\s*packed|#pragma\s+pack" "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h"; then
+  echo "romnet.device: no packed structures (a misaligned word is an address error on a 68000)" >&2
+  exit 1
+fi
+echo "romnet.device: no libnix arithmetic, no packed structures"
 printf 'romnettest %s\nromnettest %s stream\n' "$frames" "$streamed" > "$out/startup-sequence"
 rm -f "$out/romnettest.adf"
 xdftool "$out/romnettest.adf" create + format romnettest + boot install \

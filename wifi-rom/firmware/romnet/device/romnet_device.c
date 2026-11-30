@@ -83,11 +83,12 @@ struct rnbase {
     // Where the 68000's time goes (bench 2026-11-30; INFO 16-19): the wake latency (the first signal since the last turn,
     // or the follow-on timer's due time, to the turn's start: beam lines), and an idle task's loops a frame.
     volatile ULONG frames;          // VBLs (the VBL server)
+    volatile ULONG lines_base;      // 312 a VBL (the VBL server adds it: no multiply)
     volatile ULONG t_sig;           // the first wake's time since the last turn (lines: frames x 312 + line), 0 none
     ULONG t_due;                    // the follow-on timer's due time (lines)
     ULONG lat_sum, lat_n, lat_max;
     volatile ULONG idle_loops;      // the idle task's count
-    ULONG idle_at, idle_frames, idle_now, idle_most;
+    ULONG idle_at, idle_frames;
     struct Task *idle_task;
     APTR idle_stack;
     uint16_t info[RN_INFO_WORDS];
@@ -124,7 +125,9 @@ static unsigned c_line(rn_client_t *c) {
     do { a = v[0]; h = v[1]; b = v[0]; } while ((a ^ b) & 1);
     return (unsigned)((a & 1u) << 8 | h >> 8);
 }
-static ULONG now_lines(void) { return RB->frames * 312u + c_line(NULL); }
+// (No 32-bit multiply or divide anywhere in this device, sessions or not: libnix does them through utility.library, which
+// nothing opens in a -nostartfiles device; bench 2026-11-30, 945b55d8: frames x 312 here crashed the Amiga, 8000 0003.)
+static ULONG now_lines(void) { return RB->lines_base + c_line(NULL); }
 static void woke(void) { if (!RB->t_sig) RB->t_sig = now_lines() | 1; }   // (interrupts or BeginIO: the first only)
 
 static uint32_t c_up(rn_client_t *c, const uint16_t *src, unsigned n, uint32_t s) {   // 52 cycles a word
@@ -211,6 +214,7 @@ __attribute__((used)) void vbl_c(void) {
     // busy counts VBLs down, not turns (bench 2026-11-30: counted by turns, 25 empty turns between a transfer's bursts
     // took well under 500 ms, and the next came at the idle pace)
     RB->frames++;
+    RB->lines_base += 312;
     if (RB->busy && !--RB->busy) RB->n_idle++;
     UWORD every = RB->busy ? 1 : 5;
     if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; woke(); Signal(RB->task, 1UL << RB->sig_work); }
@@ -379,17 +383,16 @@ static void task_main(void) {
             w[8] = b->n_arms; w[9] = b->c.down_cost;   // (fired = w[3]; a DOWN's measured cost, ticks)
             for (int k = 0; k < 5; k++) w[10 + k] = b->c.worst[k];
             w[15] = (uint16_t)(b->c.up_cost | (!b->c.adapter_kt ? 0x8000u : 0));   // (an UP's cost; bit 15: knock under Disable)
-            // wake latency (lines: longest, average) and the idle task's loops a frame (now, at their most)
-            ULONG f = b->frames, il = b->idle_loops;
-            if (f != b->idle_frames) {
-                b->idle_now = (il - b->idle_at) / (f - b->idle_frames);   // (outside any session: libnix's divide is fine here)
-                if (b->idle_now > b->idle_most) b->idle_most = b->idle_now;
-            }
+            // wake latency (lines: longest, and the sum and count since the last INFO) and the idle task's loops (/16)
+            // and the frames since the last INFO: raw, the main board divides (no divide here: see now_lines)
+            ULONG f = b->frames, il = b->idle_loops, dl = (il - b->idle_at) >> 4, df = f - b->idle_frames;
             b->idle_at = il; b->idle_frames = f;
             w[16] = (uint16_t)(b->lat_max > 65535 ? 65535 : b->lat_max);
-            w[17] = (uint16_t)(b->lat_n ? b->lat_sum / b->lat_n : 0);
-            w[18] = (uint16_t)(b->idle_now > 65535 ? 65535 : b->idle_now);
-            w[19] = (uint16_t)(b->idle_most > 65535 ? 65535 : b->idle_most);
+            w[17] = (uint16_t)(b->lat_sum > 65535 ? 65535 : b->lat_sum);
+            w[18] = (uint16_t)(b->lat_n > 65535 ? 65535 : b->lat_n);
+            w[19] = (uint16_t)(dl > 65535 ? 65535 : dl);
+            w[20] = (uint16_t)(df > 65535 ? 65535 : df);
+            b->lat_sum = b->lat_n = 0;
             b->c.info = w;
         }
         turn();

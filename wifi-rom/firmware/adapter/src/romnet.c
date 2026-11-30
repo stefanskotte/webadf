@@ -195,7 +195,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         if (r->state == RS_OPEN) { r->state = RS_RESULT; r->res_n = 0; }
         return;
     case RN_SAY_INFO:
-        if (r->state == RS_OPEN) { r->state = RS_INFO; r->res_n = 0; }
+        if (r->state == RS_OPEN) { r->state = RS_INFO; r->res_n = 0; r->drv_want = 0; }
         return;
     default:
         return;
@@ -228,8 +228,12 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
         uint16_t v = (uint16_t)(idx - RN_WIN);
         if (r->state == RS_UP) { up_word(r, v); return true; }
         if (r->state == RS_INFO) {
-            r->drv[r->res_n++] = v;
-            if (r->res_n == RN_INFO_WORDS) { r->state = RS_OPEN; r->drv_infos++; }
+            if (!r->drv_want) {   // the count, or an older driver's first word (16 words, no count)
+                if (v && v <= RN_INFO_MAX) { r->drv_want = (uint8_t)v; return true; }
+                r->drv_want = 16;
+            }
+            if (r->res_n < RN_INFO_MAX) r->drv[r->res_n] = v;
+            if (++r->res_n == r->drv_want) { r->drv_n = r->drv_want; r->state = RS_OPEN; r->drv_infos++; }
             return true;
         }
         if (r->state == RS_RESULT) {
@@ -241,6 +245,7 @@ bool romnet_read(romnet_t *r, const rom_entry_t *e, uint32_t idx, uint32_t us) {
             return true;
         }
     } else if (idx - RN_SAY < RN_SAY_COUNT) {
+        if (r->state == RS_INFO) r->state = RS_OPEN;   // (an INFO cut short: the driver goes on, the record is dropped)
         if (idx - RN_SAY == RN_SAY_LOCK) { romnet_close(r, e, RN_END_LOCK); return false; }
         say(r, idx - RN_SAY, us);
         return true;

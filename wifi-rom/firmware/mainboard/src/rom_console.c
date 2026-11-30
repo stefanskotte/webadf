@@ -296,30 +296,40 @@ static void cmd_xfer(int port) {
                (unsigned long)(n ? v[2] * 10 / n % 10 : 0), (unsigned long)v[3]);
         printf("rom %c: gaps between sessions: %lu under 6 ms (follow-on turns), %lu under 25 (a VBL), %lu under 110, %lu more\n",
                'A' + port, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6], (unsigned long)v[7]);
-        const uint8_t *e = a + 82 + 2 * RN_INFO_WORDS + 4;   // (after the driver's INFO: the rest of the refusals)
+        const uint8_t *e = a + 84 + 2 * RN_INFO_MAX + 4;   // (after the driver's INFO: the rest of the refusals)
         uint32_t badsum = got >= (size_t)(e + 8 - a) ? (e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24) : 0;
         uint32_t aborted = got >= (size_t)(e + 8 - a) ? (e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24) : 0;
         printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (held, no session came), %lu the link's CRC, "
                "%lu the Amiga's check, %lu read when its session ended without a LOCK\n", 'A' + port, (unsigned long)v[8],
                (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11], (unsigned long)badsum, (unsigned long)aborted);
-        // the driver's last INFO (romnet_proto.h RN_SAY_INFO): which romnet.device runs, and how it turns
-        if (got >= 82 + 2 * RN_INFO_WORDS + 4) {
-            uint16_t w[RN_INFO_WORDS];
-            for (int i = 0; i < RN_INFO_WORDS; i++) w[i] = (uint16_t)(a[82 + 2 * i] | a[83 + 2 * i] << 8);
-            const uint8_t *b = a + 82 + 2 * RN_INFO_WORDS;
+        // the driver's last INFO (romnet_proto.h RN_SAY_INFO): which romnet.device runs, and how it turns. Its word count,
+        // then RN_INFO_MAX words; what an older driver didn't send reads as absent.
+        if (got >= 82 + 2 + 2 * RN_INFO_MAX + 4) {
+            unsigned dn = a[82];
+            uint16_t w[RN_INFO_MAX];
+            for (int i = 0; i < RN_INFO_MAX; i++) w[i] = (uint16_t)(a[84 + 2 * i] | a[85 + 2 * i] << 8);
+            const uint8_t *b = a + 84 + 2 * RN_INFO_MAX;
             uint32_t infos = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
-            if (!infos) printf("rom %c: driver: no INFO yet (a romnet.device before 64e8d3bc's successor, or none running)\n", 'A' + port);
+            if (!infos) printf("rom %c: driver: no INFO yet (none running, or a romnet.device without INFO)\n", 'A' + port);
             else {
-                printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs); turns: %u on a VBL, %u follow-on (timer), %u "
+                printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs, %u words); turns: %u on a VBL, %u follow-on (timer), %u "
                        "on a write, %u on a read waiting; %u cut by the budget with work left; busy -> idle %u times\n",
-                       'A' + port, w[0], w[1], (unsigned long)infos, w[2], w[3], w[4], w[5], w[6], w[7]);
-                printf("rom %c: driver: follow-on timer %u sent, %u fired (one that completes during a VBL's turn is not counted); its longest session %lu us: opening %lu, UPs %lu, "
-                       "DOWNs %lu, closing %lu; an UP frame costs it %lu us, a DOWN piece %lu us; the knock's wait %s\n", 'A' + port,
-                       w[8], w[3], 64ul * w[10], 64ul * w[11], 64ul * w[12], 64ul * w[13], 64ul * w[14],
-                       64ul * (w[15] & 0x7fff), 64ul * w[9], w[15] & 0x8000 ? "under Disable() (the adapter hasn't said it may be otherwise)" : "with interrupts on");
-                printf("rom %c: driver: wake latency (signal to turn) %lu us at most, %lu us on average; the 68000 idle: %u loops a "
-                       "frame now, %u at the most (%lu%% left)\n", 'A' + port, 64ul * w[16], 64ul * w[17], w[18], w[19],
-                       (unsigned long)(w[19] ? 100ul * w[18] / w[19] : 0));
+                       'A' + port, w[0], w[1], (unsigned long)infos, dn, w[2], w[3], w[4], w[5], w[6], w[7]);
+                if (dn >= 16)
+                    printf("rom %c: driver: follow-on timer %u sent, %u fired (one that completes during a VBL's turn is not "
+                           "counted); its longest session %lu us: opening %lu, UPs %lu, DOWNs %lu, closing %lu; an UP frame "
+                           "costs it %lu us, a DOWN piece %lu us; the knock's wait %s\n", 'A' + port, w[8], w[3],
+                           64ul * w[10], 64ul * w[11], 64ul * w[12], 64ul * w[13], 64ul * w[14], 64ul * (w[15] & 0x7fff),
+                           64ul * w[9], w[15] & 0x8000 ? "under Disable() (the adapter hasn't said it may be otherwise)" : "with interrupts on");
+                if (dn >= 21) {
+                    static uint32_t idle_most;   // loops a frame at their most (the board's own record: the baseline)
+                    uint32_t per = w[20] ? ((uint32_t)w[19] << 4) / w[20] : 0;
+                    if (per > idle_most) idle_most = per;
+                    printf("rom %c: driver: wake latency (signal to turn) %lu us at most, %lu us on average lately; the 68000 "
+                           "idle: %lu loops a frame lately, %lu at the most seen (%lu%% left)\n", 'A' + port, 64ul * w[16],
+                           w[18] ? 64ul * w[17] / w[18] : 0ul, (unsigned long)per, (unsigned long)idle_most,
+                           (unsigned long)(idle_most ? 100ul * per / idle_most : 0));
+                }
             }
         }
     }

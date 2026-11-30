@@ -655,3 +655,19 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   - The web card no longer says "An adapter isn't answering properly" while an adapter takes staged firmware ("updating
     NN%": its update, not a fault).
   - Model at the A500+'s measured timings: 56 KB/s down (sessions at most 6.8 ms), 97 up (9.0 ms).
+- Bench of 945b55d8 (driver 9fdd5450): the Workbench crashed at boot when User-Startup's AddNetInterface opened the
+  driver, "Software Failure 8000 0003" (address error), and hung at the next boot; recovered with Boot With No
+  Startup-Sequence and the previous driver. Cause: 945b55d8's instruments multiplied and divided 32-bit numbers outside
+  any session (frames x 312 in the VBL server, the averages). libnix does that through utility.library, which nothing
+  opens in a -nostartfiles device: a jump through an unset library base. The build's ROM check covered only code a
+  session runs. Now:
+  - The device has no 32-bit multiply or divide anywhere: lines are counted by adding 312 a VBL, and INFO carries raw
+    sums for the main board to divide.
+  - build.sh fails if the linked romnet.device contains libnix's arithmetic (__mulsi3, __udivsi3, __umodsi3, ...) or
+    UtilityBase, or if the driver's sources have a packed structure; it builds with -Wcast-align. Checked against
+    945b55d8's sources: the build fails on them (__umodsi3, __udivsi3).
+  - INFO is self-describing: the driver says its word count first, the adapter takes an older driver's 16 words too
+    (recognised by its build id), and any SAY ends an INFO in progress, so a mismatch never wedges a session.
+  - Not run in an emulator: vamos runs DOS programs, not devices with tasks and interrupts. A safe first start of a new
+    driver: copy it as DEVS:Networks/romnet.device with romnet0 started by hand (AddNetInterface in a Shell), not from
+    S:User-Startup, until it has run once.

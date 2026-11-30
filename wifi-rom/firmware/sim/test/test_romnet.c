@@ -1249,7 +1249,7 @@ static void t_device_session_budget(void) {
 static void t_driver_info(void) {
     static rn_client_t c;
     ping_setup(&c);
-    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2, 60, 50, 130, 40, 30, 50, 10, 999, 40, 12, 300, 900};
+    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2, 60, 50, 130, 40, 30, 50, 10, 999, 40, 12, 300, 900, 64};
     c.info = info;
     static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
     uint16_t txlen[1] = {40}, rxlen[8];
@@ -1257,7 +1257,7 @@ static void t_driver_info(void) {
     int nt;
     icmp_echo(tx[0], RN_NAT_GW, 0x4242, 1);
     rnc_turn(&c, tx, txlen, 1, sent, rx, rxlen, 8, 86, &nt);
-    CHECK(sent[0] && c.info == NULL && R->drv_infos == 1 && R->strays == 0);
+    CHECK(sent[0] && c.info == NULL && R->drv_infos == 1 && R->strays == 0 && R->drv_n == RN_INFO_WORDS);
     for (int i = 0; i < RN_INFO_WORDS; i++) CHECK(R->drv[i] == info[i]);
     // NET STATS carries it after the session figures
     memcpy(lb.rx, (const uint8_t[]){RN_LINK_CMD, RN_LINK_STATS}, 2);
@@ -1265,10 +1265,23 @@ static void t_driver_info(void) {
     link_poll();
     CHECK(link_stub_ready && lb.tx[3] == 0);
     uint32_t len = lb.tx[0] | lb.tx[1] << 8;
-    CHECK(len - 2 == 82 + 2 * RN_INFO_WORDS + 4 + 8);
-    CHECK(lb.tx[4 + 82] == 0xe8 && lb.tx[4 + 83] == 0x64 && lb.tx[4 + 84] == 0xbc && lb.tx[4 + 85] == 0xd3);
+    CHECK(len - 2 == 82 + 2 + 2 * RN_INFO_MAX + 4 + 8);
+    CHECK(lb.tx[4 + 82] == RN_INFO_WORDS && lb.tx[4 + 84] == 0xe8 && lb.tx[4 + 85] == 0x64 && lb.tx[4 + 86] == 0xbc && lb.tx[4 + 87] == 0xd3);
     link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
     link_poll();
+    // An older driver's INFO (16 words, no count: d8a87c91 against a newer adapter, bench 2026-11-30), and one cut short
+    // by a SAY: taken, and the session goes on (the UP after it is taken)
+    CHECK(open_session());
+    rd(RN_SAY + RN_SAY_INFO);
+    static const uint16_t old16[16] = {0xd8a8, 0x7c91, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+    for (int i = 0; i < 16; i++) rd(RN_WIN + old16[i]);
+    CHECK(R->drv_n == 16 && R->drv[0] == 0xd8a8 && R->drv[15] == 14 && R->drv_infos == 2 && R->state == RS_OPEN);
+    rd(RN_SAY + RN_SAY_INFO);
+    rd(RN_WIN + RN_INFO_WORDS);
+    rd(RN_WIN + 0x1234); rd(RN_WIN + 0x5678);   // (3 of 21, then the driver says something else)
+    fill(pattern, 30, 4);
+    CHECK(up(0, pattern, 30, false) == RN_ST_UPOK && R->drv_infos == 2 && R->strays == 0);
+    CHECK(lock());
     pump = NULL;
 }
 

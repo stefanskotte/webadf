@@ -52,7 +52,8 @@ typedef struct {
     uint32_t st_us, st_us_max, st_frames, st_frames_max, st_gap[4], t_end;
     uint32_t ref_none, ref_busy, ref_late, ref_check;   // (ref_check: the link's CRC; the two below the rest of it)
     uint32_t ref_badsum, ref_aborted;   // refused: the Amiga's check failed (DOWNBAD); a session ended while it was read
-    uint16_t drv[RN_INFO_WORDS];   // the driver's last INFO (romnet_proto.h): its build id and counters; 0 none yet
+    uint16_t drv[RN_INFO_MAX];   // the driver's last INFO (romnet_proto.h): its build id and counters; 0 none yet
+    uint8_t drv_n, drv_want;     // its words (drv_n), and how many the one in progress has (0: the count is next)
                                    // (RN_INFO_WORDS 20: in the link buffer, USB RAM, not the adapter's main RAM)
     uint32_t drv_infos;            // INFOs heard
 } romnet_t;
