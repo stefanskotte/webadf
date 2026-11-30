@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, or } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { disks, entitlements } from '@/db/schema/catalog';
@@ -11,17 +11,24 @@ import { isLocal } from '@/lib/remote-hidden';
 
 const asRx = (v: string | null): Rx | null => (v === 'c' || v === 'r' || v === 'u' || v === '-' ? v : null);
 
-/** The boards a person may send to (spec §4, D11; R1): this org's, on XFER_FW or newer, online first. */
+/**
+ * The boards a person may send to (spec §4, D11; R1): this org's, online first. A floppy on XFER_FW or newer; a wifirom
+ * main board (kind 'rom', romnet spec phase 5) once it has reported Transfer's state (sendRxAt: only firmware that
+ * serves Transfer over romnet sends rx). Its network is always on: romnet is its one way to the Amiga.
+ */
 export async function listSendTargets(db: Db, orgId: string, now = Date.now()): Promise<SendTarget[]> {
   const rows = await db.select({
     id: devices.id, name: devices.name, macAddress: devices.macAddress, firmwareVersion: devices.firmwareVersion,
     lastSeenAt: devices.lastSeenAt, secondDriveReported: devices.secondDriveReported,
     sendRx: devices.sendRx, sendRxAt: devices.sendRxAt, rxProto: devices.rxProto, browseOn: devices.browseOn, writeOn: devices.writeOn,
-  }).from(devices).where(and(eq(devices.orgId, orgId), eq(devices.kind, 'floppy'))).orderBy(asc(devices.name), asc(devices.id));
-  return orderTargets(rows.filter((r) => firmwareAtLeast(r.firmwareVersion, XFER_FW)).map((r) => ({
+    kind: devices.kind,
+  }).from(devices).where(and(eq(devices.orgId, orgId), or(eq(devices.kind, 'floppy'), eq(devices.kind, 'rom'))))
+    .orderBy(asc(devices.name), asc(devices.id));
+  const can = (r: (typeof rows)[number]) => (r.kind === 'rom' ? r.sendRxAt !== null : firmwareAtLeast(r.firmwareVersion, XFER_FW));
+  return orderTargets(rows.filter(can).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
-    network: r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
+    network: r.kind === 'rom' || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
   })));
 }

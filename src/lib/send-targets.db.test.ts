@@ -36,14 +36,27 @@ describe('send targets', () => {
     await board('t-03', 'org-a', { firmwareVersion: '1.14.0+g123', lastSeenAt: new Date(NOW) });
     await board('t-04', 'org-b', { firmwareVersion: '1.15.0', lastSeenAt: new Date(NOW) });
     await board('t-05', 'org-a', { name: 'Attic', firmwareVersion: '1.16.0+g456', lastSeenAt: new Date(NOW - 30 * 86_400_000) });
+    // wifirom main boards (romnet phase 5): a target once it reported Transfer's state, whatever its version scheme
+    await board('t-06', 'org-a', { name: 'ROM board', kind: 'rom', firmwareVersion: '0.3.0+g789', lastSeenAt: new Date(NOW - 2_000),
+      sendRx: 'c', sendRxAt: new Date(NOW - 3_000), rxProto: 5, browseOn: true, writeOn: true });
+    await board('t-07', 'org-a', { name: 'Old ROM board', kind: 'rom', firmwareVersion: '0.2.2', lastSeenAt: new Date(NOW) });
   });
   afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
   it('lists this org\'s boards on 1.15.0 or newer, online first (R1, D11)', async () => {
     const ts = await S.listSendTargets(getDb(), 'org-a', NOW);
-    expect(ts.map((t) => t.id)).toEqual(['t-01', 't-05']);
-    expect(ts[0]).toMatchObject({ online: true, network: true, rx: 'c', defaultName: true });
-    expect(ts[1]).toMatchObject({ name: 'Attic', online: false, network: false, rx: null, defaultName: false });
+    expect(ts.filter((t) => t.id !== 't-06').map((t) => t.id)).toEqual(['t-01', 't-05']);
+    expect(ts.find((t) => t.id === 't-01')).toMatchObject({ online: true, network: true, rx: 'c', defaultName: true });
+    expect(ts.find((t) => t.id === 't-05')).toMatchObject({ name: 'Attic', online: false, network: false, rx: null, defaultName: false });
+  });
+
+  it('lists a wifirom main board that serves Transfer over romnet, not one that never reported it (phase 5)', async () => {
+    const ts = await S.listSendTargets(getDb(), 'org-a', NOW);
+    expect(ts.map((t) => t.id)).not.toContain('t-07');
+    expect(ts.find((t) => t.id === 't-06')).toMatchObject({ name: 'ROM board', online: true, network: true, rx: 'c', rxProto: 5,
+      browseOn: true, writeOn: true });
+    expect(await S.findSendTarget(getDb(), 'org-a', 't-06', NOW)).not.toBeNull();
+    expect(await S.findSendTarget(getDb(), 'org-a', 't-07', NOW)).toBeNull();
   });
 
   it('findSendTarget refuses an old board and another org\'s board', async () => {
