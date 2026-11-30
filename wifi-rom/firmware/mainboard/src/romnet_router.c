@@ -10,6 +10,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/time.h"
 #include "romnet_proto.h"
+#include "tcp_watch.h"
 
 // The datagrams for the Amiga: the lwIP input hook (core0's network context) and the gateway's own echo replies
 // (core1) put them in, core1's pump takes them out. A spin lock, as two put.
@@ -22,6 +23,7 @@ static bool s_cs_up, s_on;
 static nat_t s_nat;
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;
 static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
+static tcp_watch_t s_tw;        // the board's own TCP to the Amiga, as the link sees it (tcp_watch.h; the lwIP lock held)
 
 // The link as a netif of the board's own stack: 10.42.0.1 on 10.42.0.0/30, no ARP (a point-to-point link). What lwIP
 // sends to 10.42.0.2 goes down the link; what the Amiga sends to 10.42.0.1 (other than DNS and a ping, the router's)
@@ -29,13 +31,15 @@ static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP l
 // NET:, webadf#9).
 static struct netif s_rn0;
 static bool s_rn0_up;
-static void put(const uint8_t *d, size_t n);
+static bool put(const uint8_t *d, size_t n);
+static uint32_t now_ms(void);
 static err_t rn0_output(struct netif *nif, struct pbuf *p, const ip4_addr_t *dst) {
     (void)nif; (void)dst;
     static uint8_t b[RN_MTU];
     if (p->tot_len > RN_MTU) { s_too_big++; return ERR_OK; }
     u16_t n = pbuf_copy_partial(p, b, p->tot_len, 0);
-    put(b, n);
+    bool ok = put(b, n);
+    tw_down(&s_tw, b, n, now_ms(), ok);
     return ERR_OK;
 }
 static err_t rn0_init(struct netif *nif) {
@@ -58,22 +62,25 @@ static void addresses(void) {
     s_nat.dns_ip = d ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(d))) : 0;
 }
 
-static void put(const uint8_t *d, size_t n) {
+static bool put(const uint8_t *d, size_t n) {
+    bool ok = false;
     critical_section_enter_blocking(&s_cs);
     if (s_n == RING) s_ring_drops++;
     else {
+        ok = true;
         uint8_t t = (uint8_t)((s_head + s_n) % RING);
         memcpy(s_ring[t], d, n);
         s_len[t] = (uint16_t)n;
         s_n++;
     }
     critical_section_exit(&s_cs);
+    return ok;
 }
 
 void romnet_router_set(bool on) {
     if (!s_cs_up) { critical_section_init(&s_cs); s_cs_up = true; }
     cyw43_arch_lwip_begin();
-    if (on && !s_on) { nat_init(&s_nat); s_head = s_n = 0; }
+    if (on && !s_on) { nat_init(&s_nat); s_head = s_n = 0; tw_reset(&s_tw); }
     if (on && !s_rn0_up) {
         ip4_addr_t a, m, g;
         IP4_ADDR(&a, 10, 42, 0, 1);
@@ -105,6 +112,7 @@ bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) {
     int r = nat_out(&s_nat, s_buf, n, now_ms());
     if (r == NAT_LOCAL && s_rn0_up) {   // to the board's own stack, on the link's netif
         struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_RAM);
+        tw_up(&s_tw, s_buf, n, now_ms());
         if (!p) s_no_pbuf++;
         else { memcpy(p->payload, s_buf, n); if (s_rn0.input(p, &s_rn0) != ERR_OK) pbuf_free(p); }
     }
@@ -173,4 +181,11 @@ void romnet_router_stats(romnet_router_stats_t *s) {
     s->no_pbuf = s_no_pbuf;
     s->sent = s_sent;
     s->queued = s_n;
+}
+
+void romnet_router_tcp(tw_counts_t *out, bool mark) {
+    cyw43_arch_lwip_begin();
+    if (mark) tw_mark(&s_tw, now_ms());
+    *out = s_tw.n;
+    cyw43_arch_lwip_end();
 }

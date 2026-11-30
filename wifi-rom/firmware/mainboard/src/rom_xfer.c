@@ -85,7 +85,7 @@ void rom_xfer_body_take(char *body) {
 // And where its time went: in HTTPS requests (the web side), the rest the Amiga side; the longest gap between two of
 // the engine's ticks (the poll loop's other work holding it up). The last 8, for `rom xfer stats`.
 // overlap_ms: HTTPS time with a chunk going out meanwhile; pre0/pump0: the engine's counters at the file's start.
-static struct { int dir; uint32_t t0, size, https_ms, https_n, tick_gap, t_tick, overlap_ms, pre0, pump0; char name[AS_ID_MAX + 1]; } s_f;
+static struct { int dir; uint32_t t0, size, https_ms, https_n, tick_gap, t_tick, overlap_ms, pre0, pump0; tw_counts_t tw0; char name[AS_ID_MAX + 1]; } s_f;
 static rom_xfer_rec_t s_recs[8];
 static unsigned s_nrec;
 static uint32_t ms_now(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -117,6 +117,20 @@ static int w_upchunk(void *x, const char *id, uint32_t off, const uint8_t *b, ui
     TIMED(s_http.upload_chunk(x, id, off, b, n, r, cap));
 }
 static int w_close(void *x, const char *id, const char *j, char *r, int cap) { TIMED(s_http.upload_close(x, id, j, r, cap)); }
+// What TCP to the Amiga did during a file (tcp_watch.h), one line; log: to the log (else the console).
+static void print_tcp(const char *lead, const tw_counts_t *t, bool log) {
+    char b[400];
+    snprintf(b, sizeof b, "%stcp: %lu segments (%lu bytes), %lu again: %lu RTO (%lu spurious, %lu tail; %lu ms waiting for "
+             "them), %lu fast; %lu dup ACKs of %lu; %lu lost to a full ring; nothing in flight %lu ms; the longest wait for an "
+             "ACK %lu ms; RTT %lu ms average, %lu at most; the Amiga's window down to %lu, holding the board back %lu ms",
+             lead, (unsigned long)t->segs, (unsigned long)t->bytes, (unsigned long)t->again, (unsigned long)t->rto,
+             (unsigned long)t->rto_spurious, (unsigned long)t->rto_tail, (unsigned long)t->rto_wait_ms, (unsigned long)t->fast,
+             (unsigned long)t->dupacks, (unsigned long)t->acks, (unsigned long)t->ring_lost, (unsigned long)t->idle_ms,
+             (unsigned long)t->gap_max_ms, (unsigned long)(t->rtt_n ? t->rtt_sum_ms / t->rtt_n : 0), (unsigned long)t->rtt_max_ms,
+             (unsigned long)t->wnd_min, (unsigned long)t->rwnd_ms);
+    if (log) wf_logf(WF_INFO, "%s", b);
+    else printf("%s\n", b);
+}
 static void observe(void) {
     as_phase_t ph = s_send.phase;
     int dir = ph >= AS_FILE_SENT && ph <= AS_AWAIT_OK ? 1 : ph >= AS_UP_OPEN && ph <= AS_UP_CLOSE ? 2 : 0;
@@ -132,11 +146,16 @@ static void observe(void) {
         rom_xfer_rec_t *r = &s_recs[s_nrec++ % 8];
         r->dir = s_f.dir; r->bytes = s_f.size; r->ms = ms; r->https_ms = s_f.https_ms; r->https_n = s_f.https_n;
         r->tick_gap = s_f.tick_gap; r->overlap_ms = s_f.overlap_ms; r->prefetches = pre; r->pumped = pumped;
+        tw_counts_t now;
+        romnet_router_tcp(&now, false);
+        tw_diff(&s_f.tw0, &now, &r->tcp);
+        print_tcp("transfer:   ", &r->tcp, true);
     }
     s_f.dir = dir;
     s_f.https_ms = s_f.https_n = s_f.tick_gap = s_f.overlap_ms = 0;
     s_f.pre0 = s_send.prefetches; s_f.pump0 = s_send.pumped;
     if (dir) {
+        romnet_router_tcp(&s_f.tw0, true);   // (its start: the time with nothing in flight counts from here)
         s_f.t0 = ms_now();
         s_f.size = dir == 1 ? s_send.size : s_up.size;
         snprintf(s_f.name, sizeof s_f.name, "%s", dir == 1 ? s_send.id : s_up.tag);
@@ -202,7 +221,7 @@ static void print_stats(void) {
     rom_xfer_rec_t r[8];
     unsigned n = rom_xfer_recs(r, 8);
     if (!n) printf("transfer: no file yet\n");
-    for (unsigned i = 0; i < n; i++)
+    for (unsigned i = 0; i < n; i++) {
         // (HTTPS and the rest add up to the total by definition: overlap is what says the two ran together)
         printf("transfer: %s %lu bytes in %lu ms, %lu KB/s: HTTPS %lu ms in %lu requests, %lu ms of it while a chunk went out "
                "(%lu prefetched, %lu bytes pushed during HTTPS); longest tick gap %lu ms\n",
@@ -210,6 +229,8 @@ static void print_stats(void) {
                (unsigned long)(r[i].ms ? r[i].bytes / r[i].ms : 0), (unsigned long)r[i].https_ms, (unsigned long)r[i].https_n,
                (unsigned long)r[i].overlap_ms, (unsigned long)r[i].prefetches, (unsigned long)r[i].pumped,
                (unsigned long)r[i].tick_gap);
+        if (r[i].dir == 1) print_tcp("transfer:   ", &r[i].tcp, false);
+    }
     amiga_tcp_stats_t t;
     amiga_tcp_stats(&t);
     if (!t.open) printf("transfer: tcp: not connected (rx %c); lwIP TCP %lu sent, %lu dropped\n", as_rx(&s_send),
@@ -219,4 +240,8 @@ static void print_stats(void) {
                 (unsigned long)t.snd_wnd, (unsigned long)t.cwnd, (unsigned long)t.ssthresh, (unsigned long)t.unacked,
                 (unsigned long)t.queuelen, (unsigned long)t.sndbuf, (unsigned long)t.mss, (unsigned long)t.rto_ms,
                 (unsigned long)t.nrtx, (unsigned long)t.rcv_wnd, (unsigned long)t.xmit_all, (unsigned long)t.drop_all);
+    // lwIP's drops are segments that came in to any of its connections (TLS's too) and went nowhere, never one the board
+    // sent the Amiga: by a bad checksum, or for no connection (answered with a RST: an old connection's last segments)
+    printf("transfer: lwIP TCP dropped %lu in all: %lu bad checksum, %lu for no connection (RST sent)\n",
+           (unsigned long)t.drop_all, (unsigned long)t.drop_chk, (unsigned long)t.drop_nopcb);
 }

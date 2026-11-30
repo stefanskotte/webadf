@@ -19,7 +19,7 @@ void amiga_tcp_sock_ops(as_ops_t *ops, uint8_t *ring);
 // lwIP's TCP segments sent and dropped in all (every connection). open false: none.
 typedef struct {
     bool open;
-    uint32_t snd_wnd, cwnd, ssthresh, sndbuf, queuelen, unacked, nrtx, rto_ms, mss, rcv_wnd, xmit_all, drop_all;
+    uint32_t snd_wnd, cwnd, ssthresh, sndbuf, queuelen, unacked, nrtx, rto_ms, mss, rcv_wnd, xmit_all, drop_all, drop_chk, drop_nopcb;
 } amiga_tcp_stats_t;
 void amiga_tcp_stats(amiga_tcp_stats_t *st);
 

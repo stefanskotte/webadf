@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "rom_client.h"
 #include "rom_report.h"
+#include "tcp_watch.h"
 
 // Once, with the client and the token (read at each request). False: off (no PSRAM): nothing else here does anything.
 bool rom_xfer_init(rom_client_t *c, const char *const *token);
@@ -27,6 +28,7 @@ const rom_poll_xfer_t *rom_xfer_poll(void);
 // The board key's first four hex digits (the status report's upKey); NULL while off.
 const char *rom_xfer_up_key(void);
 // A finished file (`rom xfer stats`): dir 1 to the Amiga, 2 from it; its bytes and ms, the ms in HTTPS requests (the web
-// side; the rest is the Amiga side) and how many, and the longest gap between the engine's ticks.
-typedef struct { int dir; uint32_t bytes, ms, https_ms, https_n, tick_gap, overlap_ms, prefetches, pumped; } rom_xfer_rec_t;
+// side; the rest is the Amiga side) and how many, and the longest gap between the engine's ticks; and what TCP to the
+// Amiga did meanwhile, as the link saw it (tcp_watch.h: retransmissions, RTOs, dup ACKs, the Amiga's window).
+typedef struct { int dir; uint32_t bytes, ms, https_ms, https_n, tick_gap, overlap_ms, prefetches, pumped; tw_counts_t tcp; } rom_xfer_rec_t;
 unsigned rom_xfer_recs(rom_xfer_rec_t *out, unsigned max);   // newest first

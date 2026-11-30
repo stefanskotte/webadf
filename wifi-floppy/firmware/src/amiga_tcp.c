@@ -172,6 +172,8 @@ void amiga_tcp_stats(amiga_tcp_stats_t *st) {
 #if LWIP_STATS && TCP_STATS
     st->xmit_all = lwip_stats.tcp.xmit;
     st->drop_all = lwip_stats.tcp.drop;
+    st->drop_chk = lwip_stats.tcp.chkerr;
+    st->drop_nopcb = lwip_stats.tcp.proterr;
 #endif
     net_radio_unlock();
 }
