@@ -315,6 +315,17 @@ describe('amiga uploads', () => {
     ]);
   });
 
+  it('a wifirom main board (kind rom) can upload on its own 0.x firmware (romnet phase 5); an old floppy cannot', async () => {
+    const r = await device('org-rom-up', 'wifirom', '0.2.2+g922269c');
+    await db().update(devices).set({ kind: 'rom' }).where(eq(devices.id, r.deviceId));
+    await device('org-rom-up', 'xOld floppy', '1.18.2+gdef');
+    await recordStatus(r.deviceId, { mountedSha256: null, upKey: 'bf59' });
+    expect(await U.uploadBoards(db(), 'org-rom-up')).toEqual([
+      { id: r.deviceId, name: 'wifirom', key: 'BF59', canUpload: true },
+      { id: expect.any(String), name: 'xOld floppy', key: null, canUpload: false },
+    ]);
+  });
+
   it('counts files stored within 24 h per board, for the card', async () => {
     const d = await device('org-card');
     await stored(d, bytes(5, 6), 'C1'); await stored(d, bytes(5, 7), 'C2');

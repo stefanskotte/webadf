@@ -13,6 +13,7 @@ import { parsePath } from '@/lib/files/path';
 import { getForUpload, liveGet, settleGet, touchGet, type GetTarget } from '@/lib/remote-requests';
 import { storeSendBytes } from '@/lib/send-http';
 import { firmwareAtLeast } from '@/lib/firmware-version';
+import { floppyFwAtLeast } from '@/lib/remote-browse';
 import {
   UPLOAD_AREA_MAX_BYTES, UPLOAD_AREA_MAX_FILES, UPLOAD_CHUNK, UPLOAD_FILE_MAX, UPLOAD_FW, UPLOAD_KEEP_MS, UPLOAD_RESUME_MS,
 } from '@/lib/amiga-upload-limits';
@@ -267,9 +268,9 @@ export async function uploadSummaries(db: Db, orgId: string, now = new Date()): 
 export type UploadBoard = { id: string; name: string; key: string | null; canUpload: boolean };
 /** The org's boards for the filter, with the key digits Receive shows ("Trusted board AB12", spec §6). */
 export async function uploadBoards(db: Db, orgId: string): Promise<UploadBoard[]> {
-  const rows = await db.select({ id: devices.id, name: devices.name, upKey: devices.upKey, fw: devices.firmwareVersion })
+  const rows = await db.select({ id: devices.id, name: devices.name, upKey: devices.upKey, fw: devices.firmwareVersion, kind: devices.kind })
     .from(devices).where(eq(devices.orgId, orgId)).orderBy(asc(devices.name), asc(devices.id));
-  return rows.map((r) => ({ id: r.id, name: r.name, key: r.upKey ? r.upKey.toUpperCase() : null, canUpload: firmwareAtLeast(r.fw, UPLOAD_FW) }));
+  return rows.map((r) => ({ id: r.id, name: r.name, key: r.upKey ? r.upKey.toUpperCase() : null, canUpload: floppyFwAtLeast(r.kind, r.fw, UPLOAD_FW) }));
 }
 
 /**

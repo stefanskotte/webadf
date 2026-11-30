@@ -18,6 +18,8 @@ export type SendTarget = {
   firmwareVersion: string | null; rxProto: number | null; browseOn: boolean;
   /** Transfer 2.5's writing switch (NET: volumes phase 2, writeBlock). */
   writeOn: boolean;
+  /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet): the floppy's firmware minimums are the floppy's (floppyFwAtLeast). */
+  kind: 'floppy' | 'rom';
 };
 export type SendContext = { targets: SendTarget[]; now: number };
 export type TransferView = {

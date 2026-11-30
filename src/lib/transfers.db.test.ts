@@ -544,6 +544,16 @@ describe('transfers', () => {
     expect(await version(d)).toBe(v + 1);
   });
 
+  it('a wifirom main board (kind rom, 0.x firmware) with writing off: its writes fail for Transfer\'s reason, not the firmware (romnet phase 5)', async () => {
+    const d = await device();
+    await writable(d);
+    const vol = ((await T.queueTransfers(getDb(), { orgId: 'org-a', deviceId: d, userId: 'u1', files: [
+      { ...(await file('x', 'rom-off-vol')), dest: 'Work:x.txt', onClash: 'keep' }] })) as { ids: string[] }).ids[0];
+    await getDb().update(devices).set({ kind: 'rom', firmwareVersion: '0.2.2+g922269c', sendRx: 'c', writeOn: false }).where(eq(devices.id, d));
+    expect(await T.failWritesWhenOff(getDb(), d)).toEqual({ rows: 1, requests: 0 });
+    expect(await row(vol)).toMatchObject({ status: 'failed', errorCode: 'readonly', errorText: 'Writing is off in Transfer' });
+  });
+
   it('a Skip answered by Transfer finishes the row skipped, not failed', async () => {
     const d = await device();
     const id = ((await q(d, await blob(new TextEncoder().encode('skip-me')), { path: 's.txt' })) as { id: string }).id;

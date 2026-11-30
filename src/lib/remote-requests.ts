@@ -328,7 +328,7 @@ export async function takeWaiting(db: Db, deviceId: string, now = new Date()): P
     // A write goes only to a board that reports writing on (spec 2026-10-31 §3); one that does not fails it here, so
     // a 1.22 board never sees one and nothing waits for a switch that is off (plan W11).
     const [d] = await tx.select({ rxProto: devices.rxProto, browseOn: devices.browseOn, writeOn: devices.writeOn, firmwareVersion: devices.firmwareVersion,
-      sendRx: devices.sendRx, name: devices.name }).from(devices).where(eq(devices.id, deviceId));
+      sendRx: devices.sendRx, name: devices.name, kind: devices.kind }).from(devices).where(eq(devices.id, deviceId));
     if (!d || !((d.rxProto ?? 0) >= 4 && d.browseOn && d.writeOn)) {
       // With the reason the board's own row gives (item 11): Transfer gone or too old, firmware too old, or writing off.
       await tx.update(remoteRequests).set({ status: 'failed', errorCode: 'readonly', errorText: d ? boardWriteWords(d) : WRITE_OFF, answeredAt: now })

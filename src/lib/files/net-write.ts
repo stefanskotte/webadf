@@ -39,7 +39,7 @@ export function isNetVolumeDir(p: FsPath): boolean {
 
 /** The words that keep a board from being written to now, or null (spec 2026-10-31 §4.2). */
 export const writeOf = (t: SendTarget, now: number) => writeBlock({ online: t.online, firmware: t.firmwareVersion, rx: t.rx,
-  rxProto: t.rxProto, browseOn: t.browseOn, writeOn: t.writeOn, name: t.name, offlineWords: targetState(t, now) });
+  rxProto: t.rxProto, browseOn: t.browseOn, writeOn: t.writeOn, name: t.name, offlineWords: targetState(t, now), kind: t.kind });
 
 /** The board a path names, refused as not found unless it is this org's, and refused with the words unless it can write. */
 export async function writableBoard(ctx: FsCtx, id: string, now = Date.now(), db: Db = getDb()): Promise<SendTarget> {

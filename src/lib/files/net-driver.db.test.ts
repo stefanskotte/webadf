@@ -114,6 +114,32 @@ beforeAll(async () => {
 afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
 
 describe('NET: listing', () => {
+  it('a wifirom main board (kind rom) serving Transfer over romnet is browsable and writable on its 0.x firmware; an old floppy is not (romnet phase 5)', async () => {
+    // Bench 2026-11-30: NET: said "needs firmware 1.22" of the main board (0.2.2): the floppy's minimums are the floppy's.
+    const now = new Date();
+    await getDb().insert(organization).values({ id: 'o-rom', name: 'o-rom', slug: 'o-rom', createdAt: now });
+    await getDb().insert(devices).values([
+      { id: 'r1', orgId: 'o-rom', name: 'wifirom', kind: 'rom', tokenHash: 'hr1', firmwareVersion: '0.2.2+g922269c', lastSeenAt: now,
+        upKey: 'bf59', sendRx: 'c', sendRxAt: now, rxProto: 5, browseOn: true, writeOn: true },
+      { id: 'f1', orgId: 'o-rom', name: 'Older floppy', tokenHash: 'hf1', firmwareVersion: '1.21.1+gabc', lastSeenAt: now,
+        upKey: 'cd34', sendRx: 'c', sendRxAt: now, rxProto: 5, browseOn: true, writeOn: true },
+    ]);
+    const ctxRom = { orgId: 'o-rom', userId: 'u1' };
+    const l = (await netDriver.list(ctxRom, P('NET:')))!;
+    const marks = Object.fromEntries(l.entries.map((e) => [e.name, e.marks]));
+    expect(marks['wifirom']).toEqual(['online', 'Transfer running', 'browsable', 'key BF59']);
+    expect(marks['Older floppy']).toContain('needs firmware 1.22');
+    const { listSendTargets } = await import('@/lib/send-targets');
+    const { browseOf } = await import('./net-driver');
+    const { writeOf } = await import('./net-write');
+    const ts = await listSendTargets(getDb(), 'o-rom', now.getTime());
+    const rom = ts.find((t) => t.id === 'r1')!, old = ts.find((t) => t.id === 'f1')!;
+    expect(rom.kind).toBe('rom');
+    expect(browseOf(rom, now.getTime())).toBeNull();
+    expect(writeOf(rom, now.getTime())).toBeNull();
+    expect(browseOf(old, now.getTime())).toBe('Firmware 1.22 or newer is needed');
+  });
+
   it('lists the boards that can receive, online first, with their marks; it takes no copies itself', async () => {
     const l = (await netDriver.list(ctx, P('NET:')))!;
     expect(l.entries.map((e) => [e.kind, e.name, e.path])).toEqual([['board', 'A500 bench', 'NET:/b1'], ['board', 'Zed', 'NET:/b2']]);

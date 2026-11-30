@@ -220,7 +220,7 @@ export async function failWritesWhenOff(db: Db, deviceId: string, now = new Date
   return db.transaction(async (tx) => {
     // The reason the board's row gives now (item 11): Transfer too old, browsing off, or writing off.
     const [d] = await tx.select({ rxProto: devices.rxProto, browseOn: devices.browseOn, writeOn: devices.writeOn, firmwareVersion: devices.firmwareVersion,
-      sendRx: devices.sendRx, name: devices.name }).from(devices).where(eq(devices.id, deviceId));
+      sendRx: devices.sendRx, name: devices.name, kind: devices.kind }).from(devices).where(eq(devices.id, deviceId));
     const why = d ? boardWriteWords(d) : WRITING_OFF;
     const rows = await tx.update(transfers).set({ status: 'failed', errorCode: 'readonly', errorText: why, finishedAt: now })
       .where(and(eq(transfers.deviceId, deviceId), inArray(transfers.status, ACTIVE), isNotNull(transfers.amigaDest)))

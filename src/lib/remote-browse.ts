@@ -27,14 +27,26 @@ export const keptWhyOf = (s: string, label: string) => (s.startsWith(`Kept ${lab
 /** One name, or how many: "a", "3 files". */
 export const oneOrMany = (names: string[], what = 'files') => (names.length === 1 ? names[0] : `${names.length} ${what}`);
 
+/**
+ * Whether a board's firmware meets one of the WiFiFloppy's minimums (BROWSE_FW, WRITE_FW, UPLOAD_FW...). Those versions
+ * are the floppy's line: a wifirom main board (kind 'rom', romnet spec phase 5) runs the floppy's Transfer code compiled
+ * in, under its own version scheme, so its version says nothing here. It qualifies by what it reports instead (Transfer
+ * running, its protocol, its switches: the gates after this one).
+ */
+export function floppyFwAtLeast(kind: string | null | undefined, firmware: string | null, min: string): boolean {
+  return kind === 'rom' || firmwareAtLeast(firmware, min);
+}
+
 export type BrowseInput = {
   online: boolean; firmware: string | null; rx: string | null; rxProto: number | null; browseOn: boolean; name: string; offlineWords: string;
+  /** The device's kind ('floppy' | 'rom'): floppyFwAtLeast. */
+  kind?: string | null;
 };
 
 /** Null when the board can be browsed, else the first missing thing in the pane's words. Protocol 3 or newer browses. */
 export function browseBlock(b: BrowseInput): string | null {
   if (!b.online) return b.offlineWords;
-  if (!firmwareAtLeast(b.firmware, BROWSE_FW)) return 'Firmware 1.22 or newer is needed';
+  if (!floppyFwAtLeast(b.kind, b.firmware, BROWSE_FW)) return 'Firmware 1.22 or newer is needed';
   if (b.rx !== 'c') return notRunning(b.name);
   if ((b.rxProto ?? 0) < BROWSE_PROTO) return oldWords(b.name);
   if (!b.browseOn) return switchOn(b.name);
@@ -48,7 +60,7 @@ export function browseBlock(b: BrowseInput): string | null {
 export function writeBlock(b: BrowseInput & { writeOn: boolean }): string | null {
   const read = browseBlock(b);
   if (read) return read;
-  if (!firmwareAtLeast(b.firmware, WRITE_FW)) return WRITE_OLD_FIRMWARE;
+  if (!floppyFwAtLeast(b.kind, b.firmware, WRITE_FW)) return WRITE_OLD_FIRMWARE;
   if ((b.rxProto ?? 0) < WRITE_PROTO) return WRITE_OLD_TRANSFER;
   if (!b.writeOn) return WRITE_OFF;
   return null;
@@ -59,9 +71,9 @@ export function writeBlock(b: BrowseInput & { writeOn: boolean }): string | null
  * 11): what a write refused when the board takes it (or a poll fails it) says -- Transfer gone, too old, firmware too
  * old, writing off -- never "Writing is off" for all of them.
  */
-export function boardWriteWords(d: { firmwareVersion: string | null; sendRx: string | null; rxProto: number | null; browseOn: boolean; writeOn: boolean; name: string }): string {
+export function boardWriteWords(d: { firmwareVersion: string | null; sendRx: string | null; rxProto: number | null; browseOn: boolean; writeOn: boolean; name: string; kind?: string | null }): string {
   return writeBlock({ online: true, offlineWords: '', firmware: d.firmwareVersion, rx: d.sendRx, rxProto: d.rxProto, browseOn: d.browseOn,
-    writeOn: d.writeOn, name: d.name }) ?? WRITE_OFF;
+    writeOn: d.writeOn, name: d.name, kind: d.kind }) ?? WRITE_OFF;
 }
 
 /** Whether `s` is one of boardWriteWords' sentences (the server's reason), not Transfer's own text for the same code. */
@@ -72,9 +84,9 @@ const isBlockWords = (s: string) => s === WRITE_OFF || s === WRITE_OLD_TRANSFER 
  * The NET: root row's mark (spec §5): "browsable", or the one missing thing in a few words. Null when the row already
  * says it: offline, or Transfer not running (`running`: the row's own "Transfer running" test, receiverRunning).
  */
-export function browseMark(b: { online: boolean; firmware: string | null; running: boolean; rxProto: number | null; browseOn: boolean }): string | null {
+export function browseMark(b: { online: boolean; firmware: string | null; running: boolean; rxProto: number | null; browseOn: boolean; kind?: string | null }): string | null {
   if (!b.online) return null;
-  if (!firmwareAtLeast(b.firmware, BROWSE_FW)) return 'needs firmware 1.22';
+  if (!floppyFwAtLeast(b.kind, b.firmware, BROWSE_FW)) return 'needs firmware 1.22';
   if (!b.running) return null;
   if ((b.rxProto ?? 0) < BROWSE_PROTO) return 'needs Transfer 2.3';
   if (!b.browseOn) return 'Read is off in Transfer';

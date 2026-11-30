@@ -59,7 +59,7 @@ function boardMarks(t: SendTarget, waiting: number, sending: boolean, key: strin
   const marks = [targetState(t, now)];
   const running = receiverRunning(t, sending, now);
   if (running) marks.push('Transfer running');
-  const browse = browseMark({ online: t.online, firmware: t.firmwareVersion, running, rxProto: t.rxProto, browseOn: t.browseOn });
+  const browse = browseMark({ online: t.online, firmware: t.firmwareVersion, running, rxProto: t.rxProto, browseOn: t.browseOn, kind: t.kind });
   if (browse) marks.push(browse);
   if (waiting) marks.push(`${waiting} waiting`);
   if (key) marks.push(`key ${key}`);
@@ -102,7 +102,7 @@ const answerOf = (row: RemoteRow) => (row.answer ?? { volumes: [], entries: [] }
 
 /** §4.4: null when the board can be browsed now, else the first missing thing in the pane's words. */
 export const browseOf = (t: SendTarget, now: number) => browseBlock({ online: t.online, firmware: t.firmwareVersion, rx: t.rx,
-  rxProto: t.rxProto, browseOn: t.browseOn, name: t.name, offlineWords: targetState(t, now) });
+  rxProto: t.rxProto, browseOn: t.browseOn, name: t.name, offlineWords: targetState(t, now), kind: t.kind });
 
 /**
  * A listing asked for and not answered yet: "Reading Work:Programs from A500…". Two show life the pane cannot see, so

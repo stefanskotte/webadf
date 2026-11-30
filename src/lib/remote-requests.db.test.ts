@@ -445,6 +445,22 @@ describe('write requests', () => {
     expect(await rowOf(w)).toMatchObject({ status: 'failed', errorCode: 'readonly', errorText: 'Writing is off in Transfer' });
   });
 
+  it('a wifirom main board (kind rom, 0.x firmware) is handed writes by what Transfer reports, and refused only for Transfer (romnet phase 5)', async () => {
+    await getDb().update(devices).set({ kind: 'rom', firmwareVersion: '0.2.2+g922269c', rxProto: 5, browseOn: true, writeOn: false, sendRx: 'c' })
+      .where(eq(devices.id, deviceId));
+    try {
+      const [off] = await addWrites(getDb(), { orgId, deviceId, jobId: 'jr1', writes: [{ kind: 'mkdir', amigaPath: 'Work:R1', label: 'Work:R1' }] }, t0);
+      await takeWaiting(getDb(), deviceId, at(1));
+      expect(await rowOf(off)).toMatchObject({ status: 'failed', errorCode: 'readonly', errorText: 'Writing is off in Transfer' });   // not "Firmware 1.22..."
+      await getDb().update(devices).set({ writeOn: true }).where(eq(devices.id, deviceId));
+      const [on] = await addWrites(getDb(), { orgId, deviceId, jobId: 'jr2', writes: [{ kind: 'mkdir', amigaPath: 'Work:R2', label: 'Work:R2' }] }, t0);
+      const taken = await takeWaiting(getDb(), deviceId, at(2));
+      expect(taken.map((r) => r.id)).toContain(on);
+    } finally {
+      await getDb().update(devices).set({ kind: 'floppy' }).where(eq(devices.id, deviceId));
+    }
+  });
+
   it('a drawer delete: DEL pieces count up and keep it alive; DONE ends it and drops the memory of what it changed', async () => {
     await remember('Work:', t0);
     await remember('Work:old', t0);

@@ -30,6 +30,7 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
     network: r.kind === 'rom' || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
+    kind: r.kind === 'rom' ? 'rom' as const : 'floppy' as const,
   })));
 }
 

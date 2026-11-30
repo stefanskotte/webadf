@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { browseBlock, browseMark, errorWords, writeBlock, writeErrorWords } from './remote-browse';
+import { boardWriteWords, browseBlock, browseMark, errorWords, floppyFwAtLeast, writeBlock, writeErrorWords, WRITE_OLD_FIRMWARE } from './remote-browse';
 
 const ok = { online: true, firmware: '1.22.0+gabc', rx: 'c', rxProto: 3, browseOn: true, name: 'A500', offlineWords: 'offline 3 h' };
 describe('browseBlock', () => {
@@ -62,5 +62,43 @@ describe('writing', () => {
     expect(writeErrorWords('notfound', '', 'A500')).toBe('Object not found');
     expect(writeErrorWords('timeout', '', 'A500')).toBe("A500 didn't answer — Refresh to try again");
     expect(writeErrorWords('io', 'Disk error', 'A500')).toBe('Disk error');
+  });
+});
+
+describe('a wifirom main board (kind rom, romnet phase 5): the floppy\'s firmware minimums are the floppy\'s', () => {
+  // Bench 2026-11-30: NET: said "needs firmware 1.22" of a main board on 0.2.2 that serves Transfer over romnet.
+  const rom = { online: true, firmware: '0.2.2+g922269c', rx: 'c', rxProto: 5, browseOn: true, name: 'wifirom', offlineWords: 'offline', kind: 'rom' };
+  it('floppyFwAtLeast: a rom board meets them; a floppy by its version; an unknown kind is a floppy', () => {
+    expect(floppyFwAtLeast('rom', '0.2.2', '1.23.0')).toBe(true);
+    expect(floppyFwAtLeast('rom', null, '1.22.0')).toBe(true);
+    expect(floppyFwAtLeast('floppy', '1.21.1', '1.22.0')).toBe(false);
+    expect(floppyFwAtLeast('floppy', '1.23.0+gabc', '1.22.0')).toBe(true);
+    expect(floppyFwAtLeast(undefined, '0.2.2', '1.22.0')).toBe(false);
+    expect(floppyFwAtLeast(null, '1.22.0+gabc', '1.22.0')).toBe(true);
+  });
+  it('browses, marks browsable and writes by what it reports', () => {
+    expect(browseBlock(rom)).toBeNull();
+    expect(browseMark({ online: true, firmware: rom.firmware, running: true, rxProto: 5, browseOn: true, kind: 'rom' })).toBe('browsable');
+    expect(writeBlock({ ...rom, writeOn: true })).toBeNull();
+  });
+  it('is still held by Transfer: not running, too old, Read or Write off', () => {
+    expect(browseBlock({ ...rom, rx: 'u' })).toBe('Transfer is not running on wifirom');
+    expect(browseBlock({ ...rom, rxProto: 2 })).toBe('Transfer 2.3 or newer is needed on wifirom');
+    expect(browseBlock({ ...rom, browseOn: false })).toBe('Tick Read in Transfer on wifirom');
+    expect(writeBlock({ ...rom, rxProto: 3, writeOn: true })).toBe('Transfer 2.5 or newer writes to the Amiga');
+    expect(writeBlock({ ...rom, writeOn: false })).toBe('Writing is off in Transfer');
+    expect(browseMark({ online: true, firmware: rom.firmware, running: true, rxProto: 5, browseOn: false, kind: 'rom' })).toBe('Read is off in Transfer');
+  });
+  it('boardWriteWords: the rom board\'s reason is never the firmware', () => {
+    const d = { firmwareVersion: '0.2.2', sendRx: 'c', rxProto: 5, browseOn: true, writeOn: false, name: 'wifirom' };
+    expect(boardWriteWords({ ...d, kind: 'rom' })).toBe('Writing is off in Transfer');
+    expect(boardWriteWords({ ...d, writeOn: true, kind: 'floppy', firmwareVersion: '1.22.5+gabc' })).toBe(WRITE_OLD_FIRMWARE);
+  });
+  it('a floppy on old firmware is still blocked, whatever Transfer says', () => {
+    const floppy = { ...rom, kind: 'floppy', firmware: '1.21.1+gabc' };
+    expect(browseBlock(floppy)).toBe('Firmware 1.22 or newer is needed');
+    expect(browseBlock({ ...floppy, kind: undefined })).toBe('Firmware 1.22 or newer is needed');
+    expect(browseMark({ online: true, firmware: floppy.firmware, running: true, rxProto: 5, browseOn: true, kind: 'floppy' })).toBe('needs firmware 1.22');
+    expect(writeBlock({ ...floppy, firmware: '1.22.0+gabc', writeOn: true })).toBe(WRITE_OLD_FIRMWARE);
   });
 });
