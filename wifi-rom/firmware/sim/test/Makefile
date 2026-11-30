@@ -6,8 +6,12 @@ TESTS := $(patsubst %.c,%,$(wildcard test_*.c))
 COMMON := harness.c flash_host.c $(SRC)/rom_store.c $(SRC)/crc32.c $(SRC)/menu_config.c
 DEPS := harness.h flash_host.h $(wildcard ../include/*/*.h) $(SRC)/rom_store.h $(SRC)/menu_config.h $(SRC)/rom_bus.h $(SRC)/crc32.h
 
-test: $(TESTS) menu_config_pure.o
+# The renderer's fixtures for webadf's TypeScript port (menu_fixtures.c): checked in, and checked current by `make test`.
+FIXTURE := ../../../../src/lib/rom/__fixtures__/menu-render.json
+
+test: $(TESTS) menu_config_pure.o menu_fixtures
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+	@echo "== menu_fixtures"; ./menu_fixtures --check $(FIXTURE)
 
 test_%: test_%.c $(COMMON) $(DEPS)
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON)
@@ -34,11 +38,19 @@ test_menu_render: test_menu_render.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC
 menu_png: menu_png.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c $(SRC)/menu_font8.h topaz_fixture.h
 	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c
 
+# The renderer as fixtures (menu_fixtures.c): `make fixtures` writes them again after a change to the look.
+menu_fixtures: menu_fixtures.c $(COMMON) $(DEPS) $(SRC)/menu_model.c $(SRC)/menu_model.h $(SRC)/menu_render.c $(SRC)/menu_render.h $(SRC)/menu_font8.h $(SRC)/menu_geometry.h
+	$(CC) $(CFLAGS) -o $@ $< $(COMMON) $(SRC)/menu_model.c $(SRC)/menu_render.c $(SRC)/topaz.c
+
+fixtures: menu_fixtures
+	mkdir -p $(dir $(FIXTURE))
+	./menu_fixtures $(FIXTURE)
+
 # The main board builds menu_config.c too, without the adapter's flash: it must compile with no SDK headers at all.
 menu_config_pure.o: $(SRC)/menu_config.c $(SRC)/menu_config.h $(SRC)/crc32.h
 	$(CC) -std=c11 -Wall -Wextra -Werror -DMENU_CONFIG_NO_FLASH -I$(SRC) -c -o $@ $<
 
 clean:
-	rm -rf $(TESTS) menu_png *.dSYM menu_config_pure.o
+	rm -rf $(TESTS) menu_png menu_fixtures *.dSYM menu_config_pure.o
 
-.PHONY: test clean
+.PHONY: test clean fixtures
