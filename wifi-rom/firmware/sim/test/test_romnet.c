@@ -786,8 +786,9 @@ static uint16_t rlen[16];
 static uint64_t rready[16];
 static int rhead, rn_;
 static uint32_t r_delay_us;   // (how long the router takes to have an answer: lwIP and the main board's loop)
+static uint32_t r_drops;   // (romnet_router.c's ring full: the datagram dropped, s_ring_drops)
 static void rput(const uint8_t *d, size_t n) {
-    if (rn_ == 16) return;
+    if (rn_ == 16) { r_drops++; return; }
     int t = (rhead + rn_) % 16;
     memcpy(rring[t], d, n);
     rlen[t] = (uint16_t)n;
@@ -1323,6 +1324,475 @@ static void t_session_hard_end(void) {
     CHECK(c.worst[0] > 0 && c.worst[1] + c.worst[2] + c.worst[3] + c.worst[4] == c.worst[0]);
 }
 
+// ===== A file to the Amiga with TCP in the loop (root-cause model, bench 634a5cda: 12 KB/s) =====================
+// The model above moved datagrams that were simply there; the bench's copy is TCP, and its rate is what TCP makes of
+// the path. Here the path is the same (the adapter's romnet.c and link.c, net_echo.c, pump_timed's link, the driver's
+// rnc_turn with the A500+'s measured costs) and both ends are TCP:
+// - The board: lwIP 2.2's sender as tcp_out.c, tcp_in.c and tcp.c do it: MSS 536 (the link's MTU), the first cwnd
+//   LWIP_TCP_CALC_INITIAL_CWND (2144), ssthresh TCP_SND_BUF; slow start with RFC 3465's cap (2 MSS an ACK, 1 after an
+//   RTO), congestion avoidance by bytes acked; lwIP's five-clause dup ACK and fast retransmit at 3 (ssthresh half the
+//   flight, cwnd + 3 MSS, inflated by 1 MSS a dup ACK after); the RTO on the 500 ms slow timer (rtime in ticks, RTT
+//   measured in ticks, sa/sv from 0/6, rto then 3 ticks = the bench's 1500 ms; backoff; all unacked back to unsent,
+//   snd_nxt kept); Nagle on the last partial segment. amiga_tcp.c's 4 x 1460 bytes queued at most. Transfer's engine
+//   (amiga_send.c): a 16 KB chunk over HTTPS (blocking, ~300 ms: the bench's 13 requests in 3.9 s), the next fetched
+//   while one goes out (its wait hook pumps the socket every ms), and net_main.c's loop: the socket topped up, then
+//   sleep_ms(20) when nothing moved. romnet_router.c's 16-deep ring (tail drop).
+// - The Amiga: romnet.device's turns (the VBL server's busy/hot pace, a write's wake, the follow-on timer, the knock's
+//   wait with interrupts on, rnc_turn with the 5.5 ms budget, writes left untried kept), the wake latency, and a
+//   BSD-style receiver as Roadshow's (cumulative ACKs; one at once for a segment out of order or one already had;
+//   else delayed: every ack_every-th segment, or on the 200 ms fast timer), its time per segment, window 63784 (bench).
+#define TM_MSS 536u
+#include "tcp_watch.h"
+static tcp_watch_t TW;   // the board's watch (tcp_watch.c), fed as romnet_router.c feeds it: checked against the model
+#define TM_CAP (4u * 1460u)
+#define TM_CHUNK 16384u
+typedef struct {
+    uint32_t file, https_us, rs_us, wake_us, wnd;
+    int ack_every;      // the receiver ACKs at once every n-th in-order segment; 0: only on its 200 ms fast timer; -1: BSD
+                        // (delayed, sent when Transfer's read opens the window by 2 MSS, or on the fast timer)
+    int drop_every;     // a data segment lost on the way every n-th (0: none): an unknown loss, to see what it costs
+    uint32_t loss_at;   // ... or one loss only, of the segment at this byte (0: none)
+    int tail_every;     // the last segment a flight can send (the cap or the data reached) lost every n-th time
+    int ack_drop_every; // the Amiga's ACK lost on the way up every n-th
+    uint32_t tf_ns;     // Transfer's 68000 time a byte read (recv, CRC-32, Write), ns (0: none)
+    uint32_t ss0;       // ssthresh at the start (0: lwIP's, TCP_SND_BUF)
+    uint32_t cap;       // amiga_tcp's queued bytes at most (0: 4 x 1460)
+    uint32_t app_sleep_us;   // net_main's sleep when nothing moved (0: 20 ms)
+} tm_param_t;
+typedef struct {
+    uint32_t ms, kbs, rto, fast, dupacks, rexmit, segs, ring_drops, lost, sessions, frames;
+    uint32_t idle_app_ms, idle_rto_ms, wnd_ms, cwnd, ssthresh, rto_ms, acks;
+    uint32_t cpu_us, idle_us, ses_us;   // the 68000 during the copy: Roadshow and Transfer, nothing, the driver's sessions
+} tm_result_t;
+static tm_param_t TP;
+static tm_result_t TR;
+static struct {
+    // lwIP
+    uint32_t una, sp, max, app_end, cwnd, ssthresh, bytes_acked, rto_end, rttest, rtseq, ticks, wnd;
+    int dupacks, rtime, rto, sa, sv, nrtx;
+    bool infr, rto_flag;
+    uint64_t next_slow, last_new_ack;
+    // the engine
+    uint32_t chunks, pushed_chunks, out_rem;
+    bool fetching, pre_ready;
+    uint64_t fetch_end, next_app, next_hook;
+    // the receiver
+    uint32_t rcv_nxt, ooo_s[32], ooo_e[32];
+    int nooo, pend;
+    uint64_t rs_free, next_fast;
+    // the driver
+    uint8_t txq[8][RN_MTU];
+    uint16_t txl[8];
+    int ntxq;
+    uint64_t want_turn, next_vbl;
+    int busy, vblc;
+    bool hot;
+    // segments delivered, waiting for Roadshow
+    uint32_t rq_s[64], rq_l[64];
+    uint64_t rq_t[64];
+    int rq_h, rq_n;
+    uint64_t t0, t_last;
+    uint32_t nseg, ntail, nackup, rb, adv;
+    uint64_t t_app, tf_ns_done;
+    bool done;
+} TM;
+
+static void tm_emit(uint32_t seq, uint32_t len, bool tail) {
+    TM.nseg++;
+    if (tail) TM.ntail++;
+    TR.segs++;
+    if (seq < TM.max) TR.rexmit++;
+    bool lose = (TP.drop_every && TM.nseg % (uint32_t)TP.drop_every == 0) || (TP.loss_at && seq == TP.loss_at && seq >= TM.max) ||
+                (tail && TP.tail_every && TM.ntail % (uint32_t)TP.tail_every == 0);
+    static uint8_t d[RN_MTU];
+    memset(d, 0, 40);
+    d[0] = 0x45; wbe16(d + 2, (uint16_t)(40 + len)); d[9] = 6;
+    wbe16(d + 20, 49152); wbe16(d + 22, 6800); d[32] = 0x50; d[33] = 0x18;
+    wbe16(d + 24, (uint16_t)(seq >> 16)); wbe16(d + 26, (uint16_t)seq);
+    if (lose) { TR.lost++; tw_down(&TW, d, 40 + len, (uint32_t)(now_us / 1000), true); return; }   // (lost past the ring)
+    uint32_t before = r_drops;
+    rput(d, 40 + len);
+    tw_down(&TW, d, 40 + len, (uint32_t)(now_us / 1000), r_drops == before);
+}
+// tcp_output: what the window lets out, from the send pointer (snd_nxt, or the first unacked after an RTO)
+static void tm_output(void) {
+    uint32_t wnd = TM.cwnd < TM.wnd ? TM.cwnd : TM.wnd;
+    while (TM.sp < TM.app_end) {
+        uint32_t len = TM.app_end - TM.sp < TM_MSS ? TM.app_end - TM.sp : TM_MSS;
+        // Nagle: the last segment, partial, waits while anything is unacked (lwIP's tcp_do_output_nagle); a
+        // retransmission is never partial-held
+        if (len < TM_MSS && TM.sp >= TM.max && TM.max != TM.una && !TM.infr && TM.sp + len < TP.file) break;
+        if (TM.sp - TM.una + len > wnd) break;
+        uint32_t nx = TM.sp + len, nl = TM.app_end - nx < TM_MSS ? TM.app_end - nx : TM_MSS;
+        tm_emit(TM.sp, len, nx >= TM.app_end || nx - TM.una + nl > wnd);   // (tail: the flight's last for now)
+        if (TM.rtime < 0) TM.rtime = 0;
+        if (!TM.rttest) { TM.rttest = TM.ticks ? TM.ticks : 1; TM.rtseq = TM.sp; }
+        TM.sp += len;
+        if (TM.sp > TM.max) TM.max = TM.sp;
+    }
+}
+// amiga_tcp's t_send: what fits under 4 x 1460 bytes queued (unacked + unsent)
+static void tm_flush(void) {
+    uint32_t cap = TP.cap ? TP.cap : TM_CAP;
+    uint32_t q = TM.app_end - TM.una, room = q < cap ? cap - q : 0, k = TM.out_rem < room ? TM.out_rem : room;
+    TM.app_end += k;
+    TM.out_rem -= k;
+    if (k) tm_output();
+}
+static void tm_slowtmr(void) {
+    TM.ticks++;
+    if (TM.una == TM.max || TM.rtime < 0) return;
+    if (TM.rtime < 0x7fff) TM.rtime++;
+    if (TM.rtime < TM.rto) return;
+    static const uint8_t backoff[13] = {1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7, 7, 7};
+    int idx = TM.nrtx < 12 ? TM.nrtx : 12;
+    TM.rto = ((TM.sa >> 3) + TM.sv) << backoff[idx];
+    TM.rtime = 0;
+    uint32_t eff = TM.cwnd < TM.wnd ? TM.cwnd : TM.wnd;
+    TM.ssthresh = eff / 2 < 2 * TM_MSS ? 2 * TM_MSS : eff / 2;
+    TM.cwnd = TM_MSS;
+    TM.bytes_acked = 0;
+    TM.rto_flag = true;
+    TM.rto_end = TM.max;
+    TM.rttest = 0;
+    TM.sp = TM.una;   // all unacked back to unsent (snd_nxt kept: an ACK beyond the send pointer still counts)
+    TM.nrtx++;
+    TR.rto++;
+    tm_output();
+}
+static void tm_ack(uint32_t ack, uint32_t wnd) {
+    TR.acks++;
+    bool same_wnd = wnd == TM.wnd;
+    if (ack <= TM.una) {
+        if (same_wnd && TM.rtime >= 0 && TM.una != TM.max && ack == TM.una) {
+            TR.dupacks++;
+            TM.dupacks++;
+            if (TM.dupacks > 3) TM.cwnd += TM_MSS;
+            if (TM.dupacks >= 3 && !TM.infr) {   // tcp_rexmit_fast: the first unacked again
+                TR.fast++;
+                uint32_t eff = TM.cwnd < TM.wnd ? TM.cwnd : TM.wnd;
+                TM.ssthresh = eff / 2 < 2 * TM_MSS ? 2 * TM_MSS : eff / 2;
+                TM.cwnd = TM.ssthresh + 3 * TM_MSS;
+                TM.infr = true;
+                TM.rttest = 0;
+                uint32_t len = TM.max - TM.una < TM_MSS ? TM.max - TM.una : TM_MSS;
+                tm_emit(TM.una, len, false);
+            }
+        } else TM.dupacks = 0;
+        TM.wnd = wnd;
+        tm_output();
+        return;
+    }
+    if (ack > TM.max) ack = TM.max;
+    uint32_t acked = ack - TM.una;
+    if (TM.infr) { TM.infr = false; TM.cwnd = TM.ssthresh; TM.bytes_acked = 0; }
+    TM.nrtx = 0;
+    TM.dupacks = 0;
+    if (TM.rttest && TM.rtseq < ack) {   // the RTT in slow-timer ticks (tcp_in.c)
+        int m = (int)(TM.ticks - TM.rttest);
+        m -= TM.sa >> 3; TM.sa += m; if (m < 0) m = -m; m -= TM.sv >> 2; TM.sv += m;
+        TM.rttest = 0;
+    }
+    TM.rto = (TM.sa >> 3) + TM.sv;
+    if (TM.cwnd < TM.ssthresh) TM.cwnd += acked < (TM.rto_flag ? 1u : 2u) * TM_MSS ? acked : (TM.rto_flag ? 1u : 2u) * TM_MSS;
+    else { TM.bytes_acked += acked; if (TM.bytes_acked >= TM.cwnd) { TM.bytes_acked -= TM.cwnd; TM.cwnd += TM_MSS; } }
+    TM.una = ack;
+    if (TM.sp < ack) TM.sp = ack;
+    if (TM.rto_flag && ack >= TM.rto_end) TM.rto_flag = false;
+    TM.rtime = TM.una == TM.max ? -1 : 0;
+    TM.wnd = wnd;
+    TM.last_new_ack = now_us;
+    tm_flush();
+    tm_output();
+}
+// The board's side in time: the slow timer, the engine, and what the time with nothing in flight was waiting for.
+static void tm_board(void) {
+    uint64_t dt = now_us - TM.t_last;
+    TM.t_last = now_us;
+    if (!TM.done) {
+        if (TM.una == TM.max) TR.idle_app_ms += (uint32_t)dt;   // (us here; ms at the end) nothing in flight
+        else if (now_us - TM.last_new_ack > 200000) TR.idle_rto_ms += (uint32_t)dt;   // in flight, no ACK for 200 ms+
+        else if (TM.sp < TM.app_end) TR.wnd_ms += (uint32_t)dt;   // data waiting for the window
+    }
+    while (now_us >= TM.next_slow) { TM.next_slow += 500000; tm_slowtmr(); }
+    if (TM.fetching) {
+        if (now_us >= TM.fetch_end) { TM.fetching = false; TM.pre_ready = true; TM.next_app = now_us; }
+        else if (now_us >= TM.next_hook) { TM.next_hook = now_us + 1000; tm_flush(); }   // as_pump in the wait hook
+        if (TM.fetching) return;
+    }
+    if (now_us < TM.next_app) return;
+    tm_flush();
+    bool moved = false;
+    if (!TM.out_rem && TM.pre_ready) {   // the next chunk out
+        TM.pre_ready = false;
+        TM.pushed_chunks++;
+        uint32_t off = (TM.pushed_chunks - 1) * TM_CHUNK;
+        TM.out_rem = TP.file - off < TM_CHUNK ? TP.file - off : TM_CHUNK;
+        tm_flush();
+        moved = true;
+    }
+    if (TM.out_rem && !TM.pre_ready && !TM.fetching && TM.chunks * TM_CHUNK < TP.file) {   // prefetch the one after
+        TM.chunks++;
+        TM.fetching = true;
+        TM.fetch_end = now_us + TP.https_us;
+        TM.next_hook = now_us + 1000;
+        moved = true;
+    }
+    TM.next_app = now_us + (moved ? 0 : TP.app_sleep_us ? TP.app_sleep_us : 20000);   // net_main.c: sleep_ms(20) when nothing moved
+}
+static void tm_pump(void) { pump_timed(); tm_board(); }
+static bool tm_up(void *ctx, const uint8_t *d, size_t n) {   // the Amiga's ACK, through lwIP (romnet_router_up)
+    (void)ctx;
+    if (TP.ack_drop_every && ++TM.nackup % (uint32_t)TP.ack_drop_every == 0) return true;   // (lost on the way up)
+    tw_up(&TW, d, n, (uint32_t)(now_us / 1000));
+    if (n >= 40 && d[9] == 6) tm_ack((uint32_t)be16(d + 28) << 16 | be16(d + 30), be16(d + 34));
+    return true;
+}
+
+// The receiver (Roadshow)
+static void tm_send_ack(void) {
+    TM.pend = 0;
+    if (TM.ntxq == 8) return;   // (the driver's queue: never this deep here)
+    uint8_t *a = TM.txq[TM.ntxq];
+    memset(a, 0, 40);
+    a[0] = 0x45; wbe16(a + 2, 40); a[9] = 6;
+    wbe16(a + 20, 6800); wbe16(a + 22, 49152); a[32] = 0x50; a[33] = 0x10;
+    TM.adv = TM.rcv_nxt + TP.wnd - TM.rb;   // (the right edge said: the window is what Transfer hasn't read yet)
+    wbe16(a + 28, (uint16_t)(TM.rcv_nxt >> 16)); wbe16(a + 30, (uint16_t)TM.rcv_nxt); wbe16(a + 34, (uint16_t)(TP.wnd - TM.rb));
+    TM.txl[TM.ntxq++] = 40;
+    uint64_t t = now_us + TP.wake_us;   // CMD_WRITE: the task woken
+    if (t < TM.want_turn) TM.want_turn = t;
+}
+static void tm_segment(uint32_t s, uint32_t l) {
+    uint32_t e = s + l;
+    if (s == TM.rcv_nxt) {
+        TM.rb += l;
+        TM.rcv_nxt = e;
+        bool filled = false;
+        for (bool again = true; again;) {
+            again = false;
+            for (int i = 0; i < TM.nooo; i++)
+                if (TM.ooo_s[i] <= TM.rcv_nxt) {
+                    if (TM.ooo_e[i] > TM.rcv_nxt) { TM.rb += TM.ooo_e[i] - TM.rcv_nxt; TM.rcv_nxt = TM.ooo_e[i]; }
+                    TM.ooo_s[i] = TM.ooo_s[--TM.nooo]; TM.ooo_e[i] = TM.ooo_e[TM.nooo];
+                    again = filled = true;
+                    break;
+                }
+        }
+        if (filled || (TP.ack_every > 0 && ++TM.pend >= TP.ack_every)) tm_send_ack();
+        else if (TP.ack_every <= 0) TM.pend++;   // (delayed: the fast timer, or Transfer's read opening the window)
+        return;
+    }
+    if (s > TM.rcv_nxt && TM.nooo < 32) { TM.ooo_s[TM.nooo] = s; TM.ooo_e[TM.nooo++] = e; }
+    tm_send_ack();   // out of order, or one already had: a (dup) ACK at once
+}
+// The 68000 beside the driver: Roadshow's work a segment (rs_us: its input, checksum, the ACK), then Transfer's a byte
+// it reads (tf_ns: recv's copy, the CRC-32, the Write), in that order (Roadshow's task above Transfer's), in whatever
+// the driver's sessions leave: nothing moves while one runs (Disable()); the knock's wait is free (the driver sleeps).
+// The window is what Transfer hasn't read yet; a read that opens it by 2 MSS sends an update (BSD).
+static void tm_cpu(void) {
+    uint64_t dt = now_us - TM.t_app;
+    TM.t_app = now_us;
+    while (dt) {
+        if (TM.rq_n) {
+            uint64_t take = dt < TM.rq_t[TM.rq_h] ? dt : TM.rq_t[TM.rq_h];
+            TM.rq_t[TM.rq_h] -= take;
+            dt -= take;
+            if (!TM.done) TR.cpu_us += (uint32_t)take;
+            if (!TM.rq_t[TM.rq_h]) {
+                tm_segment(TM.rq_s[TM.rq_h], TM.rq_l[TM.rq_h]);
+                TM.rq_h = (TM.rq_h + 1) % 64;
+                TM.rq_n--;
+            }
+            continue;
+        }
+        if (TM.rb) {
+            uint64_t all = ((uint64_t)TM.rb * TP.tf_ns > TM.tf_ns_done ? (uint64_t)TM.rb * TP.tf_ns - TM.tf_ns_done : 0) / 1000u;
+            if (all <= dt) {
+                TM.rb = 0; TM.tf_ns_done = 0; dt -= all;
+                if (!TM.done) TR.cpu_us += (uint32_t)all;
+                // the file's end: Transfer has read it all (its OK goes up next: the board's file time ends there)
+                if (TM.rcv_nxt >= TP.file && !TM.done) { TM.done = true; TR.ms = (uint32_t)((now_us - dt - TM.t0) / 1000); }
+            }
+            else {   // (part of it: whole bytes read, the rest of a byte's time carried)
+                TM.tf_ns_done += dt * 1000u;
+                uint32_t k = (uint32_t)(TM.tf_ns_done / TP.tf_ns);
+                TM.rb -= k;
+                TM.tf_ns_done -= (uint64_t)k * TP.tf_ns;
+                if (!TM.done) TR.cpu_us += (uint32_t)dt;
+                dt = 0;
+            }
+            // BSD's window update: the right edge would move by 2 MSS or more (tcp_output's adv test)
+            if (TP.ack_every != 0 && TM.rcv_nxt + TP.wnd - TM.rb >= TM.adv + 2 * TM_MSS) tm_send_ack();
+            continue;
+        }
+        if (!TM.done) TR.idle_us += (uint32_t)dt;
+        dt = 0;
+    }
+}
+static void tm_roadshow(void) {
+    tm_cpu();
+    if (now_us >= TM.next_fast) { TM.next_fast += 200000; if (TM.pend) tm_send_ack(); }
+}
+static void tm_deliver(const uint8_t *d, uint16_t n) {
+    if (n < 40 || d[9] != 6 || TM.rq_n == 64) return;
+    int k = (TM.rq_h + TM.rq_n++) % 64;
+    TM.rq_s[k] = (uint32_t)be16(d + 24) << 16 | be16(d + 26);
+    TM.rq_l[k] = (uint32_t)be16(d + 2) - 40u;
+    TM.rq_t[k] = TP.rs_us ? TP.rs_us : 1;   // (the work left, us)
+}
+
+// The driver's turn (romnet_device.c turn(): the knock, its wait with interrupts on, the session; then the VBL pace)
+static void tm_turn(rn_client_t *c) {
+    static uint8_t rx[8][RN_MTU];
+    uint16_t rxlen[8];
+    bool sent[8];
+    int ntx = TM.ntxq, nt = 0;
+    rnc_knock(c);
+    for (uint64_t w = now_us + RN_KNOCK_WAIT_US; now_us < w;) { tm_pump(); tm_roadshow(); now_us += 20; }
+    c->knocked = true;
+    tm_cpu();
+    uint64_t s0 = now_us;
+    int nrx = rnc_turn(c, TM.txq, TM.txl, ntx, sent, rx, rxlen, 8, 86, &nt);
+    if (!TM.done) TR.ses_us += (uint32_t)(now_us - s0);
+    TM.t_app = now_us;   // (Disable(): Roadshow and Transfer stood still)
+    TR.sessions++;
+    if (nrx < 0) nrx = 0;
+    TR.frames += (uint32_t)nrx;
+    int k = 0;   // what was sent leaves the queue; the untried (and any not taken) stay, in order
+    for (int i = 0; i < TM.ntxq; i++) {
+        if (i < nt && sent[i]) continue;
+        if (k != i) { memcpy(TM.txq[k], TM.txq[i], TM.txl[i]); TM.txl[k] = TM.txl[i]; }
+        k++;
+    }
+    for (int i = 0; i < nt; i++) TR.frames += sent[i];
+    TM.ntxq = k;
+    for (int i = 0; i < nrx; i++) tm_deliver(rx[i], rxlen[i]);
+    bool more = nt < ntx || nrx == 8 || c->more_down || nt > 0;
+    if (ntx || nrx || more) TM.busy = 25;
+    TM.hot = nt > 0 || nrx > 0 || more;
+    if (more) { uint64_t t = now_us + 1000 + TP.wake_us; if (t < TM.want_turn) TM.want_turn = t; }
+    if (TM.ntxq) { uint64_t t = now_us + TP.wake_us; if (t < TM.want_turn) TM.want_turn = t; }   // (a write's signal, pending)
+}
+
+static void tm_run(const tm_param_t *p) {
+    static rn_client_t c;
+    ping_setup(&c);
+    echo.up_fn = tm_up;
+    pump = tm_pump;
+    model = true;
+    model_class[0] = 12; model_class[1] = 22; model_class[2] = 20;   // the A500+'s measured timings
+    r_drops = 0;
+    TP = *p;
+    memset(&TR, 0, sizeof TR);
+    memset(&TM, 0, sizeof TM);
+    tw_reset(&TW);
+    TM.t0 = TM.t_last = TM.t_app = now_us;
+    TM.cwnd = 2 * TM_MSS * 2;   // LWIP_TCP_CALC_INITIAL_CWND(536) = 2144
+    TM.ssthresh = TP.ss0 ? TP.ss0 : 8 * 1460;     // TCP_SND_BUF
+    TM.wnd = TP.wnd;
+    TM.adv = TP.wnd;   // (the right edge said: rcv_nxt 0 + the window)
+    TM.rtime = -1;
+    TM.sv = 6; TM.rto = 6;      // LWIP_TCP_RTO_TIME 3000 / 500
+    TM.next_slow = now_us + 500000;
+    TM.last_new_ack = now_us;
+    TM.fetching = true; TM.chunks = 1; TM.fetch_end = now_us + TP.https_us; TM.next_hook = now_us + 1000;   // the first chunk
+    TM.next_fast = now_us + 200000;
+    TM.next_vbl = now_us + 20000;
+    TM.want_turn = UINT64_MAX;
+    while (!TM.done && now_us - TM.t0 < 120000000u) {
+        tm_roadshow();
+        if (now_us >= TM.next_vbl) {   // the VBL server: busy/hot pace
+            TM.next_vbl += 20000;
+            if (TM.busy) TM.busy--;
+            int every = TM.busy ? (TM.hot ? 1 : 4) : 5;
+            if (++TM.vblc >= every) { TM.vblc = 0; uint64_t t = now_us + TP.wake_us; if (t < TM.want_turn) TM.want_turn = t; }
+        }
+        if (now_us >= TM.want_turn) { TM.want_turn = UINT64_MAX; tm_turn(&c); continue; }
+        tm_pump();
+        now_us += 20;
+    }
+    if (!TM.done) TR.ms = (uint32_t)((now_us - TM.t0) / 1000);
+    TR.kbs = TR.ms ? TP.file / TR.ms : 0;   // (bytes per ms = KB/s, as the board's log says it)
+    TR.ring_drops = r_drops;
+    TR.idle_app_ms /= 1000; TR.idle_rto_ms /= 1000; TR.wnd_ms /= 1000;
+    TR.cwnd = TM.cwnd; TR.ssthresh = TM.ssthresh; TR.rto_ms = (uint32_t)TM.rto * 500u;
+    model = false;
+    model_class[0] = model_class[1] = model_class[2] = 10;
+    pump = NULL;
+    echo.up_fn = r_up;
+}
+static void tm_print(const char *what) {
+    const tw_counts_t *w = &TW.n;
+    uint32_t all = TR.cpu_us + TR.idle_us + TR.ses_us;
+    printf("    %s: the 68000 during it: %lu%% Roadshow and Transfer, %lu%% the driver's sessions, %lu%% idle\n", what,
+           (unsigned long)(all ? 100ull * TR.cpu_us / all : 0), (unsigned long)(all ? 100ull * TR.ses_us / all : 0),
+           (unsigned long)(all ? 100ull * TR.idle_us / all : 0));
+    printf("    %s, the board's watch: %lu segs, %lu again, %lu RTO (%lu spurious, %lu tail; %lu ms waited), %lu fast, %lu dup ACKs "
+           "of %lu, ring %lu; idle %lu ms; longest wait for an ACK %lu ms; RTT avg %lu max %lu ms; the Amiga's window down to %lu, "
+           "holding the board back %lu ms\n", what, (unsigned long)w->segs,
+           (unsigned long)w->again, (unsigned long)w->rto, (unsigned long)w->rto_spurious, (unsigned long)w->rto_tail,
+           (unsigned long)w->rto_wait_ms, (unsigned long)w->fast, (unsigned long)w->dupacks, (unsigned long)w->acks,
+           (unsigned long)w->ring_lost, (unsigned long)w->idle_ms, (unsigned long)w->gap_max_ms,
+           (unsigned long)(w->rtt_n ? w->rtt_sum_ms / w->rtt_n : 0), (unsigned long)w->rtt_max_ms, (unsigned long)w->wnd_min,
+           (unsigned long)w->rwnd_ms);
+    printf("    %s, the adapter: refused %lu no session, %lu another in, %lu late, %lu check; %lu link errors on the board\n", what,
+           (unsigned long)R->ref_none, (unsigned long)R->ref_busy, (unsigned long)R->ref_late, (unsigned long)R->ref_check,
+           (unsigned long)echo.errors);
+    printf("    %s: %lu KB/s (%lu ms); %lu sessions, %lu frames; TCP: %lu segments, %lu again, %lu RTO, %lu fast retransmits, "
+           "%lu dup ACKs of %lu; lost %lu, ring full %lu; nothing in flight %lu ms, no ACK 200 ms+ %lu ms, window-bound %lu ms; "
+           "cwnd %lu ssthresh %lu rto %lu ms\n", what, (unsigned long)TR.kbs, (unsigned long)TR.ms, (unsigned long)TR.sessions,
+           (unsigned long)TR.frames, (unsigned long)TR.segs, (unsigned long)TR.rexmit, (unsigned long)TR.rto, (unsigned long)TR.fast,
+           (unsigned long)TR.dupacks, (unsigned long)TR.acks, (unsigned long)TR.lost, (unsigned long)TR.ring_drops,
+           (unsigned long)TR.idle_app_ms, (unsigned long)TR.idle_rto_ms, (unsigned long)TR.wnd_ms, (unsigned long)TR.cwnd,
+           (unsigned long)TR.ssthresh, (unsigned long)TR.rto_ms);
+}
+
+static void t_tcp_transfer_model(void) {
+    // Today's numbers (bench 634a5cda and before): a 200 KB file, HTTPS 300 ms a 16 KB chunk (13 requests in 3.9 s),
+    // the A500+'s session costs (tm_run), wake latency 1.3 ms, the Amiga's window 63784, ssthresh 1072 from the start
+    // (see below), Roadshow 2 ms a segment.
+    tm_param_t base = {.file = 200u * 1024u, .https_us = 300000, .rs_us = 2000, .wake_us = 1300, .wnd = 63784, .ack_every = -1,
+                       .ss0 = 1072};
+    tm_param_t p = base;
+    p.ss0 = 0;
+    tm_run(&p);
+    tm_print("A. the link and TCP, a fresh connection, Transfer free");
+    CHECK(TM.done && TR.rto == 0 && TW.n.rto == 0 && TW.n.again == 0);
+    uint32_t kb_a = TR.kbs;
+    // ssthresh 1072 with cwnd 15008 after the file (bench): lwIP sets ssthresh = max(min(cwnd, wnd) / 2, 2 MSS) at a
+    // loss, and grows cwnd by an MSS per cwnd acked above it: 1072 -> 15008 takes ~200 KB acked with no loss between.
+    // So the one loss was before the file (the connection's SYN: cwnd is 1 MSS then), none during it.
+    p = base;
+    tm_run(&p);
+    tm_print("B. as A, ssthresh 1072 from the start (the bench's)");
+    CHECK(TM.done && TR.rto == 0 && TR.cwnd >= 12000 && TR.cwnd <= 18000);   // the bench's cwnd after a file: ~15008
+    uint32_t kb_b = TR.kbs;
+    // What the bench's 12 KB/s needs, if not TCP: the 68000's time in Transfer (recv's copy, the CRC-32 a byte, the
+    // Write) beside Roadshow's and the driver's.
+    static const uint32_t tf_ms_kb[] = {10, 20, 30, 40, 50, 60};
+    uint32_t kb_tf[6];
+    for (int i = 0; i < 6; i++) {
+        p = base;
+        p.tf_ns = tf_ms_kb[i] * 1000000u / 1024u;
+        tm_run(&p);
+        char w[80];
+        snprintf(w, sizeof w, "C%d. as B, Transfer %lu ms a KB", i + 1, (unsigned long)tf_ms_kb[i]);
+        tm_print(w);
+        kb_tf[i] = TR.kbs;
+        CHECK(TM.done && TR.rto == 0);
+    }
+    // And what losses would look like instead: RTOs (lwIP's 1-1.5 s, then backoff), cwnd low after the file.
+    p = base;
+    p.drop_every = 12;
+    tm_run(&p);
+    tm_print("D. as B, a segment lost every 12th");
+    CHECK(TR.rto + TR.fast > 0 && TW.n.rto + TW.n.fast > 0 && TR.cwnd < 8000);   // (cwnd low after: not the bench's)
+    printf("    KB/s: A %lu, B %lu; Transfer at 10/20/30/40/50/60 ms a KB: %lu/%lu/%lu/%lu/%lu/%lu\n", (unsigned long)kb_a,
+           (unsigned long)kb_b, (unsigned long)kb_tf[0], (unsigned long)kb_tf[1], (unsigned long)kb_tf[2], (unsigned long)kb_tf[3],
+           (unsigned long)kb_tf[4], (unsigned long)kb_tf[5]);
+}
+
 static void t_e2e_echo(void) {
     setup(0);
     net_echo_reset(&echo, 0);
@@ -1418,6 +1888,7 @@ int main(void) {
         {"phase 5 bench: a session's Disable() bounded (5.5 ms of frame work), the rest on the next turn 4 ms later", t_device_session_budget},
         {"a session ends by its hard end (9 ms) even with the main board answering nothing; its phases kept for INFO", t_session_hard_end},
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
+        {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},
         {"stream: an echo sent again (its answer lost): the duplicate ignored, nothing counted wrong", t_stream_duplicate_echoes},
