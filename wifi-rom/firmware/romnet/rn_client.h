@@ -33,6 +33,11 @@ typedef struct rn_client {
     bool more_down;   // rnc_turn: the budget cut it short while DOWNs kept coming: turn again soon
     bool soon;        // rnc_down's last answer: none yet, but the main board holds one (DOWNSOON)
     const uint16_t *info;   // RN_INFO_WORDS to say (INFO) right after the next session opens, then NULL (rnc_turn)
+    // The hard end of a session (RN_SESSION_HARD from its start: every wait, the opening's too), and its longest:
+    // worst[0] in all, then opening, UPs, DOWNs, closing (64 us ticks; for INFO).
+    uint32_t hard_end;
+    bool hard_on;
+    uint16_t worst[5];
 } rn_client_t;
 
 // Finds the overlay (outside a session: reads the ROM). False: none on this Kickstart (no session possible).

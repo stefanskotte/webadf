@@ -63,10 +63,12 @@
 // INFO (romnet phase 5): the driver says who it is and how it runs, RN_INFO_WORDS send-window reads after it: its build
 // id (two words, high first: a hash of its sources, build.sh), then its counters (16 bits, wrapping): turns on a VBL,
 // on its follow-on timer, on a write, on a read waiting; sessions its budget cut with work left; datagrams waiting for a
-// read (the most). The adapter keeps the last for NET STATS (`rom xfer stats`). Every 16th session, from a driver that
-// knows its adapter has it (an adapter before this would take the reads for strays).
+// read (the most); follow-on timer requests sent, and fired; then its longest session (64 us ticks): in all, opening it
+// (knock, wait, unlock, OPEN), its UPs, its DOWNs, closing it (UPWAIT, LOCK); and its turns. The adapter keeps the last
+// for NET STATS (`rom xfer stats`). Every 16th session, from a driver that knows its adapter has it.
 #define RN_SAY_INFO    12
-#define RN_INFO_WORDS  8
+#define RN_INFO_WORDS  16
+#define RN_SESSION_HARD 140   // the driver: no wait in a session goes past this from its start (64 us ticks, 9 ms)
                                   // (an UP the main board hasn't taken by then would be dropped)
 #define RN_SAY_COUNT   16
 

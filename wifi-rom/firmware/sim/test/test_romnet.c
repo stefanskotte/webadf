@@ -1189,7 +1189,7 @@ static void t_device_session_budget(void) {
 static void t_driver_info(void) {
     static rn_client_t c;
     ping_setup(&c);
-    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2};
+    static const uint16_t info[RN_INFO_WORDS] = {0x64e8, 0xd3bc, 100, 50, 7, 3, 12, 2, 60, 50, 130, 40, 30, 50, 10, 999};
     c.info = info;
     static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
     uint16_t txlen[1] = {40}, rxlen[8];
@@ -1210,6 +1210,30 @@ static void t_driver_info(void) {
     link_stub_dma.ch[0].transfer_count = LINK_RX_MAX - (2 + len);
     link_poll();
     pump = NULL;
+}
+
+// The hard end (bench 2026-11-30: a session of 19.9 ms on the A500+): with the main board answering nothing, eight UPs
+// queued (the first held, the rest BUSY) still end within RN_SESSION_HARD of the session's start, and the longest
+// session's phases are kept for INFO.
+static void t_session_hard_end(void) {
+    static rn_client_t c;
+    ping_setup(&c);
+    pump = NULL;   // the main board answers no POLL
+    model = true;
+    static uint8_t tx[8][RN_MTU], rx[8][RN_MTU];
+    uint16_t txlen[8], rxlen[8];
+    bool sent[8];
+    for (int i = 0; i < 8; i++) { txlen[i] = RN_MTU; memset(tx[i], 0, RN_MTU); tx[i][0] = 0x45; wbe16(tx[i] + 2, RN_MTU); }
+    int nt;
+    uint64_t t0 = now_us;
+    rnc_turn(&c, tx, txlen, 8, sent, rx, rxlen, 8, 86, &nt);
+    uint32_t us = (uint32_t)(now_us - t0);
+    model = false;
+    printf("    no main board: the session %lu us (hard end %u us), %d UPs tried, %d taken; longest: %u ticks = open %u + up %u + down %u + close %u\n",
+           (unsigned long)us, 64 * RN_SESSION_HARD, nt, (int)sent[0], c.worst[0], c.worst[1], c.worst[2], c.worst[3], c.worst[4]);
+    CHECK(us <= 64u * RN_SESSION_HARD + 1500);   // (the last wait's tick and the LOCK read)
+    CHECK(sent[0] && nt < 8);                    // the rest untried: the next turn sends them
+    CHECK(c.worst[0] > 0 && c.worst[1] + c.worst[2] + c.worst[3] + c.worst[4] == c.worst[0]);
 }
 
 static void t_e2e_echo(void) {
@@ -1296,6 +1320,7 @@ int main(void) {
         {"phase 4 bench: romnet.device (its own session code) on a Roadshow-like flow: ping -c 10 the gateway, all answered", t_device_ping_bench},
         {"phase 5 bench: a bulk transfer down to a stack with few reads: none lost (romnet.device kept them; it dropped them)", t_device_bulk_down_with_few_reads},
         {"phase 5 bench: a session's Disable() bounded (5.5 ms of frame work), the rest on the next turn 4 ms later", t_device_session_budget},
+        {"a session ends by its hard end (9 ms) even with the main board answering nothing; its phases kept for INFO", t_session_hard_end},
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"stream: 200 x 576 bytes, many frames a session, UP and DOWN interleaved: the rate on the bench model", t_stream_rate},
         {"stream: an UP not taken by the LOCK: dropped, sent again, matched by its frame number", t_stream_lock_with_up_held},

@@ -586,3 +586,13 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
     datagrams waiting). `rom xfer stats` prints "driver: romnet.device <id>" and the adapter's firmware. A driver
     without INFO shows "no INFO yet", and its install didn't take.
   - While a file moves the adapter watch runs every 30 s, not 5 (its ~0.5 s of link calls hold the romnet pump).
+- Bench of a3845279 (driver a8749b97 verified by INFO): prefetch overlaps (3165 of 3531 HTTPS ms), so HTTPS isn't the
+  limit; the driver's own counters showed its pacing is: 309 sessions cut with work left, but only 178 follow-on timer
+  turns against 1844 on a VBL, and gaps at the idle pace (886 under 110 ms) during the copy. Two causes in
+  romnet.device: the timer was armed only when none was pending (one left from before a VBL's turn meant none for this
+  turn's work), and the every-VBL period after traffic was counted down by turns, so 25 empty turns ended it in well
+  under its 500 ms. Now the timer is re-armed on every turn that leaves work (INFO counts requests sent and fired), and
+  the VBL server counts the busy period down by frames. The longest session (19.9 ms): its opening (2 ms knock wait,
+  then up to 6.4 ms for OPEN) ran before the budget; now no wait goes past 9 ms from a session's start
+  (RN_SESSION_HARD), and INFO carries the longest session's phases (opening, UPs, DOWNs, closing). Host: with the main
+  board answering nothing, a session of eight UPs ends at 8.9 ms (open 2.0, up 3.8, down 2.2, close 0.9 ms).

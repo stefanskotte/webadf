@@ -42,7 +42,7 @@ struct ExecBase *SysBase;
 
 #define RX_MAX 8   // datagrams a session takes down at most (each RN_MTU bytes)
 #define TX_MAX 8   // writes a session sends at most
-#define BUSY_TURNS 25   // turns on every frame after one that moved anything (500 ms: a transfer's lulls; bench 2026-11-30)
+#define BUSY_TURNS 25   // every VBL for this many VBLs (500 ms) after a turn that moved anything (a transfer's lulls)
 // A session's frame work stops after this (64 us ticks), so its Disable() stays short: ~2 ms of knock wait, this, and
 // the close (bench 2026-11-30: 60-90 ms with interrupts off, 8 DOWNs waited for one by one). What it leaves goes in
 // the next turn, MORE_US later (the others run meanwhile).
@@ -76,7 +76,7 @@ struct rnbase {
     volatile UBYTE why; // what woke the task since its last turn: WHY_* (the VBL server, BeginIO)
     // How it runs, for the board (INFO every 16th session; `rom xfer stats`): turns by what woke them, sessions the
     // budget cut with work left, the most datagrams waiting for a read.
-    UWORD n_vbl, n_timer, n_write, n_read, n_cut, rx_wait_max, n_turns;
+    UWORD n_vbl, n_timer, n_write, n_read, n_cut, rx_wait_max, n_turns, n_arms;
     uint16_t info[RN_INFO_WORDS];
     UBYTE rx[RX_MAX][RN_MTU];   // datagrams come down, waiting for the stack's reads: rx[0..nrx_wait-1]
     uint16_t rx_len[RX_MAX];
@@ -185,6 +185,9 @@ static void event(ULONG ev) {   // the S2_ONEVENTs waiting for one of these
 void vbl_c(void);
 __attribute__((used)) void vbl_c(void) {
     if (!RB || !RB->task) return;
+    // busy counts VBLs down, not turns (bench 2026-11-30: counted by turns, 25 empty turns between a transfer's bursts
+    // took well under 500 ms, and the next came at the idle pace)
+    if (RB->busy) RB->busy--;
     UWORD every = RB->busy ? 1 : 5;
     if (++RB->vbl_count >= every) { RB->vbl_count = 0; RB->why |= WHY_VBL; Signal(RB->task, 1UL << RB->sig_work); }
 }
@@ -279,8 +282,7 @@ static void turn(void) {
     deliver(b);
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
-    if (ntx || nrx) b->busy = BUSY_TURNS;
-    else if (b->busy) b->busy--;
+    if (ntx || nrx || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
 }
 
 static void task_main(void) {
@@ -314,17 +316,25 @@ static void task_main(void) {
             uint16_t *w = b->info;
             w[0] = (uint16_t)((ULONG)RN_BUILD_ID >> 16); w[1] = (uint16_t)RN_BUILD_ID;
             w[2] = b->n_vbl; w[3] = b->n_timer; w[4] = b->n_write; w[5] = b->n_read; w[6] = b->n_cut; w[7] = b->rx_wait_max;
+            w[8] = b->n_arms; w[9] = b->n_timer;   // (requests sent; fired = the follow-on turns)
+            for (int k = 0; k < 5; k++) w[10 + k] = b->c.worst[k];
+            w[15] = b->n_turns;
             b->c.info = w;
         }
         turn();
         if (b->more) b->n_cut++;
         if (b->nrx_wait > b->rx_wait_max) b->rx_wait_max = (UWORD)b->nrx_wait;
-        if (timer && b->more && !tpending) {
+        // Work left: the next turn MORE_US from now, every time (bench 2026-11-30: armed only when none was pending,
+        // a request left from before a VBL's turn meant none for this turn's work, 309 cut, 178 follow-on).
+        if (timer && b->more) {
+            if (tpending) { AbortIO((struct IORequest *)treq); WaitIO((struct IORequest *)treq); }
+            SetSignal(0, tsig);   // (the aborted request's signal: not a turn)
             treq->tr_node.io_Command = TR_ADDREQUEST;
             treq->tr_time.tv_secs = 0;
             treq->tr_time.tv_micro = MORE_US;
             SendIO((struct IORequest *)treq);
             tpending = TRUE;
+            b->n_arms++;
         }
     }
     if (tpending) { AbortIO((struct IORequest *)treq); WaitIO((struct IORequest *)treq); }

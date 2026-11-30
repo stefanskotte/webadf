@@ -305,9 +305,14 @@ static void cmd_xfer(int port) {
             const uint8_t *b = a + 82 + 2 * RN_INFO_WORDS;
             uint32_t infos = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
             if (!infos) printf("rom %c: driver: no INFO yet (a romnet.device before 64e8d3bc's successor, or none running)\n", 'A' + port);
-            else printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs); turns: %u on a VBL, %u follow-on (timer), %u on a "
-                        "write, %u on a read waiting; %u cut by the budget with work left; at most %u datagrams waiting a read\n",
-                        'A' + port, w[0], w[1], (unsigned long)infos, w[2], w[3], w[4], w[5], w[6], w[7]);
+            else {
+                printf("rom %c: driver: romnet.device %04x%04x (%lu INFOs, %u turns); turns: %u on a VBL, %u follow-on (timer), %u "
+                       "on a write, %u on a read waiting; %u cut by the budget with work left; at most %u datagrams waiting a read\n",
+                       'A' + port, w[0], w[1], (unsigned long)infos, w[15], w[2], w[3], w[4], w[5], w[6], w[7]);
+                printf("rom %c: driver: follow-on timer %u sent, %u fired; its longest session %lu us: opening %lu, UPs %lu, "
+                       "DOWNs %lu, closing %lu\n", 'A' + port, w[8], w[9], 64ul * w[10], 64ul * w[11], 64ul * w[12],
+                       64ul * w[13], 64ul * w[14]);
+            }
         }
     }
     link_hello_t h;

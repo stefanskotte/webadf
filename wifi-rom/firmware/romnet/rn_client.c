@@ -23,7 +23,7 @@ static bool spent(rn_client_t *c) { clk(c); return c->budget_on && (int32_t)(c->
 // n ticks of the 64 us clock.
 static void ticks(rn_client_t *c, unsigned n) {
     unsigned l = c->line(c) & 0xff;
-    while (n) { unsigned m = c->line(c) & 0xff; if (m != l) { l = m; n--; } }
+    while (n) { unsigned m = c->line(c) & 0xff; if (m != l) { l = m; n--; clk(c); } }
 }
 
 static uint16_t status(rn_client_t *c) {
@@ -44,6 +44,8 @@ static uint16_t poll_for(rn_client_t *c, uint16_t want, uint16_t want2, unsigned
             // The hard stop: 3 ms past a session's budget every wait ends (a session's Disable() stays bounded whatever
             // the adapter or the main board do; what it was waiting for counts as lost).
             if (c->budget_on && (int32_t)(c->clk - c->deadline) > RN_HARD_TICKS) return s;
+            // ... and no wait past the session's hard end, the opening's included (bench 2026-11-30: 19.9 ms)
+            if (c->hard_on && (int32_t)(c->clk - c->hard_end) >= 0) return s;
         }
     }
 }
@@ -163,8 +165,17 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     for (int i = 0; i < ntx; i++) sent[i] = false;
     *ntried = 0;
     c->budget_on = false;
-    if (!rnc_open(c)) return -1;
     c->clk_last = c->line(c) & 0xff;
+    uint32_t t0 = c->clk, t_open, t_up, t_down;
+    c->hard_end = t0 + RN_SESSION_HARD;
+    c->hard_on = budget != 0;
+    if (!rnc_open(c)) {
+        if (c->hard_on) { c->rd(c, RN_SAY + RN_SAY_LOCK); }   // (an OPEN cut off by the hard end: let the adapter go)
+        c->hard_on = false;
+        return -1;
+    }
+    clk(c);
+    t_open = c->clk;
     c->deadline = c->clk + budget;
     c->budget_on = budget != 0;
     if (c->info) {   // who the driver is and how it runs (romnet_proto.h RN_SAY_INFO): the adapter keeps it for the board
@@ -191,6 +202,8 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // The UPs taken by the main board before the DOWNs: its POLL that acks them says how many frames it holds by then,
     // the replies it makes at once among them (a ping of the gateway), so DOWNPOLL waits for those ("soon") and they
     // come in this session, not the next turn's (bench 2026-11-30: the reply refused at the LOCK, 31 ms a ping).
+    clk(c);
+    t_up = c->clk;
     if (ntx && !spent(c)) upwait(c);   // (budget spent: the close's UPWAIT is the one)
     int last = RNC_NONE;
     for (int t = 0; nrx < rxmax && t < 32 && !(t && spent(c)); t++) {   // (one DOWNPOLL always: a reply waiting)
@@ -201,7 +214,16 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // Stopped by the budget (or the room) while frames kept coming: more are likely waiting. The caller turns again
     // soon, not at the next VBL (model 2026-11-30: two DOWNs a session, then a VBL's wait: 55 KB/s).
     c->more_down = last == RNC_OK || last == RNC_DUP || (last == RNC_NONE && c->soon);
+    clk(c);
+    t_down = c->clk;
     rnc_close(c);   // (its UPWAIT may say a DOWN came meanwhile: more_down)
+    clk(c);
+    uint32_t all = c->clk - t0;
+    if (all > c->worst[0]) {   // the longest session, by phase (INFO)
+        c->worst[0] = (uint16_t)all; c->worst[1] = (uint16_t)(t_open - t0); c->worst[2] = (uint16_t)(t_up - t_open);
+        c->worst[3] = (uint16_t)(t_down - t_up); c->worst[4] = (uint16_t)(c->clk - t_down);
+    }
     c->budget_on = false;
+    c->hard_on = false;
     return nrx;
 }
