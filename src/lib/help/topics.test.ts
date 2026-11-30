@@ -402,6 +402,14 @@ describe('Kickstart ROM help (2026-11-28)', () => {
       "need the latest firmware", 'refuses the left button and Del', 'ignores start-up keys'])
       expect(b).toContain(w);
   });
+  it('each topic says a board belongs to one machine: its own card, menu settings and ROM: folder (webadf#8)', () => {
+    const norm = (id: HelpTopicId) => bodyText(id).replace(/\s+/g, ' ');
+    expect(norm('rom-boards')).toContain('Each board belongs to one Amiga, with its own card');
+    expect(norm('boot-menu')).toContain('ROM: lists your ROMs for that Amiga');
+    expect(norm('boot-menu')).toContain('Kept per board');
+    expect(norm('rom-files')).toContain('lists your ROM boards, each in its own Amiga');
+    expect(norm('rom-files')).toContain('offers Boot once on each 16-bit board for its machine');
+  });
   it('boot-menu names the ROM: folder: 16-bit boards, pages as you scroll, on board at once, others fetched, Esc back then out (2026-11-28)', () => {
     const b = bodyText('boot-menu').replace(/\s+/g, ' ');
     for (const w of ['The ROM: folder', 'On a 16-bit board', 'pages loading as you scroll', 'marked on board', 'boot at once',

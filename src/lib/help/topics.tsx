@@ -216,8 +216,9 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Pairing.</strong> As for a floppy board: <em>Pair a device</em> gives a code, then join the
-          board&apos;s network <em>wifirom-…</em> (password <em>wifirom-setup</em>) and enter your Wi-Fi and the code.
+          <strong>Pairing.</strong> Each board belongs to one Amiga, with its own card. As for a floppy board:{' '}
+          <em>Pair a device</em> gives a code, then join the board&apos;s network <em>wifirom-…</em> (password{' '}
+          <em>wifirom-setup</em>) and enter your Wi-Fi and the code.
         </p>
         <p>
           <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is the one
@@ -234,12 +235,12 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
-          <em>The board hasn&apos;t reported its ROMs yet</em>, <em>Amiga is off</em> (the adapter needs the Amiga&apos;s
-          power), or <em>An adapter isn&apos;t answering properly</em>.
+          <em>The board hasn&apos;t reported its ROMs yet</em>, <em>Amiga is off</em>, or <em>An adapter isn&apos;t
+          answering properly</em>.
         </p>
         <p>
-          <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM. Further
-          resets or the arrow keys step on, 1-9 picks, Return boots, Esc keeps the current one; left alone for 8 s it
+          <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM. Resets or
+          the arrow keys step on, 1-9 picks, Return boots, Esc keeps the current one; left alone for 8 s it
           boots the ROM shown and makes it the default. Help or the right mouse button opens the{' '}
           <a className="underline" href="/help#boot-menu">Boot menu</a>.
         </p>
@@ -261,12 +262,13 @@ export const HELP_TOPICS = {
         <p>
           <strong>ROM:</strong> is your Kickstart library. Drop a Kickstart on it from your computer or copy one in from
           another place in Files; any dump layout is recognised, so a byte-swapped file becomes one ROM, and so do the two
-          halves of a split pair copied together. Each row says which boards hold it. Rename, delete or download one
+          halves of a split pair copied together. Each row says which boards hold it, and offers Boot once on each 16-bit
+          board for its machine. Rename, delete or download one
           here: as stored, byte-swapped for a burner, or a 32-bit ROM as its two chip halves. A ROM that isn’t an official Kickstart shows Machine: not set: pick 16-bit or
           32-bit and Set, because it reaches no board until you do.
         </p>
         <p>
-          <strong>WIFIROM:</strong> lists your ROM boards; open one to see its ROMs in menu order, marked running and
+          <strong>WIFIROM:</strong> lists your ROM boards, each in its own Amiga; open one to see its ROMs in menu order, marked running and
           default. Copy a ROM from ROM: onto a board to add it; delete one to take it off the board. Copy one from a board
           to ROM: and the board sends it back, so it arrives a little later.
         </p>
@@ -308,18 +310,18 @@ export const HELP_TOPICS = {
           moves ★ and the menu stays. Esc or a reset goes back.
         </p>
         <p>
-          <strong>The ROM: folder.</strong> On a 16-bit board, ROM: lists your library, pages loading as you
-          scroll. Those marked <em>on board</em> boot at once; others are fetched over Wi-Fi to boot once (K keeps
+          <strong>The ROM: folder.</strong> On a 16-bit board, ROM: lists your ROMs for that Amiga, pages loading as
+          you scroll. Those marked <em>on board</em> boot at once; others are fetched over Wi-Fi to boot once (K keeps
           one). Esc or <em>Cancel</em> goes back out of the folder; again leaves the menu.
         </p>
         <p>
           <strong>Settings.</strong> <em>Board settings</em> › <em>Boot menu</em> sets the title and countdown (off, or
           5-60 s); each ROM&apos;s ⋯ menu has <em>Name on the Amiga…</em> and <em>Hide from the Amiga&apos;s menu</em>.
-          Kept on the board, they work without Wi-Fi and reach it only while the Amiga is on.
+          Kept per board, they work without Wi-Fi and reach it only while the Amiga is on.
         </p>
         <GoodToKnow items={[
           'The menu borrows 32 KB of chip RAM and puts it back; RAD: survives.',
-          'USB keyboard adapter: press the key again after the reset.',
+          'USB keyboard adapter: press the key again after reset.',
           'Left button, Del, the long reset and start-up keys need the latest firmware: an older one refuses the left button and Del, and ignores start-up keys.',
         ]} />
       </>
