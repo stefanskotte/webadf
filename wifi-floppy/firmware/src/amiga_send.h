@@ -148,6 +148,10 @@ typedef struct amiga_send {
     char out_line[AS_LINE_MAX + 8];
     char id[AS_ID_MAX + 1];
     uint32_t size, off, chunk_len;
+    // The next chunk, fetched into the other half of chunk[] while this one goes out (romnet spec phase 5; bench
+    // 2026-11-30: HTTPS 3.9 s of a 15.8 s file, one after the other): pre_len bytes at pre_half, 0 none.
+    uint32_t pre_len;
+    uint8_t cur_half;
     uint8_t *chunk;                  // AS_UP_RING_BYTES, the caller's (sends use the first AS_CHUNK_BYTES)
     char done_id[AS_ID_MAX + 1];
     char done_json[480];
@@ -184,6 +188,10 @@ void as_tick(amiga_send_t *s);
 bool as_has_work(const amiga_send_t *s);
 // One bounded unit of work: at most one HTTPS request. Returns whether anything moved (false: core1 may pause).
 bool as_step(amiga_send_t *s);
+// Only pushes the bytes already queued for the Amiga (a chunk going out) as far as the socket takes them: safe to call
+// while as_step waits in an HTTPS request (the transport's wait hook), so a chunk keeps going out during the next one's
+// fetch. Never an HTTPS request, never a phase change.
+void as_pump(amiga_send_t *s);
 char as_rx(const amiga_send_t *s);               // 'c' connected, 'r' refused, 'u' unreachable, '-' unknown/off
 uint32_t as_acked_version(const amiga_send_t *s);// the queue version last fetched: the poll's xferAck
 // JSON string body: '"' and '\\' escaped, control and non-ASCII bytes as \u00XX. Cut to fit (whole escapes only):

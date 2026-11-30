@@ -36,9 +36,15 @@ static uint16_t poll_for(rn_client_t *c, uint16_t want, uint16_t want2, unsigned
     unsigned l = c->line(c) & 0xff;
     for (;;) {
         uint16_t s = status(c);
-        if (s == want || s == want2) { clk(c); return s; }
+        if (s == want || s == want2 || (want == RN_ST_UPCLEAR && s == RN_ST_UPCLEAR_DOWN)) { clk(c); return s; }
         unsigned m = c->line(c) & 0xff;
-        if (m != l) { l = m; clk(c); if (!n--) return s; }
+        if (m != l) {
+            l = m; clk(c);
+            if (!n--) return s;
+            // The hard stop: 3 ms past a session's budget every wait ends (a session's Disable() stays bounded whatever
+            // the adapter or the main board do; what it was waiting for counts as lost).
+            if (c->budget_on && (int32_t)(c->clk - c->deadline) > RN_HARD_TICKS) return s;
+        }
     }
 }
 
@@ -57,7 +63,11 @@ bool rnc_open(rn_client_t *c) {
 static bool upwait(rn_client_t *c) {
     for (int i = 0; i < 19 && !(i >= 1 && spent(c)); i++) {   // (1 ms more at most once the budget is spent)
         c->rd(c, RN_SAY + RN_SAY_UPWAIT);
-        if (poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR, 16) == RN_ST_UPCLEAR) return true;
+        uint16_t s = poll_for(c, RN_ST_UPCLEAR, RN_ST_UPCLEAR_DOWN, 16);
+        // UPCLEAR_DOWN (bench 2026-11-30): no UP waits, but a DOWN is in or the main board holds one: more to come,
+        // even if this session stops now (it would otherwise be refused late and the next turn come at the idle pace)
+        if (s == RN_ST_UPCLEAR_DOWN) c->more_down = true;
+        if (s == RN_ST_UPCLEAR || s == RN_ST_UPCLEAR_DOWN) return true;
     }
     return false;
 }
@@ -65,9 +75,10 @@ static bool upwait(rn_client_t *c) {
 void rnc_close(rn_client_t *c) {
     upwait(c);
     c->rd(c, RN_SAY + RN_SAY_LOCK);
-    // the image's own word back (raw: status() would take it for no status and the wait would run its whole 3 ms)
+    // the image's own word back (raw: status() would take it for no status and the wait would run its whole 3 ms); past
+    // the budget, 8 lines at most (the adapter restores it at the LOCK read itself)
     unsigned l = c->line(c) & 0xff;
-    for (unsigned n = 50; c->rd(c, c->ov + RN_OV_STATUS) != c->image0;) {
+    for (unsigned n = c->budget_on && (int32_t)(c->clk - c->deadline) > 0 ? 8 : 50; c->rd(c, c->ov + RN_OV_STATUS) != c->image0;) {
         unsigned m = c->line(c) & 0xff;
         if (m != l) { l = m; if (!n--) break; }
     }
@@ -163,12 +174,14 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
         // ticks: the hot loop's 52 cycles a word, the handshakes)
         if (i && (spent(c) || (c->budget_on && (int32_t)(c->deadline - c->clk) < (int32_t)(txlen[i] / 16u + 4u)))) break;
         *ntried = i + 1;
-        for (int t = 0; t < 40; t++) {
-            int u = rnc_up(c, tx[i], txlen[i]);
+        int u = RNC_BUSY;
+        for (int t = 0; t < 40 && !(t && spent(c)); t++) {   // (bench 2026-11-30: BUSY retries ran a session to 22 ms)
+            u = rnc_up(c, tx[i], txlen[i]);
             if (u == RNC_OK) { sent[i] = true; break; }
             if (u == RNC_LOST) break;
             if (u == RNC_BUSY && nrx < rxmax && rnc_down(c, rx[nrx], &l, true) == RNC_OK) rxlen[nrx++] = (uint16_t)l;   // (the last UP on the link: a DOWN meanwhile)
         }
+        if (!sent[i] && u == RNC_BUSY) { *ntried = i; break; }   // not taken for the budget: untried, next turn
     }
     // The UPs taken by the main board before the DOWNs: its POLL that acks them says how many frames it holds by then,
     // the replies it makes at once among them (a ping of the gateway), so DOWNPOLL waits for those ("soon") and they
@@ -183,7 +196,7 @@ int rnc_turn(rn_client_t *c, uint8_t (*tx)[RN_MTU], const uint16_t *txlen, int n
     // Stopped by the budget (or the room) while frames kept coming: more are likely waiting. The caller turns again
     // soon, not at the next VBL (model 2026-11-30: two DOWNs a session, then a VBL's wait: 55 KB/s).
     c->more_down = last == RNC_OK || last == RNC_DUP || (last == RNC_NONE && c->soon);
-    rnc_close(c);
+    rnc_close(c);   // (its UPWAIT may say a DOWN came meanwhile: more_down)
     c->budget_on = false;
     return nrx;
 }

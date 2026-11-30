@@ -95,6 +95,7 @@ static UWORD poll_for(UWORD want, UWORD want2, ULONG n) {
     for (;;) {
         s = status();
         if (s == want || s == want2 || (want2 == RN_ST_NODOWN && s == RN_ST_DOWNSOON)) return s;   // (soon: none yet)
+        if (want == RN_ST_UPCLEAR && s == RN_ST_UPCLEAR_DOWN) return RN_ST_UPCLEAR;   // (and a DOWN coming)
         UBYTE m = VHPOSR;
         if (m != l) { l = m; if (!n--) return s; }
     }

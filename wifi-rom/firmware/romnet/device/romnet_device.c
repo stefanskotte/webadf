@@ -42,7 +42,7 @@ struct ExecBase *SysBase;
 
 #define RX_MAX 8   // datagrams a session takes down at most (each RN_MTU bytes)
 #define TX_MAX 8   // writes a session sends at most
-#define BUSY_TURNS 10   // turns on every frame after one that moved anything
+#define BUSY_TURNS 25   // turns on every frame after one that moved anything (500 ms: a transfer's lulls; bench 2026-11-30)
 // A session's frame work stops after this (64 us ticks), so its Disable() stays short: ~2 ms of knock wait, this, and
 // the close (bench 2026-11-30: 60-90 ms with interrupts off, 8 DOWNs waited for one by one). What it leaves goes in
 // the next turn, MORE_US later (the others run meanwhile).
@@ -266,7 +266,7 @@ static void turn(void) {
     }
     b->nrx_wait += nrx;
     deliver(b);
-    // Every frame for 10 turns (200 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
+    // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
     if (ntx || nrx) b->busy = BUSY_TURNS;
     else if (b->busy) b->busy--;

@@ -173,6 +173,7 @@ static uint16_t poll_for(uint16_t want, uint16_t want2, int n, void (*tick)(void
     for (int t = 0; t < n; t++) {
         s = status();
         if (s == want || s == want2 || (want2 == RN_ST_NODOWN && s == RN_ST_DOWNSOON)) return s;   // (soon: none yet)
+        if (want == RN_ST_UPCLEAR && s == RN_ST_UPCLEAR_DOWN) return RN_ST_UPCLEAR;   // (and a DOWN coming)
         if (tick) tick();
         if (pump) pump();
         wait_us(2);
@@ -1109,6 +1110,7 @@ static void t_device_bulk_down_with_few_reads(void) {
 // one), ~3 a second. The device's loop on the model with the 68000's costs per read (model): a turn on the timer
 // (MORE_US, 4 ms) while one left work, else at the next VBL; the stack posts reads as fast as they are used. budget:
 // SESSION_TICKS (0: none, as before). Returns KB/s; *max_us the longest session (all of it under Disable()).
+static uint32_t trickle_us;   // the main board's data comes one datagram this often (0: all at once), as TCP paces it
 static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint32_t *max_us) {
     static uint8_t rx[8][RN_MTU], tx[8][RN_MTU], d[RN_MTU];
     uint16_t rxlen[8], txlen[8];
@@ -1122,9 +1124,11 @@ static uint32_t dev_bulk(rn_client_t *c, bool down, int n, unsigned budget, uint
     int done = 0, queued = 0;
     *max_us = 0;
     uint64_t t0 = now_us, next = now_us;
+    #define SUPPLY() for (; down && queued < n && rn_ < 16 && (!trickle_us || now_us - t0 >= (uint64_t)queued * trickle_us); queued++) \
+        { memset(d, 0, 40); d[0] = 0x45; wbe16(d + 2, RN_MTU); d[9] = 17; rput(d, RN_MTU); }
     while (done < n && now_us - t0 < 20000000) {
-        for (; down && queued < n && rn_ < 16; queued++) { memset(d, 0, 40); d[0] = 0x45; wbe16(d + 2, RN_MTU); d[9] = 17; rput(d, RN_MTU); }
-        while (now_us < next) { pump(); now_us += 20; }
+        SUPPLY();
+        while (now_us < next) { SUPPLY(); pump(); now_us += 20; }
         int ntx = down ? 0 : (n - done < 8 ? n - done : 8), nt = 0;
         uint64_t s0 = now_us;
         int k = rnc_turn(c, tx, txlen, ntx, sent, rx, rxlen, 8, budget, &nt);
@@ -1154,6 +1158,17 @@ static void t_device_session_budget(void) {
            (unsigned long)R->st_gap[3], (unsigned long)R->ref_none, (unsigned long)R->ref_busy, (unsigned long)R->ref_late,
            (unsigned long)R->ref_check);
     CHECK(R->st_frames >= 96 && R->st_us_max > 0 && R->st_gap[0] > 0);   // (follow-on turns: gaps under 6 ms)
+    // Bench 2026-11-30 (7ba59c6d): the main board's data comes as TCP lets it, a datagram at a time. Supplied one every
+    // 8 ms (~68 KB/s), sessions keep up: a DOWN that comes after a session's last ask makes the close's UPWAIT say so
+    // (UPCLEAR_DOWN), and the next turn comes 4 ms later, not at the VBL or the idle pace.
+    uint32_t mt;
+    ping_setup(&c); model = true; trickle_us = 8000;
+    uint32_t tr = dev_bulk(&c, true, 96, 86, &mt);
+    trickle_us = 0;
+    printf("    down, a datagram every 8 ms (~68 KB/s offered): %lu KB/s, longest session %lu us; gaps %lu/%lu/%lu/%lu; refused %lu late, %lu none\n",
+           (unsigned long)tr, (unsigned long)mt, (unsigned long)R->st_gap[0], (unsigned long)R->st_gap[1],
+           (unsigned long)R->st_gap[2], (unsigned long)R->st_gap[3], (unsigned long)R->ref_late, (unsigned long)R->ref_none);
+    CHECK(tr >= 55 && mt <= 10000);   // keeps up with what is offered, Disable() bounded
     ping_setup(&c); model = true;
     uint32_t up0 = dev_bulk(&c, false, 96, 0, &mu0);
     ping_setup(&c); model = true;

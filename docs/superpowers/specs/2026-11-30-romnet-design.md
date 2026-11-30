@@ -496,7 +496,18 @@ frames of ACKs.
    more work, so the next turn waited for the VBL. rnc_turn now reports `more_down` (its last DOWNPOLL brought a frame,
    or said the main board holds one), and the device turns again 4 ms later. Model: 89 KB/s down and 85 KB/s up;
    Disable() at most 8.4 ms. `rom xfer stats` shows on the real system where the time goes: the sessions and their
-   gaps, refusals by why, each file's HTTPS time against its Amiga time, and the TCP connection's state. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
+   gaps, refusals by why, each file's HTTPS time against its Amiga time, and the TCP connection's state.
+8. **Bench of 7ba59c6d (`rom xfer stats`): 12 KB/s; HTTPS 3.9 s and the Amiga side 11.9 s, one after the other; 232
+   late refusals; sessions at idle pace between bursts; one of 22.7 ms.**
+   - UPWAIT, said before every LOCK, answers UPCLEAR_DOWN when a DOWN is in or the main board holds one. The driver
+     then turns again 4 ms later, and a late DOWN costs one resend, not an idle turn.
+   - The UP's BUSY retries are budgeted (an UP not taken goes back to the queue), and every wait ends 3 ms past the
+     budget (RN_HARD_TICKS).
+   - The next chunk is prefetched into the other half of the chunk buffer while this one goes out (amiga_send.c,
+     shared), and during each HTTPS request the main board's transport hook pumps the chunk to the Amiga (as_pump).
+     The web side and the Amiga side overlap: the rate becomes min(the link, 16 KB / the chunk's turnaround), not one
+     after the other.
+   - Model, a datagram every 8 ms offered (~68 KB/s): 67 KB/s, no late refusals, Disable() at most 8.4 ms. The bench measures the Transfer rate both ways, and the time between the board's chunk GETs.
 
 ### Proof
 - Host: rom_xfer.c's requests against a fake transport (paths, methods, bodies, statuses); the poll path with the

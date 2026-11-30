@@ -77,6 +77,8 @@
 #define RN_ST_NODOWN   0x5204u
 #define RN_ST_UPCLEAR  0x5205u
 #define RN_ST_DOWNSOON 0x5206u
+#define RN_ST_UPCLEAR_DOWN 0x5207u   // UPWAIT's UPCLEAR, and a DOWN is in or the main board holds one (more to come)
+#define RN_HARD_TICKS 47             // the driver: every wait ends this far (64 us ticks, 3 ms) past a session's budget
 #define RN_ST_UPOK     0x5300u    // + useq
 #define RN_ST_UPBAD    0x5400u    // + useq
 #define RN_ST_DOWN     0x5600u    // + piece (low 8 bits)

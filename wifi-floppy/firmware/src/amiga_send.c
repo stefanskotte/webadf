@@ -34,6 +34,8 @@ static uint32_t retry_ms(const amiga_send_t *s) {
     return next_present(s) ? AS_RETRY_WAITING_MS : s->amiga_live ? AS_RETRY_LIVE_MS : AS_RETRY_IDLE_MS;
 }
 
+// The next chunk prefetched into the second half of the chunk buffer, when it has one (AS_UP_WINDOW_CHUNKS >= 2).
+#define PREFETCH (AS_UP_RING_BYTES >= 2 * AS_CHUNK_BYTES)
 static void push(amiga_send_t *s, const uint8_t *p, int n) { s->out_p = p; s->out_n = n; }
 // Pushes what the socket takes now. false: the socket is broken.
 static bool flush(amiga_send_t *s) {
@@ -291,6 +293,8 @@ static void start_file(amiga_send_t *s) {
     s->size = (uint32_t)size;
     s->off = 0;
     s->chunk_len = 0;
+    s->pre_len = 0;
+    s->cur_half = 0;
     // Copy onto a volume (fw 1.23.0, spec 2026-10-31 section 2.2, ruling N1): the entry may name an absolute
     // destination and a clash mode. Parsed from a NUL-terminated copy in s->line (scratch here: the read loop is over).
     memcpy(s->line, rest, (size_t)(len - 5));
@@ -1097,12 +1101,30 @@ static bool run(amiga_send_t *s, bool http) {
         if (t - s->t_phase > AS_GO_MS) { drop(s, 'u', "no GO"); return true; }
         break;
     case AS_DATA:
-        if (s->out_n > 0) break;                     // the chunk is still going out
+        if (s->out_n > 0) {   // the chunk is still going out: fetch the next into the other half meanwhile
+            if (!http || !PREFETCH || s->pre_len || s->off >= s->size) break;
+            uint32_t len = s->size - s->off < AS_CHUNK_BYTES ? s->size - s->off : AS_CHUNK_BYTES;
+            uint8_t *into = s->chunk + (uint32_t)(s->cur_half ^ 1) * AS_CHUNK_BYTES;
+            int n = s->ops->fetch_chunk(s->ops->ctx, s->id, s->off, len, into);
+            if (n != (int)len) { char why[24]; snprintf(why, sizeof why, "chunk %d", n); drop(s, s->rx, why); return true; }
+            s->pre_len = (uint32_t)n;
+            s->off += (uint32_t)n;
+            return true;
+        }
+        if (s->pre_len) {   // the next one is in: out it goes
+            s->cur_half ^= 1;
+            s->chunk_len = s->pre_len;
+            s->pre_len = 0;
+            push(s, s->chunk + (uint32_t)s->cur_half * AS_CHUNK_BYTES, (int)s->chunk_len);
+            if (!flush(s)) { drop(s, 'u', "send"); return true; }
+            return true;
+        }
         if (s->off >= s->size) { s->phase = AS_AWAIT_OK; s->t_phase = t; return true; }
         if (!http) break;
         {
             uint32_t len = s->size - s->off < AS_CHUNK_BYTES ? s->size - s->off : AS_CHUNK_BYTES;
-            int n = s->ops->fetch_chunk(s->ops->ctx, s->id, s->off, len, s->chunk);
+            uint8_t *into = s->chunk + (uint32_t)s->cur_half * AS_CHUNK_BYTES;
+            int n = s->ops->fetch_chunk(s->ops->ctx, s->id, s->off, len, into);
             if (n != (int)len) {
                 char why[24];
                 snprintf(why, sizeof why, "chunk %d", n);
@@ -1111,7 +1133,7 @@ static bool run(amiga_send_t *s, bool http) {
             }
             s->chunk_len = (uint32_t)n;
             s->off += (uint32_t)n;
-            push(s, s->chunk, n);
+            push(s, into, n);
             if (!flush(s)) { drop(s, 'u', "send"); return true; }
             return true;
         }
@@ -1128,4 +1150,7 @@ static bool run(amiga_send_t *s, bool http) {
 }
 
 void as_tick(amiga_send_t *s) { (void)run(s, false); }
+void as_pump(amiga_send_t *s) {
+    if (usable(s) && s->phase == AS_DATA && s->out_n > 0) (void)flush(s);   // (a broken socket: the next tick drops it)
+}
 bool as_step(amiga_send_t *s) { return run(s, true); }

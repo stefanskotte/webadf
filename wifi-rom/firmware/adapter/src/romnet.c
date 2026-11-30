@@ -172,7 +172,7 @@ static void say(romnet_t *r, uint32_t code, uint32_t us) {
         status(r, RN_ST_NODOWN);
         return;
     case RN_SAY_UPWAIT:
-        if (r->state == RS_OPEN) status(r, r->up_held ? RN_ST_BUSY : RN_ST_UPCLEAR);
+        if (r->state == RS_OPEN) status(r, r->up_held ? RN_ST_BUSY : (r->down_in || r->mb_waiting) ? RN_ST_UPCLEAR_DOWN : RN_ST_UPCLEAR);
         return;
     case RN_SAY_NEXT0:
     case RN_SAY_NEXT0 + 1: {

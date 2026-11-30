@@ -558,3 +558,20 @@ browsable · key BF59". What didn't, and what changed (feat/romnet after 3adde55
   session, another in, late, check); each of the last 8 files (bytes, ms, KB/s, the ms in HTTPS requests against the
   Amiga side, the longest gap between Transfer's engine ticks); and TCP to the Amiga now (its window, cwnd, unacked,
   segments queued, rto, retries; lwIP's TCP sent and dropped). tools/mb.py now writes line by line into a pipe or a file.
+- Bench of 7ba59c6d, `rom xfer stats` after a 200 KB copy to the Amiga: 15.8 s, 12 KB/s; HTTPS 3.9 s in 13 requests,
+  the Amiga side 11.9 s (one after the other); 1926 sessions of 0.3 frames on average, the longest 22.7 ms; gaps 318
+  follow-on, 642 VBL, 962 idle-pace; 232 of 244 refusals "late". TCP was fine (Amiga window 63784, cwnd 18526, nothing
+  unacked or retried). Now:
+  - A DOWN that comes after a session's last ask is no longer news only at the next idle turn. UPWAIT, which the
+    driver says before every LOCK, answers UPCLEAR_DOWN when a DOWN is in or the main board holds one, and the driver
+    turns again 4 ms later. Turns stay every VBL for 500 ms after traffic (200 before).
+  - The longest session: the UP's BUSY retries had no budget check (an UP not taken goes back to the queue now), and
+    every wait ends 3 ms past the budget whatever happens.
+  - The next 16 KB chunk is fetched into the other half of the chunk buffer while this one goes out (amiga_send.c,
+    shared with the floppy), and during each HTTPS request the main board keeps pushing the chunk to the Amiga (the
+    transport's wait hook calls as_pump), so the web side and the Amiga side overlap.
+  - TCP_SND_BUF is unchanged: in flight is capped by amiga_tcp's 4 x 1460 = 5840 bytes, ample at romnet's turn pace;
+    the stats showed nothing waiting on it.
+  - Model: 89 KB/s down and 85 up with the data at hand; with it coming a datagram every 8 ms (~68 KB/s, as TCP paces
+    it), 67 KB/s and no late refusals; Disable() at most 8.4 ms a session. The adapter and romnet.device go together
+    (UPCLEAR_DOWN: an older driver would wait out its UPWAIT on the new adapter).

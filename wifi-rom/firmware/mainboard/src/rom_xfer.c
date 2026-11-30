@@ -26,6 +26,7 @@ static __uninitialized_psram("xr") as_req_t s_req;
 static __uninitialized_psram("xt") uint8_t s_ring[AMIGA_TCP_RING_BYTES];
 
 static amiga_send_t s_send;
+static rom_client_t *s_client;   // its transport's wait hook pumps the chunk going out (pump_hook)
 static as_ops_t s_ops, s_http;   // s_http: the HTTPS ops untimed (s_ops' are timed: where a transfer's time goes)
 static int w_queue(void *x, char *b, int cap);
 static int w_chunk(void *x, const char *id, uint32_t off, uint32_t len, uint8_t *b);
@@ -61,6 +62,7 @@ bool rom_xfer_init(rom_client_t *c, const char *const *token) {
     }
     key_store_hex(raw, s_key_hex);
     wf_logf(WF_INFO, "transfer: board key %.4s%s", s_key_hex, stored ? "" : " (not stored: a new one next boot)");
+    s_client = c;
     amiga_tcp_sock_ops(&s_ops, s_ring);
     rom_xfer_http_ops(&s_ops, c, token);
     s_http = s_ops;   // the HTTPS ops, timed (where a transfer's time goes)
@@ -88,7 +90,23 @@ static unsigned s_nrec;
 static uint32_t ms_now(void) { return to_ms_since_boot(get_absolute_time()); }
 
 // The HTTPS half, timed (each op is one request on the board's one connection).
-#define TIMED(call) do { uint32_t t_ = ms_now(); int r_ = (call); s_f.https_ms += ms_now() - t_; s_f.https_n++; return r_; } while (0)
+// While a request waits (tls_read asks the transport's hook every ms), the chunk already queued for the Amiga keeps
+// going out (as_pump), so the next chunk's fetch and this one's push overlap (bench 2026-11-30: 3.9 s of HTTPS and 11.9
+// s of Amiga side, one after the other). The hook in place before (the reboot service) still runs.
+static bool (*s_prev_hook)(void *ctx);
+static void *s_prev_ctx;
+static bool pump_hook(void *ctx) {
+    (void)ctx;
+    as_pump(&s_send);
+    return s_prev_hook ? s_prev_hook(s_prev_ctx) : false;
+}
+static void hook_on(void) {
+    transport_t *t = s_client->t;
+    s_prev_hook = t->interrupted; s_prev_ctx = t->interrupt_ctx;
+    t->interrupted = pump_hook; t->interrupt_ctx = NULL;
+}
+static void hook_off(void) { transport_t *t = s_client->t; t->interrupted = s_prev_hook; t->interrupt_ctx = s_prev_ctx; }
+#define TIMED(call) do { uint32_t t_ = ms_now(); hook_on(); int r_ = (call); hook_off(); s_f.https_ms += ms_now() - t_; s_f.https_n++; return r_; } while (0)
 static int w_queue(void *x, char *b, int cap) { TIMED(s_http.fetch_queue(x, b, cap)); }
 static int w_chunk(void *x, const char *id, uint32_t off, uint32_t len, uint8_t *b) { TIMED(s_http.fetch_chunk(x, id, off, len, b)); }
 static int w_done(void *x, const char *id, const char *j) { TIMED(s_http.post_done(x, id, j)); }

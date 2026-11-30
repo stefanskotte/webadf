@@ -13,7 +13,7 @@ static struct {
     char in[16][AS_LINE_MAX + 1]; int in_head, in_tail;   // lines Receive will answer
     bool recv_closed;
     char queue[AS_QUEUE_BYTES + 1]; int queue_status; int queue_fetches;
-    uint8_t file[70000]; uint32_t file_len; int chunk_error; int chunk_fetches;
+    uint8_t file[70000]; uint32_t file_len; int chunk_error; int chunk_fetches; int pump_in_fetch, pumped_in_fetch;
     uint32_t last_off;
     char posted_id[64]; char posted[600]; int posts; int post_status;
     as_raw_t *raw; int arms;                           // the armed raw section (amiga_tcp.c's role)
@@ -52,8 +52,14 @@ static int f_queue(void *c, char *buf, int cap) {
     int n = (int)strlen(F.queue); if (n > cap) return -1;
     memcpy(buf, F.queue, (size_t)n); return n;
 }
+static amiga_send_t S;
 static int f_chunk(void *c, const char *id, uint32_t off, uint32_t len, uint8_t *buf) {
     (void)c; (void)id; F.chunk_fetches++; F.last_off = off;
+    if (F.pump_in_fetch) {   // the transport's wait hook, as on the main board: what is queued goes out meanwhile
+        int before = F.out_n;
+        for (int i = 0; i < F.pump_in_fetch; i++) { F.budget = F.accept_max; as_pump(&S); }
+        F.pumped_in_fetch += F.out_n - before;
+    }
     if (F.chunk_error) return F.chunk_error;
     memcpy(buf, F.file + off, len); return (int)len;
 }
@@ -101,7 +107,6 @@ static int f_req_post(void *c, const char *rid, const char *json, int n) {
 }
 static const as_ops_t OPS = { NULL, f_connect, f_state, f_send, f_recv, f_close, f_queue, f_chunk, f_post, f_now, f_up_open, f_up_chunk, f_up_close, f_raw_arm, f_req_fetch, f_req_post };
 
-static amiga_send_t S;
 static void reply(const char *l) { snprintf(F.in[F.in_tail], AS_LINE_MAX + 1, "%s", l); F.in_tail = (F.in_tail + 1) % 16; }
 static char QBUF[AS_QUEUE_BYTES + 1];
 static uint8_t CBUF[AS_UP_RING_BYTES];
@@ -274,7 +279,9 @@ static void big_file_in_chunks(void) {
     CHECK_EQ_INT(F.chunk_fetches, 3);
 }
 
-static void partial_send_finishes_chunk_before_next_fetch(void) {
+// romnet spec phase 5 (bench 2026-11-30: HTTPS and the Amiga one after the other): the next chunk is fetched into the
+// other half while this one goes out; the bytes stay in order.
+static void partial_send_prefetches_the_next_chunk_while_one_goes_out(void) {
     char q[600];
     snprintf(q, sizeof q, "NEXT %s 20000 0 0 3:Big 0:\nLIST 1\n%s 20000 3:Big\n", ID, ID);
     ready_with(q);
@@ -282,11 +289,28 @@ static void partial_send_finishes_chunk_before_next_fetch(void) {
     char go[80]; snprintf(go, sizeof go, "GO %s", ID); reply(go); clear_out();
     F.accept_max = 1000;
     run(5);
-    CHECK_EQ_INT(F.chunk_fetches, 1);       // 5 passes push at most 5000 of the first 16384
+    CHECK_EQ_INT(F.chunk_fetches, 2);       // 5 passes push at most 5000 of the first 16384: the second is in already
+    CHECK(F.out_n < 16384, "the first still going out");
     run(40);
     CHECK_EQ_INT(F.out_n, 20000);
     CHECK_EQ_INT(F.chunk_fetches, 2);
     CHECK(memcmp(F.out, F.file, 20000) == 0, "bytes in order");
+}
+
+// ... and with as_pump in the fetch's wait (the main board's transport hook), the chunk keeps going out during it.
+static void a_chunk_keeps_going_out_while_the_next_is_fetched(void) {
+    char q[600];
+    snprintf(q, sizeof q, "NEXT %s 50000 0 0 3:Big 0:\nLIST 1\n%s 50000 3:Big\n", ID, ID);
+    ready_with(q);
+    for (int i = 0; i < 50000; i++) F.file[i] = (uint8_t)(i * 13 + (i >> 8));
+    char go[80]; snprintf(go, sizeof go, "GO %s", ID); reply(go); clear_out();
+    F.accept_max = 1000;
+    F.pump_in_fetch = 4;
+    run(60);
+    CHECK_EQ_INT(F.out_n, 50000);
+    CHECK(memcmp(F.out, F.file, 50000) == 0, "bytes in order across the halves");
+    CHECK(F.pumped_in_fetch > 0, "bytes went out during a fetch");
+    CHECK_EQ_INT(F.chunk_fetches, 4);
 }
 
 static void zero_length_goes_straight_to_ok(void) {
@@ -2082,7 +2106,7 @@ int main(void) {
     RUN(next_file_follows_without_a_long_poll);
     RUN(err_before_go_is_posted);
     RUN(big_file_in_chunks);
-    RUN(partial_send_finishes_chunk_before_next_fetch);
+    RUN(partial_send_prefetches_the_next_chunk_while_one_goes_out); RUN(a_chunk_keeps_going_out_while_the_next_is_fetched);
     RUN(zero_length_goes_straight_to_ok);
     RUN(drop_mid_data_posts_nothing_and_resends);
     RUN(receive_closed_mid_file);
