@@ -481,3 +481,15 @@ Re-bench with the clock fix (bede2076, same firmware): echo mode 100/100 PASS; s
 0 wrong, 8 duplicates ignored, in 6 sessions", "inside the sessions 2841 ms, 101372 bytes/s each way", PASS: the
 Amiga's own count agrees with the adapter's log. CIA-A's time-of-day counter didn't move on this A500+ during the run
 (romnettest says so rather than print a time), so the whole run's length, gaps between sessions included, isn't measured.
+
+## 2026-11-30: romnet phase 4 on the A500+: the Amiga pings the Internet through the ROM socket (wifirom#6)
+Main board and adapter on d6dd223d (link proto 9), `rom net on` ("the Amiga is 10.42.0.2, its gateway and DNS
+10.42.0.1, NAT onto this board's Wi-Fi"), romnettest.adf booted from the WiFiFloppy (Kickstart 3.1), then in the CLI:
+- `romnettest ping 10.42.0.1`: replies seq 0-3 in 2-3 ms (inside the session), "4 of 4 answered: PASS".
+- `romnettest ping 8.8.8.8`: replies in 81, 18, 132, 16 ms, "4 of 4 answered: PASS" (NAT onto the Wi-Fi and back).
+`rom net stats`: nat 4 out, 4 in, 4 gateway pings, 0 evicted, 0 ring full, 0 no pbuf; late 0; no stray-read sessions.
+The first run (d4e1fed0) got no replies: romnettest's in-session timeout check did a 32-bit divide, which libnix runs
+through utility.library in ROM, a stray read that closed every session right after its UP; fixed (raw CIA-B ticks in a
+session), and romnet/session_check.py now fails the build if session code can reach a library call. Not yet benched:
+romnet.device under AmiTCP_NG (romnet-install.adf), TCP and DNS from AmiTCP; the router is off at every boot (`rom net
+on`), and net-drivers.yml's romnet job stays disabled until the driver has passed a bench.
