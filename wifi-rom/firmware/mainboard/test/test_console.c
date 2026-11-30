@@ -37,7 +37,26 @@ link_status_t link_select(int port, int i) { (void)port; (void)i; return LINK_OK
 link_status_t link_role(int port, int r) { (void)port; (void)r; return LINK_OK; }
 link_status_t link_delete(int port, int i) { (void)port; (void)i; return LINK_OK; }
 link_status_t link_restart(int port, int i) { (void)port; (void)i; return LINK_OK; }
-link_status_t link_log(int port, char *b, size_t max, size_t *got) { (void)port; if (max) b[0] = 0; *got = 0; return LINK_OK; }
+// The adapter's log: the pieces LOG answers with, in turn (then empty). before[]: what it held before the RESTART.
+static const char *log_piece[8];
+static int log_at, log_n;
+static int netspikes, netspike_kb, netspike_port;
+static link_status_t netspike_status;
+link_status_t link_log(int port, char *b, size_t max, size_t *got) {
+    (void)port;
+    const char *t = log_at < log_n ? log_piece[log_at++] : "";
+    size_t n = strlen(t) < max - 1 ? strlen(t) : max - 1;
+    memcpy(b, t, n);
+    b[n] = 0;
+    *got = n;
+    return LINK_OK;
+}
+link_status_t link_netspike(int port, int kb) {
+    netspikes++;
+    netspike_kb = kb;
+    netspike_port = port;
+    return netspike_status;
+}
 void link_amiga_reset(uint32_t ms) { (void)ms; }
 bool link_amiga_in_reset(void) { return false; }
 
@@ -78,6 +97,9 @@ link_status_t link_menu_get(int port, uint8_t *buf, uint16_t cap, uint16_t *len)
 }
 
 static void setup(void) {
+    log_at = log_n = netspikes = netspike_kb = 0;
+    netspike_port = -1;
+    netspike_status = LINK_OK;
     menu_len = 0;
     menu_status = LINK_OK;
     memset(L, 0, sizeof L);
@@ -198,10 +220,60 @@ static void test_menu_get(void) {
     CHECK_HAS(out, "rom A: error");
 }
 
+static void test_netspike(void) {
+    setup();
+    // what the log held before (an earlier run's last line among it) is read away; the run's lines come split
+    log_piece[0] = "netspike  done: 64 KB each way, no errors; late 0, 1 reads, 0 stray\nswitch    restarted entry 0\n";
+    log_piece[1] = "";
+    log_piece[2] = "switch    trap: restarting into romnet's transport spike (64 KB each way)\nnetspike  running, 6";
+    log_piece[3] = "4 KB each way (entry seen at word 3f000)\nnetspike  send: 32768 of 32768 words in 208000 us\nnetspike  rec";
+    log_piece[4] = "eive: 32768 words (32 chunks) in 161000 us: PASS\nnetspike  done: 64 KB each way, no errors; late 0\n";
+    log_piece[5] = "netspike  done: NOT THIS ONE\n";
+    log_n = 6;
+    run("rom netspike");
+    CHECK(netspikes == 1 && netspike_kb == 64 && netspike_port == 0);
+    CHECK_HAS(out, "rom A: netspike: 64 KB each way");
+    CHECK_HAS(out, "rom A| switch    trap: restarting into romnet's transport spike (64 KB each way)");
+    CHECK_HAS(out, "rom A| netspike  running, 64 KB each way (entry seen at word 3f000)");
+    CHECK_HAS(out, "rom A| netspike  receive: 32768 words (32 chunks) in 161000 us: PASS");
+    CHECK_HAS(out, "rom A| netspike  done: 64 KB each way, no errors; late 0");
+    CHECK(!strstr(out, "1 reads") && !strstr(out, "NOT THIS ONE") && !strstr(out, "restarted entry"));
+    CHECK(log_at == 5);   // stopped at its done line
+
+    setup();
+    run("rom b netspike 128");
+    CHECK(netspikes == 1 && netspike_kb == 128 && netspike_port == 1);
+    CHECK_HAS(out, "no result in 15 s");   // (the fake's log never says done)
+
+    setup();
+    run("rom netspike 512");
+    CHECK(netspikes == 1 && netspike_kb == 512);
+    static const char *const bad[] = {"rom netspike 0", "rom netspike 513", "rom netspike x", "rom netspike 64x",
+                                      "rom netspike 64 1", "rom netspike -4"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        setup();
+        run(bad[i]);
+        CHECK(netspikes == 0);
+        CHECK_HAS(out, "usage: rom [a|b] netspike [kb]");
+    }
+
+    setup();
+    netspike_status = LINK_E_ARGS;   // a 32-bit pair, or an adapter without the spike
+    run("rom netspike");
+    CHECK(netspikes == 1);
+    CHECK_HAS(out, "rom A: bad arguments");
+    CHECK(!strstr(out, "each way"));
+
+    setup();
+    run("rom help");
+    CHECK_HAS(out, "rom [a|b] netspike [kb]");
+}
+
 int main(void) {
     test_arrange();
     test_read();
     test_menu_get();
+    test_netspike();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

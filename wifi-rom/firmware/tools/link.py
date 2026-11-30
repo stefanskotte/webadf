@@ -17,6 +17,10 @@
                                   highlighted; chip RAM is backed up into the adapter and put back): waits for the
                                   Amiga's choice and prints the adapter's menu lines. `link.py menu` is the same.
     link.py restart banner        restart into the quick-switch banner instead (RESTART 0xfc; bench)
+    link.py netspike [kb]         romnet's transport spike (RESTART 0xfb): kb KB each way (1-512, default 64) between
+                                  the running Amiga and the adapter, both directions checked and timed; prints the
+                                  adapter's "netspike" lines (rates, errors, late) once its "netspike  done" comes.
+                                  The Amiga restarts afterwards (RAM untouched). 16-bit only.
       These need no reset line: the adapter catches the CPU in the ROM and sends it through RESET + JMP, as
       ColdReboot() does (issue #14). They work whenever the Amiga uses the ROM (Workbench, a guru, the
       insert-disk screen); a program that has turned the OS off and never calls the ROM can't be caught.
@@ -56,7 +60,7 @@ import romslot  # noqa: E402
 STATUS = {0: "ok", 1: "unknown command", 2: "bad arguments", 3: "no space", 4: "CRC mismatch",
           5: "out of order", 6: "flash write failed", 7: "busy (compacting the store, or the banner / boot menu shows: ask again later)"}
 PHASES = {0: "serving", 1: "banner armed", 2: "banner showing", 3: "handing over", 4: "restarting the Amiga",
-          5: "start-up check", 6: "boot menu"}
+          5: "start-up check", 6: "boot menu", 7: "romnet spike"}
 BRIDGE = {1: "no READY from the adapter (timeout)", 2: "adapter not powered (Amiga off?)", 3: "bad frame"}
 ROLES = {"16": 0, "hi": 1, "lo": 2}
 ROLE_NAMES = ["16-bit, whole images", "32-bit pair, high half", "32-bit pair, low half"]
@@ -426,10 +430,43 @@ def restart(l, n):
     print("\n".join(lines) if lines else "restart sent (no word back yet: see link.py log)")
 
 
+NETSPIKE_KB = 64
+
+
+def netspike(l, kb=NETSPIKE_KB):
+    """romnet's transport spike, kb KB each way: RESTART 0xfb, then the adapter's log until its "netspike  done"."""
+    if not 1 <= kb <= 512:
+        raise ValueError("netspike: kb is 1..512")
+    for _ in range(64):   # an earlier run's lines first, so its "done" can't end this wait
+        try:
+            if not l.call(0x06):
+                break
+        except (IOError, TimeoutError):
+            break
+    try:
+        l.call(0x07, bytes([0xFB]) + struct.pack("<H", kb))
+    except IOError as e:
+        raise IOError(f"{e} (a 32-bit pair, no image running, busy, or adapter firmware without the spike)")
+    # The adapter answers the LOG between its measured phases (not during them: under 2 s): keep asking. Lines may come
+    # split between two answers: whole lines only.
+    t, lines = "", []
+    for _ in range(60):
+        time.sleep(0.25)
+        try:
+            t += l.call(0x06).decode(errors="replace")
+        except (IOError, TimeoutError):
+            continue
+        *whole, t = t.split("\n")
+        lines += [x for x in whole if x.startswith("netspike") or "trap:" in x]
+        if any(x.startswith("netspike  done") for x in whole):
+            break
+    print("\n".join(lines) if lines else "netspike sent (no word back yet: see link.py log)")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Talk to a ROM adapter over the main-board link.")
     ap.add_argument("--port")
-    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu",
+    ap.add_argument("cmd", choices=["hello", "list", "select", "role", "delete", "upload", "log", "restart", "menu", "netspike",
                                     "arrange", "read", "menu-set", "menu-get",
                                     "reset", "bootsel"])
     ap.add_argument("args", nargs="*")
@@ -471,6 +508,8 @@ def main():
             restart(l, a.args[0] if a.args[0] in RESTART_CODES else int(a.args[0]))
         elif a.cmd == "menu":
             restart(l, "menu")
+        elif a.cmd == "netspike":
+            netspike(l, int(a.args[0]) if a.args else NETSPIKE_KB)
         elif a.cmd == "role":
             l.call(0x04, bytes([ROLES[a.args[0]]]))
             print(f"role {a.args[0]}: from the Amiga's next reset")

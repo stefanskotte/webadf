@@ -24,6 +24,10 @@ static int port_of(const char **p) {
     return LINK_PORT_A;
 }
 
+static void while_spaces(const char **p) {
+    while (**p == ' ') (*p)++;
+}
+
 static bool number(const char **p, int *v) {
     while (**p == ' ') (*p)++;
     char *end;
@@ -86,6 +90,51 @@ static void cmd_log(int port) {
         if (!nl) break;
         line = nl + 1;
     }
+}
+
+// rom netspike: romnet's transport spike (RESTART 0xfb), then the adapter's log until its "netspike  done" line: the
+// rates both ways and the errors. The adapter answers the LOG between the measured phases (not during them: they
+// take well under 2 s), so each call may wait a little.
+#define NETSPIKE_KB_DEF   64
+#define NETSPIKE_POLLS    60    // log calls, NETSPIKE_POLL_MS apart: 15 s at most
+#define NETSPIKE_POLL_MS  250
+static const char NETSPIKE_USAGE[] = "rom [a|b] netspike [kb]   (kb 1..512, default 64)";
+
+static void cmd_netspike(int port, const char *p) {
+    int kb = NETSPIKE_KB_DEF;
+    while_spaces(&p);
+    if (*p) {
+        bool ok = number(&p, &kb) && kb >= 1 && kb <= LINK_NETSPIKE_KB_MAX;
+        while_spaces(&p);
+        if (!ok || *p) { printf("usage: %s\n", NETSPIKE_USAGE); return; }
+    }
+    // The log comes a piece at a time (a LOG answer is ~600 bytes), so a line may be split between two: whole lines
+    // only, the rest kept for the next piece.
+    static char acc[1300];
+    size_t have = 0, n;
+    for (int t = 0; t < 8 && !link_log(port, acc, sizeof acc, &n) && n; t++) {}   // an earlier run's lines: read away
+    link_status_t s = link_netspike(port, kb);
+    if (s) { report(port, s); return; }
+    printf("rom %c: netspike: %d KB each way, the Amiga restarts afterwards\n", 'A' + port, kb);
+    for (int t = 0; t < NETSPIKE_POLLS; t++) {
+        sleep_ms(NETSPIKE_POLL_MS);
+        if (link_log(port, acc + have, sizeof acc - have, &n)) continue;
+        have += n;
+        acc[have] = 0;
+        bool done = false;
+        char *line = acc, *nl;
+        while ((nl = strchr(line, '\n'))) {
+            *nl = 0;
+            if (!strncmp(line, "netspike", 8) || strstr(line, "trap:")) printf("rom %c| %s\n", 'A' + port, line);
+            done |= !strncmp(line, "netspike  done", 14);
+            line = nl + 1;
+        }
+        have = strlen(line);
+        if (have > sizeof acc / 2) have = 0;   // (no newline in half the buffer: not a log line worth keeping)
+        memmove(acc, line, have + 1);
+        if (done) return;
+    }
+    printf("rom %c: netspike: no result in %d s (see rom log)\n", 'A' + port, NETSPIKE_POLLS * NETSPIKE_POLL_MS / 1000);
 }
 
 static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
@@ -187,6 +236,8 @@ static const char HELP[] =
     "rom [a|b] restart <n>       restart the running Amiga into image n now (it becomes the default)\n"
     "rom [a|b] menu              restart the running Amiga into the ROM menu\n"
     "rom [a|b] menu-get          the boot menu's settings the adapter holds\n"
+    "rom [a|b] netspike [kb]     romnet's transport spike: kb KB each way (default 64), checked and timed;\n"
+    "                            the running Amiga restarts afterwards\n"
     "rom [a|b] select <n>        boot image n from the next reset\n"
     "rom [a|b] role 16|hi|lo     this adapter's half of a 32-bit pair (from the next reset)\n"
     "rom [a|b] delete <n>        remove image n\n"
@@ -240,6 +291,7 @@ bool rom_console_line(const char *line) {
     else if (!strncmp(p, "list", 4)) cmd_list(port);
     else if (!strncmp(p, "log", 3)) cmd_log(port);
     else if (!strncmp(p, "menu-get", 8) && (p[8] == ' ' || p[8] == 0)) cmd_menu_get(port);
+    else if (!strncmp(p, "netspike", 8) && (p[8] == ' ' || p[8] == 0)) cmd_netspike(port, p + 8);
     else if (!strncmp(p, "menu", 4)) {
         if ((s = link_restart(port, -1))) report(port, s);
         else printf("rom %c: restarting into the menu\n", 'A' + port);

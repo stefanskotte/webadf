@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks link.py's parts that need no hardware: the menu blob's numbers and restart's wait for its own log.
+"""Checks link.py's parts that need no hardware: the menu blob's numbers and restart's (and netspike's) wait for its
+own log.
 
     test_link.py
 """
@@ -89,6 +90,27 @@ class RestartWaits(unittest.TestCase):
         i = fake.calls.index(0x07)
         self.assertEqual(fake.calls[:i], [0x06, 0x06, 0x06])   # the log read until empty, then the RESTART
         self.assertEqual(fake.before, [])
+
+
+class NetspikeWaits(unittest.TestCase):
+    def test_frame_and_its_own_done_line(self):
+        fake = FakeLink(["netspike  done: 8 KB each way, no errors (an earlier run)\n"],
+                        ["switch    trap: restarting into romnet's transport spike (16 KB each way)\nnetspike  sen",
+                         "d: 8192 of 8192 words\nnetspike  receive: 8192 words: PASS\nnetspike  done: 16 KB each way, no errors\n",
+                         "netspike  done: not this one\n"])
+        payloads = []
+        orig = fake.call
+        fake.call = lambda cmd, payload=b"": (payloads.append((cmd, payload)), orig(cmd, payload))[1]
+        out = io.StringIO()
+        with mock.patch.object(link.time, "sleep"), contextlib.redirect_stdout(out):
+            link.netspike(fake, 16)
+        self.assertIn((0x07, bytes([0xFB, 16, 0])), payloads)
+        self.assertIn("netspike  send: 8192 of 8192 words", out.getvalue())   # joined across two answers
+        self.assertIn("netspike  done: 16 KB each way", out.getvalue())
+        self.assertNotIn("earlier run", out.getvalue())
+        self.assertNotIn("not this one", out.getvalue())
+        self.assertRaises(ValueError, link.netspike, fake, 0)
+        self.assertRaises(ValueError, link.netspike, fake, 513)
 
 
 class HelloProto6(unittest.TestCase):

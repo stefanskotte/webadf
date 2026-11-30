@@ -119,6 +119,11 @@ link_status_t link_arrange(int port, const link_ref_t *order, int n, const link_
 link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, uint16_t len);
 // Restart the running Amiga into image i now (i < 0: into the banner). See romswitch_trap.
 link_status_t link_restart(int port, int i);
+// romnet's transport spike (RESTART 0xfb, kb u16): kb KB each way (1..LINK_NETSPIKE_KB_MAX) between the running Amiga and
+// the adapter, both checked; the result is in the adapter's LOG ("netspike  ..." lines, the last "netspike  done").
+// LINK_E_ARGS on a 32-bit pair or an adapter whose firmware has no spike.
+#define LINK_NETSPIKE_KB_MAX 512
+link_status_t link_netspike(int port, int kb);
 // Adds a whole image (the 68k's view, big-endian) to the adapter's store; *index = where it landed.
 // progress (may be NULL) is called after each block with the bytes sent so far.
 link_status_t link_upload(int port, const uint8_t *img, uint32_t size, int *index,

@@ -269,6 +269,11 @@ link_status_t link_select(int port, int i) { return one_arg(port, 0x03, i); }
 link_status_t link_role(int port, int role) { return one_arg(port, 0x04, role); }
 link_status_t link_delete(int port, int i) { return one_arg(port, 0x05, i); }
 link_status_t link_restart(int port, int i) { return one_arg(port, 0x07, i < 0 ? 0xff : i); }
+link_status_t link_netspike(int port, int kb) {
+    if (kb < 1 || kb > LINK_NETSPIKE_KB_MAX) return LINK_E_ARGS;
+    uint8_t r[4] = {0x07, 0xfb, (uint8_t)kb, (uint8_t)(kb >> 8)};
+    return call_busy(port, r, 4, NULL, 0, NULL, LINK_WAIT_LONG);
+}
 
 link_status_t link_log(int port, char *buf, size_t max, size_t *got) {
     uint8_t c = 0x06;
