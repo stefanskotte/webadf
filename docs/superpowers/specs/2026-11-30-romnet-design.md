@@ -124,3 +124,84 @@ older one answers LINKTEST with status 1 (unknown command) anyway. Every earlier
   the sink starting over; every byte must get through once, in order, and the counts say what happened.
   mainboard/test/test_console.c: `rom linkspeed`'s arguments, the proto check, the clock set and put back.
 - Bench: `rom linkspeed 1024 1`, then 4, 8, 12, 16 MHz: rates both ways and lost/crc counts 0 at the clock chosen.
+
+## Phase 3: the transport under a running OS
+
+Phase 1 ran with the OS off: the adapter owned the table and logged every read. Under a running AmigaOS, Kickstart
+reads the whole ROM all the time, so neither holds. What a SANA-II driver will use (romnet_proto.h has the protocol;
+the adapter's side is romnet.c and link.c's NET; romnettest is its first user):
+
+### The session, and why only the driver can be in it
+A frame goes through in a **session**, which the driver opens, and only with interrupts off (`Disable()`) and its own
+code in RAM. Then the only ROM reads on the bus are the ones the driver makes on purpose: no other task can run, no
+interrupt code, and no other bus master reads the ROM (chip DMA never does).
+1. **Knock**, in PIO, at no CPU cost: PIO1 SM2 runs `rom_knock` whenever nothing else uses it. It pushes one FIFO word
+   for exactly two reads in a row: `RN_K0`, then `RN_K1` (RN_K0's 18 bits reversed, so one `mov y, ::isr` checks it).
+   The CPU looks at that one FIFO flag in its idle loop and does nothing else while the OS runs. Code running from ROM
+   can't make the pair: its own instruction fetches come between any two data reads. The host test shows near misses
+   and Kickstart-like streams never knock (a checksum over the whole ROM, loops at K0, random fetches and data reads).
+2. **Unlock**, by the CPU, rarely: after a knock the adapter logs every read (the phase-1 log, with no half skipped:
+   the skip pin is the spare TP6, pulled down). The session opens only if the first six reads are `RN_K2..RN_K7`, in
+   order, with no other read between them, within 20 ms. A knock by chance costs at most that much logging. Together
+   that is eight scattered reads in a row that only RAM code with interrupts off can make.
+3. **The overlay** holds the session's status words and the frames coming down. It is the only part of the table that
+   changes, and it goes only over words nothing reads while the OS runs:
+   - **256 KB images:** the copy in the A17 = 0 half, which the CPU never runs. The image runs at $FC0000; the copy at
+     $F80000 is read only by a reset's vector fetch, words 0-3.
+   - **512 KB images:** the run of $FFFF padding just before the ROM's checksum. On the images checked, that is 42 words
+     on 3.1 A1200, 2628 on 3.1 A4000, 7098 on 3.2, 1138 on 2.0 (with two odd words between the run and the checksum).
+   - **Either way:** both sides find it by the same rule. With fewer than 16 words there is no session on that image,
+     and the driver says why.
+4. **While a session is open,** any read that is not one of its own words (the send window, the say words, the
+   overlay) ends it on the spot, and the overlay's words go back from flash, about a microsecond later. That covers an
+   interrupt's code, an NMI, a crash's handler and a reset's vector fetch. So do 50 ms of silence (the driver gone, or a
+   reset holding the bus quiet) and one second in all. The driver's LOCK ends it normally, and it waits until it sees
+   the image's own word back before it calls `Enable()`.
+
+**Why a wrong Kickstart word never reaches code that isn't the driver:**
+- Outside a session, the table is the image, untouched.
+- During one, only the overlay differs from the image, and the overlay is words no code runs and no OS code reads at
+  run time (padding, or a mirror nothing executes).
+- Something other than the driver can run during a session only by a stray (NMI or a crash). Its first ROM read is
+  outside the overlay (code isn't in padding), so it is served right, and that read closes the session before the
+  stray could reach the overlay.
+- If the driver forgets to lock, the first interrupt after its `Enable()` closes the session the same way.
+
+### Frames
+- **Size:** at most `RN_MTU` 576 bytes of data each way: one link answer carries a whole UP frame (the link's 600-byte
+  send buffer). Phase 4 can raise it by chaining.
+- **Format:** sequence number, length, data and the CRC-32 of [seq, data], computed by the sender and checked by the
+  receiver end to end.
+- **UP (Amiga to main board):** the driver reads the phase-1 send window at `RN_WIN + v` for each 16-bit word: seq,
+  len, data, CRC.
+- **DOWN (main board to Amiga):** pieces through the overlay (overlay length minus 3 words each), the driver asking for
+  the next by parity, as phase 1's receive did.
+- **Acks and retries:**
+  - The adapter acks an UP frame through the overlay's status (UPOK or UPBAD by seq). The main board acks it in its
+    next NET POLL (`uack`).
+  - The Amiga's DOWNOK or DOWNBAD becomes the DELIVERED or REFUSED flag of the NET POLL that carried the frame.
+  - A lost answer or a damaged frame is sent again. A repeat is recognised by its sequence number and never doubled.
+- **Nothing is buffered whole on the adapter, and there is no new RAM:**
+  - **UP:** the frame is written word by word, as the Amiga reads it out, straight into the link's send buffer, as the
+    payload of the next NET POLL's answer. Meanwhile the other link commands answer BUSY with only the 4-byte head, so
+    the frame isn't overwritten.
+  - **DOWN:** the frame stays in the link's receive buffer, inside the NET POLL that brought it. That POLL's answer
+    waits until the Amiga has the frame (a few ms), and the frame goes to the Amiga a piece at a time.
+  - **State:** a session's state is 92 bytes in the link's struct in the USB RAM (3868 of 4096 bytes used now).
+- **Link:** proto 9, `NET` 0x19 (POLL, STATS). The main board checks HELLO's proto before using it.
+
+### The main board's end, for now
+`rom netecho on|off|stats` returns every UP frame as a DOWN frame (net_echo.c, pumped from the console's loop),
+with counters on both sides. A frame is taken once, echoed once and delivered once, whatever is lost on the way
+(host-tested against a model of the adapter). Phase 4's router takes its place.
+
+### Proof (phase 3)
+- Host tests:
+  - sim/test/test_romnet.c: the knock on an emulator of rom_knock's assembled words (checked against the build's
+    header), the unlock and its near misses, the overlay's place, sessions both ways with a model of the driver and
+    the main board, every way a session ends, the overlay restored byte for byte.
+  - mainboard/test/test_netecho.c: the echo endpoint against a model of the adapter, with faults.
+- Bench: romnettest's ADF (firmware/romnet/build.sh) in the drive, `rom netecho on`. The screen and `rom log` show
+  frames echoed right and wrong; late stays 0.
+- Not yet: the WinUAE model (its source list needs netspike.c and romnet.c added, and its main-board stand-in a
+  netecho pump), and a 32-bit pair.
