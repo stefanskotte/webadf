@@ -473,6 +473,181 @@ static void test_show_bits(void) {
     CHECK(count(pl, MENU_NOTE_X, row_y(1), 24 * 8, MENU_ROW_H, 1) + count(pl, MENU_NOTE_X, row_y(1), 24 * 8, MENU_ROW_H, 2) > 20);
 }
 
+// ---- the icon layout
+
+// make(), in the icon layout; the folder after the images if folder (libc's 30 entries as its cache).
+static void make_icons(int n, int countdown, int def, int running, int start, bool folder) {
+    make(n, countdown, def, running, start);
+    cfg.look.layout = MENU_LAYOUT_ICONS;
+    menu_init(&m, ent, n, &cfg, def, running, start);
+    if (folder) { make_lib(); menu_folder(&m, libc, 30); }
+}
+static int cell_x(int i) { return MENU_CELL_X + i * MENU_CELL_W; }
+
+static void test_icons_draw(void) {
+    make_icons(7, 0, 0, 1, 5, false);   // top 2: cells show 2-5, 5 highlighted (cell 3)
+    name_row(2, "Kickstart 3.1", "a note");
+    name_row(4, "Kickstart 3.2.2 for the A1200 wi", "");   // 32 characters: two lines
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(m.top == 2 && m.hl == 5);
+    // the highlighted cell: a 2 px frame in the accent; the others none
+    int x = cell_x(3), y = MENU_CELL_Y;
+    CHECK(count(pl, x, y, MENU_CELL_W, 2, 3) == 2 * MENU_CELL_W && count(pl, x, y + MENU_CELL_H - 2, MENU_CELL_W, 2, 3) == 2 * MENU_CELL_W);
+    CHECK(count(pl, x, y, 2, MENU_CELL_H, 3) == 2 * MENU_CELL_H && count(pl, x + MENU_CELL_W - 2, y, 2, MENU_CELL_H, 3) == 2 * MENU_CELL_H);
+    for (int i = 0; i < 3; i++) CHECK(count(pl, cell_x(i), y, MENU_CELL_W, 2, 3) == 0);
+    // its name light on the accent (no text colour there); the others' in the text colour on the background
+    int ny = y + MENU_ICON_NAME_DY;
+    CHECK(count(pl, x + 2, ny, MENU_CELL_W - 4, MENU_ROW_H, 2) > 20 && count(pl, x + 2, ny, MENU_CELL_W - 4, MENU_ROW_H, 1) == 0);
+    CHECK(count(pl, cell_x(0) + 2, ny, MENU_CELL_W - 4, MENU_ROW_H, 1) > 20 && count(pl, cell_x(0), ny, MENU_CELL_W, MENU_ROW_H, 3) == 0);
+    // the chip: the body in the text colour, the label the background with the version on it in the text colour
+    int cx = cell_x(0) + MENU_CHIP_DX, cy = y + MENU_CHIP_DY;
+    CHECK(px(pl, cx + 4, cy + 8) == 1 && px(pl, cx + 60, cy + 30) == 1);   // the body
+    CHECK(px(pl, cx + 5, cy + 2) == 2 && px(pl, cx + 2, cy + 2) == 0);     // a leg, the gap before it
+    CHECK(count(pl, cx + 8, cy + 13, 48, 14, 1) > 10 && count(pl, cx + 8, cy + 13, 48, 14, 0) > 300);   // "3.1" on its label
+    // the long name in two lines, both inside the cell; the short ones in one
+    CHECK(count(pl, cell_x(2), ny, MENU_CELL_W, MENU_ROW_H, 1) > 20 && count(pl, cell_x(2), ny + MENU_ROW_H, MENU_CELL_W, MENU_ROW_H, 1) > 20);
+    CHECK(count(pl, cell_x(0), ny + MENU_ROW_H, MENU_CELL_W, MENU_ROW_H, 1) == 0);
+    // the notes aren't shown in the icons: only the name
+    // markers: the running one (entry 1) is off screen; the default (0) too
+    for (int i = 0; i < 4; i++) CHECK(count(pl, cell_x(i) + MENU_ICON_MARK_DX, y + MENU_ICON_MARK_DY, 8, 8, 1) == 0);
+    // both arrows (icons off screen both ways)
+    CHECK(count(pl, MENU_IARROW_LEFT_X + 2, MENU_IARROW_Y + 2, MENU_IARROW_W - 4, MENU_IARROW_H - 4, 1) >= 30);
+    CHECK(count(pl, MENU_IARROW_RIGHT_X + 2, MENU_IARROW_Y + 2, MENU_IARROW_W - 4, MENU_IARROW_H - 4, 1) >= 30);
+    CHECK(px(pl, MENU_IARROW_LEFT_X, MENU_IARROW_Y) == 2 && px(pl, MENU_IARROW_RIGHT_X + MENU_IARROW_W - 1, MENU_IARROW_Y + MENU_IARROW_H - 1) == 1);
+    // the buttons in a row, raised, labelled
+    int bx[3] = {MENU_IBTN_BOOT_X, MENU_IBTN_DEFAULT_X, MENU_IBTN_CANCEL_X};
+    for (int i = 0; i < 3; i++) {
+        CHECK(px(pl, bx[i] + 40, MENU_IBTN_Y) == 2 && px(pl, bx[i] + 40, MENU_IBTN_Y + MENU_BTN_H - 1) == 1);
+        CHECK(count(pl, bx[i] + 2, MENU_IBTN_Y + 2, MENU_BTN_W - 4, MENU_BTN_H - 4, 1) > 20);
+    }
+    // the list's box isn't there (its bevel's bottom edge, below the buttons)
+    CHECK(count(pl, MENU_LIST_X, MENU_LIST_Y + MENU_LIST_H - 2, MENU_LIST_W, 2, 0) == 2 * MENU_LIST_W);
+    // the first screen: no left arrow; markers beside the chips (default 0 a star, running 1)
+    make_icons(7, 0, 0, 1, 0, false);
+    menu_render_full(&m, NULL, NULL, pl);
+    CHECK(count(pl, MENU_IARROW_LEFT_X, MENU_IARROW_Y, MENU_IARROW_W, MENU_IARROW_H, 0) == MENU_IARROW_W * MENU_IARROW_H);
+    CHECK(count(pl, MENU_IARROW_RIGHT_X + 2, MENU_IARROW_Y + 2, MENU_IARROW_W - 4, MENU_IARROW_H - 4, 1) >= 30);
+    CHECK(count(pl, cell_x(0) + MENU_ICON_MARK_DX, y + MENU_ICON_MARK_DY, 8, 8, 1) > 5);
+    CHECK(count(pl, cell_x(1) + MENU_ICON_MARK_DX, y + MENU_ICON_MARK_DY, 8, 8, 1) > 5);
+    CHECK(count(pl, cell_x(2) + MENU_ICON_MARK_DX, y + MENU_ICON_MARK_DY, 8, 8, 1) == 0);
+    // nothing drawn between the cells and the arrows, nor below the cells above the buttons
+    CHECK(count(pl, 0, MENU_CELL_Y + MENU_CELL_H, MENU_SCREEN_W, MENU_IBTN_Y - MENU_CELL_Y - MENU_CELL_H, 0) ==
+          MENU_SCREEN_W * (MENU_IBTN_Y - MENU_CELL_Y - MENU_CELL_H));
+    // a ROM that isn't a Kickstart: "ROM" on its chip; an unknown Kickstart: its version numbers
+    make_icons(2, 0, 0, 1, 0, false);
+    ent[0].kick = false;
+    menu_render_full(&m, NULL, NULL, pl);
+    ent[0].kick = true; ent[0].ver = 44; ent[0].rev = 2;
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(!rows_same(pl, pl2, MENU_CELL_Y + MENU_CHIP_DY + 13, 14));
+    // the status line: "ROM n of m" with no countdown (the list says "Waiting"), and the icons' keys
+    make_icons(3, 0, 0, 1, 1, false);
+    menu_render_full(&m, NULL, NULL, pl);
+    make_icons(3, 0, 0, 1, 2, false);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H));   // "ROM 2 of 3" / "ROM 3 of 3"
+    make(3, 0, 0, 1, 1);
+    menu_render_full(&m, NULL, NULL, pl2);
+    CHECK(!rows_same(pl, pl2, MENU_STATUS_Y, MENU_STATUS_H) && rows_same(pl, pl2, MENU_HINT_Y, MENU_HINT_H));
+}
+
+// The folder icon, and its folder shown as the list (the list's look exactly); Back draws the icons again.
+static void test_icons_folder(void) {
+    make_icons(3, 0, 0, 1, 0, true);
+    CHECK(m.nrows == 4 && menu_key(&m, 0x04) == MA_REDRAW && m.hl == 3);
+    menu_render_full(&m, NULL, NULL, pl);
+    int cx = cell_x(3) + MENU_CHIP_DX, cy = MENU_CELL_Y + MENU_CHIP_DY;
+    CHECK(count(pl, cx, cy, MENU_CHIP_W, MENU_CHIP_H, 2) > 1000);   // a light folder, not a black chip
+    CHECK(count(pl, cell_x(3), MENU_CELL_Y + MENU_ICON_NAME_DY, MENU_CELL_W, MENU_ROW_H, 2) > 10);   // "ROM:", highlighted
+    menu_t before = m;
+    CHECK(menu_key(&m, 0x44) == MA_REDRAW && m.in_folder);
+    menu_lines_t d = menu_render_dirty(&before, &m);
+    CHECK(d.first == 0 && d.last == MENU_SCREEN_H - 1);   // a different screen: all of it
+    menu_render_full(&m, NULL, NULL, pl);
+    // the same folder in a list-layout menu: the same pixels
+    menu_t li = m;
+    li.layout = MENU_LAYOUT_LIST;
+    menu_render_full(&li, NULL, NULL, pl2);
+    CHECK(!memcmp(pl, pl2, sizeof pl));
+    before = m;
+    CHECK(menu_key(&m, 0x45) == MA_REDRAW && menu_icons(&m) && m.hl == 3);
+    d = menu_render_dirty(&before, &m);
+    CHECK(d.first == 0 && d.last == MENU_SCREEN_H - 1);
+}
+
+// The dirty range is right for the icons (and the list), whatever happens: outside it, the two renders are the same.
+// A long walk of keys, clicks and ticks over a menu with the folder, through it and back.
+static void test_icons_dirty(void) {
+    static const uint8_t keys[] = {0x4e, 0x4f, 0x4c, 0x4d, 0x44, 0x45, 0x22, 0x01, 0x03, 0x05, 0x08, 0x0a, 0x0a, 0x44, 0x5f};
+    for (int layout = 0; layout < 2; layout++) {
+        make(9, 10, 2, 4, 0);
+        name_row(1, "Kickstart 3.2.2 for the A1200 wi", "a note");
+        cfg.look.layout = (uint8_t)layout;
+        menu_init(&m, ent, 9, &cfg, 2, 4, 0);
+        make_lib();
+        menu_folder(&m, libc, 30);
+        uint32_t seed = 12345, t = 0;
+        int changes = 0, folders = 0;
+        for (int step = 0; step < 3000; step++) {
+            seed = seed * 1103515245u + 12345u;
+            unsigned r = seed >> 16;
+            m2 = m;
+            menu_action_t a;
+            t += 50 + r % 400;
+            switch (r % 5) {
+            case 0: case 1: a = menu_key(&m2, keys[r / 5 % sizeof keys]); break;
+            case 2: a = menu_click(&m2, (uint16_t)(r / 7 % 640), (uint16_t)(r / 3 % 200), t); break;
+            case 3: a = menu_click(&m2, (uint16_t)(cell_x((int)(r / 7 % 4)) + 40), MENU_CELL_Y + 20, t); break;
+            default: a = menu_tick(&m2, t); break;
+            }
+            if (m2.in_folder && m2.lib_n == 0) menu_lib_update(&m2, 12, true);   // a page arrives
+            if (a == MA_BOOT || a == MA_CANCEL) continue;   // the menu would end: stay where we were
+            folders += m2.in_folder != m.in_folder;
+            menu_lines_t d = menu_render_dirty(&m, &m2);
+            menu_render_full(&m, "x", NULL, pl);
+            menu_render_full(&m2, "x", NULL, pl2);
+            bool ok = true;
+            for (int y = 0; y < MENU_SCREEN_H && ok; y++) {
+                if (y >= d.first && y <= d.last) continue;
+                ok = !memcmp(&pl[y * 40], &pl2[y * 40], 80) && !memcmp(&pl[MENU_PLANE_WORDS + y * 40], &pl2[MENU_PLANE_WORDS + y * 40], 80);
+            }
+            CHECK(ok);
+            if (!ok) printf("    step %d layout %d: dirty %d-%d\n", step, layout, d.first, d.last);
+            changes += memcmp(pl, pl2, sizeof pl) != 0;
+            m = m2;
+        }
+        if (!(changes > 300 && folders > 10)) printf("    layout %d: %d changes, %d in or out of the folder\n", layout, changes, folders);
+        CHECK(changes > 300 && folders > 10);   // the walk really went places
+    }
+}
+
+// The icon layout's look, pinned by one CRC per case (fallback font). Change it on purpose: look at it (make menu_png;
+// ./menu_png out.ppm builtin icons), then update ICON_GOLDEN from the lines this prints. The list's GOLDEN_CRC above is
+// untouched by the icons.
+static const uint32_t ICON_GOLDEN[5] = {0x000d76ffu, 0xf1f98624u, 0x24cbd41eu, 0xd81f4dd4u, 0xab7cd75cu};
+static void test_icons_golden(void) {
+    for (int k = 0; k < 5; k++) {
+        switch (k) {
+        case 0: make_icons(1, 10, 0, 0, 0, false); m.counting = true; m.remaining_ms = 6500; break;   // one image
+        case 1:                                                                                       // four, named
+            make_icons(4, 10, 1, 2, 3, false);
+            name_row(0, "Kickstart 1.3", "A500");
+            name_row(1, "Kickstart 3.2.2 for the A1200 wi", "");
+            name_row(3, "DiagROM", "");
+            ent[3].kick = false;
+            m.counting = true; m.remaining_ms = 9100;
+            break;
+        case 2: make_icons(7, 0, 1, 2, 5, false); break;   // seven, the highlight past the first screen: both arrows
+        case 3: make_icons(7, 0, 1, 2, 0, true); menu_key(&m, 0x08); break;   // the folder icon, highlighted, at the end
+        default: make_icons(0, 10, -1, -1, 0, true); break;                    // only the folder
+        }
+        menu_render_full(&m, "My Amiga", NULL, pl);
+        uint32_t c = crc_of(pl);
+        if (c != ICON_GOLDEN[k]) printf("    icons golden %d CRC is 0x%08x\n", k, c);
+        CHECK(c == ICON_GOLDEN[k]);
+    }
+}
+
 static void test_scroll_arrows(void) {
     // While the rows don't fit: both arrows (black triangles in raised bevels) and the slider between them, its
     // raised knob at the top, moving down with the list, touching the bottom at the end. All on screen: none of it.
@@ -588,6 +763,10 @@ int main(void) {
         {"hint_line_long_running_name", test_hint_line_long_running_name}, {"status_line", test_status_line},                     {"golden_crc", test_golden},
         {"scroll_arrows", test_scroll_arrows},
         {"show bits: the notes column and the key hints line, drawn or left blank", test_show_bits},
+        {"icons: cells, the frame, chips and labels, names in two lines, markers, arrows, buttons, status", test_icons_draw},
+        {"icons: the folder icon; the folder as the list; Back: the icons (dirty: the whole screen)", test_icons_folder},
+        {"icons and list: the dirty range covers every change of a long walk", test_icons_dirty},
+        {"icons: golden CRCs (1, 4, 7 images, the folder icon, the folder alone)", test_icons_golden},
         {"folder: its row, its rows, a page, the fetch's status line (dirty: what changed only)", test_folder_and_fetch},
         {"folder alone: Waiting, no countdown", test_folder_only_waits},
         {"golden with the folder: the ROM: row adds to it, nothing else changes", test_golden_folder},

@@ -50,6 +50,14 @@
  * the image is in the store the caller ends the menu itself, booting it. While a fetch runs, Boot (any row) is
  * ignored, and Esc or the Cancel button cancel the fetch (back to choosing, the menu stays) instead of anything else.
  * With no board row the countdown never runs. "Fetch failed" stays on the status line until the next key or click.
+ *
+ * THE ICON LAYOUT (the config's look, MENU_LAYOUT_ICONS; menu_geometry.h): the top level's rows are a row of icons,
+ * MENU_ICONS_VISIBLE on screen (top = the first shown), the folder row the last icon. Keys as the list's: Left/Right
+ * (and Up/Down) step and stop at the ends, 1-9 pick, Return boots, Esc cancels, D sets the default, K and the folder as
+ * the list. A click on an icon highlights it, a second one on it within MENU_DOUBLE_MS boots it; the buttons (in a
+ * row under the icons) and the scroll arrows (left and right of the row, while icons are off screen that way: a click
+ * scrolls a cell, the highlight pushed along) do what they say. Entering the folder shows it in the list layout (a
+ * library of dozens pages better as a list); Back (Esc, Cancel) returns to the icons, the folder icon highlighted.
  */
 #define MENU_DOUBLE_MS 400
 
@@ -84,6 +92,7 @@ typedef struct {
     int8_t fetch_pct;          // its progress, 0-100, or -1 before the first bytes
     bool fetch_keep;           // K started it: the image stays on the board (else a once image, gone at the next reset)
     bool fetch_failed;         // the last fetch failed: the status line says so until the next key or click
+    uint8_t layout;            // the config's look's layout (MENU_LAYOUT_*): the top level's; the folder is always a list
     uint8_t row[ROM_STORE_MAX + 1];   // top-level row -> entry index, or MENU_ROW_FOLDER
 } menu_t;
 #define MENU_ROW_FOLDER 0xffu
@@ -123,7 +132,11 @@ bool menu_row_fetchable(const menu_t *m);
 void menu_fetch_progress(menu_t *m, int pct);
 void menu_fetch_failed(menu_t *m);
 
-// For the renderer. row is 0..nrows-1 (the list at this level), the visible ones being top..top+MENU_ROWS_VISIBLE-1.
+// The icon layout is on screen (the look says icons, and the folder isn't shown).
+bool menu_icons(const menu_t *m);
+// Rows on screen at once: MENU_ROWS_VISIBLE in the list, MENU_ICONS_VISIBLE icons.
+int menu_visible(const menu_t *m);
+// For the renderer. row is 0..nrows-1 (the list at this level), the visible ones being top..top+menu_visible-1.
 const char *menu_row_name(const menu_t *m, int row);   // the config's name, else what the banner shows
 // The same for an entry index, a row or not (the running image may be one the menu hides).
 const char *menu_entry_name(const menu_t *m, int idx);

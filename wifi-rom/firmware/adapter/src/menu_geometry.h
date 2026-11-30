@@ -67,4 +67,39 @@
 #define MENU_HINT_W        624
 #define MENU_HINT_H        10
 
+/*
+ * THE ICON LAYOUT (the look's MENU_LAYOUT_ICONS, menu_config.h; at the top level only: the ROM: folder is the list):
+ *   y   0- 15  title bar (as the list)
+ *   y  22- 99  a row of MENU_ICONS_VISIBLE cells of 152 px from x 16 (to 624): in each the ROM chip (64x40, its version
+ *              on the label), its marker left of it ('*' default, '>' running, as the list's), the name below in up to
+ *              two centred lines of 18 characters; the highlighted cell framed (2 px). The ROM: folder is a folder icon
+ *              after the images. Scroll arrows left and right of the row, beside the chips (drawn only while cells are
+ *              off screen that way; a click scrolls a cell)
+ *   y 112-131  the buttons Boot, Set default, Cancel in a row
+ *   y 156-165  status line (the countdown, or "ROM n of m"); y 176-185 key hints (as the list)
+ */
+#define MENU_ICONS_VISIBLE 4
+#define MENU_CELL_X        16    // cell i (0 = the first on screen) is at MENU_CELL_X + i * MENU_CELL_W
+#define MENU_CELL_Y        22
+#define MENU_CELL_W        152
+#define MENU_CELL_H        78
+#define MENU_CHIP_W        64
+#define MENU_CHIP_H        40
+#define MENU_CHIP_DX       ((MENU_CELL_W - MENU_CHIP_W) / 2)   // the chip in its cell
+#define MENU_CHIP_DY       6
+#define MENU_ICON_MARK_DX  (MENU_CHIP_DX - 14)                 // the marker, left of the chip, centred on it
+#define MENU_ICON_MARK_DY  (MENU_CHIP_DY + (MENU_CHIP_H - 8) / 2)
+#define MENU_ICON_NAME_DY  52    // the name's first line (a 10 px row, as the list's), the second right below it
+#define MENU_ICON_NAME_CHARS 18
+#define MENU_ICON_FRAME    2     // the highlight's frame, inside the cell
+#define MENU_IARROW_W      14
+#define MENU_IARROW_H      MENU_CHIP_H
+#define MENU_IARROW_Y      (MENU_CELL_Y + MENU_CHIP_DY)
+#define MENU_IARROW_LEFT_X 1
+#define MENU_IARROW_RIGHT_X (MENU_CELL_X + MENU_ICONS_VISIBLE * MENU_CELL_W + 1)
+#define MENU_IBTN_Y        112   // the buttons, in the order Boot, Set default, Cancel, as wide as the list's
+#define MENU_IBTN_BOOT_X   116
+#define MENU_IBTN_DEFAULT_X 260
+#define MENU_IBTN_CANCEL_X 404
+
 #define MENU_IN(px, py, x, y, w, h) ((px) >= (x) && (px) < (x) + (w) && (py) >= (y) && (py) < (y) + (h))
