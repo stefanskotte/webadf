@@ -65,9 +65,14 @@ unless he chose that (DM 2026-12-01, 13:09-13:46 and 21:12).
 
 ### Power-on
 
-1. After PSRAM init and `drive_store_load`, before core1 and the bus IRQs: read the header. If it is valid,
-   parse the body from XIP flash into DF0's active PSRAM slot with `image_parse_begin/feed/end`, check the sha256
-   against the header, publish the slot, and assert DSKCHG/ready as for a mount. WPROT stays asserted
+1. After PSRAM init and `drive_store_load`, **after the drive-ID responders and DF1's machines have started** (review
+   2026-12-01: a full slot takes long enough that Kickstart's DF1 ID read must already be answered, or DF1
+   disappears; the responders need nothing from DF0's slot, and DF0 switches to HD later for an HD disk), before
+   core1: read the header. If it is valid, parse the body from XIP flash into DF0's active PSRAM slot with
+   `image_parse_begin/feed/end` while hashing it in the **same pass** (the body is read from flash once), check the
+   sha256 against the header, publish the slot, and assert DSKCHG/ready as for a mount. The console logs the time
+   the drive-ID responders start, for the bench. When rev C's original drive is DF0, the body is not loaded and not
+   hashed at boot: core0 reads the header only, and core1 checks the whole slot before its first poll. WPROT stays asserted
    (`write_back_wprot` gets a forced-protect input from quick boot).
 2. If the header or the sha256 is wrong, the drive stays empty and the board boots as today; the problem is logged
    and reported in the first poll.
@@ -97,16 +102,32 @@ unless he chose that (DM 2026-12-01, 13:09-13:46 and 21:12).
   - A job that fails is retried with backoff. A digest that fails its sha256 3 times is blocked for this boot
     (like `dc_block_digest`).
 - **Storing**: fetch `GET /api/device/image/<sha>` (the same container DF0 mounts) without touching DF0's active
-  slot. Then erase the header, write the body, check the sha256 **read back from flash**, and write the header
-  last. Erasing and programming stall the QMI (flash **and** PSRAM), so flash work happens only while the drive
+  slot, and check it is a container the boot load takes. Then erase the header, write the body, check the sha256
+  **read back from flash**, and write the header last. The header is erased only when the first body sector is
+  about to be written (review 2026-12-01), so a failing or slow fetch keeps the old disk bootable; a container
+  longer than the stage (a long-track WFMF) is the one exception, since its first sectors go to flash while the rest
+  arrives. The erase is skipped when the header is already blank (flash wear: a retry after a failed read-back).
+  A job that has waited **10 minutes** for an idle drive without a flash op done (a trackloader keeping the motor
+  on) gives the stage back, so a firmware update is not blocked, and is retried later with backoff. An erase that
+  fails backs off without touching the store digest's 3-strike count. When a job ends any way other than a verified
+  store, core1 re-reads the slot once core0 has let go and reports what is really there (a header programmed in a
+  cancel race is then seen, and erased on the next state). Erasing and programming stall the QMI (flash **and** PSRAM), so flash work happens only while the drive
   is idle (motor off), a sector at a time under the same lockout the settings stores use. The mounted disk must
   keep playing. Where the container is staged on the way (spare PSRAM if it fits, else HTTP ranges) is the
   firmware's choice, measured against the PSRAM budget.
 
 **Boot (server side)**: in `bootPatch` (boot-disk-store.ts), on a **fresh** boot whose request has `qbOn=1` and
-`qb` equal to `devices.quick_boot_sha256`, desired DF0 becomes the quick boot disk (sha, disk id, game id, disk
-no from the quick_boot_* columns), **write-protected**, with `desired_version + 1` and `desired_set_at = now()`.
-That wins over Disk at startup = "No disk" (the person asked for a disk at every power-on).
+whose `qb` is **any version of the quick boot disk** -- `devices.quick_boot_sha256`, the disk's current sha, or the
+`image_sha256` of one of its `disk_versions` rows in the same org (review 2026-12-01: an Update the board had not
+stored before the power cut) -- and whose quick boot disk row still exists in the device's org, desired DF0 becomes
+the quick boot disk: **sha = `qb`** (what the board is serving), disk id from `quick_boot_disk_id`, game id and disk
+no read from `disks` now, **write-protected**, with `desired_version + 1` and `desired_set_at = now()`. The same
+statement sets `quick_boot_boot_sha256` to `qb` (null on any other fresh boot). That wins over Disk at startup =
+"No disk" (the person asked for a disk at every power-on).
+
+**The tap**: `POST /api/device/tap` carries the same `qb`, `qbAck`, `qbOn` and `qbT` as the poll (a tap can be a
+power-on's first request), and the server applies the same boot rule there before the tap's own mount, which
+then wins as before.
 
 **Board side**: DF0 loaded from the slot is adopted as the current image (`dc_adopt_image`), so the desired disk
 the server sets after the boot doesn't trigger a fetch. WPROT stays forced while DF0 holds the image loaded from
@@ -122,13 +143,19 @@ another disk replaces it until the next power-on (ruling 2).
 ## Web app
 
 - **DB** (one migration, the next in the sequence): on `devices`:
-  - `quick_boot_sha256`, `quick_boot_disk_id`, `quick_boot_game_id`, `quick_boot_disk_no`: what the slot should
-    hold (all null = empty);
+  - `quick_boot_sha256`, `quick_boot_disk_id`: what the slot should hold (both null = empty). The disk's game and
+    number are **not stored** (review 2026-12-01): every reader derives them from `disks` through
+    `quick_boot_disk_id`, because a TOSEC merge, a renumbering or a shared disk's first write moves a disk without
+    updating the device row;
   - `quick_boot_disk_version`: the disk version pinned;
   - `quick_boot_version` int not null default 0: the cursor, +1 on every set, update or remove;
   - `quick_boot_reported` text: the board's last `qb` (null = never sent = not capable, `''` = empty);
   - `quick_boot_on` boolean: the last poll had `qbOn`;
-  - `quick_boot_timing` text: the last `qbT`, for the bench.
+  - `quick_boot_timing` text: the last `qbT`, for the bench;
+  - `quick_boot_boot_sha256` text: the slot's sha DF0 was loaded with at this power-on (set by `bootPatch`, null
+    after a fresh boot not from the slot). The read-only lock (readDesired, and the card's badge) is
+    `quick_boot_on and desired_sha256 = quick_boot_boot_sha256`, so an Update or Remove during the session never
+    makes the server say "writable" while the board still forces WPROT. It joins runBlobGc's reference list too.
 
   Written from the poll in the same single statement as `touchLastSeen`.
   **runBlobGc**: `quick_boot_sha256` must join the reference list (blob GC rule), or the weekly GC can delete the
@@ -139,6 +166,8 @@ another disk replaces it until the next power-on (ruling 2).
 - **Quick boot row** on the card: "Quick boot: empty", or the title with a "saving to board" or "stored on board"
   state (from `quick_boot_reported_sha256`) and **Remove**.
 - **Mounted badge**: DF0 mounted from quick boot shows "Quick boot - read-only".
+- **A deleted disk, or a remote library's hidden disk that is purged** (purgeHidden, every round), clears the slots
+  that hold it, with the cursor moved.
 - **Unpair / remove device / account delete** clears the slot (the server sends `quickBoot: null`), so a board that
   changes owner never boots the old owner's disk. A board that is removed while offline clears its own slot when it
   pairs again.
@@ -161,3 +190,12 @@ another disk replaces it until the next power-on (ruling 2).
 ## Open
 
 - The A500 timing (bench 1) decides whether this works without a reset at all. Kickstart 1.3 vs 3.x may differ.
+
+## Known (review 2026-12-01, left as is)
+
+- A store's fetch is not interruptible by a tap: a tap waits until the fetch ends (or its ring wait gives up).
+- The bench watches the step FIFO during erases and programs (bench item), since flash work stalls the QMI.
+- A malformed `qbAck` never wakes the hold for quick boot (the server reads it as absent).
+- A late request from the previous boot rewrites `quick_boot_on`, `quick_boot_reported` and `quick_boot_timing`
+  for one poll (the boot rule ignores it; these columns do not).
+- Mounting the same bytes again by hand in the same session stays read-only (the lock compares shas).
