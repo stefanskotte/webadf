@@ -65,6 +65,11 @@ vi.mock('@/lib/rom/jobs', () => ({
   ROM_BOOT_RE: /^[0-9a-f]{8}$/,
 }));
 vi.mock('@/db', () => ({ getDb: () => ({}) }));
+type QbWire = { version: number; sha256: string | null; diskId: string; title: string; label: string };
+const readQuickBootForPoll = vi.fn<(deviceId: string) => Promise<QbWire | null>>(
+  async () => ({ version: 0, sha256: null, diskId: '', title: '', label: '' }),
+);
+vi.mock('@/lib/quick-boot-store', () => ({ readQuickBootForPoll: (id: string) => readQuickBootForPoll(id) }));
 const standbyOf = vi.fn(async (_db: unknown, _id: string) => ({ standby: false, other: null }));
 vi.mock('@/lib/amiga-link', () => ({ standbyOf: (db: unknown, id: string) => standbyOf(db, id) }));
 
@@ -73,7 +78,7 @@ const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
 const baseTick = (over: Partial<PollTick> = {}): PollTick => ({
   version: 1, instructionVersion: 0, instructionAck: 0, nfcWriteSeq: 0, displayVersion: 0, secondDriveVersion: 0, secondDrive: 'off',
   secondDriveReported: null, secondDriveAppliedVersion: null, netNextSentVersion: null,
-  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, sameAmigaAs: null, ...over,
+  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, quickBootVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, sameAmigaAs: null, ...over,
 });
 
 beforeEach(() => {
@@ -940,16 +945,16 @@ describe('GET /api/device/poll -- the boot', () => {
     const { GET } = await import('./route');
     const res = await GET(get('?since=0&boot=1a2b3c4d'));
     expect(res.status).toBe(200);
-    expect(touchLastSeen).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false });
+    expect(touchLastSeen).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false }, undefined);
     expect(order).toEqual(['touch', 'tick']);
   });
   it('an update boot says so; a poll without a boot passes none', async () => {
     readPollTick.mockResolvedValue(baseTick({ version: 2 }));
     const { GET } = await import('./route');
     await GET(get('?since=0&boot=deadbeef&ota=1'));
-    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', { id: 'deadbeef', ota: true });
+    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', { id: 'deadbeef', ota: true }, undefined);
     await GET(get('?since=0'));
-    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null);
+    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null, undefined);
   });
 
   describe('ROM jobs (romAck)', () => {
@@ -1014,5 +1019,89 @@ describe('GET /api/device/poll -- the boot', () => {
         expect((await res.json()).romJob).toEqual(job);
       } finally { vi.useRealTimers(); }
     });
+  });
+});
+
+// Quick boot (spec 2026-12-01, THE CONTRACT): ?qb= / ?qbAck= / ?qbOn= / ?qbT= and the `quickBoot` body object.
+describe('GET /api/device/poll -- quick boot', () => {
+  const Q = 'c'.repeat(64);
+  const wire: QbWire = { version: 3, sha256: Q, diskId: 'disk-q', title: 'ATK', label: 'ATK disk' };
+
+  it('records qb, qbOn and qbT in the last-seen write, with the boot', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2, quickBootVersion: 3 }));
+    readQuickBootForPoll.mockResolvedValue(wire);
+    const { GET } = await import('./route');
+    await GET(get(`?since=1&boot=1a2b3c4d&qb=${Q}&qbAck=3&qbOn=1&qbT=812.1430`));
+    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', { id: '1a2b3c4d', ota: false },
+      { slot: Q, ack: 3, on: true, timing: '812.1430' });
+  });
+  it('qb=0 is an empty slot; qbT without qbOn is dropped', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2 }));
+    const { GET } = await import('./route');
+    await GET(get('?since=1&qb=0&qbAck=0&qbT=1.2'));
+    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null, { slot: '', ack: 0, on: false, timing: null });
+  });
+  it('a poll without qb says so (undefined: not capable); a malformed qb is ignored (null)', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2 }));
+    const { GET } = await import('./route');
+    await GET(get('?since=1'));
+    expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null, undefined);
+    for (const bad of ['C'.repeat(64), 'c'.repeat(63), '00', 'x', '']) {
+      await GET(get(`?since=1&qb=${bad}&qbAck=0`));
+      expect(touchLastSeen).toHaveBeenLastCalledWith('dev-1', null, null);
+    }
+  });
+  it('wakes when quick_boot_version differs from qbAck and carries quickBoot', async () => {
+    readPollTick.mockResolvedValue(baseTick({ quickBootVersion: 3 }));
+    readQuickBootForPoll.mockResolvedValue(wire);
+    const { GET } = await import('./route');
+    const res = await GET(get('?since=1&qb=0&qbAck=2'));
+    expect(res.status).toBe(200);
+    expect((await res.json()).quickBoot).toEqual(wire);
+  });
+  it('wakes when qbAck is ABOVE the version (a re-paired board), and carries sha256 null', async () => {
+    readPollTick.mockResolvedValue(baseTick({ quickBootVersion: 1 }));
+    readQuickBootForPoll.mockResolvedValue({ version: 1, sha256: null, diskId: '', title: '', label: '' });
+    const { GET } = await import('./route');
+    const body = await (await GET(get(`?since=1&qb=${Q}&qbAck=7`))).json();
+    expect(body.quickBoot).toEqual({ version: 1, sha256: null, diskId: '', title: '', label: '' });
+  });
+  it('rides every body to a board that sent qb, even when something else woke it', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2, quickBootVersion: 3 }));
+    readQuickBootForPoll.mockResolvedValue(wire);
+    const { GET } = await import('./route');
+    const body = await (await GET(get(`?since=1&qb=${Q}&qbAck=3`))).json();
+    expect(body.quickBoot).toEqual(wire);
+  });
+  it('never sends quickBoot to a board without qb, nor reads it', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2, quickBootVersion: 3 }));
+    const { GET } = await import('./route');
+    const body = await (await GET(get('?since=1&qbAck=0'))).json();
+    expect(body.quickBoot).toBeUndefined();
+    expect(readQuickBootForPoll).not.toHaveBeenCalled();
+  });
+  it('a malformed qbAck never wakes the hold (it could never be acknowledged)', async () => {
+    vi.useFakeTimers();
+    try {
+      readPollTick.mockResolvedValue(baseTick({ quickBootVersion: 3 }));
+      const { GET } = await import('./route');
+      const p = GET(get(`?since=1&qb=${Q}&qbAck=2x`));
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect((await p).status).toBe(204);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('does not wake when qbAck matches, even when qb differs from what is wanted (a board that cannot store would spin)', async () => {
+    vi.useFakeTimers();
+    try {
+      readPollTick.mockResolvedValue(baseTick({ quickBootVersion: 3 }));
+      const { GET } = await import('./route');
+      const p = GET(get('?since=1&qb=0&qbAck=3'));
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect((await p).status).toBe(204);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

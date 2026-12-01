@@ -105,14 +105,22 @@ describe('the firmware bounds the server respects', () => {
     const wifi = ',"wifi":{"v":4294967295}';
     // Original drive (rev C, 2026-11-19): `origDrive` rides every body to a board that sends origAck.
     const orig = ',"origDrive":{"seq":4294967295,"mode":"auto"}';
-    const worst = Buffer.byteLength(disk + next + display + drive + df1 + xfer + req + wifi + orig + update + nfcWrite + nfcKind, 'utf8');
+    // Quick boot (spec 2026-12-01): `quickBoot` rides every body to a board that sends `qb`. Its title and label are bounded
+    // like `desired`'s, and escaped at their worst (control characters, as nfcWrite's title above).
+    const quickBoot = `,"quickBoot":{"version":4294967295,"sha256":"${'a'.repeat(SHA)}","diskId":"${'q'.repeat(36)}"`
+      + `,"title":${worstTitle},"label":${JSON.stringify('\u0000'.repeat(DC_LABEL_MAX))}}`;
+    const worst = Buffer.byteLength(disk + next + display + drive + df1 + xfer + req + wifi + orig + quickBoot + update + nfcWrite + nfcKind, 'utf8');
     const budget = define('DC_POLL_BODY_BYTES');
-    // Reported rather than just asserted, so a future reader sees the margin
-    // instead of rediscovering it.
-    expect(worst, `worst-case body ${worst} bytes against a ${budget}-byte buffer`)
-      .toBeLessThan(budget);
     // A board before 1.12.0 sends no df1Ack and is never sent `df1`: its worst case must still fit ITS buffer.
-    expect(worst - Buffer.byteLength(df1 + xfer + req + wifi + orig, 'utf8'), 'a 1.11 board keeps its 1,536-byte buffer').toBeLessThan(1536);
+    expect(worst - Buffer.byteLength(df1 + xfer + req + wifi + orig + quickBoot, 'utf8'), 'a 1.11 board keeps its 1,536-byte buffer').toBeLessThan(1536);
+    // A board before quick boot sends no `qb` and is never sent `quickBoot`: it keeps its buffer.
+    const withoutQb = worst - Buffer.byteLength(quickBoot, 'utf8');
+    expect(withoutQb, `without quickBoot ${withoutQb} bytes against a ${budget}-byte buffer`).toBeLessThan(budget);
+    // Reported rather than just asserted, so a future reader sees the margin
+    // instead of rediscovering it. With quickBoot the worst case is 2,309 bytes: quick-boot firmware has to raise
+    // DC_POLL_BODY_BYTES past it (the 1,792 of fw 1.25 does not hold it).
+    expect(worst, `worst-case body ${worst} bytes against a ${budget}-byte buffer (quick boot firmware must raise DC_POLL_BODY_BYTES)`)
+      .toBeLessThan(budget);
   });
 
   // Review Focus 4: 1.14.0 and 1.15.0 copy `xfer` into a 48-byte buffer (dc_take_xfer's `static char obj[48]`), and

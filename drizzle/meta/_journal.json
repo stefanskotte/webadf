@@ -470,6 +470,13 @@
       "when": 1796032786892,
       "tag": "0066_amiga_link",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796158767806,
+      "tag": "0067_quick_boot",
+      "breakpoints": true
     }
   ]
 }
