@@ -4541,6 +4541,43 @@ static void the_worst_case_poll_with_quick_boot_is_sent_whole(void) {
     CHECK(strstr(fake_last_request(), tok) != NULL && strstr(fake_last_request(), hdr) != NULL, "token and host too");
 }
 
+// Review F7: a tap can be a power-on's first request (main.c sends taps first), so it carries the poll's quick boot
+// parameters -- the server adopts the slot's disk there too, before the tap's own mount.
+static void quick_boot_params_ride_the_tap(void) {
+    boot(); dc_set_qb(&c, QA); dc_set_qb_boot(&c, 812); dc_set_boot(&c, 0x1a2b3c4du, false);
+    push_ok_json("{\"outcome\":\"mounting\"}");
+    CHECK_EQ_INT(dc_tap(&c, NFC_ID, NULL, 0), DC_TAP_MOUNTING);
+    CHECK(strstr(fake_last_request(), "POST /api/device/tap?qb=" QA "&qbAck=0&qbOn=1&qbT=812.0&boot=1a2b3c4d HTTP/1.1")
+          != NULL, "qb, qbAck, qbOn, qbT, then the boot, as on the poll");
+    uint32_t no = 0, count = 0;
+    dc_set_qb_first(&c, 1490);
+    push_ok_json("{\"outcome\":\"mounting\",\"diskNo\":2,\"diskCount\":3}");
+    dc_tap_next(&c, &no, &count, NULL, 0);
+    CHECK(strstr(fake_last_request(), "POST /api/device/tap?qb=" QA "&qbAck=0&qbOn=1&qbT=812.1490&boot=1a2b3c4d HTTP/1.1")
+          != NULL, "so does Next disk");
+    // An empty slot, no boot id: the quick boot parameters alone.
+    boot(); dc_set_qb(&c, "");
+    push_ok_json("{\"outcome\":\"mounting\"}");
+    dc_tap(&c, NFC_ID, NULL, 0);
+    CHECK(strstr(fake_last_request(), "POST /api/device/tap?qb=0&qbAck=0 HTTP/1.1") != NULL, "qb=0 alone");
+    // The widest: every number at its widest, an update boot -- whole, with the longest host and token.
+    static char host[64], hdr[72], tok[128];
+    memset(host, 'h', 63); host[63] = '\0';
+    memset(tok, 't', 127); tok[127] = '\0';
+    snprintf(hdr, sizeof hdr, "%s:65535", host);
+    fake_reset(); fake_set_clock(0);
+    dc_init(&c, fake_transport(), fake_clock_ms, host, tok);
+    dc_set_server(&c, 65535, hdr);
+    dc_set_qb(&c, QA); c.qb_ack = 4294967295u;
+    dc_set_qb_boot(&c, 4294967295u); dc_set_qb_first(&c, 4294967295u);
+    dc_set_boot(&c, 0xffffffffu, true);
+    push_ok_json("{\"outcome\":\"mounting\"}");
+    CHECK_EQ_INT(dc_tap(&c, NFC_ID, NULL, 0), DC_TAP_MOUNTING);
+    CHECK(strstr(fake_last_request(), "POST /api/device/tap?qb=" QA "&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295"
+                 "&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL, "the widest tap path, whole");
+    CHECK(strstr(fake_last_request(), tok) != NULL && strstr(fake_last_request(), hdr) != NULL, "token and host too");
+}
+
 static uint8_t qbf_got[64]; static int qbf_n;
 static void qbf_sink(void *ctx, const uint8_t *b, int n) { (void)ctx; memcpy(qbf_got + qbf_n, b, (size_t)n); qbf_n += n; }
 static bool qbf_stop_now(void *ctx) { (void)ctx; return true; }
@@ -4802,6 +4839,7 @@ int main(void) {
     RUN(quick_boot_worst_object_fits);
     RUN(the_worst_case_poll_with_quick_boot_is_sent_whole);
     RUN(quick_boot_fetch_streams_the_container);
+    RUN(quick_boot_params_ride_the_tap);
 
     // Last, so nothing below can touch it. Anything added after this line and
     // reaching image_parse_feed() writes to freed memory.

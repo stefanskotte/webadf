@@ -49,6 +49,8 @@
 // 69-byte Host (a 63-character override and :65535), a 127-character token (TOKEN_STORE_MAX_LEN) -- to 528, past 512.
 // &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 adds 118: path 377, request 646, so 672.
 #define DC_POLL_REQ_BYTES 672
+// Quick boot's parameters (dc_qb_params): qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 is 117.
+#define DC_QB_PARAMS_MAX 117
 // One path buffer for the leaf requests that build a path from an argument -- the image fetch, the firmware fetch,
 // a send chunk, a send's done -- which never nest (each builds its request, exchanges, returns; none calls another,
 // and nothing on another core calls any). It was one static each, 4 x 448 B; sharing it is what keeps .bss from
@@ -1318,6 +1320,23 @@ static void dc_take_quick_boot(device_client_t *c, char *json) {
     json_str(obj, "label", c->qb_label, sizeof c->qb_label);
 }
 
+// "qb=<64 hex>|0&qbAck=N[&qbOn=1&qbT=<ready>.<first>]" once dc_set_qb has been called, "" otherwise. qb is the slot as
+// it is right now (0 = empty), qbAck the last quickBoot.version received; qbOn and qbT only on a boot that loaded DF0
+// from the slot, the same on every request of it. The poll and the tap send the same (a tap can be a power-on's first
+// request: the server adopts the slot there too). At most DC_QB_PARAMS_MAX bytes + NUL, written straight into the
+// caller's path (no buffer of its own: .bss); `sep` goes first when anything is written. Returns the bytes written.
+static int dc_qb_params(const device_client_t *c, char *out, size_t cap, const char *sep) {
+    if (cap == 0) return 0;
+    out[0] = '\0';
+    if (!c->_qb_on) return 0;
+    int n = snprintf(out, cap, "%sqb=%s&qbAck=%lu", sep, c->_qb_slot[0] ? c->_qb_slot : "0", (unsigned long)c->qb_ack);
+    if (c->_qb_boot && n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "&qbOn=1&qbT=%lu.%lu", (unsigned long)c->_qb_ready_ms,
+                      (unsigned long)c->_qb_first_ms);
+    if (n < 0) return 0;
+    return (size_t)n >= cap ? (int)cap - 1 : n;   // cut short (never, at the sizes the callers give): what is there
+}
+
 void dc_set_qb(device_client_t *c, const char *slot_sha256) {
     c->_qb_on = true;
     snprintf(c->_qb_slot, sizeof c->_qb_slot, "%s", slot_sha256 ? slot_sha256 : "");
@@ -2430,18 +2449,10 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     const uint32_t wifi_ack_sent = c->wifi_seen ? c->wifi_version : c->_wifi_ack;
     if (c->_wifi_on && plen > 0 && plen < (int)sizeof path)
         snprintf(path + plen, sizeof path - (size_t)plen, "&wifiAck=%lu", (unsigned long)wifi_ack_sent);
-    // Quick boot (spec 2026-12-01, "Protocol"): on EVERY poll once dc_set_qb has been called. qb is the slot as it is
-    // right now (0 = empty), qbAck the last quickBoot.version received; qbOn and qbT only on a boot that loaded DF0
-    // from the slot, the same on every request of it. Before the boot parameters, which stay last.
+    // Quick boot (spec 2026-12-01, "Protocol"): on EVERY poll once dc_set_qb has been called (dc_qb_params). Before
+    // the boot parameters, which stay last.
     plen = (int)strnlen(path, sizeof path);
-    if (c->_qb_on && plen > 0 && plen < (int)sizeof path) {
-        snprintf(path + plen, sizeof path - (size_t)plen, "&qb=%s&qbAck=%lu", c->_qb_slot[0] ? c->_qb_slot : "0",
-                 (unsigned long)c->qb_ack);
-        plen = (int)strnlen(path, sizeof path);
-        if (c->_qb_boot && plen < (int)sizeof path)
-            snprintf(path + plen, sizeof path - (size_t)plen, "&qbOn=1&qbT=%lu.%lu", (unsigned long)c->_qb_ready_ms,
-                     (unsigned long)c->_qb_first_ms);
-    }
+    if (plen > 0 && plen < (int)sizeof path) dc_qb_params(c, path + plen, sizeof path - (size_t)plen, "&");
     // Disk at startup (dc_set_boot): last, so every older parameter keeps its place.
     static char bootp[24];   // static: see the STACK note above
     dc_boot_params(c, bootp);
@@ -2665,12 +2676,17 @@ bool dc_net_owed(const device_client_t *c) {
 
 // The tap path, naming the boot (dc_set_boot): a tag tapped at the Kickstart screen goes out before the boot's first
 // poll, and the server must hear of the boot first, or "No disk at startup" would empty DF0 after the tap mounted it.
+// Quick boot's parameters ride it too, as on the poll (dc_qb_params): such a tap must also adopt the slot's disk.
 static const char *dc_tap_path(const device_client_t *c) {
-    static char path[48];   // "/api/device/tap?boot=ffffffff&ota=1" is 35
+    // "/api/device/tap?" 16 + qb's DC_QB_PARAMS_MAX (117) + "&" + "boot=ffffffff&ota=1" 19 = 153
+    static char path[160];
     static char bootp[24];  // static: see the STACK note above
+    _Static_assert(sizeof DC_TAP_PATH - 1 + 1 + DC_QB_PARAMS_MAX + 1 + 19 < 160, "the widest tap path fits");
     dc_boot_params(c, bootp);
-    if (!bootp[0]) return DC_TAP_PATH;
-    snprintf(path, sizeof path, "%s?%s", DC_TAP_PATH, bootp);
+    int n = snprintf(path, sizeof path, "%s?", DC_TAP_PATH);
+    n += dc_qb_params(c, path + n, sizeof path - (size_t)n, "");
+    if (bootp[0]) snprintf(path + n, sizeof path - (size_t)n, "%s%s", path[n - 1] == '?' ? "" : "&", bootp);
+    else if (path[n - 1] == '?') return DC_TAP_PATH;
     return path;
 }
 
