@@ -16,6 +16,7 @@ import { asOrigDriveMode, type OrigDriveMode } from '@/lib/orig-drive';
 import { netNextRearm, netNextRearmCandidate } from '@/lib/paulanet-disk';
 import { bootPatch } from '@/lib/boot-disk-store';
 import type { BootReport } from '@/lib/boot-disk';
+import type { QuickBootReport } from '@/lib/quick-boot';
 
 export interface DesiredDisk {
   sha256: string;
@@ -179,6 +180,8 @@ export interface PollTick {
   origDrive: OrigDriveMode;
   /** The ROM job queue's cursor (bumped on every job insert): wakes the hold of a board that sent ?romAck=. */
   romJobVersion: number;
+  /** The quick boot cursor (spec 2026-12-01): compared against the board's ?qbAck=. */
+  quickBootVersion: number;
   /** The Amiga's last address (R17): sent as xfer.ip. */
   netAmigaIpLast: string | null;
   /** The other board on the same Amiga (amiga-link.ts), or null. */
@@ -214,6 +217,7 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
       reqVersion: devices.reqVersion,
       wifiSeq: devices.wifiSeq,
       romJobVersion: devices.romJobVersion,
+      quickBootVersion: devices.quickBootVersion,
       origDriveVersion: devices.origDriveVersion,
       origDrive: devices.origDrive,
       netAmigaIpLast: devices.netAmigaIpLast,
@@ -251,6 +255,9 @@ export async function readDesired(deviceId: string): Promise<DesiredState | null
       // The org's own name for these bytes: the label's fallback (disk-label.ts).
       sourceFilename: entitlements.sourceFilename,
       writeProtected: disks.writeProtected,
+      // Quick boot (spec 2026-12-01, ruling 3): DF0 holds the disk the board loaded from its slot at this power-on --
+      // read-only whatever the disk row says. The board forces WPROT for it too; this keeps the body truthful.
+      quickBootLock: sql<boolean>`coalesce(${devices.quickBootOn} and ${devices.desiredSha256} = ${devices.quickBootSha256}, false)`,
       // Derived, not stored — games has no disk_count column. Matches how
       // src/lib/queries.ts:17 counts it for the library grid.
       diskCount: sql<number>`(
@@ -312,7 +319,7 @@ export async function readDesired(deviceId: string): Promise<DesiredState | null
       // A disk row that has gone missing is not a licence to allow writes.
       // HD follows the row like DD (HD writes spec §5.3); a board on 1.4.1
       // still holds WPROT for HD itself until it updates (§5.4).
-      writeProtected: r.writeProtected ?? true,
+      writeProtected: (r.writeProtected ?? true) || r.quickBootLock === true,
     },
   };
 }
@@ -674,11 +681,20 @@ export async function recordStatus(
  * every ~25 s, so a device polling happily whose status POST is failing must
  * still read as recently seen, not as vanished hardware.
  */
-export async function touchLastSeen(deviceId: string, boot?: BootReport | null): Promise<void> {
+export async function touchLastSeen(
+  deviceId: string, boot?: BootReport | null, qb?: QuickBootReport | null,
+): Promise<void> {
   // Disk at startup: the boot rides this same write (bootPatch) -- still one statement per poll -- and lands
   // before the hold's first tick reads the desired disk.
+  // Quick boot (spec 2026-12-01): what the slot holds, whether DF0 came from it, and the bench timing ride it too. A
+  // poll without `qb` comes from firmware that cannot hold one (or rolled back): not capable. A malformed `qb` is
+  // ignored by parseQuickBoot (null) -- but the route passes undefined for an absent one and null for a malformed one,
+  // so only an absent `qb` clears the capability.
+  const quick: PgUpdateSetSource<typeof devices> = qb
+    ? { quickBootReported: qb.slot, quickBootOn: qb.on, quickBootTiming: qb.timing }
+    : qb === undefined ? { quickBootReported: null, quickBootOn: false } : {};
   await getDb().update(devices)
-    .set({ lastSeenAt: new Date(), ...(boot ? bootPatch(boot) : {}) })
+    .set({ lastSeenAt: new Date(), ...quick, ...(boot ? bootPatch(boot, qb) : {}) })
     .where(eq(devices.id, deviceId));
 }
 

@@ -11,6 +11,7 @@ import { atomic } from '@/db/atomic';
 import { getDb } from '@/db';
 import { games, disks, entitlements } from '@/db/schema/catalog';
 import { devices } from '@/db/schema/devices';
+import { clearQuickBootHolders } from '@/lib/quick-boot-store';
 import { diskVersions, diskWriteSessions } from '@/db/schema/disk-history';
 import { planBulkDelete, type KeptTitle, type PlanGame } from '@/lib/bulk-delete-plan';
 import { asDriveBase } from '@/lib/drive-numbers';
@@ -66,6 +67,8 @@ async function ejectHolders(orgId: string, diskIds: string[], shas: string[]): P
   // DF1 any disk (spec 2026-10-14 §3.2, plan ruling 2): a board holding one of these disks in DF1 lets go of it,
   // with its cursor moved. The FK's ON DELETE SET NULL would clear the column after the delete and tell no board.
   const df1 = await ejectDf1Holders(orgId, diskIds);
+  // Quick boot (spec 2026-12-01): a board whose slot should hold one of these disks empties it, its cursor moved.
+  await clearQuickBootHolders(orgId, diskIds);
   return [...new Set([...all.values(), ...df1])];
 }
 

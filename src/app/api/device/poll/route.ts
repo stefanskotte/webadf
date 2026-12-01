@@ -15,6 +15,8 @@ import { PAULANET_NEXT, driverDiskFor, netApplied, netKeepsDriverDisk } from '@/
 import { servedDriverDisk } from '@/lib/driver-disk-store';
 import { diskStore } from '@/lib/storage';
 import { parseBoot } from '@/lib/boot-disk';
+import { parseQuickBoot } from '@/lib/quick-boot';
+import { readQuickBootForPoll } from '@/lib/quick-boot-store';
 import { nextRomJob, ROM_BOOT_RE } from '@/lib/rom/jobs';
 import { buildRomJob } from '@/lib/rom/job-wire';
 import type { RomJobKind } from '@/lib/rom/types';
@@ -58,7 +60,17 @@ export async function GET(request: Request) {
   //
   // Disk at startup (boot-disk.ts): the boot the board names rides the same write, before the first tick below, so
   // on "No disk" the first poll of a power-up already finds DF0 emptied and answers with no disk.
-  await touchLastSeen(device.deviceId, parseBoot(new URL(request.url).searchParams));
+  //
+  // Quick boot (spec 2026-12-01, THE CONTRACT): ?qb= (what the slot holds; its presence is the capability), ?qbAck= (the
+  // cursor), ?qbOn=1 (DF0 came from the slot at this power-on), ?qbT= (bench timing). Recorded in the same write; a
+  // fresh boot from the slot makes the quick boot disk the desired DF0 there (bootPatch). Absent `qb` (undefined) clears
+  // the capability; a malformed one (null) is ignored -- nothing about the slot is guessed.
+  const params = new URL(request.url).searchParams;
+  const qb = params.has('qb') ? parseQuickBoot(params) : undefined;
+  await touchLastSeen(device.deviceId, parseBoot(params), qb);
+  // The hold wakes when quick_boot_version != qbAck, and only then (never on qb differing from what is wanted: a board
+  // that cannot store yet would spin). INEQUALITY, the displayAck rule: a re-paired board's higher ack is reset too.
+  const qbAck = qb ? qb.ack : null;
 
   const sinceRaw = new URL(request.url).searchParams.get('since') ?? '0';
   // parseInt('1abc') is 1 -- a numeric-prefixed garbage value would parse to a
@@ -260,6 +272,7 @@ export async function GET(request: Request) {
     const reqMoved = reqAck !== null && tick.reqVersion !== reqAck;
     // INEQUALITY, as above: the board fetches GET /api/device/wifi when wifi.v moves past what it handled.
     const wifiMoved = wifiAck !== null && tick.wifiSeq !== wifiAck;
+    const qbMoved = qbAck !== null && tick.quickBootVersion !== qbAck;
 
     // Network mode (spec 2026-10-12 §2, pre-flight I2): the driver disk goes out as `next` only once the
     // board has REPORTED running Network for the current setting -- never on the choice alone, which would
@@ -288,7 +301,7 @@ export async function GET(request: Request) {
     // device echoes it back as mountedVersion and the server reads that for an
     // upload's not_mounted/behind verdict (HANDOFF 4g), so bumping it could
     // strand an Amiga write that was mid-session. See spec 4.2.
-    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || romJob !== null) {
+    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || qbMoved || romJob !== null) {
       const state = await readDesired(device.deviceId);
       if (!state) return notFound();
       // Multi-disk spec §3.3 / plan R1: the disk the board should preload.
@@ -331,6 +344,9 @@ export async function GET(request: Request) {
       // nfcMoved above.
       const nfcRow = nfcMoved ? await readNfcWriteRow(device.deviceId) : null;
       const nfc = nfcRow && nfcAck !== null ? nfcWriteForPoll(nfcRow, nfcAck, new Date()) : null;
+      // Quick boot: on EVERY body to a board that sent a valid `qb`, not only one woken by the cursor -- the board acts on
+      // the state in every body. Read here, on delivery only.
+      const quickBoot = qb ? await readQuickBootForPoll(device.deviceId) : null;
       return Response.json(
         // `instructionVersion` is ALWAYS present, `update` only when there is
         // one. That asymmetry is the point: a cancellation moves the cursor
@@ -391,6 +407,8 @@ export async function GET(request: Request) {
           // The Wi-Fi instruction cursor: on every body to a board that sent wifiAck. Only the cursor -- the
           // instruction (a name) does not fit the board's poll buffer (device-limits.test.ts).
           ...(wifiAck !== null ? { wifi: { v: tick.wifiSeq } } : {}),
+          // Quick boot (spec 2026-12-01): {version, sha256 | null, diskId, title, label}, title and label bounded.
+          ...(quickBoot ? { quickBoot } : {}),
           // The job a ROM board should do next (one at a time); the key is absent when none waits.
           ...(romJob ? { romJob: buildRomJob(romJob) } : {}),
           ...(nfc

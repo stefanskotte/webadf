@@ -15,6 +15,7 @@ import { HelpTip } from '@/components/help/help-tip';
 import { DeviceAlias } from './device-alias';
 import { DriveFront } from './drive-front';
 import { DriveBox } from './drive-box';
+import { QuickBootRow } from './quick-boot-row';
 import { TransferBox } from './transfer-box';
 import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
@@ -248,6 +249,12 @@ export function DeviceCard(
       {!rom && (<>
       <div className="mx-3 mb-3">
         <DriveBox device={device} state={state} next={next ?? null} preload={preload} />
+      </div>
+
+      {/* Quick boot (spec 2026-12-01): the disk the board keeps in its flash for every power-on. Absent for a board
+          whose firmware cannot hold one. */}
+      <div className="mx-3 mb-3 empty:hidden">
+        <QuickBootRow device={device} />
       </div>
 
       <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />

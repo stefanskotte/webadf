@@ -1,9 +1,10 @@
 import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
-import { disks, entitlements } from '@/db/schema/catalog';
+import { entitlements } from '@/db/schema/catalog';
 import { devices } from '@/db/schema/devices';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { diskStore } from '@/lib/storage';
+import { imageFormatsFor } from '@/lib/image-formats';
 import { encodeDisk, writeWfad } from '@/lib/adfmfm';
 import { isHdAdf } from '@/lib/disk-format';
 import { HD_UNSUPPORTED } from '@/lib/hd-messages';
@@ -51,10 +52,9 @@ export async function GET(
   // Which conversion these bytes need is a property of the disk row, never
   // of the bytes' size (spec D2). Scoped to this device's org, like the
   // entitlement above.
-  const formats = await getDb()
-    .select({ imageFormat: disks.imageFormat, sizeBytes: disks.sizeBytes })
-    .from(disks)
-    .where(and(eq(disks.orgId, device.orgId), eq(disks.sha256, sha256)));
+  // Also an EARLIER version of a disk (disk_versions.image_sha256): a quick boot disk is pinned at the version it was set
+  // at (spec 2026-12-01), and once the disk moves on no disks row names those bytes -- an HD one would be encoded as DD.
+  const formats = await imageFormatsFor(device.orgId, sha256);
   const isHfe = formats.some((r) => r.imageFormat === 'hfe');
   // HD is a property of the row as well (format + size, isHdAdf), never
   // sniffed from the bytes. An HD disk goes out as WFAD: the ADF itself, which

@@ -101,3 +101,31 @@ export async function requestEjectDf1(deviceId: string, name = 'DF1'): Promise<b
   toast.success(`Eject ${name} requested`);
   return true;
 }
+
+/**
+ * Quick boot (spec 2026-12-01): POST /api/devices/[id]/quick-boot {op: 'set' | 'update'}, or DELETE for 'remove'. The
+ * board learns of it at its next poll and stores (or erases) the slot itself; the card's row says when it has.
+ */
+export async function requestQuickBoot(deviceId: string, op: 'set' | 'update' | 'remove'): Promise<boolean> {
+  let res: Response;
+  try {
+    res = op === 'remove'
+      ? await fetch(`/api/devices/${deviceId}/quick-boot`, { method: 'DELETE' })
+      : await fetch(`/api/devices/${deviceId}/quick-boot`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op }),
+      });
+  } catch {
+    toast.error('Could not reach the server', { description: 'Check your connection and try again.' });
+    return false;
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { reason?: unknown } | null;
+    const what = op === 'set' ? 'set the quick boot disk' : op === 'update' ? 'update the quick boot disk' : 'remove the quick boot disk';
+    toast.error(`Could not ${what}`, {
+      description: typeof body?.reason === 'string' ? body.reason : `The server answered ${res.status}.`,
+    });
+    return false;
+  }
+  toast.success(op === 'set' ? 'Quick boot disk set' : op === 'update' ? 'Quick boot disk updated' : 'Quick boot disk removed');
+  return true;
+}

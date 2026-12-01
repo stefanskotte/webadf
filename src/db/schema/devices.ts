@@ -229,6 +229,27 @@ export const devices = pgTable('devices', {
   /** The boot before it: a late request carrying it is ignored, never taken for a new boot. Null = none yet. */
   prevBootId: text('prev_boot_id'),
 
+  // --- Quick boot (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md, migration 0067; src/lib/quick-boot*.ts) ---
+  /**
+   * What the board's flash slot should hold: one disk, pinned at one version, in DF0 at every power-on (read-only).
+   * All four null = the slot is empty. Set / Update / Remove on the device card; never filled by an ordinary mount.
+   * The sha joins runBlobGc's reference list: a board may still have to fetch it.
+   */
+  quickBootSha256: text('quick_boot_sha256'),
+  quickBootDiskId: text('quick_boot_disk_id'),
+  quickBootGameId: text('quick_boot_game_id'),
+  quickBootDiskNo: integer('quick_boot_disk_no'),
+  /** The disk_versions seq pinned (0 = the disk before any history). */
+  quickBootDiskVersion: integer('quick_boot_disk_version'),
+  /** The CURSOR: +1 on every set, update or remove. The poll carries it as quickBoot.version; the board echoes ?qbAck=. */
+  quickBootVersion: integer('quick_boot_version').notNull().default(0),
+  /** The board's last ?qb=: the sha its slot holds, '' = empty, null = never sent (not capable). */
+  quickBootReported: text('quick_boot_reported'),
+  /** The last poll had ?qbOn=1: DF0 came from the slot at this power-on. */
+  quickBootOn: boolean('quick_boot_on').notNull().default(false),
+  /** The last ?qbT= (<ready>.<first> ms from reset), for the bench; null when the boot did not use the slot. */
+  quickBootTiming: text('quick_boot_timing'),
+
   // --- DF1 any disk (spec docs/superpowers/specs/2026-10-14-df1-any-disk-design.md §4.1) ---
   /**
    * The disk the user mounted into DF1 (a "pick"); null = DF1 follows the set. Text, like disks.id (plan ruling 1).
