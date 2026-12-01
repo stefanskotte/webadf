@@ -134,13 +134,13 @@ const char *qb_slot_name(qb_slot_t s) {
     return "?";
 }
 
-static qb_slot_t header_of(const uint8_t *region, qb_header_t *h) {
+qb_slot_t qb_slot_header(const uint8_t *region, qb_header_t *h) {
     if (qb_header_blank(region)) return QB_SLOT_EMPTY;
     return qb_header_decode(region, h) ? QB_SLOT_OK : QB_SLOT_BAD_HEADER;
 }
 
 qb_slot_t qb_slot_check(const uint8_t *region, qb_header_t *h) {
-    const qb_slot_t hs = header_of(region, h);
+    const qb_slot_t hs = qb_slot_header(region, h);
     if (hs != QB_SLOT_OK) return hs;
     static sha256_t s;   // static: ~110 bytes, off core1's 2 KB stack
     uint8_t d[32];
@@ -150,8 +150,16 @@ qb_slot_t qb_slot_check(const uint8_t *region, qb_header_t *h) {
     return memcmp(d, h->body_sha256, 32) == 0 ? QB_SLOT_OK : QB_SLOT_BAD_BODY;
 }
 
+qb_slot_t qb_slot_now(const uint8_t *region, char hex[65]) {
+    static qb_header_t h;   // static: ~250 bytes, off core1's stack
+    const qb_slot_t st = qb_slot_check(region, &h);
+    if (st == QB_SLOT_OK) sha256_hex(h.sha256, hex);
+    else hex[0] = '\0';
+    return st;
+}
+
 qb_slot_t qb_boot_load(const uint8_t *region, int slot, qb_header_t *h) {
-    const qb_slot_t hs = header_of(region, h);
+    const qb_slot_t hs = qb_slot_header(region, h);
     if (hs != QB_SLOT_OK) return hs;
     // One pass, hash and parse together: the body is read from flash once (2.2 MB at most), not twice.
     static sha256_t s;
@@ -203,6 +211,10 @@ void qb_retry_fail(qb_retry_t *r, const char *sha, bool sha_failure, bool perman
     }
     if (sha_failure && ++r->sha_fails >= QB_SHA_FAILS_MAX) r->blocked = true;
     if (permanent) r->blocked = true;
+    qb_retry_backoff(r, now);
+}
+
+void qb_retry_backoff(qb_retry_t *r, uint32_t now) {
     r->backoff_ms = r->backoff_ms == 0 ? QB_RETRY_FLOOR_MS
                   : (r->backoff_ms > QB_RETRY_CAP_MS / 2u ? QB_RETRY_CAP_MS : r->backoff_ms * 2u);
     r->retry_at = now + r->backoff_ms;
@@ -239,31 +251,35 @@ void qb_xfer_start(qb_xfer_t *x, bool erase_only) {
 
 qb_op_t qb_writer_next(const qb_xfer_t *x, uint32_t stage_bytes, uint32_t *sector, uint32_t *n) {
     if (!x->active || x->cancel || x->op_failed) return QB_OP_NONE;
-    // The header goes FIRST (spec: "erased first"): from here a power cut leaves an empty slot, never a half one.
-    if (!x->hdr_erased) return QB_OP_ERASE_HEADER;
-    if (x->erase_only) return QB_OP_NONE;
+    // An erase job is the header sector and nothing else.
+    if (x->erase_only) return x->hdr_erased ? QB_OP_NONE : QB_OP_ERASE_HEADER;
     const uint8_t fetch = x->fetch;
     const uint32_t got = x->got, written = x->written;
     if (fetch == QB_FETCH_FAILED) return QB_OP_NONE;
+    bool write = false;
     if (fetch == QB_FETCH_RUNNING) {
         // Only when the ring runs short, and only a whole sector.
         const uint32_t margin = stage_bytes > QB_EARLY_MARGIN ? QB_EARLY_MARGIN : stage_bytes / 2u;
         if (got - written >= QB_SECTOR_BYTES && got - written > stage_bytes - margin) {
             *sector = written / QB_SECTOR_BYTES;
             *n = QB_SECTOR_BYTES;
-            return QB_OP_WRITE_SECTOR;
+            write = true;
         }
-        return QB_OP_NONE;
+    } else {
+        const uint32_t len = x->len;
+        if (written < len) {
+            *sector = written / QB_SECTOR_BYTES;
+            *n = len - written < QB_SECTOR_BYTES ? len - written : QB_SECTOR_BYTES;
+            write = true;
+        } else if (x->hdr_ready && !x->hdr_written) {
+            // The header LAST, and only once core1 has read the body back and vouched for it (hdr_ready).
+            return QB_OP_PROGRAM_HEADER;
+        }
     }
-    const uint32_t len = x->len;
-    if (written < len) {
-        *sector = written / QB_SECTOR_BYTES;
-        *n = len - written < QB_SECTOR_BYTES ? len - written : QB_SECTOR_BYTES;
-        return QB_OP_WRITE_SECTOR;
-    }
-    // The header LAST, and only once core1 has read the body back and vouched for it (hdr_ready).
-    if (x->hdr_ready && !x->hdr_written) return QB_OP_PROGRAM_HEADER;
-    return QB_OP_NONE;
+    if (!write) return QB_OP_NONE;
+    // The header is erased just before the FIRST body sector, not before (qb_op_t's note): from here a power cut
+    // leaves an empty slot, never a half one -- and until here the old disk is still the slot's.
+    return x->hdr_erased ? QB_OP_WRITE_SECTOR : QB_OP_ERASE_HEADER;
 }
 
 uint32_t qb_ring_room(const qb_xfer_t *x, uint32_t stage_bytes) {
@@ -271,12 +287,50 @@ uint32_t qb_ring_room(const qb_xfer_t *x, uint32_t stage_bytes) {
     return used >= stage_bytes ? 0u : stage_bytes - used;
 }
 
-bool qb_core1_due(const qb_xfer_t *x) {
-    if (!x->active || x->cancel) return false;
-    if (x->op_failed) return true;
-    if (x->erase_only) return x->hdr_erased;
-    if (x->hdr_written) return true;
-    return x->fetch == QB_FETCH_DONE && x->written >= x->len && !x->hdr_ready;
+qb_due_t qb_core1_pending(const qb_xfer_t *x) {
+    if (!x->active || x->cancel) return QB_DUE_NONE;
+    if (x->op_failed) return QB_DUE_FAILED;
+    if (x->erase_only) return x->hdr_erased ? QB_DUE_ERASED : QB_DUE_NONE;
+    if (x->hdr_written) return QB_DUE_STORED;
+    if (x->fetch == QB_FETCH_DONE && x->written >= x->len && !x->hdr_ready) return QB_DUE_READBACK;
+    return QB_DUE_NONE;
+}
+
+bool qb_core1_due(const qb_xfer_t *x) { return qb_core1_pending(x) != QB_DUE_NONE; }
+
+// ---- the wait for an idle drive ---------------------------------------------------------------------------------
+static uint32_t progress_mark(const qb_xfer_t *x) {
+    return x->written ^ (x->hdr_erased ? 0x80000000u : 0u) ^ (x->hdr_written ? 0x40000000u : 0u);
+}
+
+void qb_stall_reset(qb_stall_t *s, uint32_t now) {
+    s->mark = 0;
+    s->since = now;
+    s->waiting = false;
+}
+
+bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, uint32_t now) {
+    uint32_t sector, n;
+    // core0 owes an op it can only do with the drive idle. Not while the container is still arriving (the fetch has
+    // its own cap on the ring staying full), and not while core1 itself owes the next step (the read-back).
+    const bool owed = x->active && !x->cancel && (x->erase_only || x->fetch == QB_FETCH_DONE) &&
+                      qb_writer_next(x, stage_bytes, &sector, &n) != QB_OP_NONE;
+    const uint32_t mark = progress_mark(x);
+    if (!owed || !s->waiting || mark != s->mark) {
+        s->mark = mark;
+        s->since = now;
+        s->waiting = owed;
+        return false;
+    }
+    return now - s->since >= QB_IDLE_WAIT_MAX_MS;
+}
+
+bool qb_erase_header_if_needed(bool *erased) {
+    *erased = false;
+    if (qb_header_blank(qb_region())) return true;   // already empty: no erase, no wear
+    if (!qb_flash_erase_header()) return false;
+    *erased = true;
+    return true;
 }
 
 // ---- flash -----------------------------------------------------------------------------------------------------
@@ -332,6 +386,7 @@ bool qb_flash_program_header(const uint8_t page[QB_HEADER_BYTES]) {
 #include <stdlib.h>
 static uint8_t *g_region;
 static bool     g_fail_next;
+static unsigned g_header_erases;
 
 static void ensure(void) {
     if (!g_region) { g_region = malloc(QB_REGION_BYTES); memset(g_region, 0xFF, QB_REGION_BYTES); }
@@ -340,13 +395,15 @@ static bool failing(void) { bool f = g_fail_next; g_fail_next = false; return f;
 
 const uint8_t *qb_region(void) { ensure(); return g_region; }
 uint8_t *qb_flash_test_region(void) { ensure(); return g_region; }
-void qb_flash_test_reset(void) { ensure(); memset(g_region, 0xFF, QB_REGION_BYTES); g_fail_next = false; }
+void qb_flash_test_reset(void) { ensure(); memset(g_region, 0xFF, QB_REGION_BYTES); g_fail_next = false; g_header_erases = 0; }
+unsigned qb_flash_test_header_erases(void) { return g_header_erases; }
 void qb_flash_test_fail_next(void) { g_fail_next = true; }
 
 bool qb_flash_erase_header(void) {
     ensure();
     if (failing()) return false;
     memset(g_region, 0xFF, QB_SECTOR_BYTES);
+    g_header_erases++;
     return true;
 }
 

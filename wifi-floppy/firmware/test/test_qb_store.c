@@ -276,10 +276,14 @@ static bool core0_pass(const qb_header_t *old) {
     bool ok = true;
     switch (op) {
     case QB_OP_NONE: return false;
-    case QB_OP_ERASE_HEADER:
-        ok = qb_flash_erase_header();
+    case QB_OP_ERASE_HEADER: {
+        CHECK(X.fetch == QB_FETCH_DONE || X.got - X.written >= QB_SECTOR_BYTES,
+              "the header is erased only when a body sector is about to be written");
+        bool erased;
+        ok = qb_erase_header_if_needed(&erased);
         if (ok) X.hdr_erased = true;
         break;
+    }
     case QB_OP_WRITE_SECTOR:
         CHECK(X.hdr_erased, "no body sector before the header is erased");
         CHECK(sector * QB_SECTOR_BYTES == X.written, "sectors in order");
@@ -327,9 +331,18 @@ static qb_slot_t run_job(uint32_t chunk, int idle_every, const qb_header_t *old,
             X.got = fed;
             if (fed == img_len) { X.len = img_len; X.fetch = QB_FETCH_DONE; }
         }
-        // core1: the check and the header, when due
+        // core1: the check and the header, when due. F1: a wake (qb_core1_due) always names a step for core1, and
+        // the step clears it -- a wake nothing clears would cut every long poll short for good.
         if (qb_core1_due(&X)) {
-            if (X.op_failed || X.hdr_written) break;
+            const qb_due_t due = qb_core1_pending(&X);
+            CHECK(due != QB_DUE_NONE, "a wake names a step");
+            if (X.op_failed || X.hdr_written) {
+                CHECK(due == QB_DUE_FAILED || due == QB_DUE_STORED, "the end of a job");
+                X.cancel = true;   // qb_job_end
+                CHECK(!qb_core1_due(&X), "ending the job clears the wake");
+                break;
+            }
+            CHECK_EQ_INT(due, QB_DUE_READBACK);
             uint8_t d[32];
             if (corrupt_readback) qb_flash_test_region()[QB_SECTOR_BYTES + 77] ^= 1;
             digest(qb_region() + QB_SECTOR_BYTES, X.len, d);
@@ -343,6 +356,14 @@ static qb_slot_t run_job(uint32_t chunk, int idle_every, const qb_header_t *old,
             memcpy(h.body_sha256, d, 32);
             qb_header_encode(&h, X.hdr_page);
             X.hdr_ready = true;
+            CHECK(!qb_core1_due(&X), "the read-back step clears the wake (core0 owns the header now)");
+        }
+        // The old disk stays the slot's until a body sector is about to be written (F3): the whole fetch of a
+        // container that fits the ring, and a fetch that fails, never erase it.
+        if (old && X.fetch == QB_FETCH_RUNNING && img_len <= stage_bytes) {
+            qb_header_t now;
+            CHECK(qb_slot_check(qb_region(), &now) == QB_SLOT_OK && memcmp(now.sha256, old->sha256, 32) == 0,
+                  "the old disk is still bootable while the new one arrives");
         }
         // core0
         if (step % idle_every == 0) core0_pass(old);
@@ -390,9 +411,12 @@ static void a_job_stores_the_disk_with_a_safe_state_after_every_op(void) {
     ops = 0;
     memset(&X, 0, sizeof X);
     qb_xfer_start(&X, false);
+    memcpy(stage, img, img_len);
+    X.got = X.len = img_len;
+    X.fetch = QB_FETCH_DONE;
     qb_flash_test_fail_next();
     core0_pass(&old);
-    CHECK(X.op_failed && qb_core1_due(&X), "the failure is core1's to see");
+    CHECK(X.op_failed && qb_core1_due(&X) && qb_core1_pending(&X) == QB_DUE_FAILED, "the failure is core1's to see");
     uint32_t s, n;
     CHECK_EQ_INT(qb_writer_next(&X, stage_bytes, &s, &n), QB_OP_NONE);
     free(stage);
@@ -408,16 +432,147 @@ static void an_erase_job_erases_the_header_only(void) {
     uint32_t s, n;
     CHECK_EQ_INT(qb_writer_next(&X, stage_bytes, &s, &n), QB_OP_ERASE_HEADER);
     CHECK(!qb_core1_due(&X), "nothing for core1 yet");
-    CHECK(qb_flash_erase_header(), "erase");
+    bool erased = false;
+    CHECK(qb_erase_header_if_needed(&erased) && erased, "a full slot is erased");
     X.hdr_erased = true;
     CHECK_EQ_INT(qb_writer_next(&X, stage_bytes, &s, &n), QB_OP_NONE);
-    CHECK(qb_core1_due(&X), "core1 ends it");
+    CHECK(qb_core1_due(&X) && qb_core1_pending(&X) == QB_DUE_ERASED, "core1 ends it");
     CHECK_EQ_INT(qb_slot_check(qb_region(), &got), QB_SLOT_EMPTY);
     CHECK(memcmp(qb_region() + QB_SECTOR_BYTES, img, img_len) == 0, "the body stays (overwritten next time)");
     // A cancelled job asks core0 for nothing more.
     X.cancel = true;
     CHECK_EQ_INT(qb_writer_next(&X, stage_bytes, &s, &n), QB_OP_NONE);
     CHECK(!qb_core1_due(&X), "nor core1");
+    // A second erase finds the header blank: no erase at all (flash wear), and the job ends the same way.
+    const unsigned before = qb_flash_test_header_erases();
+    memset(&X, 0, sizeof X);
+    qb_xfer_start(&X, true);
+    CHECK(qb_erase_header_if_needed(&erased) && !erased, "already blank: skipped");
+    CHECK_EQ_INT(qb_flash_test_header_erases(), before);
+}
+
+// F3: a store whose fetch fails -- a lasting 5xx, a refused container -- never erases anything, retry after retry,
+// and the old disk stays bootable; a store onto a blank slot erases nothing either.
+static void a_failing_fetch_never_erases_the_old_disk(void) {
+    stage_bytes = 2u * 1024u * 1024u;
+    stage = malloc(stage_bytes);
+    build_wfmf(101344, 160);
+    qb_header_t old = make_header(img_len), got;
+    old.sha256[0] = 0x22;
+    store_directly(&old);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        memset(&X, 0, sizeof X);
+        qb_xfer_start(&X, false);
+        // Half the container arrives, then the fetch fails (core1 sets FAILED and ends the job).
+        memcpy(stage, img, img_len / 2);
+        X.got = img_len / 2;
+        for (int i = 0; i < 50; i++) core0_pass(&old);
+        X.fetch = QB_FETCH_FAILED;
+        X.cancel = true;
+        for (int i = 0; i < 50; i++) core0_pass(&old);
+    }
+    CHECK_EQ_INT(qb_flash_test_header_erases(), 0);
+    CHECK(qb_slot_check(qb_region(), &got) == QB_SLOT_OK && memcmp(got.sha256, old.sha256, 32) == 0,
+          "the old disk survives three failed fetches");
+    // Onto a blank slot (the first Set): the store erases nothing, and lands.
+    qb_flash_test_reset();
+    build_wfmf(100001, 160);
+    CHECK_EQ_INT(run_job(4096, 1, NULL, false), QB_SLOT_OK);
+    CHECK_EQ_INT(qb_flash_test_header_erases(), 0);
+    free(stage);
+}
+
+// F3: the wait for an idle drive is capped at QB_IDLE_WAIT_MAX_MS without an op done; any op restarts the count; it
+// counts only while core0 owes an op (not while the container arrives, nor while core1 owes the read-back).
+static void the_wait_for_an_idle_drive_is_capped(void) {
+    qb_stall_t st;
+    memset(&X, 0, sizeof X);
+    qb_xfer_start(&X, false);
+    qb_stall_reset(&st, 0);
+    X.got = 100000;
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, 0), "arriving: no wait");
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, QB_IDLE_WAIT_MAX_MS * 3u), "the fetch has its own cap");
+    X.len = 100000; X.fetch = QB_FETCH_DONE;           // core0 owes the header erase from here
+    const uint32_t t0 = QB_IDLE_WAIT_MAX_MS * 3u;
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0), "the wait starts");
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + QB_IDLE_WAIT_MAX_MS - 1u), "not yet");
+    X.hdr_erased = true;                               // an op was done: the count starts again
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + QB_IDLE_WAIT_MAX_MS), "progress restarts it");
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + 2u * QB_IDLE_WAIT_MAX_MS - 1u), "not yet");
+    CHECK(qb_stall_expired(&st, &X, 2u << 20, t0 + 2u * QB_IDLE_WAIT_MAX_MS), "ten minutes without an op: given up");
+    // core1 owes the read-back: core0 owes nothing, so no wait counts.
+    X.written = X.len;
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + 9u * QB_IDLE_WAIT_MAX_MS), "core1's turn");
+    // An erase job waits from the start.
+    memset(&X, 0, sizeof X);
+    qb_xfer_start(&X, true);
+    qb_stall_reset(&st, 0);
+    CHECK(!qb_stall_expired(&st, &X, 2u << 20, 10), "the wait starts");
+    CHECK(qb_stall_expired(&st, &X, 2u << 20, 10 + QB_IDLE_WAIT_MAX_MS), "an erase is capped too");
+}
+
+// F4: core1 cancels while core0 is already programming the header (it read PROGRAM_HEADER before the cancel). The
+// header lands after core1 let go; re-reading the slot when `active` clears sees it, and the next state erases it.
+static void a_header_programmed_in_a_cancel_race_is_seen_and_erased(void) {
+    stage_bytes = 2u * 1024u * 1024u;
+    stage = malloc(stage_bytes);
+    qb_flash_test_reset();
+    build_wfmf(101344, 160);
+    memset(&X, 0, sizeof X);
+    qb_xfer_start(&X, false);
+    memcpy(stage, img, img_len);
+    X.got = X.len = img_len; X.fetch = QB_FETCH_DONE;
+    uint32_t s, n;
+    while (qb_writer_next(&X, stage_bytes, &s, &n) != QB_OP_PROGRAM_HEADER) {
+        if (!core0_pass(NULL)) {   // core1's read-back
+            qb_header_t h = make_header(img_len);
+            qb_header_encode(&h, X.hdr_page);
+            X.hdr_ready = true;
+        }
+    }
+    // core0 has decided PROGRAM_HEADER; core1 now cancels (Remove arrived), believing the slot empty.
+    X.cancel = true;
+    char slot[65] = "";
+    CHECK(qb_flash_program_header(X.hdr_page), "core0 finishes the op it began");
+    X.hdr_written = true;
+    X.active = false;                                   // core0 lets go
+    CHECK_EQ_INT(qb_slot_now(qb_region(), slot), QB_SLOT_OK);
+    char want[65];
+    qb_header_t h = make_header(img_len);
+    sha256_hex(h.sha256, want);
+    CHECK(strcmp(slot, want) == 0, "the re-read names the disk the race left in the slot");
+    qb_decide_in_t in = { true, "", slot, false, false, "", false, false, true };
+    CHECK_EQ_INT(qb_decide(&in), QB_ACT_ERASE);         // the server wants none: erased on the next state
+    qb_flash_test_region()[0] = 0x00;                   // a header that does not decode reads as nothing
+    CHECK(qb_slot_now(qb_region(), slot) == QB_SLOT_BAD_HEADER && slot[0] == '\0', "bad: reported empty");
+    free(stage);
+}
+
+// F5: an erase that fails backs off without touching the store digest's 3-strike count.
+static void an_erase_failure_keeps_the_digests_count(void) {
+    qb_retry_t r;
+    qb_retry_init(&r);
+    qb_retry_fail(&r, A, true, false, 0);
+    qb_retry_fail(&r, A, true, false, 0);
+    qb_retry_backoff(&r, 100);
+    CHECK(strcmp(r.sha, A) == 0 && r.sha_fails == 2, "the count stays");
+    CHECK(qb_retry_waiting(&r, 100), "and it backs off");
+    qb_retry_fail(&r, A, true, false, 0);
+    CHECK(qb_retry_blocked(&r, A), "the third strike still blocks");
+}
+
+// F2: rev C's power-on reads the header alone; the body is checked later (qb_slot_now on core1).
+static void the_header_alone_is_read_without_the_body(void) {
+    build_wfmf(101344, 160);
+    qb_header_t h = make_header(img_len), got;
+    store_directly(&h);
+    qb_flash_test_region()[QB_SECTOR_BYTES + 5] ^= 0xFF;   // a bad body
+    CHECK_EQ_INT(qb_slot_header(qb_region(), &got), QB_SLOT_OK);
+    CHECK_EQ_INT(qb_slot_check(qb_region(), &got), QB_SLOT_BAD_BODY);
+    char hex[65] = "x";
+    CHECK(qb_slot_now(qb_region(), hex) == QB_SLOT_BAD_BODY && hex[0] == '\0', "a bad body is reported empty");
+    qb_flash_test_reset();
+    CHECK_EQ_INT(qb_slot_header(qb_region(), &got), QB_SLOT_EMPTY);
 }
 
 int main(void) {
@@ -434,5 +589,10 @@ int main(void) {
     RUN(retries_back_off_and_block);
     RUN(a_job_stores_the_disk_with_a_safe_state_after_every_op);
     RUN(an_erase_job_erases_the_header_only);
+    RUN(a_failing_fetch_never_erases_the_old_disk);
+    RUN(the_wait_for_an_idle_drive_is_capped);
+    RUN(a_header_programmed_in_a_cancel_race_is_seen_and_erased);
+    RUN(an_erase_failure_keeps_the_digests_count);
+    RUN(the_header_alone_is_read_without_the_body);
     return REPORT();
 }

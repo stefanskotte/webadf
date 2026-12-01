@@ -2256,7 +2256,7 @@ static volatile bool g_fw_stage_ok;
 
 // ---------------------------------------------------------------- quick boot (spec 2026-12-01-quick-boot-design.md)
 // One disk in the board's own flash (qb_store.h), in DF0 at every power-on before Wi-Fi, read-only, until the web
-// app removes it. Power-on (qb_power_on, core0, before core1 and the bus IRQs) loads it; core1 keeps the server
+// app removes it. Power-on (qb_power_on, core0, after the drive-ID responders start, before core1) loads it; core1 keeps the server
 // told (&qb=, device_client.c) and runs a store or an erase when the server's quickBoot says so (qb_core1_step);
 // core0 does every flash write of it, while the drive is idle (qb_core0_step).
 //
@@ -2273,6 +2273,10 @@ static qb_header_t g_qb_boot_hdr;        // the header at power-on (core0 writes
 static char        g_qb_boot_sha[65];    // the slot's disk at power-on, hex; "" when nothing valid
 // What the slot holds right now (&qb=): set by core0 at power-on, then core1's alone.
 static char        g_qb_slot_sha[65];
+// core1 owes a full check of the slot (qb_slot_now): set by core0 at power-on when it read the header alone (rev C's
+// original drive is DF0, so the body is not loaded and not hashed at boot), and by core1 whenever a job ends any
+// other way than a verified store (F4: a header programmed in a cancel race is seen, and erased on the next state).
+static volatile bool g_qb_recheck;
 
 /** Hex (64 lowercase) to bytes. The poll parser only keeps a sha256 that is already exactly that shape. */
 static void qb_unhex(const char *hex, uint8_t out[32]) {
@@ -2286,8 +2290,8 @@ static void qb_unhex(const char *hex, uint8_t out[32]) {
     }
 }
 
-/** Power-on (spec "Power-on" 1-3): core0, after PSRAM init and drive_store_load, before the bus state machines'
- *  IRQs and core1. noinline, like its two siblings below: main()'s and core1_main()'s frames are capped at 768 bytes
+/** Power-on (spec "Power-on" 1-3): core0, after PSRAM init, drive_store_load and the drive-ID responders (so a DF1
+ *  ID read during the load is answered), before core1. noinline, like its two siblings below: main()'s and core1_main()'s frames are capped at 768 bytes
  *  (-Werror=frame-larger-than) and these locals must not land in them. A valid slot goes into DF0's idle PSRAM slot -- the only one there is: nothing is mounted yet --
  *  and is published; core0's first loop pass then sees the new token and inserts it (df0_present), as for a mount.
  *  WPROT is asserted from bus_out_init on and stays forced while DF0 holds this token (write_back_wprot). */
@@ -2296,11 +2300,13 @@ static void __attribute__((noinline)) qb_power_on(void) {
 #if DF1_CAPABLE
     if (g_orig_state.active) {
         // Rev C's original drive is DF0 at this power-on: the board is not DF0, so it cannot boot the Amiga (spec,
-        // "Original drive"). The slot is still read, so the server is told what it holds.
+        // "Original drive"). The header alone now -- hashing 2 MB of body here would only delay Kickstart's DF1 ID
+        // read for nothing -- and core1 checks the whole slot before its first poll says what it holds (g_qb_recheck).
         qb_header_t h;
-        if (qb_slot_check(qb_region(), &h) == QB_SLOT_OK) sha256_hex(h.sha256, g_qb_slot_sha);
-        wf_logf(WF_INFO, "qb: the original drive is DF0 -- the slot (%s) is not loaded",
-                g_qb_slot_sha[0] ? "full" : "empty");
+        const qb_slot_t hs = qb_slot_header(qb_region(), &h);
+        g_qb_recheck = hs == QB_SLOT_OK;
+        wf_logf(WF_INFO, "qb: the original drive is DF0 -- the slot (%s) is not loaded%s", qb_slot_name(hs),
+                hs == QB_SLOT_OK ? "; core1 checks its body" : "");
         return;
     }
 #endif
@@ -2394,9 +2400,14 @@ static void qb_sink(void *ctx, const uint8_t *b, int n) {
     }
 }
 
-/** Ends the job: core0 clears `active` when it sees this (qb_core0_step), so no field is reset under an op. */
-static void qb_job_end(void) {
+static qb_stall_t g_qb_stall;            // the job's wait for an idle drive (qb_stall_expired)
+
+/** Ends the job: core0 clears `active` when it sees this (qb_core0_step), so no field is reset under an op.
+ *  `verified`: the slot was just checked whole and holds the job's disk. Any other end re-reads the slot once core0
+ *  has let go (F4: core0 may already be programming the header when core1 cancels -- only the flash knows). */
+static void qb_job_end(bool verified) {
     g_qbx.cancel = true;
+    if (!verified) g_qb_recheck = true;
 }
 
 static void qb_job_failed(const char *why, bool sha_failure, bool permanent) {
@@ -2404,60 +2415,95 @@ static void qb_job_failed(const char *why, bool sha_failure, bool permanent) {
     wf_logf(WF_WARN, "qb: storing %.12s failed: %s -- %s", g_qb_job_sha, why,
             qb_retry_blocked(&g_qb_retry, g_qb_job_sha) ? "blocked for this boot"
                                                         : "retried later");
-    qb_job_end();
+    qb_job_end(false);
 }
 
-/** One step of quick boot's core1 side, every pass of the poll loop. `may_fetch`: this pass may start a store's
- *  fetch (the poll just ran and nothing more urgent waits, the stage is free). The other steps -- a finished
- *  erase, the read-back, the end of a store, an erase or a cancel -- run on any pass. */
+/** An erase job that did not finish (its op failed, or the drive stayed busy): backs off and leaves the store
+ *  digest's count alone (F5: qb_retry_fail with "" reset it). */
+static void qb_erase_failed(const char *why) {
+    qb_retry_backoff(&g_qb_retry, clock_ms());
+    wf_logf(WF_WARN, "qb: erasing the slot failed: %s -- retried later", why);
+    qb_job_end(false);
+}
+
+/** core1: what the slot holds now, read from flash (qb_slot_now), once core0 has no job -- at the boot when core0
+ *  read the header alone (rev C's original drive), and after any job that did not end verified (F4). `c` may be NULL
+ *  (before the client says anything). */
+static void __attribute__((noinline)) qb_core1_recheck(device_client_t *c) {
+    if (!g_qb_recheck || g_qbx.active) return;
+    g_qb_recheck = false;
+    char now[65];
+    const qb_slot_t st = qb_slot_now(qb_region(), now);
+    if (strcmp(now, g_qb_slot_sha) == 0) return;
+    wf_logf(WF_INFO, "qb: the slot holds %.12s (%s)", now[0] ? now : "nothing", qb_slot_name(st));
+    memcpy(g_qb_slot_sha, now, sizeof g_qb_slot_sha);
+    if (c && g_fw_stage_ok) dc_set_qb(c, g_qb_slot_sha);
+}
+
+/** One step of quick boot's core1 side. `may_fetch`: this pass may start a store's fetch (the poll just ran and
+ *  nothing more urgent waits, the stage is free). Everything else -- what core0 finished (qb_core1_pending), the cap
+ *  on the wait for an idle drive, a re-read of the slot, an erase or a cancel -- runs on ANY pass, the one after a
+ *  poll that was cut short included (F1): qb_core1_due wakes the held poll, and only this step clears it. */
 static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may_fetch) {
-    // The header is gone (a store's first op, or an erase): the slot is empty from here, and the server is told.
+    qb_core1_recheck(c);
+    // The header is gone (a store about to write its body, or an erase): the slot is empty from here, and the
+    // server is told.
     if (g_qbx.active && g_qbx.hdr_erased && g_qb_slot_sha[0]) {
         g_qb_slot_sha[0] = '\0';
         dc_set_qb(c, "");
     }
-    if (g_qbx.active && !g_qbx.cancel) {
-        if (g_qbx.op_failed) {
-            if (g_qbx.erase_only) { wf_logf(WF_WARN, "qb: erasing the slot failed -- retried later");
-                                    qb_retry_fail(&g_qb_retry, "", false, false, clock_ms()); qb_job_end(); }
-            else qb_job_failed("a flash write failed", false, false);
-        } else if (g_qbx.erase_only) {
-            if (g_qbx.hdr_erased) {
-                wf_logf(WF_INFO, "qb: slot erased (the server asked for none)");
-                qb_job_end();
-            }
-        } else if (g_qbx.hdr_written) {
-            // The slot as the next power-on will see it: header, then the body's sha256 once more.
-            qb_header_t h;
-            const qb_slot_t st = qb_slot_check(qb_region(), &h);
-            if (st == QB_SLOT_OK && memcmp(h.sha256, g_qb_job_hdr.sha256, 32) == 0) {
-                memcpy(g_qb_slot_sha, g_qb_job_sha, sizeof g_qb_slot_sha);
-                dc_set_qb(c, g_qb_slot_sha);
-                qb_retry_ok(&g_qb_retry);
-                wf_logf(WF_INFO, "qb: stored %.12s (%s) in %lu s", g_qb_job_sha, h.title,
-                        (unsigned long)((clock_ms() - g_qb_job_t0) / 1000u));
-                qb_job_end();
-            } else {
-                qb_job_failed(qb_slot_name(st), true, false);
-            }
-        } else if (g_qbx.fetch == QB_FETCH_DONE && g_qbx.written >= g_qbx.len && !g_qbx.hdr_ready) {
-            // The body is in flash: read it BACK (spec "Storing") and check it is what arrived, and a container
-            // the boot load will take, before the header that makes it a slot is written.
-            static sha256_t rs;   // static: off core1's stack
-            uint8_t d[32];
-            const uint8_t *body = qb_region() + QB_SECTOR_BYTES;
-            sha256_init(&rs);
-            sha256_update(&rs, body, g_qbx.len);
-            sha256_final(&rs, d);
-            if (memcmp(d, g_qb_stream_digest, 32) != 0) qb_job_failed("the read-back differs", true, false);
-            else if (!qb_container_ok(body, g_qbx.len)) qb_job_failed("not a DF0 container", true, false);
-            else {
-                g_qb_job_hdr.length = g_qbx.len;
-                memcpy(g_qb_job_hdr.body_sha256, d, 32);
-                if (!qb_header_encode(&g_qb_job_hdr, g_qbx.hdr_page)) qb_job_failed("header", false, true);
-                else { __dmb(); g_qbx.hdr_ready = true; }
-            }
+    switch (qb_core1_pending(&g_qbx)) {
+    case QB_DUE_NONE:
+        break;
+    case QB_DUE_FAILED:
+        if (g_qbx.erase_only) qb_erase_failed("a flash op failed");
+        else qb_job_failed("a flash write failed", false, false);
+        break;
+    case QB_DUE_ERASED:
+        wf_logf(WF_INFO, "qb: slot erased (the server asked for none)");
+        qb_job_end(false);
+        break;
+    case QB_DUE_STORED: {
+        // The slot as the next power-on will see it: header, then the body's sha256 once more.
+        qb_header_t h;
+        const qb_slot_t st = qb_slot_check(qb_region(), &h);
+        if (st == QB_SLOT_OK && memcmp(h.sha256, g_qb_job_hdr.sha256, 32) == 0) {
+            memcpy(g_qb_slot_sha, g_qb_job_sha, sizeof g_qb_slot_sha);
+            dc_set_qb(c, g_qb_slot_sha);
+            qb_retry_ok(&g_qb_retry);
+            wf_logf(WF_INFO, "qb: stored %.12s (%s) in %lu s", g_qb_job_sha, h.title,
+                    (unsigned long)((clock_ms() - g_qb_job_t0) / 1000u));
+            qb_job_end(true);
+        } else {
+            qb_job_failed(qb_slot_name(st), true, false);
         }
+        break;
+    }
+    case QB_DUE_READBACK: {
+        // The body is in flash: read it BACK (spec "Storing") and check it is what arrived, and a container
+        // the boot load will take, before the header that makes it a slot is written.
+        static sha256_t rs;   // static: off core1's stack
+        uint8_t d[32];
+        const uint8_t *body = qb_region() + QB_SECTOR_BYTES;
+        sha256_init(&rs);
+        sha256_update(&rs, body, g_qbx.len);
+        sha256_final(&rs, d);
+        if (memcmp(d, g_qb_stream_digest, 32) != 0) qb_job_failed("the read-back differs", true, false);
+        else if (!qb_container_ok(body, g_qbx.len)) qb_job_failed("not a DF0 container", true, false);
+        else {
+            g_qb_job_hdr.length = g_qbx.len;
+            memcpy(g_qb_job_hdr.body_sha256, d, 32);
+            if (!qb_header_encode(&g_qb_job_hdr, g_qbx.hdr_page)) qb_job_failed("header", false, true);
+            else { __dmb(); g_qbx.hdr_ready = true; }
+        }
+        break;
+    }
+    }
+    // F3: the wait for an idle drive is capped. A trackloader that keeps the motor on would otherwise hold the stage
+    // (and so any OTA) for as long as it plays; the job gives it back and is retried with backoff.
+    if (g_qbx.active && !g_qbx.cancel && qb_stall_expired(&g_qb_stall, &g_qbx, FW_MAX_IMAGE_BYTES, clock_ms())) {
+        if (g_qbx.erase_only) qb_erase_failed("the drive stayed busy for 10 minutes");
+        else qb_job_failed("the drive stayed busy for 10 minutes", false, false);
     }
 
     const uint32_t now = clock_ms();
@@ -2475,11 +2521,12 @@ static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may
             wf_logf(WF_INFO, "qb: the server wants %s now -- the store of %.12s stops",
                     c->qb_sha256[0] ? "another disk" : "none", g_qb_job_sha);
             if (g_qbx.fetch == QB_FETCH_RUNNING) g_qbx.fetch = QB_FETCH_FAILED;
-            qb_job_end();
+            qb_job_end(false);
         }
         return;
     case QB_ACT_ERASE:
         g_qb_job_sha[0] = '\0';
+        qb_stall_reset(&g_qb_stall, now);
         qb_xfer_start(&g_qbx, true);
         wf_logf(WF_INFO, "qb: the server says no quick boot disk (version %lu) -- erasing the slot when the drive is idle",
                 (unsigned long)c->qb_version);
@@ -2488,7 +2535,9 @@ static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may
         break;
     }
 
-    // A store: the job is started first, so core0 erases the header (when idle) while the container arrives.
+    // A store. The job is started first (it holds the stage); core0 erases the header only when a body sector is
+    // about to be written (qb_writer_next): after the whole container has arrived and been checked, for every one
+    // that fits the stage.
     snprintf(g_qb_job_sha, sizeof g_qb_job_sha, "%s", c->qb_sha256);
     memset(&g_qb_job_hdr, 0, sizeof g_qb_job_hdr);
     qb_unhex(g_qb_job_sha, g_qb_job_hdr.sha256);
@@ -2500,12 +2549,21 @@ static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may
     g_qb_stop = false;
     g_qb_ring_wait_ms = 0;
     g_qb_job_t0 = now;
+    qb_stall_reset(&g_qb_stall, now);
     qb_xfer_start(&g_qbx, false);
     wf_logf(WF_INFO, "qb: storing %.12s (%s, version %lu)", g_qb_job_sha, g_qb_job_hdr.title,
             (unsigned long)g_qb_job_hdr.version);
     const int st = dc_fetch_qb(c, g_qb_job_sha, qb_sink, NULL, qb_stop_pred, NULL);
     if (st == 200 && !g_qb_stop && g_qbx.got > 0) {
         sha256_final(&g_qb_stream_sha, g_qb_stream_digest);
+        // Checked BEFORE core0 may erase anything (F3): a container held whole in the stage (nothing written yet,
+        // so it starts at offset 0) that the boot load would refuse fails here, and the old disk stays bootable.
+        // A long-track one that went to flash early is checked at the read-back, as before.
+        if (g_qbx.written == 0 && g_qbx.got <= FW_MAX_IMAGE_BYTES && !qb_container_ok(g_fw_stage, g_qbx.got)) {
+            g_qbx.fetch = QB_FETCH_FAILED;
+            qb_job_failed("not a DF0 container", true, false);
+            return;
+        }
         g_qbx.len = g_qbx.got;
         __dmb();                                   // len before DONE: core0 reads them in that order
         g_qbx.fetch = QB_FETCH_DONE;
@@ -2548,10 +2606,14 @@ static void __attribute__((noinline)) qb_core0_step(bool other_write) {
     switch (op) {
     case QB_OP_NONE:
         return;
-    case QB_OP_ERASE_HEADER:
-        ok = qb_flash_erase_header();
+    case QB_OP_ERASE_HEADER: {
+        // Not when the header is blank already (a retry after a failed read-back): no erase, no wear (F3).
+        bool erased = false;
+        ok = qb_erase_header_if_needed(&erased);
         if (ok) g_qbx.hdr_erased = true;
+        if (ok && !erased) wf_logf(WF_INFO, "qb: the header is blank already -- not erased");
         break;
+    }
     case QB_OP_WRITE_SECTOR:
         // qb_flash_write_sector copies the stage's bytes (PSRAM) into SRAM before the lockout.
         ok = qb_flash_write_sector(sector, g_fw_stage + (g_qbx.written % FW_MAX_IMAGE_BYTES), n);
@@ -3230,6 +3292,7 @@ static void core1_main(void) {
         // i.e. whose update stage is backed (the store borrows it). DF0 still holding the slot's disk is adopted as
         // the mounted image, so the server's desired disk after this boot (the same digest) costs no fetch; qbOn and
         // qbT only when DF0 came from the slot. After dc_init (which zeroes all of it), on every entry.
+        qb_core1_recheck(NULL);   // rev C: core0 read the header alone at power-on; the whole slot is checked here
         if (g_fw_stage_ok) dc_set_qb(&c, g_qb_slot_sha);
         if (g_qb_ready_ms) {
             dc_set_qb_boot(&c, g_qb_ready_ms);
@@ -3590,7 +3653,14 @@ static void core1_main(void) {
             // and `s` is not a result -- DC_BACKOFF included, whose sleep
             // would hold the tap up to 60 s. No state handling at all: round
             // to the top, send the tap or upload the write, poll again.
-            if (polled && c.poll_interrupted) continue;
+            if (polled && c.poll_interrupted) {
+                // ...except quick boot's own step (F1, review 2026-12-01): its wake (qb_core1_due, poll_wake_pending)
+                // cuts the held poll short, and only qb_core1_step clears it. Skipped here, the job never moved on and
+                // every pass opened a connection to drop it at once -- the job never ended, and g_qbx.active kept the
+                // updater from running. Never a fetch (may_fetch false): that waits for a pass whose poll ran whole.
+                if (c.state != DC_HALTED) qb_core1_step(&c, false);
+                continue;
+            }
             // The poll asked for a disk change the hold refused (swap_holds):
             // `since` did not advance, so the next poll would be answered at
             // once. Pace it -- the Amiga going idle is seconds away, and a
@@ -5418,10 +5488,6 @@ int main(void) {
     if (!g_fw_stage_ok)
         wf_logf(WF_ERR, "fw: the update stage is not backed by PSRAM -- updates disabled");
 
-    // Quick boot (spec 2026-12-01, "Power-on"): the slot into DF0 now -- after PSRAM and drive_store_load, before the
-    // bus state machines' IRQs below and before core1 -- so the disk is in the drive when Kickstart first looks.
-    qb_power_on();
-
     // PIO
     uint off_out = pio_add_program(pio, &flux_out_program);
     g_stream[0].sm = pio_claim_unused_sm(pio, true);
@@ -5497,11 +5563,21 @@ int main(void) {
     // absent drive (Kickstart reads its ID as 0 from the bus pull-ups).
     bus_out_drive_id_set(1, g_df1_mode != DF1_MODE_OFF ? DRIVE_ID_KIND_DD : DRIVE_ID_KIND_NONE);
     bus_out_drive_enable(1, g_df1_mode != DF1_MODE_OFF);
-    wf_logf(WF_INFO, "drive-id: answering DD 0x%08lx on DF0, %s on DF1",
-            (unsigned long)DRIVE_ID_DD, g_df1_mode != DF1_MODE_OFF ? "DD" : "nothing (DF1 off)");
+    // The time is for the bench (review F2): the ID responders answer from here, before quick boot's load below.
+    wf_logf(WF_INFO, "drive-id: answering DD 0x%08lx on DF0, %s on DF1, %lu ms after reset",
+            (unsigned long)DRIVE_ID_DD, g_df1_mode != DF1_MODE_OFF ? "DD" : "nothing (DF1 off)",
+            (unsigned long)(time_us_64() / 1000u));
 #endif
     // DF1's acknowledge cursor: the boot word (0, nothing published) is seen.
     psram_df1_reader_ack(psram_df1_token());
+
+    // Quick boot (spec 2026-12-01, "Power-on"): the slot into DF0 now -- after PSRAM and drive_store_load, before
+    // core1, and AFTER the drive-ID responders and DF1's machines above (review F2): a full slot is ~2.2 MB read from
+    // flash (once: qb_boot_load hashes and parses in the same pass) and written to PSRAM, and Kickstart's DF1 ID read
+    // must not go unanswered meanwhile, or DF1 disappears. The responders need nothing from DF0's slot: DF0 answers DD
+    // until df0_present switches it to HD for an HD disk. The bus IRQs are already on, so a DF0 step or motor-on
+    // during the load is seen (qbT's first access) and finds the drive empty, as it would without quick boot.
+    qb_power_on();
 
 #if WF_BUS_SNIFF
     // pio2, IRQ1 (step_dir keeps IRQ0, the radio uses none). Claimed before
