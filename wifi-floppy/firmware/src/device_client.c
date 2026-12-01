@@ -44,7 +44,13 @@
 // (435 with &boot=ffffffff&ota=1), 468, so 480. Only the poll carries it: the other DC_REQ_BUF_BYTES users keep 448.
 // &write=1 (fw 1.23.0) adds 8: 476, still inside 480.
 // &wifiAck=4294967295 (Wi-Fi networks, 2026-11-15) adds 19: 495, so 512.
-#define DC_POLL_REQ_BYTES 512
+// Recounted for quick boot (2026-12-01) from the path rather than carried forward: &origAck= (19) and &xferStandby=1
+// (14) had already taken the worst path to 259, and the worst request -- 73 bytes of request line and headers, a
+// 69-byte Host (a 63-character override and :65535), a 127-character token (TOKEN_STORE_MAX_LEN) -- to 528, past 512.
+// &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 adds 118: path 377, request 646, so 672.
+#define DC_POLL_REQ_BYTES 672
+// Quick boot's parameters (dc_qb_params): qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 is 117.
+#define DC_QB_PARAMS_MAX 117
 // One path buffer for the leaf requests that build a path from an argument -- the image fetch, the firmware fetch,
 // a send chunk, a send's done -- which never nest (each builds its request, exchanges, returns; none calls another,
 // and nothing on another core calls any). It was one static each, 4 x 448 B; sharing it is what keeps .bss from
@@ -1284,6 +1290,65 @@ static void dc_take_req(device_client_t *c, char *json) {
     c->req_seen = true;
 }
 
+// Quick boot (spec 2026-12-01, "Protocol"): lifts `quickBoot` ({"version":N,"sha256":"<hex>"|null,"diskId","title",
+// "label"}) out of a 200 poll body and BLANKS it before any flat lookup -- every key in it but title is also a key of
+// the body's own (version, desired's sha256/diskId/label), and a quickBoot ahead of desired would otherwise be read as
+// the disk to mount. Lifted whatever the build sends (a stray one must never shadow the body), acted on only once
+// dc_set_qb has been called. The cursor moves on any readable version, the state only on a well-formed sha256.
+static void dc_take_quick_boot(device_client_t *c, char *json) {
+    // 704: the worst object is 600 bytes (a 36-character id, a title and label of escaped control characters, as
+    // DC_POLL_BODY_BYTES counts it), with room for a field added later. static: see the STACK note above.
+    static char obj[704];
+    if (!json_object(json, "quickBoot", obj, sizeof obj, true) || !c->_qb_on) return;
+    uint32_t v;
+    if (!json_u32_strict(obj, "version", &v)) return;
+    c->qb_ack = v;
+    char sha[72];
+    sha[0] = '\0';
+    const bool null_sha = json_is_null(obj, "sha256");
+    if (!null_sha && !(json_str(obj, "sha256", sha, sizeof sha) && dc_is_sha256_hex(sha))) {
+        wf_logf(WF_WARN, "qb: quickBoot %lu has no usable sha256 -- received, not acted on", (unsigned long)v);
+        return;
+    }
+    c->qb_known = true;
+    c->qb_version = v;
+    snprintf(c->qb_sha256, sizeof c->qb_sha256, "%s", null_sha ? "" : sha);
+    // Best effort, as desired's: the header keeps them for the panel, and a missing one never stops a store.
+    c->qb_disk_id[0] = c->qb_title[0] = c->qb_label[0] = '\0';
+    json_str(obj, "diskId", c->qb_disk_id, sizeof c->qb_disk_id);
+    json_str(obj, "title", c->qb_title, sizeof c->qb_title);
+    json_str(obj, "label", c->qb_label, sizeof c->qb_label);
+}
+
+// "qb=<64 hex>|0&qbAck=N[&qbOn=1&qbT=<ready>.<first>]" once dc_set_qb has been called, "" otherwise. qb is the slot as
+// it is right now (0 = empty), qbAck the last quickBoot.version received; qbOn and qbT only on a boot that loaded DF0
+// from the slot, the same on every request of it. The poll and the tap send the same (a tap can be a power-on's first
+// request: the server adopts the slot there too). At most DC_QB_PARAMS_MAX bytes + NUL, written straight into the
+// caller's path (no buffer of its own: .bss); `sep` goes first when anything is written. Returns the bytes written.
+static int dc_qb_params(const device_client_t *c, char *out, size_t cap, const char *sep) {
+    if (cap == 0) return 0;
+    out[0] = '\0';
+    if (!c->_qb_on) return 0;
+    int n = snprintf(out, cap, "%sqb=%s&qbAck=%lu", sep, c->_qb_slot[0] ? c->_qb_slot : "0", (unsigned long)c->qb_ack);
+    if (c->_qb_boot && n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "&qbOn=1&qbT=%lu.%lu", (unsigned long)c->_qb_ready_ms,
+                      (unsigned long)c->_qb_first_ms);
+    if (n < 0) return 0;
+    return (size_t)n >= cap ? (int)cap - 1 : n;   // cut short (never, at the sizes the callers give): what is there
+}
+
+void dc_set_qb(device_client_t *c, const char *slot_sha256) {
+    c->_qb_on = true;
+    snprintf(c->_qb_slot, sizeof c->_qb_slot, "%s", slot_sha256 ? slot_sha256 : "");
+}
+
+void dc_set_qb_boot(device_client_t *c, uint32_t ready_ms) {
+    c->_qb_boot = true;
+    c->_qb_ready_ms = ready_ms;
+}
+
+void dc_set_qb_first(device_client_t *c, uint32_t first_ms) { c->_qb_first_ms = first_ms; }
+
 bool dc_parse_ipv4(const char *s, uint32_t *out) {
     uint32_t v = 0;
     for (int part = 0; part < 4; part++) {
@@ -2097,6 +2162,34 @@ int dc_fetch_firmware(device_client_t *c, const char *version,
     return status;
 }
 
+int dc_fetch_qb(device_client_t *c, const char *sha256, void (*sink)(void *ctx, const uint8_t *b, int n), void *ctx,
+                bool (*stop)(void *ctx), void *stop_ctx) {
+    char *const path = s_leaf_path;   // shared: see s_leaf_path
+    int pn = snprintf(path, sizeof s_leaf_path, "/api/device/image/%s", sha256);
+    if (pn < 0 || pn >= (int)sizeof s_leaf_path) return -1;
+    static char req[DC_REQ_BUF_BYTES];   // static: see the STACK note above
+    int req_len = http_build_request(req, sizeof req, "GET", path, c->host_header, c->token, NULL);
+    if (req_len < 0) return -1;
+    static http_resp_t r;
+    // The stop predicate rides this one exchange, set and cleared around it, as the poll's does (dc_step).
+    c->t->interrupted = stop;
+    c->t->interrupt_ctx = stop_ctx;
+    bool intr = false;
+    const bool ok = dc_exchange_i(c, req, req_len, NULL, 0, sink, ctx, &r, /*retryable=*/true, &intr);
+    c->t->interrupted = NULL;
+    c->t->interrupt_ctx = NULL;
+    if (intr) return DC_QB_FETCH_STOPPED;
+    const int status = (!ok || !r.body_complete) ? -1 : r.status;
+    if (status == 401) c->state = DC_HALTED;   // 401 anywhere halts
+    if (status != 200) {
+        static char how[72], got[72];   // static: see the STACK note above
+        dc_xfer_describe(&c->last_xfer, how, sizeof how, got, sizeof got);
+        wf_logf(WF_WARN, "qb: fetch %.12s: %d: %s", sha256, status, how);
+        wf_logf(WF_WARN, "qb: %s", got);
+    }
+    return status;
+}
+
 // --- OLED layouts (spec 2026-10-04 §6) -------------------------------------
 
 typedef struct { uint8_t *buf; int cap; int len; } dc_bytes_sink_t;
@@ -2323,8 +2416,9 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     // &wifiAck=4294967295 (Wi-Fi networks, 2026-11-15) adds 19: 226, so 240.
     // &origAck=4294967295 (rev C's original drive, 2026-11-19) adds 19: 245, so 256.
     // &xferStandby=1 (one Amiga, two boards, romnet spec phase 5) adds 14: 259, so 272.
+    // &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 (quick boot, 2026-12-01) adds 118: 377, so 384.
     // test_poll_url_carries_display_ack / _drive_ack / poll_url_carries_df1_ack / send_poll_params_only_once_set send them.
-    static char path[272];
+    static char path[384];
     int plen = snprintf(path, sizeof path, "/api/device/poll?since=%lu&nfcAck=%lu&displayAck=%lu",
              (unsigned long)c->since, (unsigned long)c->nfc_ack, (unsigned long)c->display_ack);
     if (c->_df1_capable && plen > 0 && plen < (int)sizeof path)
@@ -2355,6 +2449,10 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     const uint32_t wifi_ack_sent = c->wifi_seen ? c->wifi_version : c->_wifi_ack;
     if (c->_wifi_on && plen > 0 && plen < (int)sizeof path)
         snprintf(path + plen, sizeof path - (size_t)plen, "&wifiAck=%lu", (unsigned long)wifi_ack_sent);
+    // Quick boot (spec 2026-12-01, "Protocol"): on EVERY poll once dc_set_qb has been called (dc_qb_params). Before
+    // the boot parameters, which stay last.
+    plen = (int)strnlen(path, sizeof path);
+    if (plen > 0 && plen < (int)sizeof path) dc_qb_params(c, path + plen, sizeof path - (size_t)plen, "&");
     // Disk at startup (dc_set_boot): last, so every older parameter keeps its place.
     static char bootp[24];   // static: see the STACK note above
     dc_boot_params(c, bootp);
@@ -2480,6 +2578,7 @@ static dc_state_t dc_step_inner(device_client_t *c) {
             // takes -- rather than parsing whatever prefix arrived.
             return dc_enter_backoff(c);
         }
+        dc_take_quick_boot(c, body.buf);     // quick boot: FIRST -- its version, sha256, diskId and label must never be read as the body's
         dc_take_xfer(c, body.buf);           // PaulaNET Phase 4: lifted and blanked first, like the objects below
         dc_take_req(c, body.buf);
         dc_take_wifi(c, body.buf);           // Wi-Fi networks: lifted and blanked first, like req            // NET: volumes: lifted and blanked first, like xfer
@@ -2577,12 +2676,17 @@ bool dc_net_owed(const device_client_t *c) {
 
 // The tap path, naming the boot (dc_set_boot): a tag tapped at the Kickstart screen goes out before the boot's first
 // poll, and the server must hear of the boot first, or "No disk at startup" would empty DF0 after the tap mounted it.
+// Quick boot's parameters ride it too, as on the poll (dc_qb_params): such a tap must also adopt the slot's disk.
 static const char *dc_tap_path(const device_client_t *c) {
-    static char path[48];   // "/api/device/tap?boot=ffffffff&ota=1" is 35
+    // "/api/device/tap?" 16 + qb's DC_QB_PARAMS_MAX (117) + "&" + "boot=ffffffff&ota=1" 19 = 153
+    static char path[160];
     static char bootp[24];  // static: see the STACK note above
+    _Static_assert(sizeof DC_TAP_PATH - 1 + 1 + DC_QB_PARAMS_MAX + 1 + 19 < 160, "the widest tap path fits");
     dc_boot_params(c, bootp);
-    if (!bootp[0]) return DC_TAP_PATH;
-    snprintf(path, sizeof path, "%s?%s", DC_TAP_PATH, bootp);
+    int n = snprintf(path, sizeof path, "%s?", DC_TAP_PATH);
+    n += dc_qb_params(c, path + n, sizeof path - (size_t)n, "");
+    if (bootp[0]) snprintf(path + n, sizeof path - (size_t)n, "%s%s", path[n - 1] == '?' ? "" : "&", bootp);
+    else if (path[n - 1] == '?') return DC_TAP_PATH;
     return path;
 }
 

@@ -4,6 +4,7 @@ import { tapDevice, tapNext } from '@/lib/nfc/store';
 import { DISK_ID_RE } from '@/lib/nfc/rules';
 import { parseBoot } from '@/lib/boot-disk';
 import { noteBoot } from '@/lib/boot-disk-store';
+import { parseQuickBoot } from '@/lib/quick-boot';
 
 export const maxDuration = 60;
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -42,8 +43,11 @@ export async function POST(request: Request) {
   if (!parsed.success) return Response.json({ error: 'invalid_body' }, { status: 400, headers: NO_STORE });
   // Disk at startup (boot-disk.ts): a tag tapped at the Kickstart screen arrives before the boot's first poll. The
   // boot is decided first, so "No disk" empties the OLD disk and the tap then mounts the new one -- never the reverse.
-  const boot = parseBoot(new URL(request.url).searchParams);
-  if (boot) await noteBoot(device.deviceId, boot);
+  // Quick boot (spec 2026-12-01): the tap carries the poll's ?qb=&qbAck=&qbOn=&qbT=, so a tap that is the power-on's
+  // first request still adopts the slot's disk as the desired DF0 (bootPatch); the tap's own mount follows and wins.
+  const params = new URL(request.url).searchParams;
+  const boot = parseBoot(params);
+  if (boot) await noteBoot(device.deviceId, boot, params.has('qb') ? parseQuickBoot(params) : null);
   const result = 'action' in parsed.data
     ? await tapNext(device.deviceId, device.orgId, new Date())
     : await tapDevice(device.deviceId, device.orgId, parsed.data.diskId, new Date());

@@ -58,8 +58,25 @@ static void test_json_object_extracts_and_blanks(void) {
 static void test_json_object_too_small_fails_cleanly(void) {
     char body[] = "{\"update\":{\"version\":\"1.1.0+gx\"}}";
     char obj[8];
+    CHECK(!json_object(body, "update", obj, sizeof obj, false), "does not fit");
+    CHECK(strstr(body, "1.1.0+gx") != NULL, "nothing blanked when the caller did not ask");
     CHECK(!json_object(body, "update", obj, sizeof obj, true), "does not fit");
-    CHECK(strstr(body, "1.1.0+gx") != NULL, "nothing blanked when the copy failed");
+    CHECK(strstr(body, "1.1.0+gx") == NULL && strstr(body, "\"update\"") != NULL, "blanked when asked: the value only");
+}
+// Review F6 (quick boot): an object too long for the caller's buffer is still blanked, so its nested keys can never
+// be read as the body's -- a quickBoot over 704 bytes ahead of desired would otherwise give desired's sha256.
+static void test_json_object_too_long_is_still_blanked(void) {
+    char body[] = "{\"quickBoot\":{\"version\":9,\"sha256\":\"qq\",\"title\":\"a long title\"},"
+                  "\"version\":3,\"desired\":{\"sha256\":\"dd\"}}";
+    char obj[16];
+    CHECK(!json_object(body, "quickBoot", obj, sizeof obj, true), "does not fit");
+    char v[8];
+    CHECK(json_str(body, "sha256", v, sizeof v) && strcmp(v, "dd") == 0, "the only sha256 left is desired's");
+    uint32_t ver = 0;
+    CHECK(json_u32(body, "version", &ver) && ver == 3, "and the body's own version");
+    char unterminated[] = "{\"quickBoot\":{\"version\":9";
+    CHECK(!json_object(unterminated, "quickBoot", obj, sizeof obj, true), "unterminated");
+    CHECK(strstr(unterminated, "\"version\":9") != NULL, "an unterminated object is left alone");
 }
 static void test_json_object_absent(void) {
     char body[] = "{\"version\":1}";
@@ -73,6 +90,7 @@ int main(void) {
     RUN(test_null_desired_is_distinguishable_from_absent);
     RUN(test_json_object_extracts_and_blanks);
     RUN(test_json_object_too_small_fails_cleanly);
+    RUN(test_json_object_too_long_is_still_blanked);
     RUN(test_json_object_absent);
     return REPORT();
 }

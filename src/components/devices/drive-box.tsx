@@ -11,7 +11,9 @@ import { Link } from '@/components/shell/link';
 import { HelpTip } from '@/components/help/help-tip';
 import { DiskIcon } from '@/components/ui/disk-icon';
 import { WpSwitch } from '@/components/games/write-protect-toggle';
-import { requestEject, requestWriteProtect } from './device-actions';
+import { requestEject, requestQuickBoot, requestWriteProtect } from './device-actions';
+import { QUICK_BOOT_MOUNTED, quickBootCapable, quickBootMounted } from '@/lib/quick-boot';
+import { isDriverDisk } from '@/lib/paulanet-disk';
 import { BOX_BTN, BOX_BTN_STYLE } from './box-button';
 import { NextDiskButton } from './next-disk-button';
 import { ReinsertButton } from './reinsert-button';
@@ -47,10 +49,28 @@ export function DriveBox({ device, state, next, preload }: {
     }
   }
 
+  // Quick boot (spec 2026-12-01): DF0 holds the disk the board loaded from its slot at this power-on -- read-only whatever
+  // the disk row says, so the switch shows Protected and is not offered.
+  const qbMounted = quickBootMounted(device);
+  // "Set as quick boot disk": on a board that can hold one, for the disk asked for in DF0 (never the PaulaNET driver
+  // disk), unless it already is the quick boot disk at this version.
+  const offerQuickBoot = quickBootCapable(device) && holding && device.desiredDiskId !== null
+    && device.desiredSha256 !== null && device.desiredSha256 !== device.quickBootSha256 && !isDriverDisk(device.desiredSha256);
+  const [qbBusy, setQbBusy] = useState(false);
+  const [qbPending, startQb] = useTransition();
+  async function setQuickBoot() {
+    setQbBusy(true);
+    try {
+      if (await requestQuickBoot(device.id, 'set')) startQb(() => router.refresh());
+    } finally {
+      setQbBusy(false);
+    }
+  }
+
   const [wpBusy, setWpBusy] = useState(false);
   const [wpPending, startWp] = useTransition();
   // Only a converged board with a disk knows what is mounted; in every other state the switch is a disabled dash.
-  const wp = state === 'converged' && device.mountedDiskId !== null ? device.mountedWriteProtected : null;
+  const wp = qbMounted ? true : state === 'converged' && device.mountedDiskId !== null ? device.mountedWriteProtected : null;
   async function toggleWp() {
     if (wp === null || device.mountedDiskId === null) return;
     setWpBusy(true);
@@ -86,6 +106,11 @@ export function DriveBox({ device, state, next, preload }: {
         ) : (
           <span className="font-mono text-[12px]" style={{ color: 'var(--muted)' }}>{text.meta}</span>
         )}
+        {qbMounted && (
+          <span className="text-[12px] font-semibold" style={{ color: 'var(--muted)' }} data-testid={`device-quick-boot-mounted-${device.id}`}>
+            {QUICK_BOOT_MOUNTED}
+          </span>
+        )}
         {preload && (
           <span className="flex items-center gap-1">
             <span className="text-[12px]" style={{ color: 'var(--muted)' }} data-testid={`device-preload-${device.id}`}
@@ -100,8 +125,8 @@ export function DriveBox({ device, state, next, preload }: {
       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
         {state !== 'empty' && (
         <button type="button" onClick={() => void toggleWp()} aria-pressed={wp === true}
-                disabled={wp === null || wpBusy || wpPending}
-                title={wp === null ? 'Shown once the board holds a disk' : undefined}
+                disabled={wp === null || qbMounted || wpBusy || wpPending}
+                title={qbMounted ? 'The quick boot disk is always read-only' : wp === null ? 'Shown once the board holds a disk' : undefined}
                 data-testid={`device-protection-${device.id}`}
                 className={BOX_BTN} style={BOX_BTN_STYLE}>
           {wp === null ? (
@@ -118,6 +143,12 @@ export function DriveBox({ device, state, next, preload }: {
           <Link href="/library" data-testid={`device-change-disk-${device.id}`} className={BOX_BTN} style={BOX_BTN_STYLE}>
             Change disk
           </Link>
+        )}
+        {offerQuickBoot && (
+          <button type="button" onClick={() => void setQuickBoot()} disabled={qbBusy || qbPending}
+                  data-testid={`device-set-quick-boot-${device.id}`} className={BOX_BTN} style={BOX_BTN_STYLE}>
+            {qbBusy || qbPending ? 'Setting…' : 'Set as quick boot disk'}
+          </button>
         )}
         {ejectable && (
           <button type="button" onClick={() => void eject()} disabled={ejecting || ejectPending}

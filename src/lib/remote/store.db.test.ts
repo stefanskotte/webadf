@@ -285,6 +285,8 @@ describe('remote library store', () => {
     await db.insert(blobs).values({ sha256: sha(4), sizeBytes: 10, storageKey: sha(4) });
     await db.insert(games).values({ id: 'mine4', orgId: ORG, title: 'Mine', sortTitle: 'mine' });
     await db.insert(disks).values({ id: 'mine4d', gameId: 'mine4', orgId: ORG, diskNo: 1, sha256: sha(4), sizeBytes: 10 });
+    // Quick boot (spec 2026-12-01): the board's slot should hold the hidden disk.
+    await db.update(devices).set({ quickBootSha256: sha(2), quickBootDiskId: 'hd2' }).where(eq(devices.id, 'dev2'));
     const [before] = await db.select().from(devices).where(eq(devices.id, 'dev2'));
 
     const r = await store.purgeHidden(ORG, id);
@@ -299,6 +301,10 @@ describe('remote library store', () => {
     expect(dev.df1DiskId).toBeNull();
     expect(dev.df1Version).toBe(before.df1Version + 1);
     expect(dev.lastDiskId).toBeNull();
+    // ...and its quick boot slot empties, with the cursor moved: the entitlement is gone, the board's fetch would 404.
+    expect(dev.quickBootSha256).toBeNull();
+    expect(dev.quickBootDiskId).toBeNull();
+    expect(dev.quickBootVersion).toBe(before.quickBootVersion + 1);
 
     expect(await db.select().from(disks).where(eq(disks.remoteLibraryId, id))).toHaveLength(0);
     expect(await db.select().from(games).where(eq(games.remoteLibraryId, id))).toHaveLength(0);

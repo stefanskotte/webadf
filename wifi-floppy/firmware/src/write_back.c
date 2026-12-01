@@ -83,6 +83,6 @@ void write_back_gen_end(volatile uint32_t *gen) {
     *gen = *gen + 1u;
 }
 
-bool write_back_wprot(bool mounted, bool server_protected, bool uploader_forced) {
-    return !mounted || server_protected || uploader_forced;
+bool write_back_wprot(bool mounted, bool server_protected, bool uploader_forced, bool quick_boot) {
+    return !mounted || server_protected || uploader_forced || quick_boot;
 }

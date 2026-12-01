@@ -37,7 +37,11 @@ async function readReferences(db: Db): Promise<{ rows: { sha256: string; created
     db.selectDistinct({ s: entitlements.sha256 }).from(entitlements),
     db.selectDistinct({ s: diskVersions.blobSha256 }).from(diskVersions),
     db.selectDistinct({ s: diskVersions.imageSha256 }).from(diskVersions),
-    db.select({ m: devices.mountedSha256, d: devices.desiredSha256, p: devices.preloadSha256 }).from(devices),
+    // quick_boot_sha256 (spec 2026-12-01): a board may still have to fetch its quick boot disk -- a pinned, possibly old,
+    // version no disk row names once the disk moves on. quick_boot_boot_sha256: the slot's sha DF0 was loaded with at
+    // this power-on (the read-only lock names it; desired usually does too, but the rule is every column that names one).
+    db.select({ m: devices.mountedSha256, d: devices.desiredSha256, p: devices.preloadSha256, q: devices.quickBootSha256,
+      b: devices.quickBootBootSha256 }).from(devices),
     db.selectDistinct({ s: diskWriteSessions.baseSha256 }).from(diskWriteSessions),
     db.selectDistinct({ s: blobs.derivedFromSha256 }).from(blobs),
     // Files queued for an Amiga (PaulaNET Phase 4): kept while a transfers row names them; the daily transfers cron
@@ -53,7 +57,7 @@ async function readReferences(db: Db): Promise<{ rows: { sha256: string; created
   for (const list of [diskRefs, entRefs, histBlob, histImage, sessionRefs, derived, sendRefs, uploadRefs, romRefs]) {
     for (const r of list) if (r.s) referenced.add(r.s);
   }
-  for (const d of devRefs) for (const s of [d.m, d.d, d.p]) if (s) referenced.add(s);
+  for (const d of devRefs) for (const s of [d.m, d.d, d.p, d.q, d.b]) if (s) referenced.add(s);
   for (const s of ALWAYS_REFERENCED_BLOBS) referenced.add(s);   // fixed images no row names (PaulaNET disk)
   return { rows, referenced };
 }

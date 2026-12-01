@@ -94,6 +94,10 @@ export async function POST(request: Request) {
     updateProtocol: parsed.data.updateProtocol,
     macAddress: parsed.data.macAddress,
     kind: parsed.data.kind,
+    // Quick boot (spec 2026-12-01): the cursor starts at 1, not 0, so a quick-boot board polling with qbAck=0 (every
+    // board after a boot) is woken once and told `sha256: null` -- a board paired to a new owner empties a slot the
+    // old owner filled, without waiting for some unrelated change to carry a body.
+    quickBootVersion: 1,
   });
 
   return Response.json({ token: plaintext, deviceId, name });
