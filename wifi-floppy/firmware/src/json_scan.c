@@ -134,7 +134,12 @@ bool json_object(char *json, const char *key, char *out, int out_len, bool blank
     }
     if (!*p) return false;                     // unterminated object
     int n = (int)(p - v) + 1;
-    if (n >= out_len) return false;
+    if (n >= out_len) {
+        // Too long for `out`: not read -- but still blanked when asked, or the flat lookups that follow would read
+        // its nested keys as the body's own (a quickBoot.sha256 taken for desired.sha256).
+        if (blank) memset((char *)v, ' ', (size_t)n);
+        return false;
+    }
     memcpy(out, v, (size_t)n);
     out[n] = '\0';
     if (blank) memset((char *)v, ' ', (size_t)n);

@@ -28,7 +28,9 @@ bool json_has(const char *json, const char *key);
 
 // Copies the {...} value of `key` (brace-matched, strings respected) into out.
 // If `blank` is true the object is overwritten with spaces in `json` afterwards, so
-// later flat key lookups can no longer see keys nested inside it.
+// later flat key lookups can no longer see keys nested inside it -- also when it is
+// too long for `out` (false, nothing copied): an object that cannot be read must
+// still never shadow the body's own keys. An unterminated object is left alone.
 bool json_object(char *json, const char *key, char *out, int out_len, bool blank);
 
 #endif
