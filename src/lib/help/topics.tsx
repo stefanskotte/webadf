@@ -620,6 +620,38 @@ export const HELP_TOPICS = {
     ),
   },
 
+  // Sources: docs/superpowers/specs/2026-12-01-quick-boot-design.md; quick-boot.ts (QUICK_BOOT_MOUNTED, the row's words),
+  // quick-boot-row.tsx (Empty, Saving to board…, Stored on board, A newer version exists, Update, Remove), drive-box.tsx
+  // (Set as quick boot disk), quick-boot-store.ts (pins the version in the drive; a deleted disk empties the slot).
+  'quick-boot': {
+    title: 'Quick boot',
+    short:
+      'A board can keep one disk in its own memory and put it in DF0 every time the Amiga is switched on, before Wi-Fi connects. Handy for a rescue disk when the Amiga will not boot from its hard disk.',
+    body: (
+      <>
+        <p>
+          Put the disk in DF0 from the Library, then press <em>Set as quick boot disk</em> on the board&apos;s card. The
+          card&apos;s <em>Quick boot</em> row names the disk and says <em>Saving to board…</em> until the board has stored
+          it, then <em>Stored on board</em>. It is normally <em>Empty</em>, and an empty slot changes nothing.
+        </p>
+        <p>
+          From then on the disk is in DF0 at every power-on, even with no Wi-Fi or no server, and it is read-only: a save
+          to it fails as on a write-protected floppy. The card shows <em>Quick boot · read-only</em> while it is in the
+          drive. Mounting another disk replaces it until the next power-on, when the quick boot disk is back.
+        </p>
+        <p>
+          The board keeps the version you set, so later saves to the disk do not change it. When there is a newer one the
+          row says <em>A newer version exists</em>; press <em>Update</em> to store that instead. <em>Remove</em> empties
+          the slot.
+        </p>
+        <GoodToKnow items={[
+          'Deleting the disk empties the slot. A board removed from your account empties it when it is paired again, so a new owner never boots your disk.',
+          'With an original drive plugged in as DF0 (rev C boards), the quick boot disk boots only when the board is DF0.',
+        ]} />
+      </>
+    ),
+  },
+
   // Sources: display-editor.tsx, drive-glass.tsx, live-display.ts, display-editor-geometry.ts:172-178 (status texts), HANDOFF 3ax;
   // panel chips and the boot-time check: wifi-floppy/firmware/src/ssd1306.c (detect_sh1106, ssd1306_init), HANDOFF 3az.
   // NFC icon: display.c draw_nfc (present / struck = absent / inverted = write armed), main.c ui.nfc (armed wins,
@@ -1182,7 +1214,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  * its section list and the header search's Help ranking.
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
-  { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'next-disk', 'nfc', 'write-protect'] },
+  { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'next-disk', 'nfc', 'write-protect'] },
   { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
