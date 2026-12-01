@@ -57,10 +57,12 @@ bool write_back_apply(int slot, int track, const uint8_t *adf_track);
 void write_back_gen_begin(volatile uint32_t *gen);   // odd: storing
 void write_back_gen_end(volatile uint32_t *gen);     // even: settled
 
-// Whether WPROT is asserted: nothing mounted, the server's flag, or the
-// uploader's force (up_forces_wprot). An HD disk follows the same three (HD
-// writes spec §4.5); 1.4.x also forced it for HD, whatever the server sent.
-// Pure; main.c's core1 loop feeds it and drives the pin.
-bool write_back_wprot(bool mounted, bool server_protected, bool uploader_forced);
+// Whether WPROT is asserted: nothing mounted, the server's flag, the
+// uploader's force (up_forces_wprot), or quick boot's: DF0 still holds the
+// disk loaded from the board's flash at power-on (quick boot spec ruling 3:
+// the Amiga can never write to it, whatever the server says). An HD disk
+// follows the same gates (HD writes spec §4.5); 1.4.x also forced it for HD,
+// whatever the server sent. Pure; main.c's core1 loop feeds it and drives the pin.
+bool write_back_wprot(bool mounted, bool server_protected, bool uploader_forced, bool quick_boot);
 
 #endif

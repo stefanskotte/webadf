@@ -122,7 +122,12 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // Rev C's original drive (2026-11-19) adds ,"origDrive":{"seq":4294967295,"mode":"auto"} on every body to a board
 // that sends &origAck=: the worst case goes to 1,696 bytes (device-limits.test.ts), past 1,664. 1,792: five statics,
 // +640 B of .bss again.
-#define DC_POLL_BODY_BYTES 1792
+// Quick boot (spec 2026-12-01) adds ,"quickBoot":{"version":N,"sha256":"<64 hex>","diskId":"...","title":"...",
+// "label":"..."} to every body to a board that sends &qb=: 281 bytes with a 64-character id and plain text, 613 with
+// a 36-character id and the worst JSON escaping of a DC_TITLE_MAX title and a DC_LABEL_MAX label (\u00XX, six bytes
+// a code unit, the nfcWrite title's rule in device-limits.test.ts). 1,696 + 613 = 2,309: 2,432. Five statics, +3,200 B
+// of .bss.
+#define DC_POLL_BODY_BYTES 2432
 //
 // Moved here from device_client.c so the server side can assert against it:
 // src/lib/device-limits.test.ts computes the worst-case body from the real
@@ -587,6 +592,30 @@ typedef struct {
     bool     _wifi_owed;
     int    (*_wifi_write)(void *ctx, char *buf, int cap);
     void    *_wifi_ctx;
+
+    // --- Quick boot (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md, "Protocol") ---
+    // dc_set_qb turns it on: every poll then carries &qb= (what the slot holds now, 0 = empty) and &qbAck=. Its
+    // presence is the capability -- the server offers quick boot only to a board that sends qb.
+    bool     _qb_on;
+    char     _qb_slot[65];        // "" = empty, sent as qb=0
+    // dc_set_qb_boot: DF0 was loaded from the slot at this power-on -- &qbOn=1&qbT=<ready>.<first> on every poll of
+    // the boot. ready: ms from reset to DF0 published from the slot; first: ms from reset to the Amiga's first DF0
+    // access (0 = not seen yet), kept current by dc_set_qb_first.
+    bool     _qb_boot;
+    uint32_t _qb_ready_ms;
+    uint32_t _qb_first_ms;
+    // The cursor: the last quickBoot.version RECEIVED (0 after a boot: dc_init zeroes it), sent as &qbAck=. Moved the
+    // moment a body has been read, whatever the board then does about it -- the board acts on the state in every
+    // body, not on the cursor (spec), so the server's hold wakes only for news.
+    uint32_t qb_ack;
+    // The state the latest body carried. qb_known: some body this client read had quickBoot. qb_sha256 "" = null:
+    // the slot must be empty. A body with a malformed sha256 moves qb_ack and leaves these as they were.
+    bool     qb_known;
+    uint32_t qb_version;
+    char     qb_sha256[65];
+    char     qb_disk_id[65];
+    char     qb_title[DC_TITLE_MAX + 1];
+    char     qb_label[DC_LABEL_MAX + 1];
 
     // How the most recent exchange (any request) ended -- see dc_xfer_t.
     dc_xfer_t last_xfer;
@@ -1055,5 +1084,22 @@ int dc_fetch_wifi(device_client_t *c, char *buf, int cap);
 
 // A strict dotted quad ("192.168.1.57" -> 0xC0A80139). False for anything else, and for 0.0.0.0; *out untouched then.
 bool dc_parse_ipv4(const char *s, uint32_t *out);
+
+// --- Quick boot (spec 2026-12-01, "Protocol") ---
+// On for this client, with what the slot holds now (64 lowercase hex, "" = empty). Call after dc_init (which zeroes
+// it), and again whenever the slot changes (stored, erased, or found bad).
+void dc_set_qb(device_client_t *c, const char *slot_sha256);
+// DF0 came from the slot at this power-on, published `ready_ms` after reset: &qbOn=1&qbT= on every poll.
+void dc_set_qb_boot(device_client_t *c, uint32_t ready_ms);
+// ms from reset to the Amiga's first DF0 access, 0 while none has been seen (qbT's second number).
+void dc_set_qb_first(device_client_t *c, uint32_t first_ms);
+// GET /api/device/image/<sha256>, the container DF0 mounts, streamed to `sink` -- never into a PSRAM slot: the store
+// stages it itself, and DF0's slots are not touched. `stop` (may be NULL) is installed as the transport's interrupt
+// for this exchange: the store's sink sets what it reads when it has given up (the ring stayed full), so a read that
+// is waiting ends at once. Returns the HTTP status of a whole response, -1 for an incomplete or failed exchange, or
+// DC_QB_FETCH_STOPPED. 401 halts the client, as everywhere.
+#define DC_QB_FETCH_STOPPED (-2)
+int dc_fetch_qb(device_client_t *c, const char *sha256, void (*sink)(void *ctx, const uint8_t *b, int n), void *ctx,
+                bool (*stop)(void *ctx), void *stop_ctx);
 
 #endif

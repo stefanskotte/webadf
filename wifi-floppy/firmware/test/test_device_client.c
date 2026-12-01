@@ -4415,6 +4415,151 @@ static void orig_drive_is_ignored_by_a_board_without_u8(void) {
     CHECK_EQ_INT(c.orig_ack, 0);
 }
 
+// --- Quick boot (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md, "Protocol") -----------------------
+#define QA "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define QB "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+static void qb_params_only_once_set(void) {
+    boot();
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "qb") == NULL, "a client that never called dc_set_qb polls exactly as before");
+    // An empty slot is qb=0, and the cursor starts at 0 after a boot.
+    boot(); dc_set_qb(&c, "");
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&qb=0&qbAck=0 HTTP/1.1\r\n") != NULL, "qb=0 and qbAck=0");
+    CHECK(strstr(fake_last_request(), "qbOn") == NULL && strstr(fake_last_request(), "qbT") == NULL,
+          "no qbOn or qbT on a boot that did not load the slot");
+    // A full slot, on a boot that loaded it: the same on every poll of the boot; qbT follows the first access.
+    boot(); dc_set_qb(&c, QA); dc_set_qb_boot(&c, 812); dc_set_boot(&c, 0x1a2b3c4du, false);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&qb=" QA "&qbAck=0&qbOn=1&qbT=812.0&boot=1a2b3c4d HTTP/1.1\r\n") != NULL,
+          "qb, qbAck, qbOn and qbT, before the boot id, which stays last");
+    dc_set_qb_first(&c, 1490);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&qbOn=1&qbT=812.1490&") != NULL, "the first access once seen");
+    // The slot changes (a store finished): the next poll says so.
+    dc_set_qb(&c, QB);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&qb=" QB "&qbAck=0&qbOn=1") != NULL, "the new slot");
+}
+
+static void quick_boot_is_read_and_never_shadows_the_body(void) {
+    // quickBoot AHEAD of desired: its version and sha256 must not be read as the body's.
+    boot(); dc_set_qb(&c, "");
+    dc_adopt_image(&c, QB);
+    push_ok_json("{\"quickBoot\":{\"version\":9,\"sha256\":\"" QA "\",\"diskId\":\"d-1\",\"title\":\"ATK\","
+                 "\"label\":\"Disk 1\"},\"version\":3,\"desired\":{\"sha256\":\"" QB "\",\"diskId\":\"x\","
+                 "\"writeProtected\":true}}");
+    CHECK_EQ_INT(dc_step(&c), DC_IDLE_POLL);
+    CHECK_EQ_INT(c.since, 3);
+    CHECK(strcmp(c.mounted_sha256, QB) == 0, "the desired disk is desired's, not quickBoot's");
+    CHECK_EQ_INT(fake_request_count(), 1);   // no fetch: already holding desired
+    CHECK(c.qb_known && c.qb_ack == 9 && c.qb_version == 9, "the cursor and the version");
+    CHECK(strcmp(c.qb_sha256, QA) == 0 && strcmp(c.qb_disk_id, "d-1") == 0 && strcmp(c.qb_title, "ATK") == 0 &&
+          strcmp(c.qb_label, "Disk 1") == 0, "the state");
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&qb=0&qbAck=9") != NULL, "the next poll acks what it received");
+
+    // null: the slot must be empty; the other fields go with it.
+    push_ok_json("{\"version\":4,\"desired\":null,\"quickBoot\":{\"version\":10,\"sha256\":null}}");
+    dc_step(&c);
+    CHECK_EQ_INT(c.since, 4);
+    CHECK(c.qb_known && c.qb_ack == 10 && c.qb_sha256[0] == '\0' && c.qb_title[0] == '\0', "null is empty");
+
+    // A malformed sha256 is received (the cursor moves) but not acted on (the state stays).
+    push_ok_json("{\"version\":5,\"desired\":null,\"quickBoot\":{\"version\":11,\"sha256\":\"XYZ\"}}");
+    dc_step(&c);
+    CHECK(c.qb_ack == 11 && c.qb_version == 10 && c.qb_sha256[0] == '\0', "malformed: acked, not adopted");
+    // No version at all: nothing moves.
+    push_ok_json("{\"version\":6,\"desired\":null,\"quickBoot\":{\"sha256\":\"" QA "\"}}");
+    dc_step(&c);
+    CHECK(c.qb_ack == 11 && c.qb_sha256[0] == '\0', "no version: ignored");
+    // A body without quickBoot changes nothing (a 204 neither).
+    push_ok_json("{\"version\":7,\"desired\":null}");
+    dc_step(&c);
+    CHECK(c.qb_ack == 11 && c.qb_version == 10, "absent: untouched");
+
+    // A build that never called dc_set_qb still lifts a stray quickBoot so it cannot shadow the body, but keeps nothing.
+    boot();
+    push_ok_json("{\"quickBoot\":{\"version\":9,\"sha256\":\"" QA "\"},\"version\":3,\"desired\":null}");
+    dc_step(&c);
+    CHECK(c.since == 3 && !c.qb_known && c.qb_ack == 0, "not capable: lifted and dropped");
+}
+
+static void quick_boot_worst_object_fits(void) {
+    // The worst body DC_POLL_BODY_BYTES counts: a 36-character id, a title and label of escaped control characters.
+    boot(); dc_set_qb(&c, "");
+    static char body[DC_POLL_BODY_BYTES], resp[DC_POLL_BODY_BYTES + 128];
+    char title[DC_TITLE_MAX * 6 + 1] = "", label[DC_LABEL_MAX * 6 + 1] = "";
+    for (int i = 0; i < DC_TITLE_MAX; i++) strcat(title, "\\u0001");
+    for (int i = 0; i < DC_LABEL_MAX; i++) strcat(label, "\\u0001");
+    int n = snprintf(body, sizeof body, "{\"version\":4294967295,\"desired\":null,\"quickBoot\":{\"version\":4294967295,"
+                     "\"sha256\":\"" QA "\",\"diskId\":\"%036d\",\"title\":\"%s\",\"label\":\"%s\"}}", 0, title, label);
+    CHECK(n > 0 && n < (int)sizeof body, "fixture fits");
+    snprintf(resp, sizeof resp, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", n, body);
+    fake_push_response(resp);
+    dc_step(&c);
+    CHECK(c.qb_known && c.qb_ack == 4294967295u && strcmp(c.qb_sha256, QA) == 0, "the worst object is lifted whole");
+}
+
+static void the_worst_case_poll_with_quick_boot_is_sent_whole(void) {
+    // A 127-character token (TOKEN_STORE_MAX_LEN), a 63-character override host on :65535, every cursor at its widest.
+    static char host[64], hdr[72], tok[128];
+    memset(host, 'h', 63); host[63] = '\0';
+    memset(tok, 't', 127); tok[127] = '\0';
+    snprintf(hdr, sizeof hdr, "%s:65535", host);
+    fake_reset(); fake_set_clock(0);
+    dc_init(&c, fake_transport(), fake_clock_ms, host, tok);
+    psram_publish_slot(SLOT_NONE);
+    psram_df1_reader_ack(psram_df1_token());
+    dc_set_server(&c, 65535, hdr);
+    dc_set_df1(&c, DF1_MODE_OFF, false);
+    c.since = 4294967295u; c.nfc_ack = 4294967295u; c.display_ack = 4294967295u;
+    c.drive_ack = 4294967295u; c.df1_ack = 4294967295u;
+    dc_set_send(&c, 4294967295u, 'u'); c.send_standby = true;
+    dc_set_req(&c, 4294967295u, 4, true, true);
+    dc_set_wifi(&c, 4294967295u, NULL, NULL);
+    dc_set_orig(&c, true, true, ORIG_MODE_AUTO); c.orig_ack = 4294967295u;
+    dc_set_qb(&c, QA); c.qb_ack = 4294967295u;
+    dc_set_qb_boot(&c, 4294967295u); dc_set_qb_first(&c, 4294967295u);
+    dc_set_boot(&c, 0xffffffffu, true);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_step(&c);
+    CHECK(strstr(fake_last_request(), "&wifiAck=4294967295&qb=" QA "&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295"
+                 "&boot=ffffffff&ota=1 HTTP/1.1\r\n") != NULL, "every parameter, whole");
+    CHECK(strstr(fake_last_request(), tok) != NULL && strstr(fake_last_request(), hdr) != NULL, "token and host too");
+}
+
+static uint8_t qbf_got[64]; static int qbf_n;
+static void qbf_sink(void *ctx, const uint8_t *b, int n) { (void)ctx; memcpy(qbf_got + qbf_n, b, (size_t)n); qbf_n += n; }
+static bool qbf_stop_now(void *ctx) { (void)ctx; return true; }
+
+static void quick_boot_fetch_streams_the_container(void) {
+    boot(); qbf_n = 0;
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nWFMF");
+    CHECK_EQ_INT(dc_fetch_qb(&c, QA, qbf_sink, NULL, NULL, NULL), 200);
+    CHECK(strstr(fake_last_request(), "GET /api/device/image/" QA " HTTP/1.1") != NULL, "the image route DF0 uses");
+    CHECK(qbf_n == 4 && memcmp(qbf_got, "WFMF", 4) == 0, "to the sink, not a PSRAM slot");
+    CHECK_EQ_INT(psram_active_slot(), SLOT_NONE);
+    push_status_json("HTTP/1.1 404 Not Found", "{\"error\":\"not_found\"}");
+    CHECK_EQ_INT(dc_fetch_qb(&c, QA, qbf_sink, NULL, NULL, NULL), 404);
+    fake_push_truncated("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nWFMF", 42);
+    CHECK_EQ_INT(dc_fetch_qb(&c, QA, qbf_sink, NULL, NULL, NULL), -1);
+    // The store gave up (its ring stayed full): a read that waits ends at once.
+    fake_push_held("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nWF");
+    CHECK_EQ_INT(dc_fetch_qb(&c, QA, qbf_sink, NULL, qbf_stop_now, NULL), DC_QB_FETCH_STOPPED);
+    CHECK(c.t->interrupted == NULL, "the predicate is removed after the exchange");
+    fake_push_response("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    CHECK_EQ_INT(dc_fetch_qb(&c, QA, qbf_sink, NULL, NULL, NULL), 401);
+    CHECK_EQ_INT(c.state, DC_HALTED);
+}
+
 int main(void) {
     RUN(boot_id_is_absent_until_set); RUN(boot_id_rides_every_poll_across_a_reconnect); RUN(boot_id_rides_the_tap_too);
     RUN(an_update_boot_says_so);
@@ -4647,6 +4792,11 @@ int main(void) {
     RUN(a_custom_server_uses_its_port_and_host_header);
     RUN(the_longest_host_and_port_fit_every_request);
     RUN(status_names_the_server_both_ways);
+    RUN(qb_params_only_once_set);
+    RUN(quick_boot_is_read_and_never_shadows_the_body);
+    RUN(quick_boot_worst_object_fits);
+    RUN(the_worst_case_poll_with_quick_boot_is_sent_whole);
+    RUN(quick_boot_fetch_streams_the_container);
 
     // Last, so nothing below can touch it. Anything added after this line and
     // reaching image_parse_feed() writes to freed memory.

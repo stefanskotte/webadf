@@ -146,10 +146,12 @@ static void the_write_generation_is_odd_only_while_storing(void) {
 // HD writes spec §4.5: three gates, DD and HD alike. The read-only-image term
 // 1.4.x had for HD is gone; a board that still has it is a 1.4.x board.
 static void wprot_follows_three_gates(void) {
-    CHECK(!write_back_wprot(true, false, false), "mounted, writable, nothing forcing: released");
-    CHECK(write_back_wprot(false, false, false), "nothing mounted: protected");
-    CHECK(write_back_wprot(true, true, false), "the server's flag");
-    CHECK(write_back_wprot(true, false, true), "the uploader's force");
+    CHECK(!write_back_wprot(true, false, false, false), "mounted, writable, nothing forcing: released");
+    CHECK(write_back_wprot(false, false, false, false), "nothing mounted: protected");
+    CHECK(write_back_wprot(true, true, false, false), "the server's flag");
+    CHECK(write_back_wprot(true, false, true, false), "the uploader's force");
+    // Quick boot (spec ruling 3): the disk from the board's flash is read-only even when the server says writable.
+    CHECK(write_back_wprot(true, false, false, true), "quick boot's force");
 }
 
 /* A disk in slot 0 whose track `t` holds the encoding of `data`. */

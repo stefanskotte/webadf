@@ -3545,7 +3545,7 @@ static void core1_main(void) {
             bool up_forced = up_forces_wprot(&up);
             // HD writes spec §4.5: an HD disk follows the same three gates as
             // DD. (1.4.x held WPROT for HD whatever the server sent.)
-            bool wprot = write_back_wprot(mounted, c.mounted_write_protected, up_forced);
+            bool wprot = write_back_wprot(mounted, c.mounted_write_protected, up_forced, false);
             bus_out_set(PIN_WPROT, wprot);
             // The pin is set first, THEN the change is announced: the Amiga
             // must read the new state when it looks.
