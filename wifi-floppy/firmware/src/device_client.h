@@ -125,9 +125,9 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // Quick boot (spec 2026-12-01) adds ,"quickBoot":{"version":N,"sha256":"<64 hex>","diskId":"...","title":"...",
 // "label":"..."} to every body to a board that sends &qb=: 281 bytes with a 64-character id and plain text, 613 with
 // a 36-character id and the worst JSON escaping of a DC_TITLE_MAX title and a DC_LABEL_MAX label (\u00XX, six bytes
-// a code unit, the nfcWrite title's rule in device-limits.test.ts). 1,696 + 613 = 2,309: 2,432. Five statics, +3,200 B
-// of .bss.
-#define DC_POLL_BODY_BYTES 2432
+// a code unit, the nfcWrite title's rule in device-limits.test.ts). 1,696 + 613 = 2,309 (the web half measured the
+// same worst case), so 2,560 (coordinator, 2026-12-01). Five statics, +3,840 B of .bss.
+#define DC_POLL_BODY_BYTES 2560
 //
 // Moved here from device_client.c so the server side can assert against it:
 // src/lib/device-limits.test.ts computes the worst-case body from the real

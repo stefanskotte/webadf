@@ -4471,6 +4471,11 @@ static void quick_boot_is_read_and_never_shadows_the_body(void) {
     dc_step(&c);
     CHECK_EQ_INT(c.since, 4);
     CHECK(c.qb_known && c.qb_ack == 10 && c.qb_sha256[0] == '\0' && c.qb_title[0] == '\0', "null is empty");
+    // The empty slot exactly as the web half sends it: null sha256, empty strings.
+    push_ok_json("{\"version\":4,\"desired\":null,\"quickBoot\":{\"version\":10,\"sha256\":null,\"diskId\":\"\","
+                 "\"title\":\"\",\"label\":\"\"}}");
+    dc_step(&c);
+    CHECK(c.qb_known && c.qb_version == 10 && c.qb_sha256[0] == '\0' && c.qb_disk_id[0] == '\0', "the server's empty shape");
 
     // A malformed sha256 is received (the cursor moves) but not acted on (the state stays).
     push_ok_json("{\"version\":5,\"desired\":null,\"quickBoot\":{\"version\":11,\"sha256\":\"XYZ\"}}");
