@@ -267,7 +267,10 @@ export async function GET(request: Request) {
     const standby = xferAck !== null && standbyRaw !== null && tick.sameAmigaAs !== null
       ? (await standbyOf(getDb(), device.deviceId)).standby : false;
     const standbyMoved = standbyRaw !== null && (standbyRaw === '1') !== standby;
-    const xferMoved = xferAck !== null && (tick.sendVersion !== xferAck || standbyMoved);
+    // Standing by, the board fetches no queue (amiga_send.c as_set_standby), so its xferAck stays where it was: waking it
+    // for the send cursor then answered every poll at once (bench 2026-12-02: ~3 polls a second). The end of standing by
+    // wakes it (standbyMoved), and the cursor rides that body.
+    const xferMoved = xferAck !== null && ((!standby && tick.sendVersion !== xferAck) || standbyMoved);
     // INEQUALITY, as above: the board fetches GET /api/device/req when req.v moves past what it fetched.
     const reqMoved = reqAck !== null && tick.reqVersion !== reqAck;
     // INEQUALITY, as above: the board fetches GET /api/device/wifi when wifi.v moves past what it handled.

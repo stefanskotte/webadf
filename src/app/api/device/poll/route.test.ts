@@ -803,6 +803,25 @@ describe('GET /api/device/poll -- xfer (PaulaNET Phase 4: files sent to the Amig
     expect((await (await GET(get('?since=1&xferAck=0'))).json()).xfer).toEqual({ v: 3 });
     expect(standbyOf).not.toHaveBeenCalled();
   });
+  it('a board standing by is never woken by the send cursor: it fetches no queue then, so its xferAck cannot catch up (bench 2026-12-02: 3 polls a second)', async () => {
+    vi.useFakeTimers();
+    try {
+      readPollTick.mockResolvedValue(baseTick({ sendVersion: 7, sameAmigaAs: 'dev-2' }));
+      standbyOf.mockResolvedValue({ standby: true, other: null });
+      const { GET } = await import('./route');
+      const p = GET(get('?since=1&xferAck=0&xferStandby=1'));
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect((await p).status).toBe(204);
+      // standing by ends: the standing differs, so a body says so at once (and the cursor rides it)
+      standbyOf.mockResolvedValue({ standby: false, other: null });
+      const q = await GET(get('?since=1&xferAck=0&xferStandby=1'));
+      expect(q.status).toBe(200);
+      expect((await q.json()).xfer).toEqual({ v: 7 });
+    } finally {
+      vi.useRealTimers();
+      standbyOf.mockReset();
+    }
+  });
   it('carries xfer.v on a body woken by something else', async () => {
     readPollTick.mockResolvedValue(baseTick({ sendVersion: 3, instructionVersion: 1, instructionAck: 0 }));
     const { GET } = await import('./route');
