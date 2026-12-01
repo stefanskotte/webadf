@@ -304,15 +304,6 @@ export async function GET(request: Request) {
     // device echoes it back as mountedVersion and the server reads that for an
     // upload's not_mounted/behind verdict (HANDOFF 4g), so bumping it could
     // strand an Amiga write that was mid-session. See spec 4.2.
-    // TEMPORARY diagnostic (quick boot bench 2026-12-02: the bench board polls once a second): why a qb board's hold
-    // answers. No secrets: the token is a header. Remove once the cause is found.
-    if (qb) {
-      const why = { v: version > clampedFrom, c: clampedFrom !== from, fw: firmwareMoved, nfc: nfcMoved, disp: displayMoved,
-        drv: driveMoved, nn: netNextMoved, df1: df1Moved, xf: xferMoved, req: reqMoved, wifi: wifiMoved, orig: origMoved,
-        qb: qbMoved, rom: romJob !== null };
-      const fired = Object.entries(why).filter(([, b]) => b).map(([k]) => k);
-      if (fired.length > 0) console.log(`[qb-diag] ${device.deviceId} fired=${fired.join(',')} v=${version} from=${from} qbv=${tick.quickBootVersion} q=${new URL(request.url).search}`);
-    }
     if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || qbMoved || romJob !== null) {
       const state = await readDesired(device.deviceId);
       if (!state) return notFound();
