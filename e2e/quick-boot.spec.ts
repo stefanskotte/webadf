@@ -137,7 +137,14 @@ test('set, saving, stored, a newer version and Update, a power-on from the slot,
     page.getByTestId(`quick-boot-remove-${deviceId}`).click(),
   ]);
   await expect(page.getByTestId(`quick-boot-${deviceId}`)).toHaveAttribute('data-state', 'empty');
-  await expect(page.getByTestId(`device-quick-boot-mounted-${deviceId}`)).toHaveCount(0);
+  // DF0 still holds what this power-on loaded from the slot, and the board keeps forcing WPROT for it until the next
+  // power-on: the card still says read-only (quick_boot_boot_sha256, review W5), and the server agrees.
+  await expect(page.getByTestId(`device-quick-boot-mounted-${deviceId}`)).toHaveText('Quick boot · read-only');
   const removed = await poll(request, token, `since=999&boot=22222222&qb=${S2}&qbAck=3&qbOn=1`);
   expect(removed.quickBoot).toEqual({ version: 4, sha256: null, diskId: '', title: '', label: '' });
+  expect(removed.desired).toMatchObject({ sha256: S2, writeProtected: true });
+  // The next power-on does not come from the slot (it is being erased): the badge goes.
+  await poll(request, token, `since=0&boot=33333333&qb=0&qbAck=0`);
+  await page.reload();
+  await expect(page.getByTestId(`device-quick-boot-mounted-${deviceId}`)).toHaveCount(0);
 });
