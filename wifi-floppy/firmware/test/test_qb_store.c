@@ -482,33 +482,45 @@ static void a_failing_fetch_never_erases_the_old_disk(void) {
     free(stage);
 }
 
-// F3: the wait for an idle drive is capped at QB_IDLE_WAIT_MAX_MS without an op done; any op restarts the count; it
-// counts only while core0 owes an op (not while the container arrives, nor while core1 owes the read-back).
+// F3: the wait for an idle drive is capped at QB_IDLE_WAIT_MAX_MS without an op done -- but only when the updater
+// wants the stage (an update queued): with no update waiting, a long trackloader session must not make the board
+// throw the fetched container away and download it again every 10-15 minutes. Any op restarts the count; it counts
+// only while core0 owes an op of a store whose body is not yet verified (never once hdr_ready: the header is finished
+// when the drive goes idle, not thrown away), and never for an erase job (it does not hold the stage).
 static void the_wait_for_an_idle_drive_is_capped(void) {
     qb_stall_t st;
+    const uint32_t SB = 2u << 20;
     memset(&X, 0, sizeof X);
     qb_xfer_start(&X, false);
     qb_stall_reset(&st, 0);
     X.got = 100000;
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, 0), "arriving: no wait");
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, QB_IDLE_WAIT_MAX_MS * 3u), "the fetch has its own cap");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 0), "arriving: no wait");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, QB_IDLE_WAIT_MAX_MS * 3u), "the fetch has its own cap");
     X.len = 100000; X.fetch = QB_FETCH_DONE;           // core0 owes the header erase from here
     const uint32_t t0 = QB_IDLE_WAIT_MAX_MS * 3u;
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0), "the wait starts");
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + QB_IDLE_WAIT_MAX_MS - 1u), "not yet");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, t0), "the wait starts");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, t0 + QB_IDLE_WAIT_MAX_MS - 1u), "not yet");
     X.hdr_erased = true;                               // an op was done: the count starts again
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + QB_IDLE_WAIT_MAX_MS), "progress restarts it");
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + 2u * QB_IDLE_WAIT_MAX_MS - 1u), "not yet");
-    CHECK(qb_stall_expired(&st, &X, 2u << 20, t0 + 2u * QB_IDLE_WAIT_MAX_MS), "ten minutes without an op: given up");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, t0 + QB_IDLE_WAIT_MAX_MS), "progress restarts it");
+    const uint32_t t1 = t0 + 2u * QB_IDLE_WAIT_MAX_MS;
+    CHECK(!qb_stall_expired(&st, &X, SB, false, t1), "ten minutes, but no update wants the stage: the job keeps it");
+    CHECK(!qb_stall_expired(&st, &X, SB, false, t1 + 5u * QB_IDLE_WAIT_MAX_MS), "...however long the Amiga plays");
+    CHECK(qb_stall_expired(&st, &X, SB, true, t1 + 5u * QB_IDLE_WAIT_MAX_MS), "an update queued: given up at once");
     // core1 owes the read-back: core0 owes nothing, so no wait counts.
+    qb_stall_reset(&st, 0);
     X.written = X.len;
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, t0 + 9u * QB_IDLE_WAIT_MAX_MS), "core1's turn");
-    // An erase job waits from the start.
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 1), "core1's turn");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 1 + 9u * QB_IDLE_WAIT_MAX_MS), "still core1's turn");
+    // The body is written and verified (hdr_ready): only the header is left. Never capped, update or not.
+    X.hdr_ready = true;
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 2), "the header is owed");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 2 + 9u * QB_IDLE_WAIT_MAX_MS), "never thrown away for an update");
+    // An erase job holds no stage: never capped.
     memset(&X, 0, sizeof X);
     qb_xfer_start(&X, true);
     qb_stall_reset(&st, 0);
-    CHECK(!qb_stall_expired(&st, &X, 2u << 20, 10), "the wait starts");
-    CHECK(qb_stall_expired(&st, &X, 2u << 20, 10 + QB_IDLE_WAIT_MAX_MS), "an erase is capped too");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 10), "erase");
+    CHECK(!qb_stall_expired(&st, &X, SB, true, 10 + 9u * QB_IDLE_WAIT_MAX_MS), "an erase is never capped");
 }
 
 // F4: core1 cancels while core0 is already programming the header (it read PROGRAM_HEADER before the cancel). The

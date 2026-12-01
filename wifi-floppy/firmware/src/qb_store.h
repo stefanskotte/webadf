@@ -172,9 +172,13 @@ bool qb_core1_due(const qb_xfer_t *x);
 // Starts a job (core1, only while !active). The stage is the caller's.
 void qb_xfer_start(qb_xfer_t *x, bool erase_only);
 
-// The wait for an idle drive is capped: a job that has waited QB_IDLE_WAIT_MAX_MS for core0's next flash op without
-// one being done (a trackloader keeping the motor on) gives the stage back -- an OTA is blocked while a job holds it --
-// and is retried later with backoff. core1 keeps one record per job (qb_stall_reset at its start).
+// The wait for an idle drive is capped, but only when it costs something: a store job that has waited
+// QB_IDLE_WAIT_MAX_MS for core0's next flash op without one being done (a trackloader keeping the motor on) gives the
+// stage back WHEN THE UPDATER WANTS IT (an update queued) -- an OTA cannot run while a store holds the stage -- and is
+// retried later with backoff. With no update waiting the job keeps the stage and the container it fetched, however
+// long the Amiga plays. Never once the body is written and verified (hdr_ready: only the header is left, and it is
+// programmed when the drive goes idle), and never for an erase job, which holds no stage. One record per job
+// (qb_stall_reset at its start).
 #define QB_IDLE_WAIT_MAX_MS 600000u
 typedef struct {
     uint32_t mark;              // a signature of the job's progress (ops done)
@@ -182,8 +186,10 @@ typedef struct {
     bool     waiting;
 } qb_stall_t;
 void qb_stall_reset(qb_stall_t *s, uint32_t now);
-// True once core0 has owed an op (the fetch done, or an erase job) for QB_IDLE_WAIT_MAX_MS with no op done.
-bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, uint32_t now);
+// True once core0 has owed an op of a store's unverified body for QB_IDLE_WAIT_MAX_MS with no op done, and
+// `stage_wanted` (the updater is queued for the stage). The wait is counted either way: an update that arrives late
+// in a long wait gets the stage at once.
+bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, bool stage_wanted, uint32_t now);
 
 // ---- flash -----------------------------------------------------------------------------------------------------
 const uint8_t *qb_region(void);                    // the region for reading (XIP, no cache, no translation)

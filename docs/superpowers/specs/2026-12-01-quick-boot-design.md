@@ -107,8 +107,11 @@ unless he chose that (DM 2026-12-01, 13:09-13:46 and 21:12).
   about to be written (review 2026-12-01), so a failing or slow fetch keeps the old disk bootable; a container
   longer than the stage (a long-track WFMF) is the one exception, since its first sectors go to flash while the rest
   arrives. The erase is skipped when the header is already blank (flash wear: a retry after a failed read-back).
-  A job that has waited **10 minutes** for an idle drive without a flash op done (a trackloader keeping the motor
-  on) gives the stage back, so a firmware update is not blocked, and is retried later with backoff. An erase that
+  A store that has waited **10 minutes** for an idle drive without a flash op done (a trackloader keeping the motor
+  on) gives the stage back **only when a firmware update is queued for it**, and is retried later with backoff; with
+  no update waiting it keeps the stage and the container it fetched. It is never given up once the body is written
+  and verified (the header is programmed when the drive goes idle). An erase job never uses the stage, so the
+  updater runs beside it; a store still never starts while an update holds the stage. An erase that
   fails backs off without touching the store digest's 3-strike count. When a job ends any way other than a verified
   store, core1 re-reads the slot once core0 has let go and reports what is really there (a header programmed in a
   cancel race is then seen, and erased on the next state). Erasing and programming stall the QMI (flash **and** PSRAM), so flash work happens only while the drive
@@ -199,3 +202,6 @@ another disk replaces it until the next power-on (ruling 2).
 - A late request from the previous boot rewrites `quick_boot_on`, `quick_boot_reported` and `quick_boot_timing`
   for one poll (the boot rule ignores it; these columns do not).
 - Mounting the same bytes again by hand in the same session stays read-only (the lock compares shas).
+- qbT's `first` can be smaller than `ready`: the bus IRQs are live during the slot's load, so a DF0 step or motor-on
+  before the publish is counted. That means Kickstart looked at DF0 before the disk was in, which is exactly what
+  the bench measures.

@@ -309,11 +309,12 @@ void qb_stall_reset(qb_stall_t *s, uint32_t now) {
     s->waiting = false;
 }
 
-bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, uint32_t now) {
+bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, bool stage_wanted, uint32_t now) {
     uint32_t sector, n;
-    // core0 owes an op it can only do with the drive idle. Not while the container is still arriving (the fetch has
-    // its own cap on the ring staying full), and not while core1 itself owes the next step (the read-back).
-    const bool owed = x->active && !x->cancel && (x->erase_only || x->fetch == QB_FETCH_DONE) &&
+    // core0 owes an op of a store's unverified body that it can only do with the drive idle. Not while the container
+    // is still arriving (the fetch has its own cap on the ring staying full), not while core1 owes the read-back, not
+    // once the body is verified (hdr_ready: the header is finished, never thrown away), not for an erase job.
+    const bool owed = x->active && !x->cancel && !x->erase_only && x->fetch == QB_FETCH_DONE && !x->hdr_ready &&
                       qb_writer_next(x, stage_bytes, &sector, &n) != QB_OP_NONE;
     const uint32_t mark = progress_mark(x);
     if (!owed || !s->waiting || mark != s->mark) {
@@ -322,7 +323,8 @@ bool qb_stall_expired(qb_stall_t *s, const qb_xfer_t *x, uint32_t stage_bytes, u
         s->waiting = owed;
         return false;
     }
-    return now - s->since >= QB_IDLE_WAIT_MAX_MS;
+    // Counted whether or not the updater wants the stage; given back only when it does.
+    return stage_wanted && now - s->since >= QB_IDLE_WAIT_MAX_MS;
 }
 
 bool qb_erase_header_if_needed(bool *erased) {

@@ -2441,10 +2441,11 @@ static void __attribute__((noinline)) qb_core1_recheck(device_client_t *c) {
 }
 
 /** One step of quick boot's core1 side. `may_fetch`: this pass may start a store's fetch (the poll just ran and
- *  nothing more urgent waits, the stage is free). Everything else -- what core0 finished (qb_core1_pending), the cap
+ *  nothing more urgent waits, the stage is free). `stage_wanted`: the updater is queued for the stage a store holds
+ *  (the only reason to cap a store's wait for an idle drive). Everything else -- what core0 finished (qb_core1_pending), the cap
  *  on the wait for an idle drive, a re-read of the slot, an erase or a cancel -- runs on ANY pass, the one after a
  *  poll that was cut short included (F1): qb_core1_due wakes the held poll, and only this step clears it. */
-static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may_fetch) {
+static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may_fetch, bool stage_wanted) {
     qb_core1_recheck(c);
     // The header is gone (a store about to write its body, or an erase): the slot is empty from here, and the
     // server is told.
@@ -2499,12 +2500,13 @@ static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may
         break;
     }
     }
-    // F3: the wait for an idle drive is capped. A trackloader that keeps the motor on would otherwise hold the stage
-    // (and so any OTA) for as long as it plays; the job gives it back and is retried with backoff.
-    if (g_qbx.active && !g_qbx.cancel && qb_stall_expired(&g_qb_stall, &g_qbx, FW_MAX_IMAGE_BYTES, clock_ms())) {
-        if (g_qbx.erase_only) qb_erase_failed("the drive stayed busy for 10 minutes");
-        else qb_job_failed("the drive stayed busy for 10 minutes", false, false);
-    }
+    // F3: the wait for an idle drive is capped -- only when an update is queued for the stage this store holds (a
+    // trackloader that keeps the motor on would otherwise hold the OTA off for as long as it plays). The job gives the
+    // stage back and is retried with backoff. With no update waiting it keeps the stage and its container; once the
+    // body is verified it is never given up (qb_stall_expired), and an erase job holds no stage.
+    if (g_qbx.active && !g_qbx.cancel &&
+        qb_stall_expired(&g_qb_stall, &g_qbx, FW_MAX_IMAGE_BYTES, stage_wanted, clock_ms()))
+        qb_job_failed("the drive stayed busy for 10 minutes and an update wants the stage", false, false);
 
     const uint32_t now = clock_ms();
     const qb_decide_in_t in = {
@@ -3658,7 +3660,7 @@ static void core1_main(void) {
                 // cuts the held poll short, and only qb_core1_step clears it. Skipped here, the job never moved on and
                 // every pass opened a connection to drop it at once -- the job never ended, and g_qbx.active kept the
                 // updater from running. Never a fetch (may_fetch false): that waits for a pass whose poll ran whole.
-                if (c.state != DC_HALTED) qb_core1_step(&c, false);
+                if (c.state != DC_HALTED) qb_core1_step(&c, false, fwu.phase == FWU_QUEUED);
                 continue;
             }
             // The poll asked for a disk change the hold refused (swap_holds):
@@ -3909,7 +3911,10 @@ static void core1_main(void) {
                 // Quick boot borrows the update stage for a store (qb_core1_step): the updater is not stepped
                 // meanwhile -- a download would overwrite the container on its way to flash. It resumes when the
                 // store ends, a minute or so; an update needs DF0 empty anyway (D6), which ends any wait for idle.
-                if (!g_qbx.active && fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
+                // An erase job (the server said null) never touches the stage, so the updater runs beside it. The
+                // other way round holds as before: a store starts only while the updater is IDLE or FAILED
+                // (qb_may_fetch), never while it is queued, downloading, staged or applying.
+                if ((!g_qbx.active || g_qbx.erase_only) && fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
                     const char *st = fwu_state_text(&fwu);
                     const char *er = fwu_error_text(&fwu);
                     // STAGED reports "queued" to the server (fwu_state_text),
@@ -4131,7 +4136,7 @@ static void core1_main(void) {
                 const bool qb_may_fetch = g_fw_stage_ok && polled && s == DC_IDLE_POLL && mount_reported &&
                                           !c.nfc_write_new && !nfc_event_pending(NULL) && !g_nfc_report.owed &&
                                           !up_has_work(&up) && (fwu.phase == FWU_IDLE || fwu.phase == FWU_FAILED);
-                qb_core1_step(&c, qb_may_fetch);
+                qb_core1_step(&c, qb_may_fetch, fwu.phase == FWU_QUEUED);
                 if (c.state == DC_HALTED) s = DC_HALTED;   // a 401 on the fetch halts, as everywhere
             }
             // ...and say so at once, unless a tap is waiting (it goes first;
