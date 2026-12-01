@@ -1,5 +1,5 @@
 {
-  "id": "c13bb150-c1fd-4207-bc32-50c919abcc29",
+  "id": "b6980b37-172e-4e90-9a0a-d05f3f407d5f",
   "prevId": "cd651f62-e41c-40da-a369-88ae2db2cb42",
   "version": "7",
   "dialect": "postgresql",
@@ -2817,18 +2817,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "quick_boot_game_id": {
-          "name": "quick_boot_game_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "quick_boot_disk_no": {
-          "name": "quick_boot_disk_no",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "quick_boot_disk_version": {
           "name": "quick_boot_disk_version",
           "type": "integer",
@@ -2857,6 +2845,12 @@
         },
         "quick_boot_timing": {
           "name": "quick_boot_timing",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "quick_boot_boot_sha256": {
+          "name": "quick_boot_boot_sha256",
           "type": "text",
           "primaryKey": false,
           "notNull": false

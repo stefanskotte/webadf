@@ -232,13 +232,13 @@ export const devices = pgTable('devices', {
   // --- Quick boot (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md, migration 0067; src/lib/quick-boot*.ts) ---
   /**
    * What the board's flash slot should hold: one disk, pinned at one version, in DF0 at every power-on (read-only).
-   * All four null = the slot is empty. Set / Update / Remove on the device card; never filled by an ordinary mount.
-   * The sha joins runBlobGc's reference list: a board may still have to fetch it.
+   * Both null = the slot is empty. Set / Update / Remove on the device card; never filled by an ordinary mount.
+   * The sha joins runBlobGc's reference list: a board may still have to fetch it. The disk's game and number are NOT
+   * stored: they are read from `disks` through quick_boot_disk_id wherever they are needed (bootPatch, the readers),
+   * because a TOSEC merge, a renumbering or a shared disk's first write moves a disk without telling these columns.
    */
   quickBootSha256: text('quick_boot_sha256'),
   quickBootDiskId: text('quick_boot_disk_id'),
-  quickBootGameId: text('quick_boot_game_id'),
-  quickBootDiskNo: integer('quick_boot_disk_no'),
   /** The disk_versions seq pinned (0 = the disk before any history). */
   quickBootDiskVersion: integer('quick_boot_disk_version'),
   /** The CURSOR: +1 on every set, update or remove. The poll carries it as quickBoot.version; the board echoes ?qbAck=. */
@@ -249,6 +249,13 @@ export const devices = pgTable('devices', {
   quickBootOn: boolean('quick_boot_on').notNull().default(false),
   /** The last ?qbT= (<ready>.<first> ms from reset), for the bench; null when the boot did not use the slot. */
   quickBootTiming: text('quick_boot_timing'),
+  /**
+   * The slot's sha DF0 was loaded with at this power-on, as adopted by bootPatch (?qb= on the boot's first request);
+   * null after a fresh boot that did not come from the slot. readDesired's read-only lock is "quick_boot_on and
+   * desired_sha256 = this": an Update or Remove during the session leaves it alone, as the board keeps forcing WPROT.
+   * Joins runBlobGc's reference list (it names a blob).
+   */
+  quickBootBootSha256: text('quick_boot_boot_sha256'),
 
   // --- DF1 any disk (spec docs/superpowers/specs/2026-10-14-df1-any-disk-design.md §4.1) ---
   /**

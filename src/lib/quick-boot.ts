@@ -51,6 +51,8 @@ export interface QuickBootView {
   quickBootDiskId: string | null;
   quickBootTitle: string | null;
   quickBootDiskNo: number | null;
+  /** The slot's sha DF0 was loaded with at this power-on (quick_boot_boot_sha256), null when it did not use the slot. */
+  quickBootBootSha256: string | null;
   /** The pinned disk's current sha differs from the pinned one: a newer version exists. */
   quickBootNewer: boolean;
   desiredSha256: string | null;
@@ -59,9 +61,13 @@ export interface QuickBootView {
 /** The board can hold a quick boot disk: it has said what its slot holds at least once. */
 export const quickBootCapable = (d: Pick<QuickBootView, 'quickBootReported'>): boolean => d.quickBootReported !== null;
 
-/** DF0 holds the quick boot disk this power-on: the board loaded it from the slot, and it is still the one asked for. */
-export const quickBootMounted = (d: Pick<QuickBootView, 'quickBootOn' | 'quickBootSha256' | 'desiredSha256'>): boolean =>
-  d.quickBootOn && d.quickBootSha256 !== null && d.desiredSha256 === d.quickBootSha256;
+/**
+ * DF0 holds the quick boot disk this power-on: the board loaded it from the slot, and the disk asked for is still the
+ * one it loaded (quick_boot_boot_sha256) -- the same test as readDesired's read-only lock, so the card and the board
+ * agree even after an Update or Remove during the session.
+ */
+export const quickBootMounted = (d: Pick<QuickBootView, 'quickBootOn' | 'quickBootBootSha256' | 'desiredSha256'>): boolean =>
+  d.quickBootOn && d.quickBootBootSha256 !== null && d.desiredSha256 === d.quickBootBootSha256;
 
 export type QuickBootRow =
   | { kind: 'empty' }

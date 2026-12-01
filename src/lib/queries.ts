@@ -551,6 +551,8 @@ export interface DeviceListItem {
   quickBootDiskId: string | null;
   quickBootTitle: string | null;
   quickBootDiskNo: number | null;
+  /** The slot's sha DF0 was loaded with at this power-on (bootPatch), null when the boot did not come from the slot. */
+  quickBootBootSha256: string | null;
   quickBootNewer: boolean;
   quickBootTiming: string | null;
   /** 'floppy' | 'rom' (rom boards): a ROM board's card is the ROM card (rom-board-card.tsx). */
@@ -691,7 +693,9 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       quickBootSha256: devices.quickBootSha256,
       quickBootDiskId: devices.quickBootDiskId,
       quickBootTitle: deviceTitle(qbGame),
-      quickBootDiskNo: devices.quickBootDiskNo,
+      // From the disk row (never stored on the device: a TOSEC merge or a renumbering moves it).
+      quickBootDiskNo: qbDisk.diskNo,
+      quickBootBootSha256: devices.quickBootBootSha256,
       // The disk row's bytes moved on from the pinned version (a save, a restore): offer Update.
       quickBootNewer: sql<boolean>`coalesce(${qbDisk.sha256} <> ${devices.quickBootSha256}, false)`,
       quickBootTiming: devices.quickBootTiming,
@@ -717,7 +721,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
     .leftJoin(lastDisk, and(eq(lastDisk.id, devices.lastDiskId), eq(lastDisk.orgId, orgId)))
     .leftJoin(lastGame, and(eq(lastGame.id, lastDisk.gameId), eq(lastGame.orgId, orgId)))
     .leftJoin(qbDisk, and(eq(qbDisk.id, devices.quickBootDiskId), eq(qbDisk.orgId, orgId)))
-    .leftJoin(qbGame, and(eq(qbGame.id, devices.quickBootGameId), eq(qbGame.orgId, orgId)))
+    .leftJoin(qbGame, and(eq(qbGame.id, qbDisk.gameId), eq(qbGame.orgId, orgId)))
     .where(withRomBoards ? orgFilter(devices, orgId) : and(orgFilter(devices, orgId), eq(devices.kind, 'floppy')))
     .orderBy(devices.name);
   // ROM boards: their recent jobs and the org's ROM: library, read only when there is one.

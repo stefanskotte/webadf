@@ -14,7 +14,7 @@ import { LEGACY_BOARD_TRACK_MAX_BYTES } from '@/lib/adfmfm';
 import { asSecondDriveMode, type SecondDriveMode } from '@/lib/second-drive';
 import { asOrigDriveMode, type OrigDriveMode } from '@/lib/orig-drive';
 import { netNextRearm, netNextRearmCandidate } from '@/lib/paulanet-disk';
-import { bootPatch } from '@/lib/boot-disk-store';
+import { bootPatch, quickBootReportPatch } from '@/lib/boot-disk-store';
 import type { BootReport } from '@/lib/boot-disk';
 import type { QuickBootReport } from '@/lib/quick-boot';
 
@@ -256,8 +256,10 @@ export async function readDesired(deviceId: string): Promise<DesiredState | null
       sourceFilename: entitlements.sourceFilename,
       writeProtected: disks.writeProtected,
       // Quick boot (spec 2026-12-01, ruling 3): DF0 holds the disk the board loaded from its slot at this power-on --
-      // read-only whatever the disk row says. The board forces WPROT for it too; this keeps the body truthful.
-      quickBootLock: sql<boolean>`coalesce(${devices.quickBootOn} and ${devices.desiredSha256} = ${devices.quickBootSha256}, false)`,
+      // read-only whatever the disk row says. The board forces WPROT for it too; this keeps the body truthful. Against
+      // the sha adopted at the boot (quick_boot_boot_sha256), not the pinned one: an Update or Remove during the session
+      // changes the pin, not what the board loaded and still write-protects.
+      quickBootLock: sql<boolean>`coalesce(${devices.quickBootOn} and ${devices.desiredSha256} = ${devices.quickBootBootSha256}, false)`,
       // Derived, not stored — games has no disk_count column. Matches how
       // src/lib/queries.ts:17 counts it for the library grid.
       diskCount: sql<number>`(
@@ -686,15 +688,8 @@ export async function touchLastSeen(
 ): Promise<void> {
   // Disk at startup: the boot rides this same write (bootPatch) -- still one statement per poll -- and lands
   // before the hold's first tick reads the desired disk.
-  // Quick boot (spec 2026-12-01): what the slot holds, whether DF0 came from it, and the bench timing ride it too. A
-  // poll without `qb` comes from firmware that cannot hold one (or rolled back): not capable. A malformed `qb` is
-  // ignored by parseQuickBoot (null) -- but the route passes undefined for an absent one and null for a malformed one,
-  // so only an absent `qb` clears the capability.
-  const quick: PgUpdateSetSource<typeof devices> = qb
-    ? { quickBootReported: qb.slot, quickBootOn: qb.on, quickBootTiming: qb.timing }
-    : qb === undefined ? { quickBootReported: null, quickBootOn: false } : {};
   await getDb().update(devices)
-    .set({ lastSeenAt: new Date(), ...quick, ...(boot ? bootPatch(boot, qb) : {}) })
+    .set({ lastSeenAt: new Date(), ...quickBootReportPatch(qb), ...(boot ? bootPatch(boot, qb) : {}) })
     .where(eq(devices.id, deviceId));
 }
 

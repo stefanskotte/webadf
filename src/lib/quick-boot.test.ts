@@ -31,7 +31,7 @@ describe('parseQuickBoot (THE CONTRACT: qb, qbAck, qbOn, qbT)', () => {
 
 const view = (over: Partial<QuickBootView> = {}): QuickBootView => ({
   quickBootReported: '', quickBootOn: false, quickBootSha256: null, quickBootDiskId: null, quickBootTitle: null,
-  quickBootDiskNo: null, quickBootNewer: false, desiredSha256: null, ...over,
+  quickBootDiskNo: null, quickBootBootSha256: null, quickBootNewer: false, desiredSha256: null, ...over,
 });
 
 describe('the card', () => {
@@ -46,10 +46,14 @@ describe('the card', () => {
     expect(quickBootRow({ ...set, quickBootReported: Q, quickBootNewer: true }))
       .toEqual({ kind: 'set', title: 'ATK · disk 1', state: 'stored', stateText: 'Stored on board', newer: true });
   });
-  it('DF0 is "from quick boot" only while the board used the slot AND the disk asked for is the quick boot disk', () => {
-    expect(quickBootMounted(view({ quickBootOn: true, quickBootSha256: Q, desiredSha256: Q }))).toBe(true);
-    expect(quickBootMounted(view({ quickBootOn: false, quickBootSha256: Q, desiredSha256: Q }))).toBe(false);
-    expect(quickBootMounted(view({ quickBootOn: true, quickBootSha256: Q, desiredSha256: 'c'.repeat(64) }))).toBe(false);
-    expect(quickBootMounted(view({ quickBootOn: true, quickBootSha256: null, desiredSha256: null }))).toBe(false);
+  it('DF0 is "from quick boot" only while the board used the slot AND DF0 is asked for the sha it loaded at the boot', () => {
+    expect(quickBootMounted(view({ quickBootOn: true, quickBootBootSha256: Q, desiredSha256: Q }))).toBe(true);
+    expect(quickBootMounted(view({ quickBootOn: false, quickBootBootSha256: Q, desiredSha256: Q }))).toBe(false);
+    expect(quickBootMounted(view({ quickBootOn: true, quickBootBootSha256: Q, desiredSha256: 'c'.repeat(64) }))).toBe(false);
+    expect(quickBootMounted(view({ quickBootOn: true, quickBootBootSha256: null, desiredSha256: null }))).toBe(false);
+    // An Update (or a Remove) during the session moves the pin, not what the board loaded and still write-protects.
+    expect(quickBootMounted(view({ quickBootOn: true, quickBootSha256: 'c'.repeat(64), quickBootBootSha256: Q, desiredSha256: Q })))
+      .toBe(true);
+    expect(quickBootMounted(view({ quickBootOn: true, quickBootSha256: null, quickBootBootSha256: Q, desiredSha256: Q }))).toBe(true);
   });
 });

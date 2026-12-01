@@ -25,6 +25,7 @@ import { remoteLibraries } from '@/db/schema/sharing';
 import { clearDesired } from '@/lib/mount';
 import { ejectDf1Holders } from '@/lib/df1-store';
 import { releaseEntitlements } from '@/lib/disk-delete';
+import { clearQuickBootHolders } from '@/lib/quick-boot-store';
 import { shareClient, type ShareClient, type ShareResult, type ShareTarget } from '@/lib/share/client';
 import { parseShareLink } from '@/lib/share/link';
 import { publicOrigin } from '@/lib/share/instance';
@@ -300,6 +301,9 @@ export async function purgeHidden(orgId: string, remoteLibraryId: string): Promi
       .where(and(eq(devices.orgId, orgId), inArray(devices.df1DiskId, ids)));
     await ejectDf1Holders(orgId, ids);
     for (const d of df1) ejectedDevices.add(d.id);
+    // Quick boot (spec 2026-12-01): a slot that should hold one of them empties, its cursor moved -- the entitlement
+    // goes below, so the board's fetch would 404, and a boot from the slot must never name a disk row that is gone.
+    await clearQuickBootHolders(orgId, ids);
     // "Re-insert last disk" must not offer a disk that is about to be gone (clearDesired may just have set it).
     await db.update(devices).set({ lastDiskId: null })
       .where(and(eq(devices.orgId, orgId), inArray(devices.lastDiskId, ids)));

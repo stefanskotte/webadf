@@ -39,8 +39,8 @@ export async function readQuickBootForPoll(deviceId: string): Promise<QuickBootW
       sourceFilename: entitlements.sourceFilename,
     })
     .from(devices)
-    .leftJoin(games, and(eq(games.id, devices.quickBootGameId), eq(games.orgId, devices.orgId)))
     .leftJoin(disks, and(eq(disks.id, devices.quickBootDiskId), eq(disks.orgId, devices.orgId)))
+    .leftJoin(games, and(eq(games.id, disks.gameId), eq(games.orgId, devices.orgId)))
     .leftJoin(entitlements, and(eq(entitlements.sha256, devices.quickBootSha256), eq(entitlements.orgId, devices.orgId)))
     .where(eq(devices.id, deviceId))
     .limit(1);
@@ -78,7 +78,7 @@ export async function setQuickBoot(orgId: string, deviceId: string): Promise<Qui
   const [r] = await db
     .select({
       reported: devices.quickBootReported, desiredSha256: devices.desiredSha256, desiredDiskId: devices.desiredDiskId,
-      diskId: disks.id, gameId: disks.gameId, diskNo: disks.diskNo,
+      diskId: disks.id,
     })
     .from(devices)
     .leftJoin(disks, and(eq(disks.id, devices.desiredDiskId), eq(disks.orgId, devices.orgId)))
@@ -87,15 +87,11 @@ export async function setQuickBoot(orgId: string, deviceId: string): Promise<Qui
   if (!r) return { ok: false, reason: 'not_found' };
   if (r.reported === null) return { ok: false, reason: 'not_capable' };
   if (isDriverDisk(r.desiredSha256)) return { ok: false, reason: 'driver_disk' };
-  if (r.desiredSha256 === null || r.diskId === null || r.gameId === null || r.diskNo === null) {
-    return { ok: false, reason: 'empty' };
-  }
+  if (r.desiredSha256 === null || r.diskId === null) return { ok: false, reason: 'empty' };
   const [u] = await db.update(devices)
     .set({
       quickBootSha256: r.desiredSha256,
       quickBootDiskId: r.diskId,
-      quickBootGameId: r.gameId,
-      quickBootDiskNo: r.diskNo,
       quickBootDiskVersion: versionOf(r.diskId, r.desiredSha256),
       quickBootVersion: sql`${devices.quickBootVersion} + 1`,
     })
@@ -116,22 +112,18 @@ export async function updateQuickBoot(orgId: string, deviceId: string): Promise<
   const [r] = await db
     .select({
       version: devices.quickBootVersion, pinned: devices.quickBootSha256,
-      diskId: disks.id, head: disks.sha256, gameId: disks.gameId, diskNo: disks.diskNo,
+      diskId: disks.id, head: disks.sha256,
     })
     .from(devices)
     .leftJoin(disks, and(eq(disks.id, devices.quickBootDiskId), eq(disks.orgId, devices.orgId)))
     .where(scope)
     .limit(1);
   if (!r) return { ok: false, reason: 'not_found' };
-  if (r.pinned === null || r.diskId === null || r.head === null || r.gameId === null || r.diskNo === null) {
-    return { ok: false, reason: 'none' };
-  }
+  if (r.pinned === null || r.diskId === null || r.head === null) return { ok: false, reason: 'none' };
   if (r.head === r.pinned) return { ok: true, version: r.version };
   const [u] = await db.update(devices)
     .set({
       quickBootSha256: r.head,
-      quickBootGameId: r.gameId,
-      quickBootDiskNo: r.diskNo,
       quickBootDiskVersion: versionOf(r.diskId, r.head),
       quickBootVersion: sql`${devices.quickBootVersion} + 1`,
     })
@@ -141,7 +133,7 @@ export async function updateQuickBoot(orgId: string, deviceId: string): Promise<
 }
 
 const CLEARED = {
-  quickBootSha256: null, quickBootDiskId: null, quickBootGameId: null, quickBootDiskNo: null, quickBootDiskVersion: null,
+  quickBootSha256: null, quickBootDiskId: null, quickBootDiskVersion: null,
   quickBootVersion: sql`${devices.quickBootVersion} + 1`,
 } as const;
 
@@ -161,7 +153,7 @@ export async function removeQuickBoot(orgId: string, deviceId: string): Promise<
 }
 
 /**
- * A deleted disk leaves the slots that hold it (disk-delete.ts): the board's fetch would 404 once the entitlement goes,
+ * A deleted disk leaves the slots that hold it (disk-delete.ts, and purgeHidden for a remote library's hidden disks): the board's fetch would 404 once the entitlement goes,
  * and a boot from the slot would name a disk row that no longer exists (readDesired would answer "no disk" and DF0 would
  * be ejected under the Amiga). Deleting the disk is the person removing it. Returns the boards' names.
  */

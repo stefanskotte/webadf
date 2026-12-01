@@ -80,13 +80,22 @@ describe('POST /api/device/tap -- the boot', () => {
     tapDevice.mockImplementation(async () => { order.push('tap'); return { outcome: 'mounting' }; });
     const { POST } = await import('./route');
     expect((await POST(post({ diskId: ID }, '?boot=1a2b3c4d'))).status).toBe(200);
-    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false });
+    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false }, null);
     expect(order).toEqual(['boot', 'tap']);
+  });
+  it('carries the quick boot report to the boot, as the poll does (a tap can be a power-on\'s first request)', async () => {
+    const { POST } = await import('./route');
+    const Q = 'a'.repeat(64);
+    await POST(post({ diskId: ID }, `?qb=${Q}&qbAck=0&qbOn=1&qbT=640.0&boot=1a2b3c4d`));
+    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false }, { slot: Q, ack: 0, on: true, timing: '640.0' });
+    noteBoot.mockClear();
+    await POST(post({ diskId: ID }, '?qb=0&qbAck=3&boot=1a2b3c4d'));
+    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: '1a2b3c4d', ota: false }, { slot: '', ack: 3, on: false, timing: null });
   });
   it('for Next disk as well, and not at all without a boot', async () => {
     const { POST } = await import('./route');
     await POST(post({ action: 'next' }, '?boot=deadbeef&ota=1'));
-    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: 'deadbeef', ota: true });
+    expect(noteBoot).toHaveBeenCalledWith('dev-1', { id: 'deadbeef', ota: true }, null);
     noteBoot.mockClear();
     await POST(post({ diskId: ID }));
     expect(noteBoot).not.toHaveBeenCalled();

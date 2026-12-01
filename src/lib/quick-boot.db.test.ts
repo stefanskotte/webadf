@@ -31,9 +31,13 @@ const { deleteDevice } = await import('./device-delete');
 const { PAULANET_DISK_SHA256 } = await import('./paulanet-disk');
 const { DC_TITLE_MAX } = await import('./device-limits');
 const { POST: register } = await import('@/app/api/device/register/route');
+const { POST: tap } = await import('@/app/api/device/tap/route');
+const { hashDeviceToken } = await import('./device-token');
 const { GET: poll } = await import('@/app/api/device/poll/route');
 
 const ORG = 'org-qb';
+const TOKEN = 'wadf_quick-boot-db-test-token';
+const TAP_DISK = '11111111-1111-5111-8111-111111111111';   // a disk id an NFC tag can carry (DISK_ID_RE)
 const DEV = 'dev-qb';
 const sha = (n: number) => n.toString(16).padStart(64, '0');
 const row = async (id = DEV) => (await getDb().select().from(devices).where(eq(devices.id, id)))[0]!;
@@ -56,15 +60,17 @@ describe('quick boot', () => {
       { id: 'd-atk', gameId: 'g-atk', orgId: ORG, diskNo: 1, sha256: sha(1), sizeBytes: 901_120, label: 'ATK disk', writeProtected: false },
       { id: 'd-wb', gameId: 'g-wb', orgId: ORG, diskNo: 2, sha256: sha(2), sizeBytes: 901_120, writeProtected: false },
       { id: 'd-hd', gameId: 'g-hd', orgId: ORG, diskNo: 1, sha256: sha(5), sizeBytes: 1_802_240 },
+      { id: TAP_DISK, gameId: 'g-wb', orgId: ORG, diskNo: 1, sha256: sha(2), sizeBytes: 901_120, writeProtected: false },
+      { id: 'd-foreign', gameId: 'g-wb', orgId: 'org-other', diskNo: 1, sha256: sha(1), sizeBytes: 901_120 },
     ]);
     await db.insert(entitlements).values([1, 2, 5].map((n) => ({ orgId: ORG, sha256: sha(n), sourceFilename: `f${n}.adf` })));
-    await db.insert(devices).values({ id: DEV, orgId: ORG, name: 'B', macAddress: 'AA:BB:CC:DD:EE:20', tokenHash: 'h-qb',
+    await db.insert(devices).values({ id: DEV, orgId: ORG, name: 'B', macAddress: 'AA:BB:CC:DD:EE:20', tokenHash: hashDeviceToken(TOKEN),
       firmwareVersion: '1.26.0' });
   });
   afterAll(async () => { await closeDb(); await admin(`drop database if exists ${DB} with (force)`); });
   beforeEach(async () => {
-    await set({ quickBootSha256: null, quickBootDiskId: null, quickBootGameId: null, quickBootDiskNo: null,
-      quickBootDiskVersion: null, quickBootReported: null, quickBootOn: false, quickBootTiming: null,
+    await set({ quickBootSha256: null, quickBootDiskId: null, quickBootBootSha256: null,
+      quickBootDiskVersion: null, quickBootReported: null, quickBootOn: false, quickBootTiming: null, lastTapAt: null,
       bootDisk: 'last', bootId: '0000000b', prevBootId: null,
       desiredSha256: sha(1), desiredDiskId: 'd-atk', desiredGameId: 'g-atk', desiredDiskNo: 1, desiredVersion: 10 });
   });
@@ -104,8 +110,7 @@ describe('quick boot', () => {
       const v0 = (await row()).quickBootVersion;
       const s = await setQuickBoot(ORG, DEV);
       expect(s).toEqual({ ok: true, version: v0 + 1 });
-      expect(await row()).toMatchObject({ quickBootSha256: sha(1), quickBootDiskId: 'd-atk', quickBootGameId: 'g-atk',
-        quickBootDiskNo: 1, quickBootDiskVersion: 0 });
+      expect(await row()).toMatchObject({ quickBootSha256: sha(1), quickBootDiskId: 'd-atk', quickBootDiskVersion: 0 });
 
       // Update with nothing newer: no move.
       expect(await updateQuickBoot(ORG, DEV)).toEqual({ ok: true, version: v0 + 1 });
@@ -125,8 +130,7 @@ describe('quick boot', () => {
 
       expect(await removeQuickBoot('org-other', DEV)).toEqual({ ok: false, reason: 'not_found' });
       expect(await removeQuickBoot(ORG, DEV)).toEqual({ ok: true, version: v0 + 3 });
-      expect(await row()).toMatchObject({ quickBootSha256: null, quickBootDiskId: null, quickBootGameId: null,
-        quickBootDiskNo: null, quickBootDiskVersion: null });
+      expect(await row()).toMatchObject({ quickBootSha256: null, quickBootDiskId: null, quickBootDiskVersion: null });
       // A second Remove is a no-op, never a wake.
       expect(await removeQuickBoot(ORG, DEV)).toEqual({ ok: true, version: v0 + 3 });
       expect(await updateQuickBoot(ORG, DEV)).toEqual({ ok: false, reason: 'none' });
@@ -197,6 +201,88 @@ describe('quick boot', () => {
       await removeQuickBoot(ORG, DEV);
       await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
       expect((await row()).desiredSha256).toBe(sha(2));
+    });
+    it('not when the quick boot disk row is gone from the org (W1): a purged or foreign disk is never adopted', async () => {
+      // The row's pointer survives a path that forgot to clear it: another org's disk id, then one that does not exist.
+      await set({ quickBootDiskId: 'd-foreign' });
+      await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
+      expect(await row()).toMatchObject({ desiredSha256: sha(2), desiredVersion: 20, quickBootBootSha256: null });
+      await set({ quickBootDiskId: 'd-gone' });
+      await touchLastSeen(DEV, { id: '2a2b3c4d', ota: false }, qb(sha(1), true));
+      expect(await row()).toMatchObject({ desiredSha256: sha(2), desiredVersion: 20 });
+    });
+
+    it('the game and disk number come from the disk row now, not from when it was set (W2)', async () => {
+      // A TOSEC merge or a renumbering moves the disk after Set.
+      await getDb().update(disks).set({ gameId: 'g-wb', diskNo: 3 }).where(eq(disks.id, 'd-atk'));
+      try {
+        await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
+        expect(await row()).toMatchObject({ desiredSha256: sha(1), desiredDiskId: 'd-atk', desiredGameId: 'g-wb', desiredDiskNo: 3 });
+        expect((await readQuickBootForPoll(DEV))?.title).toBe('Workbench');
+      } finally {
+        await getDb().update(disks).set({ gameId: 'g-atk', diskNo: 1 }).where(eq(disks.id, 'd-atk'));
+      }
+    });
+
+    it('adopts ANY version of the quick boot disk the slot holds, and serves what the board serves (W4)', async () => {
+      const db = getDb();
+      await db.insert(blobs).values({ sha256: sha(3), sizeBytes: 901_120, storageKey: sha(3) }).onConflictDoNothing();
+      await db.insert(diskVersions).values([
+        { id: 'w0', diskId: 'd-atk', orgId: ORG, seq: 0, kind: 'snapshot', blobSha256: sha(1), imageSha256: sha(1), source: 'original', sectorCount: 0 },
+        { id: 'w1', diskId: 'd-atk', orgId: ORG, seq: 1, kind: 'snapshot', blobSha256: sha(3), imageSha256: sha(3), source: 'amiga', sectorCount: 1 },
+      ]);
+      await db.update(disks).set({ sha256: sha(3) }).where(eq(disks.id, 'd-atk'));
+      try {
+        // Update before the power cut: the pin moves to sha(3), the board still holds sha(1) in its slot.
+        expect((await updateQuickBoot(ORG, DEV)).ok).toBe(true);
+        expect((await row()).quickBootSha256).toBe(sha(3));
+        await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
+        expect(await row()).toMatchObject({ desiredSha256: sha(1), desiredDiskId: 'd-atk', desiredVersion: 21,
+          quickBootBootSha256: sha(1) });
+        expect((await readDesired(DEV))?.desired).toMatchObject({ sha256: sha(1), writeProtected: true });
+        // A sha that is no version of this disk (another disk's bytes) is not adopted.
+        await touchLastSeen(DEV, { id: '2a2b3c4d', ota: false }, qb(sha(2), true));
+        expect(await row()).toMatchObject({ desiredSha256: sha(1), desiredVersion: 21, quickBootBootSha256: null });
+      } finally {
+        await db.update(disks).set({ sha256: sha(1) }).where(eq(disks.id, 'd-atk'));
+        await db.delete(diskVersions).where(eq(diskVersions.diskId, 'd-atk'));
+      }
+    });
+
+    it('the read-only lock follows what the boot loaded: Update or Remove during the session keeps it (W5)', async () => {
+      await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
+      expect((await row()).quickBootBootSha256).toBe(sha(1));
+      await removeQuickBoot(ORG, DEV);
+      // The board still serves sha(1) from the slot and still forces WPROT: the server says read-only too.
+      expect((await readDesired(DEV))?.desired).toMatchObject({ sha256: sha(1), writeProtected: true });
+      // The next requests of the same boot change nothing about it.
+      await touchLastSeen(DEV, { id: '1a2b3c4d', ota: false }, qb(sha(1), true));
+      expect((await readDesired(DEV))?.desired?.writeProtected).toBe(true);
+      // A fresh boot that is not from the slot forgets it.
+      await touchLastSeen(DEV, { id: '5e6f7a8b', ota: false }, qb('', false));
+      expect((await row()).quickBootBootSha256).toBeNull();
+      expect((await readDesired(DEV))?.desired?.writeProtected).toBe(false);
+    });
+
+    it('a tap that is the power-on\'s first request adopts the slot too; the tap\'s own mount then wins (W3)', async () => {
+      const tapReq = (q: string, diskId: string) => tap(new Request(`http://x/api/device/tap?${q}`, {
+        method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ diskId }),
+      }));
+      // A tag of a disk this org does not have: nothing mounts, and the boot adopted the slot.
+      const unknown = '00000000-0000-5000-8000-000000000000';
+      const r1 = await tapReq(`boot=1a2b3c4d&qb=${sha(1)}&qbAck=0&qbOn=1&qbT=640.0`, unknown);
+      expect((await r1.json()).outcome).toBe('not_found');
+      expect(await row()).toMatchObject({ desiredSha256: sha(1), desiredDiskId: 'd-atk', desiredVersion: 21, bootId: '1a2b3c4d',
+        quickBootOn: true, quickBootReported: sha(1), quickBootTiming: '640.0', quickBootBootSha256: sha(1) });
+      // Next power-on, the tag of a disk the org has: adopted first, then the deliberate mount replaces it.
+      await set({ lastTapAt: null });
+      const r2 = await tapReq(`boot=5e6f7a8b&qb=${sha(1)}&qbAck=0&qbOn=1&qbT=640.0`, TAP_DISK);
+      expect((await r2.json()).outcome).toBe('mounting');
+      const r = await row();
+      expect(r).toMatchObject({ desiredDiskId: TAP_DISK, desiredSha256: sha(2), quickBootBootSha256: sha(1) });
+      expect(r.desiredVersion).toBe(23);   // +1 for the adoption, +1 for the tap's mount
+      expect((await readDesired(DEV))?.desired?.writeProtected).toBe(false);
     });
   });
 
