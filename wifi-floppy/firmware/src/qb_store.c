@@ -232,7 +232,8 @@ void qb_xfer_start(qb_xfer_t *x, bool erase_only) {
     x->written = 0;
     x->hdr_written = false;
     x->op_failed = false;
-    // `active` last: the caller puts a barrier before it (main.c), so core0 never sees a job with stale fields.
+    // `active` last, behind a full barrier (a DMB on the RP2350): core0 never sees a job with the last one's fields.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     x->active = true;
 }
 
@@ -294,34 +295,36 @@ const uint8_t *qb_region(void) {
     return (const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + QB_FLASH_OFFSET);
 }
 
-// The bytes to program are copied into SRAM BEFORE the lockout: while flash is being erased or programmed the QMI
-// is in direct mode and PSRAM (QMI CS1), where the stage lives, cannot be read. static: one op at a time (core0).
-static uint8_t s_sector[QB_SECTOR_BYTES];
-typedef struct { uint32_t off; uint32_t n; } qb_prog_t;
+// The bytes to program are copied into SRAM BEFORE each lockout: while flash is being erased or programmed the QMI
+// is in direct mode and PSRAM (QMI CS1), where the stage lives, cannot be read. One page at a time, so the buffer is
+// 256 bytes of .bss rather than a sector's 4 KB: a sector is an erase and sixteen page programs, each its own short
+// flash_safe_execute (a page program is well under a millisecond). static: one op at a time (core0).
+static uint8_t s_page[QB_PAGE_BYTES];
 
-static void do_erase_header(void *p) { (void)p; flash_range_erase(QB_FLASH_OFFSET, FLASH_SECTOR_SIZE); }
-static void do_write_sector(void *p) {
-    const qb_prog_t *a = p;
-    flash_range_erase(a->off, FLASH_SECTOR_SIZE);
-    flash_range_program(a->off, s_sector, a->n);
-}
-static void do_program_header(void *p) { (void)p; flash_range_program(QB_FLASH_OFFSET, s_sector, FLASH_PAGE_SIZE); }
+static void do_erase(void *p) { flash_range_erase(*(const uint32_t *)p, FLASH_SECTOR_SIZE); }
+static void do_program(void *p) { flash_range_program(*(const uint32_t *)p, s_page, FLASH_PAGE_SIZE); }
 
-bool qb_flash_erase_header(void) {
-    return flash_safe_execute(do_erase_header, NULL, 1000) == PICO_OK;
-}
+static bool erase_at(uint32_t off) { return flash_safe_execute(do_erase, &off, 1000) == PICO_OK; }
+static bool program_at(uint32_t off) { return flash_safe_execute(do_program, &off, 1000) == PICO_OK; }
+
+bool qb_flash_erase_header(void) { return erase_at(QB_FLASH_OFFSET); }
 
 bool qb_flash_write_sector(uint32_t sector, const uint8_t *src, uint32_t n) {
     if (n == 0 || n > QB_SECTOR_BYTES || (sector + 1u) * QB_SECTOR_BYTES > QB_BODY_MAX) return false;
-    memcpy(s_sector, src, n);
-    memset(s_sector + n, 0xFF, QB_SECTOR_BYTES - n);
-    qb_prog_t a = { QB_BODY_OFFSET + sector * QB_SECTOR_BYTES, QB_SECTOR_BYTES };
-    return flash_safe_execute(do_write_sector, &a, 1000) == PICO_OK;
+    const uint32_t off = QB_BODY_OFFSET + sector * QB_SECTOR_BYTES;
+    if (!erase_at(off)) return false;
+    for (uint32_t p = 0; p < n; p += QB_PAGE_BYTES) {
+        const uint32_t k = n - p < QB_PAGE_BYTES ? n - p : QB_PAGE_BYTES;
+        memcpy(s_page, src + p, k);
+        memset(s_page + k, 0xFF, QB_PAGE_BYTES - k);   // erased state past the container's end
+        if (!program_at(off + p)) return false;
+    }
+    return true;
 }
 
 bool qb_flash_program_header(const uint8_t page[QB_HEADER_BYTES]) {
-    memcpy(s_sector, page, QB_HEADER_BYTES);
-    return flash_safe_execute(do_program_header, NULL, 1000) == PICO_OK;
+    memcpy(s_page, page, QB_HEADER_BYTES);
+    return program_at(QB_FLASH_OFFSET);
 }
 
 #else   // WFMF_HOST_TEST
