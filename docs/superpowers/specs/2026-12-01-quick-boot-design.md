@@ -1,0 +1,163 @@
+# wififloppy quick boot: design
+
+Date: 2026-12-01. Repo: webadf (web app + `wifi-floppy/firmware`).
+Status: APPROVED. Pillock 2026-12-01 21:49 ("That seems useful yes!"); the operator said build it the same evening.
+
+## Intent
+
+A board can hold one **quick boot disk** in its own flash. When the slot holds a disk, that disk is in DF0 at every
+power-on, before Wi-Fi connects, read-only, like a floppy left in the drive. It stays until someone removes it from
+the slot in the web app. The slot is normally empty, and an empty slot changes nothing.
+
+Why: Pillock's Amiga sometimes won't boot to Workbench from its hard drive. He wants to boot ATK or a Workbench
+floppy instead, but the board joins Wi-Fi too late, so the hard drive boots first. With no keyboard he can't
+reset into the floppy either. He doesn't want buttons or a USB stick, and doesn't want the disk to boot every time
+unless he chose that (DM 2026-12-01, 13:09-13:46 and 21:12).
+
+## Rulings (operator 2026-12-01, Pillock 2026-12-01 21:12)
+
+1. **It comes back after every power-on** until it is removed from the slot.
+2. **Nothing the web app mounts automatically replaces it.** It leaves DF0 only when someone mounts another disk
+   on purpose. That mount lasts until the next power-on, when the quick boot disk is back.
+3. **Read-only.** The Amiga can never write to the quick boot disk. A save to it fails as on a write-protected
+   floppy.
+4. **Normally empty.** An ordinary mount never fills the slot. Only "Set as quick boot disk" does.
+5. **No new hardware**: no button, no USB stick, nothing Gotek-like.
+
+## Goals
+
+1. **Before Kickstart looks.** At power-on the board loads the slot from flash into DF0's PSRAM slot and shows the
+   disk as inserted before Kickstart's first DF0 read. That is the same window the DF1 setting already meets
+   (`drive_store_load` before the drive-ID read, main.c). **Measured on the A500 first**, before anything else is
+   built: the time from power-on to the board serving DF0 from flash, against the time from power-on to
+   Kickstart's first DF0 read.
+2. **Set from the web app** (device card, DF0 drive menu): **Set as quick boot disk** on the disk mounted in DF0.
+   The card gets a **Quick boot** row: empty, or the disk's title with **Remove**.
+3. **Survives everything except Remove**: power cycles, Wi-Fi outages, a server that is down, firmware updates (OTA
+   writes only partitions A and B).
+4. **The web app tells the truth.** After a power-on the card shows the quick boot disk mounted in DF0
+   (read-only, "from quick boot"), not whatever was mounted before the power cut.
+5. **Both disk kinds**: DD (WFMF) and HD (WFAD).
+6. **Self-host parity**: identical on a self-hosted server (no hosted-only dependency).
+
+## Non-goals
+
+- DF1. Quick boot is DF0 only.
+- More than one slot, or choosing between slots at power-on (no controls to choose with).
+- Reading from USB.
+- Making the slot writable, or merging Amiga saves back into it.
+
+## Firmware
+
+### Flash region
+
+- A new region above partition B: **start 8224K, size 2560K** (B ends at 4128K + 4096K = 8224K). It holds the
+  largest container the board accepts (a long-track WFMF is at most 160 x 14,336 B, about 2.19 MB, psram_image.h)
+  plus a header sector. It doesn't touch the settings stores (the top 8 sectors) or the partition table.
+- Layout: **sector 0 = header**, sectors 1.. = the container **exactly as the server serves it**
+  (`GET /image/<sha>`, WFMF or WFAD), so the existing `image_parse_*` path loads it unchanged.
+- Header (one 4 KB sector): magic `WFQB`, layout version, container length, sha256 of the container, disk id,
+  title and label (the same lengths as `DC_TITLE_MAX` and `DC_LABEL_MAX`), the version number, and a CRC32 of
+  the header.
+- **The header is written last and erased first.** A slot is valid only when the magic, the header CRC **and** the
+  sha256 of the body all check out. A power cut while the slot is being written leaves an empty slot, never a
+  half-written one.
+
+### Power-on
+
+1. After PSRAM init and `drive_store_load`, before core1 and the bus IRQs: read the header. If it is valid,
+   parse the body from XIP flash into DF0's active PSRAM slot with `image_parse_begin/feed/end`, check the sha256
+   against the header, publish the slot, and assert DSKCHG/ready as for a mount. WPROT stays asserted
+   (`write_back_wprot` gets a forced-protect input from quick boot).
+2. If the header or the sha256 is wrong, the drive stays empty and the board boots as today; the problem is logged
+   and reported in the first poll.
+3. The board remembers "DF0 came from quick boot, sha X" for this power-on.
+
+### Protocol (THE CONTRACT: firmware and web are built against exactly this)
+
+**Poll request** (`GET /api/device/poll`), new query parameters, sent on **every** poll by quick-boot firmware:
+
+| Param | Value | Meaning |
+|---|---|---|
+| `qb` | 64 lowercase hex, or `0` | What the slot holds **right now** (valid header + body), `0` = empty. **Its presence is the capability**: the server offers quick boot only to a board that has sent `qb` (no firmware-version gate). |
+| `qbAck` | decimal | The last `quickBoot.version` the board has **received** (0 after a boot). The cursor for the hold. |
+| `qbOn` | `1` or absent | DF0 was loaded from the slot at this power-on (the same on every request of the boot). |
+| `qbT` | `<ready>.<first>` decimal ms | Bench timing: ms from reset to DF0 published from the slot, and ms from reset to Kickstart's first DF0 access (0 = not seen yet). Only with `qbOn`. |
+
+**Poll response body**: to a board that sent `qb`, every body carries
+`"quickBoot": {"version": N, "sha256": "<hex>"|null, "diskId": "...", "title": "...", "label": "..."}`
+(`sha256: null` means the slot must be empty. `title` and `label` are cut to `DC_TITLE_MAX`/`DC_LABEL_MAX` like the desired disk's.)
+- **The hold wakes** when `devices.quick_boot_version != qbAck`, and only then. Not when `qb` differs from what is
+  wanted, or a board that can't store yet would spin. The board sets `qbAck` to the body's version as soon as it
+  has read the body.
+- **The board acts on the state in every body**, not on the cursor:
+  - the server's sha differs from the slot's: queue a job to store it;
+  - `null` with a slot full: erase the header sector (the slot is now empty; the body stays and gets overwritten
+    next time).
+  - A job that fails is retried with backoff. A digest that fails its sha256 3 times is blocked for this boot
+    (like `dc_block_digest`).
+- **Storing**: fetch `GET /api/device/image/<sha>` (the same container DF0 mounts) without touching DF0's active
+  slot. Then erase the header, write the body, check the sha256 **read back from flash**, and write the header
+  last. Erasing and programming stall the QMI (flash **and** PSRAM), so flash work happens only while the drive
+  is idle (motor off), a sector at a time under the same lockout the settings stores use. The mounted disk must
+  keep playing. Where the container is staged on the way (spare PSRAM if it fits, else HTTP ranges) is the
+  firmware's choice, measured against the PSRAM budget.
+
+**Boot (server side)**: in `bootPatch` (boot-disk-store.ts), on a **fresh** boot whose request has `qbOn=1` and
+`qb` equal to `devices.quick_boot_sha256`, desired DF0 becomes the quick boot disk (sha, disk id, game id, disk
+no from the quick_boot_* columns), **write-protected**, with `desired_version + 1` and `desired_set_at = now()`.
+That wins over Disk at startup = "No disk" (the person asked for a disk at every power-on).
+
+**Board side**: DF0 loaded from the slot is adopted as the current image (`dc_adopt_image`), so the desired disk
+the server sets after the boot doesn't trigger a fetch. WPROT stays forced while DF0 holds the image loaded from
+the slot (the same sha); any other image lifts it as usual.
+
+### Desired mount after a power-on
+
+When the first poll after power-on says `quickBoot.active`, the server sets the device's desired DF0 to the quick
+boot disk at its slot version, write-protected, and records the mount source as "quick boot". So the server's next
+answer agrees with what the board is serving: no swap, no eject. From then on it is an ordinary mount: mounting
+another disk replaces it until the next power-on (ruling 2).
+
+## Web app
+
+- **DB** (one migration, the next in the sequence): on `devices`:
+  - `quick_boot_sha256`, `quick_boot_disk_id`, `quick_boot_game_id`, `quick_boot_disk_no`: what the slot should
+    hold (all null = empty);
+  - `quick_boot_disk_version`: the disk version pinned;
+  - `quick_boot_version` int not null default 0: the cursor, +1 on every set, update or remove;
+  - `quick_boot_reported` text: the board's last `qb` (null = never sent = not capable, `''` = empty);
+  - `quick_boot_on` boolean: the last poll had `qbOn`;
+  - `quick_boot_timing` text: the last `qbT`, for the bench.
+
+  Written from the poll in the same single statement as `touchLastSeen`.
+  **runBlobGc**: `quick_boot_sha256` must join the reference list (blob GC rule), or the weekly GC can delete the
+  blob a board still has to fetch.
+- **Set**: the DF0 drive menu on the device card gets **Set as quick boot disk** for the disk mounted there. It
+  pins **that version** (ruling: a later save to the disk doesn't change the emergency copy). When a newer
+  version exists, the Quick boot row shows "a newer version exists" with **Update**.
+- **Quick boot row** on the card: "Quick boot: empty", or the title with a "saving to board" or "stored on board"
+  state (from `quick_boot_reported_sha256`) and **Remove**.
+- **Mounted badge**: DF0 mounted from quick boot shows "Quick boot - read-only".
+- **Unpair / remove device / account delete** clears the slot (the server sends `quickBoot: null`), so a board that
+  changes owner never boots the old owner's disk. A board that is removed while offline clears its own slot when it
+  pairs again.
+- **Help text** (src/lib/help/topics.tsx): a Quick boot topic.
+- **Original drive (rev C)**: when the original drive is DF0, the board isn't DF0. Quick boot can still be set,
+  but the row says it boots only when the board is DF0.
+
+## Bench (A500)
+
+1. **Timing first** (goal 1): power-on to DF0 served from flash, against Kickstart's first DF0 read. If the board is
+   late, stop and rethink before building the web half.
+2. Set ATK as quick boot, power off and on with Wi-Fi off: ATK boots from DF0, and a save to it is refused.
+3. Same with Wi-Fi on: the card shows ATK mounted from quick boot, and no swap happens.
+4. Mount Workbench from the web app: it boots after a reset; after a power cycle ATK is back.
+5. Remove: the next power-on boots the hard drive.
+6. Cut the power while the slot is being written: the next power-on boots with the drive empty and the slot empty.
+7. An HD disk as quick boot (A500 with an HD-capable setup if we have one, else DD only, recorded as untested).
+8. OTA update with the slot full: the slot survives.
+
+## Open
+
+- The A500 timing (bench 1) decides whether this works without a reset at all. Kickstart 1.3 vs 3.x may differ.
