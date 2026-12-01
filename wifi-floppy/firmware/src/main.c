@@ -19,6 +19,8 @@
 #include "bus_out.h"
 #include "drive_id.h"
 #include "drive_store.h"
+#include "qb_store.h"          // quick boot: the disk in the board's own flash (spec 2026-12-01)
+#include "sha256.h"            // sha256_hex, sha256_* for quick boot's stream digest and read-back
 #include "df1_live.h"
 #include "track_cache.h"
 #include "adf_mfm.h"
@@ -817,6 +819,23 @@ static void __isr __not_in_flash_func(dma_irq)(void) {
     }
 }
 
+// ---------------------------------------------------------------- quick boot: the timing (spec 2026-12-01, goal 1)
+// The bench's question is whether the board serves DF0 from its flash before Kickstart first looks at DF0. `first`
+// is the Amiga's first DF0 access after reset: the first DF0 STEP the filter below lets through, or the first DF0
+// motor-on, whichever comes first. Those two and nothing else, because they are what can find the drive empty:
+// trackdisk's disk-change probe steps the head and reads /CHNG, and a read switches the motor on first. A motor-OFF
+// select -- Kickstart's drive reset, and the ID read of DF1-3 -- asks nothing about DF0's disk and is not counted.
+// ms since reset, written once from the ISRs (0 = not seen yet); the board and the Amiga power up together.
+static volatile uint32_t g_qb_first_ms;
+// The store job (qb_store.h): core1 fetches and decides, core0 does every flash write. SRAM, both cores.
+static qb_xfer_t g_qbx;
+static inline void qb_note_first_access(void) {
+    if (g_qb_first_ms == 0) {
+        const uint32_t ms = (uint32_t)(time_us_64() / 1000u);
+        g_qb_first_ms = ms ? ms : 1u;
+    }
+}
+
 // ---------------------------------------------------------------- bus ISRs
 // One step drive d acts on: today's DF0 handling, indexed by d. `late` is DIR
 // as read at interrupt time, for steps_dir_late (DF0 only).
@@ -850,6 +869,7 @@ static void step_drive(unsigned d, bool outwards, bool late) {
         return;
     }
     last_step[d] = now_us;
+    if (d == 0) qb_note_first_access();
 
     // DIRC high = towards 0
     if (outwards) { if (cur_cyl[d] > 0) cur_cyl[d]--; }
@@ -934,6 +954,7 @@ static void __isr mtr_pio_isr(void) {
         if (mtr_sm[d] < 0) continue;
         while (!pio_sm_is_rx_fifo_empty(bus_pio, (uint)mtr_sm[d])) {
             const bool running = (pio_sm_get(bus_pio, (uint)mtr_sm[d]) & 1u) != 0;
+            if (d == 0 && running) qb_note_first_access();
             // DF1 off: kept (dskchg's RDY needs an image too, so nothing is
             // asserted), but not traced -- 1.7.8 logged no DF1 motor at all.
             dskchg_on_motor_d(d, running);
@@ -1189,6 +1210,9 @@ static bool poll_wake_pending(void *ctx) {
     // The setup page opened on request: a Save, a Remove or a Done is waiting for core1 (portal_service). Not the
     // window's deadline: a poll ends within 25 s anyway, and a page still being sent must hold the close off.
     if (g_poll_held && portal_event_pending()) return true;
+    // Quick boot: core0 has finished its part of a store (the body is in flash and wants core1's read-back, or the
+    // header is written) -- without this the job would sit for up to a 25 s poll between each step.
+    if (g_poll_held && qb_core1_due(&g_qbx)) return true;
     return poll_should_yield(nfc_event_pending(ctx), g_write_last_ms, g_poll_write_mark);
 }
 
@@ -2230,6 +2254,328 @@ static __uninitialized_psram("fwstage") uint8_t g_fw_stage[FW_MAX_IMAGE_BYTES];
 // backed by PSRAM. updateProtocol is declared only when it is.
 static volatile bool g_fw_stage_ok;
 
+// ---------------------------------------------------------------- quick boot (spec 2026-12-01-quick-boot-design.md)
+// One disk in the board's own flash (qb_store.h), in DF0 at every power-on before Wi-Fi, read-only, until the web
+// app removes it. Power-on (qb_power_on, core0, before core1 and the bus IRQs) loads it; core1 keeps the server
+// told (&qb=, device_client.c) and runs a store or an erase when the server's quickBoot says so (qb_core1_step);
+// core0 does every flash write of it, while the drive is idle (qb_core0_step).
+//
+// The stage: the container (up to QB_CONTAINER_MAX, 2.19 MB) must be held somewhere on its way to flash, because
+// the image route does not honour Range (src/app/api/device/image/[sha256]/route.ts sends the whole body, always)
+// and flash may be written only while the Amiga leaves the drive alone. Spare PSRAM is ~416 KB (8 MB less the
+// 7,962,324 B of .psram_noload, measured on the 2026-12-01 build), far short. The 2 MB firmware-update stage is idle
+// except during an update, so a store borrows it as a ring (qb_xfer_t): every DD and HD container fits it whole, a
+// long-track WFMF has its first sectors written while the rest arrives. A store starts only while the updater is
+// idle (or failed), and the updater is not stepped while a store holds the stage.
+static uint32_t    g_qb_ready_ms;        // ms from reset to DF0 published from the slot; 0 = DF0 did not come from it
+static int32_t     g_qb_token;           // the DF0 token that publish made: WPROT is forced while DF0 still has it
+static qb_header_t g_qb_boot_hdr;        // the header at power-on (core0 writes it before core1 starts)
+static char        g_qb_boot_sha[65];    // the slot's disk at power-on, hex; "" when nothing valid
+// What the slot holds right now (&qb=): set by core0 at power-on, then core1's alone.
+static char        g_qb_slot_sha[65];
+
+/** Hex (64 lowercase) to bytes. The poll parser only keeps a sha256 that is already exactly that shape. */
+static void qb_unhex(const char *hex, uint8_t out[32]) {
+    for (int i = 0; i < 32; i++) {
+        uint8_t v = 0;
+        for (int k = 0; k < 2; k++) {
+            const char ch = hex[2 * i + k];
+            v = (uint8_t)(v << 4 | (ch >= 'a' ? ch - 'a' + 10 : ch - '0'));
+        }
+        out[i] = v;
+    }
+}
+
+/** Power-on (spec "Power-on" 1-3): core0, after PSRAM init and drive_store_load, before the bus state machines'
+ *  IRQs and core1. noinline, like its two siblings below: main()'s and core1_main()'s frames are capped at 768 bytes
+ *  (-Werror=frame-larger-than) and these locals must not land in them. A valid slot goes into DF0's idle PSRAM slot -- the only one there is: nothing is mounted yet --
+ *  and is published; core0's first loop pass then sees the new token and inserts it (df0_present), as for a mount.
+ *  WPROT is asserted from bus_out_init on and stays forced while DF0 holds this token (write_back_wprot). */
+static void __attribute__((noinline)) qb_power_on(void) {
+    const uint32_t t0 = clock_ms();
+#if DF1_CAPABLE
+    if (g_orig_state.active) {
+        // Rev C's original drive is DF0 at this power-on: the board is not DF0, so it cannot boot the Amiga (spec,
+        // "Original drive"). The slot is still read, so the server is told what it holds.
+        qb_header_t h;
+        if (qb_slot_check(qb_region(), &h) == QB_SLOT_OK) sha256_hex(h.sha256, g_qb_slot_sha);
+        wf_logf(WF_INFO, "qb: the original drive is DF0 -- the slot (%s) is not loaded",
+                g_qb_slot_sha[0] ? "full" : "empty");
+        return;
+    }
+#endif
+    if (!psram_image_available()) {
+        wf_logf(WF_ERR, "qb: no PSRAM -- the slot is not loaded");
+        return;
+    }
+    const int slot = psram_inactive_slot();
+    const qb_slot_t st = qb_boot_load(qb_region(), slot, &g_qb_boot_hdr);
+    const uint32_t t1 = clock_ms();
+    if (st == QB_SLOT_EMPTY) {
+        wf_logf(WF_INFO, "qb: slot empty (%lu ms)", (unsigned long)(t1 - t0));
+        return;
+    }
+    if (st != QB_SLOT_OK) {
+        // Spec "Power-on" 2: the drive stays empty and the board boots as today. qb=0 tells the server the slot
+        // holds nothing usable; if it still wants a disk there, it is stored again.
+        wf_logf(WF_WARN, "qb: slot %s -- DF0 stays empty (%lu ms)", qb_slot_name(st), (unsigned long)(t1 - t0));
+        return;
+    }
+    psram_publish_slot(slot);
+    g_qb_token = psram_active_token();
+    g_qb_ready_ms = clock_ms();
+    if (g_qb_ready_ms == 0) g_qb_ready_ms = 1;   // 0 means "not loaded" to core1
+    sha256_hex(g_qb_boot_hdr.sha256, g_qb_boot_sha);
+    memcpy(g_qb_slot_sha, g_qb_boot_sha, sizeof g_qb_slot_sha);
+    // The measurement goal 1 asks for, on the console now; the poll carries it too (qbT).
+    wf_logf(WF_INFO, "qb: DF0 from the slot: %.12s, %lu KB %s, loaded in %lu ms, ready %lu ms after reset",
+            g_qb_boot_sha, (unsigned long)(g_qb_boot_hdr.length / 1024u),
+            psram_image_slot_kind(slot) == SLOT_KIND_ADF_HD ? "HD" : "DD", (unsigned long)(t1 - t0),
+            (unsigned long)g_qb_ready_ms);
+    // The panel: the title from the header (the DC_OBS_MOUNTED line), before Wi-Fi has said anything.
+    char detail[DISP_DETAIL_MAX + 1];
+    nfc_ui_disk_line(0, 0, g_qb_boot_hdr.label, detail, sizeof detail);
+    ui_publish(DS_LOADED, g_qb_boot_hdr.title[0] ? g_qb_boot_hdr.title : "Quick boot", detail, -1);
+}
+
+/** core1: DF0 still holds the disk the slot loaded at power-on (any other image lifts it, spec "Board side"). */
+static bool qb_df0_from_slot(void) {
+    return g_qb_token != 0 && psram_active_token() == g_qb_token;
+}
+
+// ---- the store job, core1's half
+static qb_retry_t   g_qb_retry;
+static char         g_qb_job_sha[65];
+static qb_header_t  g_qb_job_hdr;        // the header being built: identity and words at the start, digest at the end
+static sha256_t     g_qb_stream_sha;     // of the bytes as they arrived
+static uint8_t      g_qb_stream_digest[32];
+static volatile bool g_qb_stop;          // the sink gave up: the fetch's read ends at once (dc_fetch_qb's predicate)
+static uint32_t     g_qb_ring_wait_ms;   // how long the sink has waited for core0 this fetch
+static uint32_t     g_qb_job_t0;
+// The longest the fetch waits for core0 to make room in the ring (a long-track container while the Amiga keeps the
+// drive busy). Past it the fetch is given up and retried later: a server holds a response open for 60 s at most.
+#define QB_RING_WAIT_MAX_MS 20000u
+
+static bool qb_stop_pred(void *ctx) { (void)ctx; return g_qb_stop; }
+
+/** The fetch's body sink, core1, inside dc_fetch_qb's read loop: hash, then into the ring, publishing `got` after
+ *  the bytes. Waits (bounded) only when the ring is full -- only a container longer than the stage can fill it. */
+static void qb_sink(void *ctx, const uint8_t *b, int n) {
+    (void)ctx;
+    if (g_qb_stop || n <= 0) return;
+    if (g_qbx.got + (uint32_t)n > QB_CONTAINER_MAX) {
+        wf_logf(WF_WARN, "qb: the container is longer than any DF0 disk -- given up");
+        g_qb_stop = true;
+        return;
+    }
+    sha256_update(&g_qb_stream_sha, b, (size_t)n);
+    while (n > 0) {
+        const uint32_t room = qb_ring_room(&g_qbx, FW_MAX_IMAGE_BYTES);
+        if (room == 0) {
+            if (g_qbx.op_failed || g_qb_ring_wait_ms >= QB_RING_WAIT_MAX_MS) {
+                wf_logf(WF_WARN, "qb: the stage stayed full for %lu ms (the drive busy?) -- given up for now",
+                        (unsigned long)g_qb_ring_wait_ms);
+                g_qb_stop = true;
+                return;
+            }
+            sleep_ms(5);
+            g_qb_ring_wait_ms += 5;
+            if (g_qb_ring_wait_ms % 1000u == 0) bt_hw_tick(1);   // a wait here is not a core1 stall (core1_wd.h)
+            continue;
+        }
+        const uint32_t off = g_qbx.got % FW_MAX_IMAGE_BYTES;
+        uint32_t take = (uint32_t)n < room ? (uint32_t)n : room;
+        if (take > FW_MAX_IMAGE_BYTES - off) take = FW_MAX_IMAGE_BYTES - off;
+        memcpy(g_fw_stage + off, b, take);
+        __dmb();                                   // the bytes before the count core0 reads
+        g_qbx.got += take;
+        b += take;
+        n -= (int)take;
+    }
+}
+
+/** Ends the job: core0 clears `active` when it sees this (qb_core0_step), so no field is reset under an op. */
+static void qb_job_end(void) {
+    g_qbx.cancel = true;
+}
+
+static void qb_job_failed(const char *why, bool sha_failure, bool permanent) {
+    qb_retry_fail(&g_qb_retry, g_qb_job_sha, sha_failure, permanent, clock_ms());
+    wf_logf(WF_WARN, "qb: storing %.12s failed: %s -- %s", g_qb_job_sha, why,
+            qb_retry_blocked(&g_qb_retry, g_qb_job_sha) ? "blocked for this boot"
+                                                        : "retried later");
+    qb_job_end();
+}
+
+/** One step of quick boot's core1 side, every pass of the poll loop. `may_fetch`: this pass may start a store's
+ *  fetch (the poll just ran and nothing more urgent waits, the stage is free). The other steps -- a finished
+ *  erase, the read-back, the end of a store, an erase or a cancel -- run on any pass. */
+static void __attribute__((noinline)) qb_core1_step(device_client_t *c, bool may_fetch) {
+    // The header is gone (a store's first op, or an erase): the slot is empty from here, and the server is told.
+    if (g_qbx.active && g_qbx.hdr_erased && g_qb_slot_sha[0]) {
+        g_qb_slot_sha[0] = '\0';
+        dc_set_qb(c, "");
+    }
+    if (g_qbx.active && !g_qbx.cancel) {
+        if (g_qbx.op_failed) {
+            if (g_qbx.erase_only) { wf_logf(WF_WARN, "qb: erasing the slot failed -- retried later");
+                                    qb_retry_fail(&g_qb_retry, "", false, false, clock_ms()); qb_job_end(); }
+            else qb_job_failed("a flash write failed", false, false);
+        } else if (g_qbx.erase_only) {
+            if (g_qbx.hdr_erased) {
+                wf_logf(WF_INFO, "qb: slot erased (the server asked for none)");
+                qb_job_end();
+            }
+        } else if (g_qbx.hdr_written) {
+            // The slot as the next power-on will see it: header, then the body's sha256 once more.
+            qb_header_t h;
+            const qb_slot_t st = qb_slot_check(qb_region(), &h);
+            if (st == QB_SLOT_OK && memcmp(h.sha256, g_qb_job_hdr.sha256, 32) == 0) {
+                memcpy(g_qb_slot_sha, g_qb_job_sha, sizeof g_qb_slot_sha);
+                dc_set_qb(c, g_qb_slot_sha);
+                qb_retry_ok(&g_qb_retry);
+                wf_logf(WF_INFO, "qb: stored %.12s (%s) in %lu s", g_qb_job_sha, h.title,
+                        (unsigned long)((clock_ms() - g_qb_job_t0) / 1000u));
+                qb_job_end();
+            } else {
+                qb_job_failed(qb_slot_name(st), true, false);
+            }
+        } else if (g_qbx.fetch == QB_FETCH_DONE && g_qbx.written >= g_qbx.len && !g_qbx.hdr_ready) {
+            // The body is in flash: read it BACK (spec "Storing") and check it is what arrived, and a container
+            // the boot load will take, before the header that makes it a slot is written.
+            static sha256_t rs;   // static: off core1's stack
+            uint8_t d[32];
+            const uint8_t *body = qb_region() + QB_SECTOR_BYTES;
+            sha256_init(&rs);
+            sha256_update(&rs, body, g_qbx.len);
+            sha256_final(&rs, d);
+            if (memcmp(d, g_qb_stream_digest, 32) != 0) qb_job_failed("the read-back differs", true, false);
+            else if (!qb_container_ok(body, g_qbx.len)) qb_job_failed("not a DF0 container", true, false);
+            else {
+                g_qb_job_hdr.length = g_qbx.len;
+                memcpy(g_qb_job_hdr.body_sha256, d, 32);
+                if (!qb_header_encode(&g_qb_job_hdr, g_qbx.hdr_page)) qb_job_failed("header", false, true);
+                else { __dmb(); g_qbx.hdr_ready = true; }
+            }
+        }
+    }
+
+    const uint32_t now = clock_ms();
+    const qb_decide_in_t in = {
+        .known = c->qb_known, .want_sha = c->qb_sha256, .slot_sha = g_qb_slot_sha,
+        .job_active = g_qbx.active, .job_erase = g_qbx.erase_only, .job_sha = g_qb_job_sha,
+        .blocked = qb_retry_blocked(&g_qb_retry, c->qb_sha256), .waiting = qb_retry_waiting(&g_qb_retry, now),
+        .can_stage = may_fetch,
+    };
+    switch (qb_decide(&in)) {
+    case QB_ACT_NONE:
+        return;
+    case QB_ACT_CANCEL:
+        if (!g_qbx.cancel) {
+            wf_logf(WF_INFO, "qb: the server wants %s now -- the store of %.12s stops",
+                    c->qb_sha256[0] ? "another disk" : "none", g_qb_job_sha);
+            if (g_qbx.fetch == QB_FETCH_RUNNING) g_qbx.fetch = QB_FETCH_FAILED;
+            qb_job_end();
+        }
+        return;
+    case QB_ACT_ERASE:
+        g_qb_job_sha[0] = '\0';
+        qb_xfer_start(&g_qbx, true);
+        wf_logf(WF_INFO, "qb: the server says no quick boot disk (version %lu) -- erasing the slot when the drive is idle",
+                (unsigned long)c->qb_version);
+        return;
+    case QB_ACT_STORE:
+        break;
+    }
+
+    // A store: the job is started first, so core0 erases the header (when idle) while the container arrives.
+    snprintf(g_qb_job_sha, sizeof g_qb_job_sha, "%s", c->qb_sha256);
+    memset(&g_qb_job_hdr, 0, sizeof g_qb_job_hdr);
+    qb_unhex(g_qb_job_sha, g_qb_job_hdr.sha256);
+    g_qb_job_hdr.version = c->qb_version;
+    snprintf(g_qb_job_hdr.disk_id, sizeof g_qb_job_hdr.disk_id, "%s", c->qb_disk_id);
+    snprintf(g_qb_job_hdr.title, sizeof g_qb_job_hdr.title, "%s", c->qb_title);
+    snprintf(g_qb_job_hdr.label, sizeof g_qb_job_hdr.label, "%s", c->qb_label);
+    sha256_init(&g_qb_stream_sha);
+    g_qb_stop = false;
+    g_qb_ring_wait_ms = 0;
+    g_qb_job_t0 = now;
+    qb_xfer_start(&g_qbx, false);
+    wf_logf(WF_INFO, "qb: storing %.12s (%s, version %lu)", g_qb_job_sha, g_qb_job_hdr.title,
+            (unsigned long)g_qb_job_hdr.version);
+    const int st = dc_fetch_qb(c, g_qb_job_sha, qb_sink, NULL, qb_stop_pred, NULL);
+    if (st == 200 && !g_qb_stop && g_qbx.got > 0) {
+        sha256_final(&g_qb_stream_sha, g_qb_stream_digest);
+        g_qbx.len = g_qbx.got;
+        __dmb();                                   // len before DONE: core0 reads them in that order
+        g_qbx.fetch = QB_FETCH_DONE;
+        wf_logf(WF_INFO, "qb: fetched %lu KB in %lu ms; %lu KB already in flash, the rest when the drive is idle",
+                (unsigned long)(g_qbx.len / 1024u), (unsigned long)(clock_ms() - now),
+                (unsigned long)(g_qbx.written / 1024u));
+        return;
+    }
+    g_qbx.fetch = QB_FETCH_FAILED;
+    char why[24];
+    snprintf(why, sizeof why, st == DC_QB_FETCH_STOPPED || g_qb_stop ? "fetch stopped" : "fetch %d", st);
+    qb_job_failed(why, false, st == 400 || st == 404 || st == 422);
+}
+
+// ---- the store job, core0's half
+static volatile bool g_up_holds;   // defined with the uploader below (a tentative definition: the same object)
+// Between two flash ops: each parks core1 (the lockout) for ~50 ms, and core1 still has a poll to keep alive.
+#define QB_OP_GAP_MS 20u
+
+/** core0, once per loop pass: let go of an ended job, then -- only while the drive is idle by the deferred-write
+ *  rule the settings stores use (drive_store_idle), and at most one op per pass -- the next flash op of it.
+ *  `other_write`: a settings store wrote flash this pass already. */
+static void __attribute__((noinline)) qb_core0_step(bool other_write) {
+    static uint32_t motor_seen_ms, next_op_ms, logged_kb;
+    if (g_qbx.active && g_qbx.cancel) {
+        g_qbx.active = false;                     // core1 may start the next job from here
+        logged_kb = 0;
+        return;
+    }
+    const bool motor = dskchg_motor_on_d(0) || (DF1_CAPABLE && dskchg_motor_on_d(1));
+    if (motor) motor_seen_ms = clock_ms();
+    if (!g_qbx.active || other_write || (int32_t)(clock_ms() - next_op_ms) < 0) return;
+    if (!drive_store_idle(clock_ms(), motor, !gpio_get(PIN_WGATE),
+                          swap_gate_last_activity(g_write_last_ms, g_wgate_last_ms, true, motor_seen_ms), g_up_holds))
+        return;
+    __dmb();                                      // core1's fields (start, got, len, fetch, hdr_page) as published
+    uint32_t sector = 0, n = 0;
+    const qb_op_t op = qb_writer_next(&g_qbx, FW_MAX_IMAGE_BYTES, &sector, &n);
+    bool ok = true;
+    switch (op) {
+    case QB_OP_NONE:
+        return;
+    case QB_OP_ERASE_HEADER:
+        ok = qb_flash_erase_header();
+        if (ok) g_qbx.hdr_erased = true;
+        break;
+    case QB_OP_WRITE_SECTOR:
+        // qb_flash_write_sector copies the stage's bytes (PSRAM) into SRAM before the lockout.
+        ok = qb_flash_write_sector(sector, g_fw_stage + (g_qbx.written % FW_MAX_IMAGE_BYTES), n);
+        if (ok) {
+            g_qbx.written += n;
+            const uint32_t kb = g_qbx.written / 1024u;
+            if (kb >= logged_kb + 512u || (g_qbx.fetch == QB_FETCH_DONE && g_qbx.written >= g_qbx.len)) {
+                logged_kb = kb;
+                wf_logf(WF_INFO, "qb: %lu KB in flash", (unsigned long)kb);
+            }
+        }
+        break;
+    case QB_OP_PROGRAM_HEADER:
+        ok = qb_flash_program_header(g_qbx.hdr_page);
+        if (ok) g_qbx.hdr_written = true;
+        break;
+    }
+    next_op_ms = clock_ms() + QB_OP_GAP_MS;
+    if (!ok) {
+        g_qbx.op_failed = true;
+        wf_logf(WF_WARN, "qb: flash op %d failed", (int)op);
+    }
+}
+
 // fwu_ops_t (fw_update.h). All of these run on core1, from fwu_step in
 // core1_main's poll loop -- fw_apply_image in particular takes seconds and
 // may never run on core0, which feeds the 8 s watchdog (fw_apply.h).
@@ -2577,7 +2923,9 @@ static void core1_main(void) {
         // the network last joined first, then the others in saved order.
         const int ni = prov_next_net(&prov);
         const wifi_net_t *net = &prov.cfg.net[ni < 0 ? 0 : ni];
-        ui_publish(DS_WIFI, "Connecting", net->ssid, -1);   // the one being tried
+        // With the quick boot disk in DF0 the title line keeps its name (NULL: unchanged) -- with Wi-Fi off it is
+        // the only thing the panel would say about the disk the Amiga is booting.
+        ui_publish(DS_WIFI, qb_df0_from_slot() ? NULL : "Connecting", net->ssid, -1);   // the one being tried
         net_join_t jr = net_radio_sta_connect(net->ssid, net->pass, 15000);
         if (jr != NET_JOIN_OK) {
             // prov_on_join_result(p, failure) is the only call in this
@@ -2626,7 +2974,8 @@ static void core1_main(void) {
         bt_hw_mark(1, BT1_SERVER);
         ut_hw_mark(UT_SERVER);
         g_ui_bars = rssi_bars(wifi_rssi());
-        ui_publish(DS_READY, "No disk", ip_str(), -1);
+        if (qb_df0_from_slot()) ui_publish(DS_LOADED, g_qb_boot_hdr.title[0] ? g_qb_boot_hdr.title : "Quick boot", ip_str(), -1);
+        else ui_publish(DS_READY, "No disk", ip_str(), -1);
 
         // Spec §6.2: SNTP before the first TLS handshake, and the firmware
         // never skips straight to a handshake with an unset clock --
@@ -2877,6 +3226,15 @@ static void core1_main(void) {
         // Not owed yet: the tail is owed at the synced transition (wifi_online_step), so an unsynced board never has
         // a report owed that its writer would refuse -- which forced a status report every pass (review of ba66653b).
         dc_set_wifi(&c, g_wifi_ack, wifi_tail_write, NULL);
+        // Quick boot (spec 2026-12-01): &qb= on every poll -- the capability -- only from a board that can also store,
+        // i.e. whose update stage is backed (the store borrows it). DF0 still holding the slot's disk is adopted as
+        // the mounted image, so the server's desired disk after this boot (the same digest) costs no fetch; qbOn and
+        // qbT only when DF0 came from the slot. After dc_init (which zeroes all of it), on every entry.
+        if (g_fw_stage_ok) dc_set_qb(&c, g_qb_slot_sha);
+        if (g_qb_ready_ms) {
+            dc_set_qb_boot(&c, g_qb_ready_ms);
+            if (qb_df0_from_slot()) dc_adopt_image(&c, g_qb_boot_sha);
+        }
         static reinsert_t reins;
         reinsert_init(&reins);
         wf_logf(WF_INFO, "write-back: session %s", session);
@@ -3221,6 +3579,7 @@ static void core1_main(void) {
                 // This pass's write mark (taken at the top): a write applied
                 // since then cuts the poll short.
                 g_poll_write_mark = pass_write_mark;
+                if (g_qb_ready_ms) dc_set_qb_first(&c, g_qb_first_ms);   // qbT's second number, once the Amiga looked
                 g_poll_held = true;
                 s = dc_step(&c);
                 g_poll_held = false;
@@ -3477,7 +3836,10 @@ static void core1_main(void) {
                     if (!quiet) idle = false;
                 }
 #endif
-                if (fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
+                // Quick boot borrows the update stage for a store (qb_core1_step): the updater is not stepped
+                // meanwhile -- a download would overwrite the container on its way to flash. It resumes when the
+                // store ends, a minute or so; an update needs DF0 empty anyway (D6), which ends any wait for idle.
+                if (!g_qbx.active && fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
                     const char *st = fwu_state_text(&fwu);
                     const char *er = fwu_error_text(&fwu);
                     // STAGED reports "queued" to the server (fwu_state_text),
@@ -3545,7 +3907,9 @@ static void core1_main(void) {
             bool up_forced = up_forces_wprot(&up);
             // HD writes spec §4.5: an HD disk follows the same three gates as
             // DD. (1.4.x held WPROT for HD whatever the server sent.)
-            bool wprot = write_back_wprot(mounted, c.mounted_write_protected, up_forced);
+            // Quick boot (spec ruling 3): forced while DF0 still has the disk the slot loaded at power-on.
+            const bool qb_forced = qb_df0_from_slot();
+            bool wprot = write_back_wprot(mounted, c.mounted_write_protected, up_forced, qb_forced);
             bus_out_set(PIN_WPROT, wprot);
             // The pin is set first, THEN the change is announced: the Amiga
             // must read the new state when it looks.
@@ -3569,11 +3933,11 @@ static void core1_main(void) {
             static int last_wprot = -1;
             if ((int)wprot != last_wprot) {
                 last_wprot = (int)wprot;
-                wf_logf(WF_INFO, "wprot: %s (mounted=%s server=%s uploader=%s)",
+                wf_logf(WF_INFO, "wprot: %s (mounted=%s server=%s uploader=%s quickboot=%s)",
                         wprot ? "ASSERTED -- the Amiga cannot write" : "RELEASED -- the Amiga may write",
                         mounted ? "yes" : "no",
                         mounted ? (c.mounted_write_protected ? "protected" : "writable") : "n/a",
-                        up_forced ? "forced" : "ok");
+                        up_forced ? "forced" : "ok", qb_forced ? "forced" : "no");
             }
             // The panel's pencil, from the same value and at the same moment
             // -- lit exactly when the Amiga may actually write, which now
@@ -3688,6 +4052,17 @@ static void core1_main(void) {
                     c.df1_pick.changed = false;
                     preload_report_owed = true;
                 }
+            }
+            // Quick boot (qb_core1_step): every pass, so a finished erase, the read-back and the end of a store are
+            // not left waiting; a store's fetch only on a pass like the preload's above -- the poll ran and named
+            // nothing more urgent, the mount is reported, no tap waits -- and while the updater leaves its stage alone
+            // (idle, or failed and waiting to retry: it is not stepped while a store holds the stage).
+            if (c.state != DC_HALTED) {
+                const bool qb_may_fetch = g_fw_stage_ok && polled && s == DC_IDLE_POLL && mount_reported &&
+                                          !c.nfc_write_new && !nfc_event_pending(NULL) && !g_nfc_report.owed &&
+                                          !up_has_work(&up) && (fwu.phase == FWU_IDLE || fwu.phase == FWU_FAILED);
+                qb_core1_step(&c, qb_may_fetch);
+                if (c.state == DC_HALTED) s = DC_HALTED;   // a 401 on the fetch halts, as everywhere
             }
             // ...and say so at once, unless a tap is waiting (it goes first;
             // Item 4 carries the owed report on a later pass). Not after a
@@ -4701,6 +5076,14 @@ static void df0_present(int slot, int32_t token) {
 #endif
     dskchg_image_inserted();
     wf_trace(WF_EV_MOUNT, (uint32_t)token, 0);
+    // Quick boot: the moment the Amiga can see the slot's disk (core0's first pass after the publish), beside the
+    // publish time qbT carries -- the gap between the two is the rest of main() before the loop.
+    static bool qb_announced;
+    if (!qb_announced && g_qb_token != 0 && token == g_qb_token) {
+        qb_announced = true;
+        wf_logf(WF_INFO, "qb: DF0 inserted %lu ms after reset (first DF0 access: %lu ms)",
+                (unsigned long)(time_us_64() / 1000u), (unsigned long)g_qb_first_ms);
+    }
 }
 
 // ---------------------------------------------------------------- main
@@ -5034,6 +5417,10 @@ int main(void) {
     g_fw_stage_ok = psram_check_address(&g_fw_stage[FW_MAX_IMAGE_BYTES - 1]);
     if (!g_fw_stage_ok)
         wf_logf(WF_ERR, "fw: the update stage is not backed by PSRAM -- updates disabled");
+
+    // Quick boot (spec 2026-12-01, "Power-on"): the slot into DF0 now -- after PSRAM and drive_store_load, before the
+    // bus state machines' IRQs below and before core1 -- so the disk is in the drive when Kickstart first looks.
+    qb_power_on();
 
     // PIO
     uint off_out = pio_add_program(pio, &flux_out_program);
@@ -6003,6 +6390,16 @@ int main(void) {
             if (key_store_save(g_board_key.raw)) { g_board_key.unsaved = false; wf_logf(WF_INFO, "up: board key stored"); }
             else { key_save_retry_at = clock_ms() + 5000u; wf_logf(WF_WARN, "up: storing the board key failed -- retry in 5 s"); }
         }
+#endif
+
+        // Quick boot's flash writes (qb_core0_step): here, in core0's loop, under the same idle rule as the DF1
+        // record above -- erase and program stall the QMI, flash and PSRAM both, so never while this core serves a
+        // read -- one op per pass, and not in a pass the DF1 record took. A slot core1 publishes after this is not
+        // served until the pass is over (track_cache_check_swap), as for the stores above.
+#if DF1_CAPABLE
+        qb_core0_step(drive_record_this_pass);
+#else
+        qb_core0_step(false);
 #endif
 
         // OLED layouts: a display core1 fetched and validated. Applied here,
