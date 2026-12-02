@@ -175,10 +175,10 @@ void rom_host_take_body(char *body);
 // set, the adapters as they are now; the caller reports a status until it is in, before polling again.
 bool rom_host_run_job(const rc_job_t *job);
 bool rom_host_take_result(void);
-bool rom_host_job_busy(void);
+bool rom_host_job_busy(void);   // a run (job, fetch, staging) under way
 // A job waiting for the image buffer (env->image_busy): a run, but one that holds nothing yet -- the firmware updater,
 // which holds the stage it waits for, must not wait for it in turn (rom_combo.c combo_run_busy).
-bool rom_host_job_waiting_memory(void);   // a run (job, fetch, staging) under way
+bool rom_host_job_waiting_memory(void);
 // A re-pairing: the run under way given up (the link let go, the image buffer back, no result: its job isn't acked).
 void rom_host_cancel(void);
 
@@ -195,7 +195,7 @@ bool rom_host_sleep(uint32_t ms);
 const char *rom_host_status_json(void);
 void rom_host_status_sent(void);
 // The report built last was accepted by the server (2xx): a Boot once that waited for the image buffer starts only once
-// a report without its "jobWait" has been (rom_host.c s_mem_go; round 2 item 4a). Only the combined board waits.
+// a report carrying its "jobGo" has been (rom_host.c s_mem_go; round 2 item 4a). Only the combined board waits.
 void rom_host_status_heard(void);
 // The status report's upKey: the board key's first four hex digits (Transfer over romnet); NULL while off.
 const char *rom_host_up_key(void);
