@@ -53,6 +53,9 @@ void combo_attach(device_client_t *c, const char *host, int port, const char *ho
 bool combo_between_polls(void);
 // A job's run ended: its result is to be reported before the next poll (true once).
 bool combo_take_result(void);
+// The poll's romAck held back (ROM_ACK_NONE) while a job's result taken by combo_take_result has not gone out in a
+// status that succeeded: a poll between the status's retries must never ack (settle) the job without its result.
+void combo_hold_ack(bool held);
 // A run is under way (the firmware updater waits for its end: a reboot mid-run would lose it).
 bool combo_run_busy(void);
 // The loop's own waits (a server outage's backoff): the run's steps on the link and its timers, one pass. True when a

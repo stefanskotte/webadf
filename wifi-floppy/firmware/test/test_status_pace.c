@@ -62,6 +62,35 @@ static void the_wrap(void) {
     CHECK(status_pace_due(&p, false, 0x00000010u, 0xffff0000u, PERIOD), "the period across the wrap");
 }
 
+// Review 2026-12-02 item 2: a job's result owed and the server down. main.c's chain: a pass sends the result first only
+// when status_pace_due says so (else it polls, with no romAck: rom_combo.c combo_hold_ack); a status fails at once, a
+// poll waits out the poll's own backoff (here 5 s). Over ten minutes the polls must keep going (the board's OTA and the
+// network side live on them), and the status must be retried no faster than its backoff allows.
+static void a_result_owed_never_stops_the_polls(void) {
+    status_pace_t p;
+    status_pace_init(&p);
+    uint32_t now = 1000, polls = 0, tries = 0, last_try = 0, min_gap = UINT32_MAX;
+    while (now < 1000 + 600000u) {
+        if (status_pace_due(&p, true, now, 0, PERIOD)) {
+            if (tries && now - last_try < min_gap) min_gap = now - last_try;
+            tries++;
+            last_try = now;
+            status_pace_result(&p, false, now);   // the server is down
+            now += 50;                            // (a failed connect)
+        } else {
+            polls++;
+            now += 5000;                          // a failed poll, then its backoff
+        }
+    }
+    CHECK(polls >= 100, "the polls go on while the result is owed");
+    CHECK(tries >= 10 && tries <= 20, "the result is retried on the backoff, 1 s doubling to 60 s");
+    CHECK(min_gap >= STATUS_PACE_FIRST_MS, "never two tries inside the first backoff");
+    // The server back: the next try goes, and nothing is owed after it.
+    while (!status_pace_due(&p, true, now, 0, PERIOD)) now += 1000;
+    status_pace_result(&p, true, now);
+    CHECK(p.backoff == 0, "sent: the backoff over");
+}
+
 int main(void) {
     RUN(nothing_owed_nothing_due);
     RUN(an_owed_rom_object_goes_first);
@@ -69,5 +98,6 @@ int main(void) {
     RUN(a_failed_status_waits_out_a_backoff);
     RUN(the_backoff_doubles_to_a_minute_and_resets);
     RUN(the_wrap);
+    RUN(a_result_owed_never_stops_the_polls);
     return REPORT();
 }

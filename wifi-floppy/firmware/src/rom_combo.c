@@ -533,10 +533,13 @@ void combo_init(const combo_board_t *b) {
 
 // ---------------------------------------------------------------- the poll and the status report
 
+static bool s_ack_held;   // combo_hold_ack: a job's result not yet reported
+void combo_hold_ack(bool held) { s_ack_held = held; }
 static void hook_poll_params(void *ctx, uint32_t *rom_ack, uint32_t *rom_boot) {
     (void)ctx;
     const rom_poll_xfer_t *x;
     rom_host_poll_params(rom_ack, rom_boot, &x);   // (Transfer's: combo_poll_xfer, into the floppy's own parameters)
+    if (s_ack_held) *rom_ack = ROM_ACK_NONE;       // (no romAck, no romBoot: device_client sends neither)
 }
 static void hook_take_body(void *ctx, char *body) {
     (void)ctx;

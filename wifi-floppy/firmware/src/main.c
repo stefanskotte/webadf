@@ -3753,9 +3753,14 @@ static void core1_main(void) {
                 s = c.state;
 #endif
 #if WF_ROM_HOST
-            } else if (rom_result_owed) {
-                // A ROM job ran and its result has not reached the server: no poll (its romAck would settle the job
-                // without it). Item 4 below sends it; the pass sleeps a second if that fails.
+            } else if (rom_result_owed && c.state != DC_HALTED && c.state != DC_UNPROVISIONED &&
+                       status_pace_due(&pre_status, true, clock_ms(), last_status_ms, DC_STATUS_PERIOD_MS)) {
+                // A ROM job ran and its result has not reached the server: Item 4 below sends it, this pass, instead
+                // of a poll. One that fails is tried again after status_pace's backoff (1 s doubling to 60 s), and the
+                // passes between poll as usual: a server that is down never stops the polls, the board's OTA or the
+                // network side (review 2026-12-02 item 2). Those polls carry no romAck while the result is unreported
+                // (rom_host_poll_params: ROM_ACK_NONE), so the job stays the server's until the result is in.
+                pre_status_pass = true;
                 s = c.state;
             } else if (combo_instead_of_poll(&rom_owed)) {
                 // Transfer over romnet moves a file (or owes a reply): one step of it instead of the long poll.
@@ -3774,6 +3779,7 @@ static void core1_main(void) {
                 g_poll_write_mark = pass_write_mark;
                 if (g_qb_ready_ms) dc_set_qb_first(&c, g_qb_first_ms);   // qbT's second number, once the Amiga looked
 #if WF_ROM_HOST
+                combo_hold_ack(rom_result_owed);   // a result not reported yet: this poll acks nothing (item 2)
                 combo_hold_begin();
 #endif
                 g_poll_held = true;
@@ -4373,12 +4379,6 @@ static void core1_main(void) {
                 // DC_HALTED from that same report (a 401) is handled on the
                 // next pass, exactly as the old `continue` left it.
                 sleep_ms(1000);
-#if WF_ROM_HOST
-            } else if (rom_result_owed && !polled && s != DC_HALTED) {
-                // A ROM job's result that Item 4 could not get in: a second's beat before the next try (the watch and the
-                // pump kept going).
-                if (combo_sleep(1000)) rom_owed = true;
-#endif
             } else if (polled && s == DC_BACKOFF) {
                 uint32_t remaining = c.backoff_ms;
                 // A tap ends the sleep too: it is answered now ("Tag: offline"
