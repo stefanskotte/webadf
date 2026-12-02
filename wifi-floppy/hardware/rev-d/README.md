@@ -10,7 +10,7 @@ operator's standard** (2 jogs and 5 off-45 segments left, all Raspberry Pi's fix
 the power group (C16's own plane via, C29 at U5, the DVDD ring, power widths), a re-draw of every flawed chain that
 could be fixed on its own pads, vias and layer, group (a), QSPI + USB (the two check45 exceptions and five jogs gone), and
 group (b), the floppy bus west of U1 with everything that crossed it (bus, FET lines, BUZZER, OLED, SWD, J7 to the top
-edge, C11, the +5V/VBUS width ruling), group (c), the crystal, group (d), the radio, and group (e), the misc lines; track widths per class are DRC-enforced. See "Whole-board hand re-route". Not yet ordered: see "Owed before a fab order" (no gerbers yet).
+edge, C11, the +5V/VBUS width ruling), group (c), the crystal, group (d), the radio, and group (e), the misc lines; track widths per class are DRC-enforced. See "Whole-board hand re-route". Silkscreen tidied and JLCPCB files made (2026-12-03, see "Silkscreen tidy" and "Fab files (JLCPCB)"). Not yet ordered: see "Owed before a fab order" (75 parts still have no LCSC number, R12's is wrong).
 
 **How the board reads, end to end (west to east):** the floppy side at the west end (J5 EXT DRV and J1 FROM MB, the
 strip of select-gate parts outside J5, the 1k pull-ups and the open-drain FETs Q1-Q6, the power headers J2/J8 at the
@@ -23,7 +23,7 @@ move made in the re-route works against it, and nothing new is closer to the ant
 
 | Check | Result |
 |---|---|
-| KiCad DRC, with schematic parity | 0 errors, 0 unconnected, 0 parity, with every class's track-width minimum enforced by `rev-d.kicad_dru` (Default 0.15, Power 0.2, Reg 0.5 mm; named exceptions below). 43 warnings, all silkscreen: 23 silk over copper (M1's outline over its own pads, TP1's ring over U1 pin 35 and C15), 16 silk to board edge (2 of them J7's outline at the 45-degree corner cut), 4 silk overlaps (the SEL2 text at J5/J9, TP1's ring and C15, J7's outline and U3's pin-1 mark) |
+| KiCad DRC, with schematic parity | 0 errors, 0 unconnected, 0 parity, with every class's track-width minimum enforced by `rev-d.kicad_dru` (Default 0.15, Power 0.2, Reg 0.5 mm; named exceptions below). 0 silkscreen warnings (was 43: 23 silk over copper, 16 silk to board edge, 4 silk overlaps; see "Silkscreen tidy"). 8 warnings, all `lib_footprint_mismatch`: the 8 footprints whose silkscreen was clipped on the board (M1, J6, J7, Q9, TP1, U6, U7, U8) differ from their library copies in silk only |
 | ERC | 0 errors, 0 warnings |
 | `verify_sch.py` | 122 of 122 nets match (board 122, schematic 122, differing 0) |
 | `verify_pins.py rev-d.kicad_pcb` | 310 of 310: firmware/SDK/datasheet pins, the ROM-link GPIO map, SPI functions, ADC pins, J10/J11 pin by pin against the wifirom main board's `parts.json`, 33R per link line, pull-ups, dividers, OR diodes, J8 fed only from +5V |
@@ -33,7 +33,7 @@ move made in the re-route works against it, and nothing new is closer to the ant
 | ralice `trackgeom.py`, copper new since rev C | 560 segments, 106 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
 | `.bench/rev-d/widths.py` (class widths) | below class: only the regulator pattern's own 0.15 mm tracks and the named 0.25 mm +5V/VBUS branches; above class: +5V_A/+5V_B 0.3 mm (the FFC pad width), the DVDD ring 0.4 mm (recorded exception) and the regulator's 0.6 mm feed |
 | `pnpm hw:verify rev-d` | passes |
-| `.bench/rev-d/build.sh` | rebuilds this board from rev C's file with every step in order: 0 tracks, vias or footprints differ from the committed board |
+| `.bench/rev-d/build.sh` | rebuilds this board from rev C's file with every step in order, `fields.py` (values and fields from the sheets' netlist: F2's 1.5 A LUTE) and `silk_tidy.py` last: 0 of 4081 items differ from the committed board (tracks, vias, zones, footprints, pads, every silkscreen shape and text, every field) |
 
 ## ROM link pin map (paste into the firmware's rev D board table)
 
@@ -408,15 +408,65 @@ A test narrowing a signal to 0.12 mm and a +3.3V stub outside the pattern to 0.1
 - the regulator pattern's 2 jogs, 5 off-45 segments and 3 kinks (fixed, `verify_reg.py` 0 differences);
 - WL_CS and WL_D keep 4 vias each (they cross the ROM link's back fence and WL_CLK's back run, see group (d));
 - J7's courtyard overlaps J3's by 0.43 mm (rule in `rev-d.kicad_dru`; see group (b)). **Operator ruling 2026-12-02: keep J7 as placed** (vertical JST SH BM03B-SRSS-TB, pin 1 SWCLK, 2 GND, 3 SWDIO: the Raspberry Pi 3-pin debug standard, so the Debug Probe's JST cable plugs straight in); the horizontal SM03B is not used;
-- +5V_A/+5V_B 0.3 mm (the FFC pad width) and the DVDD ring 0.4 mm (operator ruling), above their class;
-- 3 silkscreen warnings new with J7 (2 to the corner cut, 1 over U3's pin-1 mark).
+- +5V_A/+5V_B 0.3 mm (the FFC pad width) and the DVDD ring 0.4 mm (operator ruling), above their class.
+
+## Silkscreen tidy (2026-12-03, `.bench/rev-d/silk_tidy.py`)
+
+Silkscreen only: no track, via, zone, pad or part moved (`build.sh`'s comparison: copper identical to before). Every
+footprint outline that ran over a pad or past the board edge is clipped, so each stroke keeps 0.1 mm off every front pad,
+0.2 mm inside the board outline and 0.1 mm off other silkscreen. Text sizes are unchanged.
+
+- **M1 (RM2):** the outline crossed all 21 castellated pads and its south side lay on the antenna edge. Now 6 corner
+  pieces between the pad rows; the south side is gone.
+- **TP1:** its ring ran over U1 pin 35 and C15; now two arcs, east and west of the pad.
+- **J7:** its outline is pulled in from the 45-degree corner cut (two corner stubs shortened by 0.3-0.8 mm), and its south
+  line stops short of U3's pin-1 "1". The part is where it was (operator ruling).
+- **J6 (USB-C):** the receptacle overhangs the top edge; the outline lines past the edge are cut at it.
+- **U6, U7, U8, Q9 (the west strip):** their west sides lay on the board edge and are gone. U6's and U7's pin-1 triangles
+  were west of the edge (they would never have printed): each is now just south of its own pin 1 pad, pointing at it.
+- **"SEL2"** (still 0.8 mm) moved 1.7 mm up, beside J9 pin 1, centred in the gap between J9 and J5's shroud line (it
+  overlapped both).
+
+DRC: 43 silkscreen warnings -> 0. The 8 footprints edited (M1, J6, J7, Q9, TP1, U6, U7, U8) now differ from their library
+copies in silkscreen only, which DRC reports as 8 `lib_footprint_mismatch` warnings; DRC exclusions were tried for them,
+but KiCad 10's CLI honoured only 3 of the 8, so they are left as visible warnings.
 
 ## Owed before a fab order
 
 - VSYS and +3.3V measured at Wi-Fi transmit from a socket at 4.75 V (U5 headroom, see "Power from either side").
 - A person reading the schematic and the copper (as for rev C).
 - Footprints against samples: RM2, USB-C, buttons, AFC01.
-- No gerbers or JLC files yet.
+- **LCSC numbers for 75 parts** that JLC should place but whose sheet field is empty (or "DNP" for U2): every part
+  carried over from rev C apart from R1-R12, D2, D5, F1/F2 and J7, i.e. C1, C3, C10-C34, D1, D3, D4, D6, D7, J6, L1, L2,
+  M1, Q1-Q9, R20-R39, SW1, U1-U8, Y1. Until they are filled in, `jlc/rev-d-bom.csv` places 47 parts only. The README
+  already names L1 (C42411119) and Y1 (C20625731); SOURCING.md (rev B) names U2 (C2652110). Decide whether M1 (RM2)
+  and U1 go on JLC's BOM or are fitted by hand.
+- **R12's LCSC number is wrong:** C2925020 is a TLC F12T10, a 10 A 1206 *fuse*, not a 22 ohm resistor (it has no
+  EasyEDA footprint either; `jlc/report.txt` flags it). SOURCING.md's 22 ohm 1206 is C2933647 (FOJAN FRC1206F22R0TS,
+  1.5 M in stock 2026-12-03). The error dates from rev B's "Add the 22 ohms resistor for the buzzer".
+- J12 (JST PH, through-hole) has an LCSC number and is not marked hand-fitted, so it is on JLC's BOM (through-hole
+  assembly); mark it like J1-J9 if it should be hand-fitted.
+- Stock (LCSC, 2026-12-03): R12's C2925020 762 (and the wrong part, above); every other number on the sheets 2,280 or
+  more (D5 SMF5.0A C2758488 is the lowest).
+
+## Fab files (JLCPCB, 2026-12-03)
+
+`gen_jlc.py` (run with KiCad's Python; adapted from `wifi-rom/hardware/tools/gen_jlc.py`) writes `jlc/`:
+
+- **`rev-d-gerbers.zip`:** upload as the PCB. 4 copper layers (F.Cu, In1.Cu, In2.Cu, B.Cu), both masks, pastes and
+  silkscreens, Edge.Cuts, Excellon drill in two files (PTH, NPTH) with drill maps, and the job file; exported with the
+  settings in JLCPCB's KiCad guide (Protel extensions, no X2, soldermask subtracted from silkscreen). Checked: every
+  layer file present and non-empty; the Edge.Cuts outline is 88.3 x 56.0 mm (centre line; 56.1 with the edge line's
+  width); 370 drill hits = 265 vias + 103 plated pad holes + 2 unplated (USB-C pegs).
+- **`rev-d-bom.csv`** (Comment, Designator, Footprint, LCSC Part #) and **`rev-d-cpl.csv`** (Designator, Val, Package,
+  Mid X, Mid Y, Rotation, Layer): every footprint with an LCSC number in its sheet field, less those marked "exclude
+  from BOM", "exclude from position files" or DNP. Left out that way: the hand-fitted headers J1, J2, J3, J4, J5, J8,
+  J9 and BZ1, the test pad TP1 and the fiducials FID1-FID3. 47 parts on 15 lines today (see "Owed before a fab order").
+- **`report.txt`:** what was left out, and for each placed part the rotation fitted against the EasyEDA footprint of its
+  LCSC number (`easyeda_cache/`): all 0.0 degrees of angle error; J7, J12 and Q10 need a 180-degree correction, which
+  the CPL carries. R12 has no EasyEDA footprint (wrong number, above).
+
+Check the placement preview on JLC's site before paying, as for wifirom: especially L1 (polarity) once it has a number.
 
 ## Original drive connector (since rev C, 2026-11-17)
 
@@ -539,4 +589,4 @@ headers; its README records the 2026-11-11 copper review and the 2026-11-16 rout
 `.bench/rev-d/` (gitignored): `gen_sch.py` (ROM-link sheet, pin map from `pinmap.json`), and `build.sh`, which rebuilds the board from rev C's in order:
 `place.py`, `edits.py` / `edits2.py` (around U1), `ne.py` (SW1, BOOT_R, VSYS branch), `silk.py`, `route_ext.py` (the widening),
 `route_sense.py`, `dejog.py`, `route_u1.py` (the U1 escape, with `u1_prep.py` and `u1_anchor.py`), then the whole-board hand re-route: `route_power.py`, `route_se.py`, `redraw.py` (twice; helpers in `hr.py`), `route_qspi.py` (group (a)), `route_floppy.py` (group (b)), `route_crystal.py` (group (c)), `route_radio.py` (group (d)), `route_misc.py` (group (e)); `capm.py` and `netlen.py` measure decaps and line lengths; `geom.py` is the trackgeom report,
-`widths.py` the class-width report, `why.py` the nearest copper at each jog and 90-degree bend.
+`widths.py` the class-width report, `why.py` the nearest copper at each jog and 90-degree bend; last, `fields.py` (values and fields from the sheets' netlist) and `silk_tidy.py` (the silkscreen tidy).
