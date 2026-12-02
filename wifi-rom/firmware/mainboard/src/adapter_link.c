@@ -9,6 +9,7 @@
 #include "link_retry.h"
 #include "hardware/adc.h"
 #include "hardware/gpio.h"
+#include "hardware/sync.h"
 #include "hardware/spi.h"
 #include "pico/sync.h"
 #include "pico/time.h"
@@ -351,28 +352,48 @@ static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t
 }
 
 // --- the exchange in flight per port (link_x_*) ---
-// Its owner (ORPHAN: given up, the adapter may still answer: read and dropped before the next request), its core, and
-// when its answer is due. An owner that never comes back for its answer frees the port STALE_GRACE_US after that.
+// Its owner (ORPHAN: given up, the adapter may still answer: read and dropped before the next request), its core, its
+// command byte, and when its answer is due. An owner that never comes back for its answer frees the port STALE_GRACE_US
+// after that, its command given up on (port_free).
 #define ORPHAN ((link_x_t *)1)
 #define STALE_GRACE_US 1000000u
 static link_x_t *volatile s_fly[LINK_PORTS];
 static int8_t s_fly_core[LINK_PORTS];
+static uint8_t s_fly_cmd[LINK_PORTS];
 static uint32_t s_fly_due[LINK_PORTS];
 static bool us_passed(uint32_t t) { return (int32_t)(time_us_32() - t) >= 0; }
+// The moments the other core may act between (host tests only: test_link_x runs the other core's call there).
+#ifndef LINK_X_TEST_HOOK
+#define LINK_X_TEST_HOOK(port) ((void)0)
+#endif
+
+// The port's exchange `from` let go (to NULL, or ORPHAN), its command given up on FIRST, a barrier between: the other
+// core, once it sees the port let go (port_free, its own barrier after the look), sees it unsure too (s_abandoned), so
+// its next request goes after a HELLO resync and a late answer under the same command byte is never taken as its own
+// (review 2026-12-02 round 3 item 1). Without the lock (x_await, link_x_cancel): a compare-and-swap, never over another
+// owner the port went to meanwhile (port_free's stale release, then x_send). False: `from` no longer held it.
+static bool fly_release(int port, link_x_t *from, link_x_t *to, uint8_t cmd) {
+    abandon(port, cmd);
+    __dmb();
+    link_x_t *o = from;
+    return __atomic_compare_exchange_n(&s_fly[port], &o, to, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
 
 // Under s_lock: the port free for a new request (me: the asker's own exchange, NULL for a blocking call): no other
 // exchange in flight (an orphan's answer, come, read and dropped; past its due, let go), and READY dropped after the
 // last answer (or its wait over). False: not yet.
 static bool port_free(int port, const link_x_t *me) {
     link_x_t *o = s_fly[port];
+    __dmb();   // (what was given up on before the port was let go, seen with it: fly_release)
     if (o == ORPHAN) {
         const link_port_pins_t *q = pins(port);
         if (pins_on[port] && gpio_get(q->ready)) { drain_stale_port(port, q, port_spi(port), false); s_fly[port] = NULL; }
         else if (us_passed(s_fly_due[port])) s_fly[port] = NULL;
         else return false;
     } else if (o && o != me) {
+        // An owner that never came back: let go, its command given up on (the adapter may still answer it late).
         if (!us_passed(s_fly_due[port] + STALE_GRACE_US)) return false;
-        s_fly[port] = NULL;
+        if (!fly_release(port, o, NULL, s_fly_cmd[port])) return false;   // (it came back meanwhile: look again)
     }
     if (s_drop[port]) {
         if (pins_on[port] && gpio_get(pins(port)->ready) && !us_passed(s_drop_due[port])) return false;
@@ -467,6 +488,7 @@ static link_status_t x_send(link_x_t *x, int port, const uint8_t *req, size_t n,
     x->due = time_us_32() + ms * 1000u;
     s_fly_due[port] = x->due;
     s_fly_core[port] = (int8_t)get_core_num();
+    s_fly_cmd[port] = x->cmd;
     s_fly[port] = x;
     s = LINK_OK;
 out:
@@ -490,15 +512,14 @@ static link_status_t x_end(link_x_t *x, link_status_t s) {
 static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got, uint32_t spin_us) {
     const int port = x->port;
     const link_port_pins_t *q = pins(port);
-    if (s_fly[port] != x) {   // (let go as stale: its owner never came back in time)
-        abandon(port, x->cmd);
+    if (s_fly[port] != x)   // (let go as stale: its owner never came back in time; port_free gave its command up)
         return x_end(x, LINK_E_TIMEOUT);
-    }
     uint32_t t0 = time_us_32();
     while (!gpio_get(q->ready)) {
         if (us_passed(x->due)) {
-            if (s_fly[port] == x) s_fly[port] = NULL;   // (a late answer is a stale one: the next request drops it)
-            abandon(port, x->cmd);
+            // (a late answer is a stale one: the next request resyncs first and drops it)
+            if (s_fly[port] == x) fly_release(port, x, NULL, x->cmd);
+            LINK_X_TEST_HOOK(port);
             // A resync HELLO unanswered (the adapter still busy, or it dropped the HELLO): another, within the request's
             // own time (link_x_call).
             if (x->resync) { x->resync = 0; x->state = 1; return LINK_E_PENDING; }
@@ -570,10 +591,10 @@ link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, u
 
 void link_x_cancel(link_x_t *x) {
     if (x->state == 2) {
-        // (a word store: the other core only ever moves s_fly[port] from another owner, never from this one)
+        // (given up on before let go, by compare-and-swap: fly_release; the lock if free, not waited for)
         bool locked = lock_ms(0, false);
-        if (s_fly[x->port] == x) s_fly[x->port] = ORPHAN;
-        abandon(x->port, x->cmd);
+        if (s_fly[x->port] == x) fly_release(x->port, x, ORPHAN, x->cmd);
+        LINK_X_TEST_HOOK(x->port);
         if (locked) link_unlock();
     }
     x->state = 0;

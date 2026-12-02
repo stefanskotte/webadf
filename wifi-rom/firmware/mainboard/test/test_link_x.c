@@ -17,6 +17,27 @@
 #include "hardware/gpio.h"
 
 uint64_t fk_us;
+int fk_core;
+
+// The other core's blocking call, run at one of adapter_link.c's cross-core moments (LINK_X_TEST_HOOK), once armed.
+static int hook_armed, hook_ran;
+static uint8_t hook_cmd;
+static link_status_t hook_s;
+static uint8_t hook_out[16];
+static size_t hook_got;
+static size_t make_req(uint8_t cmd, uint8_t *req);
+void fk_link_hook(int port) {
+    if (!hook_armed) return;
+    hook_armed = 0;
+    hook_ran++;
+    int was = fk_core;
+    fk_core = 1 - was;
+    uint8_t req[8];
+    size_t n = make_req(hook_cmd, req);
+    memset(hook_out, 0xee, sizeof hook_out);
+    hook_s = link_call_ms(port, req, n, hook_out, sizeof hook_out, &hook_got, 3000);
+    fk_core = was;
+}
 
 // ---- the fake adapter (port A of LINK_BOARD_MAINBOARD: READY GP3, nCS GP5)
 #define READY_PIN 3
@@ -359,6 +380,72 @@ static void test_resync_hello_lost(void) {
           (unsigned long long)(fk_us - t));
 }
 
+// Review round 3 item 1: the other core's blocking call at the moment this core's exchange lets go of the port -- its
+// timeout (x_await), its cancel (link_x_cancel) -- must find the port unsure (s_abandoned) and resync first: a late
+// answer to the given-up request under the same command byte is never taken as its own.
+static int other_core_ok(uint8_t cmd) {
+    return hook_s == LINK_OK && hook_out[0] == cmd && hook_out[1] == (uint8_t)last_ord[cmd] && executed[cmd] == 2;
+}
+static void test_cross_core_release(void) {
+    static const uint8_t CMDS[] = {0x05, RN_LINK_CMD, 0x12};
+    for (size_t k = 0; k < sizeof CMDS; k++) {
+        const uint8_t cmd = CMDS[k];
+        uint8_t req[8], out[16];
+        size_t n = make_req(cmd, req), got = 0;
+        // x_await's timeout
+        reset_adapter();
+        link_x_t xs = {0};
+        slow_cmd = cmd;
+        slow_us = 500000;
+        hook_cmd = cmd;
+        hook_armed = 1;
+        hook_ran = 0;
+        link_status_t s = run(&xs, req, n, out, sizeof out, &got, 100);
+        CHECK(s == LINK_E_TIMEOUT && hook_ran == 1, "timeout 0x%02x: %s, hook %d", cmd, link_status_str(s), hook_ran);
+        CHECK(other_core_ok(cmd), "other core at 0x%02x's timeout: %s, answer 0x%02x #%u (own #%d), executed %d",
+              cmd, link_status_str(hook_s), hook_out[0], hook_out[1], last_ord[cmd], executed[cmd]);
+        // link_x_cancel, before the exchange's due
+        reset_adapter();
+        link_x_t xc = {0};
+        slow_cmd = cmd;
+        slow_us = 500000;
+        for (int pass = 0; pass < 100; pass++) {   // (a resync HELLO first, if the port is unsure: the request after it)
+            s = link_x_call(&xc, 0, req, n, out, sizeof out, &got, 100);
+            if (s != LINK_E_PENDING || (xc.state == 2 && !xc.resync)) break;
+            fk_tick(1000);
+        }
+        CHECK(s == LINK_E_PENDING && xc.state == 2, "cancel 0x%02x: in flight: %s state %u", cmd, link_status_str(s), xc.state);
+        fk_tick(50000);
+        hook_armed = 1;
+        hook_ran = 0;
+        link_x_cancel(&xc);
+        CHECK(hook_ran == 1 && !link_x_busy(&xc), "cancel 0x%02x: hook %d", cmd, hook_ran);
+        CHECK(other_core_ok(cmd), "other core at 0x%02x's cancel: %s, answer 0x%02x #%u (own #%d), executed %d",
+              cmd, link_status_str(hook_s), hook_out[0], hook_out[1], last_ord[cmd], executed[cmd]);
+        // port_free letting go of an owner that never came back (due + STALE_GRACE_US): its command given up on too
+        reset_adapter();
+        link_x_t xo = {0};
+        slow_cmd = cmd;
+        slow_us = 1500000;
+        for (int pass = 0; pass < 100; pass++) {
+            s = link_x_call(&xo, 0, req, n, out, sizeof out, &got, 100);
+            if (s != LINK_E_PENDING || (xo.state == 2 && !xo.resync)) break;
+            fk_tick(1000);
+        }
+        CHECK(s == LINK_E_PENDING && xo.state == 2, "stale owner 0x%02x: in flight: %s", cmd, link_status_str(s));
+        fk_tick(1200000);
+        memset(out, 0xee, sizeof out);
+        fk_core = 1;
+        s = link_call_ms(0, req, n, out, sizeof out, &got, 3000);
+        fk_core = 0;
+        CHECK(s == LINK_OK && out[0] == cmd && out[1] == (uint8_t)last_ord[cmd] && executed[cmd] == 2,
+              "after a stale owner's 0x%02x: %s, answer 0x%02x #%u (own #%d), executed %d", cmd, link_status_str(s),
+              out[0], out[1], last_ord[cmd], executed[cmd]);
+        s = link_x_call(&xo, 0, req, n, out, sizeof out, &got, 100);
+        CHECK(s == LINK_E_TIMEOUT && !link_x_busy(&xo), "the stale owner back: %s", link_status_str(s));
+    }
+}
+
 int main(void) {
     link_set_board(&LINK_BOARD_MAINBOARD);
     link_init();
@@ -372,6 +459,9 @@ int main(void) {
     test_stale_net_resent_once();
     test_same_byte_blocking();
     test_resync_hello_lost();
+    const uint64_t longest = max_step_us;   // (its other core's blocking calls run inside a step)
+    test_cross_core_release();
+    max_step_us = longest;
     printf("  longest link_x_call step: %llu us\n", (unsigned long long)max_step_us);
     CHECK(max_step_us < 10000, "a link_x_call step took %llu us", (unsigned long long)max_step_us);
     if (fails) { printf("test_link_x: %d FAILED\n", fails); return 1; }

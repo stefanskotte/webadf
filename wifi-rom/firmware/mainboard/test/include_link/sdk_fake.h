@@ -35,7 +35,12 @@ static inline absolute_time_t make_timeout_time_ms(uint32_t ms) { return fk_us +
 static inline bool time_reached(absolute_time_t t) { fk_tick(1); return fk_us >= t; }
 static inline void sleep_us(uint64_t us) { fk_tick(us); }
 static inline void sleep_ms(uint32_t ms) { fk_tick((uint64_t)ms * 1000u); }
-static inline uint get_core_num(void) { return 0; }
+extern int fk_core;           // the core the code under test runs on (a test's hook plays the other one)
+static inline uint get_core_num(void) { return (uint)fk_core; }
+static inline void __dmb(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+// adapter_link.c's cross-core moments (LINK_X_TEST_HOOK): the test runs the other core's call there.
+void fk_link_hook(int port);
+#define LINK_X_TEST_HOOK(port) fk_link_hook(port)
 #define panic(...) do { fprintf(stderr, __VA_ARGS__); abort(); } while (0)
 
 static inline void recursive_mutex_init(recursive_mutex_t *m) { m->depth = 0; }
