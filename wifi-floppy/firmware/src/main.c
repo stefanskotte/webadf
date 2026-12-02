@@ -2685,8 +2685,7 @@ static uint8_t *combo_image(uint32_t *cap) {
     const char *busy = !g_fw_stage_ok ? "no PSRAM stage"
                      : !g_combo_fwu ? "not yet"
                      : (g_qbx.active && !g_qbx.erase_only) ? "a quick boot store holds the update stage"
-                     : (g_combo_fwu->phase != FWU_IDLE && g_combo_fwu->phase != FWU_FAILED)
-                         ? "a firmware update holds the update stage" : NULL;
+                     : fwu_stage_in_use(g_combo_fwu->phase) ? "a firmware update holds the update stage" : NULL;
     if (busy) {
         wf_logf(WF_INFO, "rom: no image buffer now (%s)", busy);
         return NULL;
@@ -2697,10 +2696,12 @@ static uint8_t *combo_image(uint32_t *cap) {
 }
 static void combo_image_done(void) { g_combo_img_lent = false; }
 // The stage held for now by something that lets it go (an update under way, a quick boot store): a ROM job waits for
-// it (rom_host.h env->image_busy) instead of failing "no memory" (spec section 3; review 2026-12-02 item 19).
+// it (rom_host.h env->image_busy) instead of failing "no memory" (spec section 3; review 2026-12-02 item 19). Only
+// while it holds update data or is about to (fwu_stage_in_use): an update merely QUEUED holds nothing and lends it at
+// once -- the updater isn't stepped while it is lent (g_combo_img_lent) and downloads after the job (round 2 item 4b).
 static bool combo_image_busy(void) {
     return g_fw_stage_ok && (!g_combo_fwu || (g_qbx.active && !g_qbx.erase_only) ||
-                             (g_combo_fwu->phase != FWU_IDLE && g_combo_fwu->phase != FWU_FAILED));
+                             fwu_stage_in_use(g_combo_fwu->phase));
 }
 static bool combo_status_now(void) {
     return g_combo_dc && dc_report_status(g_combo_dc, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION);
