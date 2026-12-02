@@ -28,6 +28,17 @@ export function productOfDevice(kind: string | null | undefined, board?: string 
   return kind === 'rom' ? 'rom' : 'floppy';
 }
 
+/**
+ * The line a board may be OFFERED (an update, a download): productOfDevice, except a combined board that has not said
+ * which board it is (devices.board null, or a value this registry does not know) is offered nothing -- its image
+ * would be the trial's guess, and the wrong board's image halts and reverts. Its card still reads its version against
+ * productOfDevice's line. SQL twin: deviceOfferProductSql.
+ */
+export function offerProductOfDevice(kind: string | null | undefined, board?: string | null): FirmwareProduct | null {
+  if (kind === 'combo') return (COMBO_BOARDS as readonly string[]).includes(board ?? '') ? comboProduct(board as ComboBoard) : null;
+  return productOfDevice(kind, board);
+}
+
 /** The combined board's line for a board (WF_BOARD). */
 export function comboProduct(board: ComboBoard): ComboProduct { return board === 'revd' ? 'combo-revd' : 'combo'; }
 export function isComboProduct(p: FirmwareProduct): p is ComboProduct { return p === 'combo' || p === 'combo-revd'; }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  FIRMWARE_PRODUCTS, buildBoard, buildHasRomHost, comboProduct, parseProduct, productLabel, productOfDevice,
+  FIRMWARE_PRODUCTS, buildBoard, buildHasRomHost, comboProduct, offerProductOfDevice, parseProduct, productLabel, productOfDevice,
   refuseBuildFlavour, releaseBlobPath, releaseImageName, releaseTagPrefix, sequenceSpace,
 } from './firmware-product';
 
@@ -18,6 +18,17 @@ describe('firmware lines', () => {
     expect(productOfDevice('rom', 'revd')).toBe('rom');
     expect(comboProduct('revd')).toBe('combo-revd');
     expect(comboProduct('pim726')).toBe('combo');
+  });
+
+  it('a combined board is OFFERED a line only once it has reported its board (offerProductOfDevice)', () => {
+    expect(offerProductOfDevice('combo', 'revd')).toBe('combo-revd');
+    expect(offerProductOfDevice('combo', 'pim726')).toBe('combo');
+    expect(offerProductOfDevice('combo', null)).toBeNull();
+    expect(offerProductOfDevice('combo')).toBeNull();
+    expect(offerProductOfDevice('combo', 'revz')).toBeNull();
+    expect(offerProductOfDevice('floppy', null)).toBe('floppy');
+    expect(offerProductOfDevice('rom', null)).toBe('rom');
+    expect(offerProductOfDevice(null)).toBe('floppy');
   });
 
   it("rev D's line: combo-revd- tag, firmware/combo-revd/ blob, wifi_floppy.bin, its own label", () => {

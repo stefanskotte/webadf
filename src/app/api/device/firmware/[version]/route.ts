@@ -1,4 +1,4 @@
-import { deviceProductSql } from '@/lib/device-product-sql';
+import { deviceOfferProductSql } from '@/lib/device-product-sql';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { firmwareReleases } from '@/db/schema/firmware';
@@ -53,7 +53,7 @@ export async function GET(
     // line (product = its kind): a floppy cannot download a wifirom image, nor a ROM board a floppy's.
     .where(and(
       eq(firmwareReleases.version, version),
-      eq(firmwareReleases.product, sql`(select ${deviceProductSql()} from ${devices} where ${devices.id} = ${deviceId})`),
+      eq(firmwareReleases.product, sql`(select ${deviceOfferProductSql()} from ${devices} where ${devices.id} = ${deviceId})`),
       releaseVisibleToSql(orgId)))
     .limit(1);
 

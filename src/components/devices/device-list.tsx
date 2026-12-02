@@ -8,7 +8,7 @@ import type { FirmwareState, ReleaseRef } from '@/lib/firmware-state';
 import type { NextInfo } from '@/lib/next-disk';
 import { MAX_UPDATE_BATCH, overBatchCap } from '@/lib/firmware-update-rules';
 import type { RomOffer } from '@/lib/rom/fw-offer-rules';
-import { productOfDevice } from '@/lib/firmware-product';
+import { offerProductOfDevice, productOfDevice } from '@/lib/firmware-product';
 import { hasRom, isRomOnly } from '@/lib/device-kind';
 import { DeviceCard } from './device-card';
 import { DevicesEmpty } from './devices-empty';
@@ -86,7 +86,8 @@ export function DeviceList({
   const selectable = new Set(selectableIds);
   /** The release a board's own "Update to" asks for: its line's (firmware-product.ts). */
   const targetOf = (d: DeviceListItem): ReleaseRef | null => {
-    const p = productOfDevice(d.kind, d.board);
+    const p = offerProductOfDevice(d.kind, d.board);   // a combined board that hasn't said its board: none
+    if (p === null) return null;
     return p === 'rom' ? romTarget : p === 'combo' ? comboLatest : p === 'combo-revd' ? comboRevdLatest : latest;
   };
   // Intersected with `selectable`, not just with `devices`. LiveRefresh calls

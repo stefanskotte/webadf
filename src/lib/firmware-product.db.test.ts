@@ -390,9 +390,20 @@ describe('0071: a combined line per board', () => {
     // the same report again: no move, the ask stands
     await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo', board: 'revd' });
     expect((await dev('cb1')).desiredFirmwareVersion).toBe('2.0.0+gshared');
-    // a combined report without a board (firmware before it): the trial's line; plain floppy firmware: no board
+    // a combined report without a board (firmware before it): no line to offer until it says -- no offer, no
+    // download, a request refused (board_unknown); plain floppy firmware: no board
     await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo' });
     expect(await dev('cb1')).toMatchObject({ kind: 'combo', board: null });
+    await db().update(devices).set({ desiredFirmwareVersion: '2.0.0+gshared' }).where(eq(devices.id, 'cb1'));
+    expect(await readFirmwareInstruction('cb1')).toBeNull();
+    expect((await get('cb1', '2.0.0+gshared')).status).toBe(404);
+    expect(await requestFirmwareUpdate('org-a', 'u', ['cb1'], '2.0.0+gshared')).toEqual({
+      ok: false, kind: 'refused', refusals: [{ deviceId: 'cb1', name: 'Board cb1', reason: 'board_unknown' }] });
+    // a board value this registry does not know: the same
+    await db().update(devices).set({ board: 'revz' }).where(eq(devices.id, 'cb1'));
+    expect(await readFirmwareInstruction('cb1')).toBeNull();
+    expect((await get('cb1', '2.0.0+gshared')).status).toBe(404);
+    await db().update(devices).set({ board: null, desiredFirmwareVersion: null }).where(eq(devices.id, 'cb1'));
     await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold' });
     expect(await dev('cb1')).toMatchObject({ kind: 'floppy', board: null });
     expect((await get('cb1', '2.0.0+gshared')).status).toBe(404);

@@ -1,4 +1,4 @@
-import { deviceProductSql } from '@/lib/device-product-sql';
+import { deviceOfferProductSql } from '@/lib/device-product-sql';
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
@@ -751,8 +751,8 @@ export function kindPatch(s: { kind?: 'floppy' | 'combo'; firmwareVersion?: stri
 
 /**
  * A combined board's board (devices.board, its firmware line: firmware-product.ts productOfDevice), build-bound as the
- * kind is: a report with "kind":"combo" sets it to what it says ('pim726' | 'revd'; none: null, taken as the trial's
- * line); one that names its firmware without a kind (plain floppy firmware) clears it. A 'rom' row keeps its own (none).
+ * kind is: a report with "kind":"combo" sets it to what it says ('pim726' | 'revd'; none: null -- read as the trial's
+ * line on its card, but offered no firmware until it says: offerProductOfDevice); one that names its firmware without a kind (plain floppy firmware) clears it. A 'rom' row keeps its own (none).
  * Exported for the tests.
  */
 export function boardPatch(s: { kind?: 'floppy' | 'combo'; board?: 'pim726' | 'revd'; firmwareVersion?: string | null }): SQL | null {
@@ -835,7 +835,7 @@ export async function readFirmwareInstruction(
     // offered one, even if a desired version somehow named it. And only a release of the board's own line
     // (firmware_releases.product = devices.kind): a floppy is never offered wifirom firmware, nor the reverse.
     .leftJoin(firmwareReleases, and(
-      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, deviceProductSql()),
+      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, deviceOfferProductSql()),
       releaseVisibleToSql(devices.orgId)))
     .where(eq(devices.id, deviceId))
     .limit(1);

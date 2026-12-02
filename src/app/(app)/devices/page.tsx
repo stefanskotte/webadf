@@ -13,7 +13,7 @@ import { firmwareState, countBehind, buildRegistry } from '@/lib/firmware-state'
 import { refuseTarget } from '@/lib/firmware-update-rules';
 import { isTestBuild } from '@/lib/firmware-github-release';
 import { decideRomOffer, type RomOffer } from '@/lib/rom/fw-offer-rules';
-import { productOfDevice } from '@/lib/firmware-product';
+import { offerProductOfDevice, productOfDevice } from '@/lib/firmware-product';
 import { isRomOnly } from '@/lib/device-kind';
 import { isOnline } from '@/lib/device-state';
 import { readNextForDevices, nextInfo } from '@/lib/next-disk';
@@ -100,6 +100,7 @@ export default async function DevicesPage() {
   // the UI can never offer a checkbox for something the server would refuse.
   // A board that cannot update gets no control at all rather than a dead one.
   const selectableIds = devices.filter((d) => {
+    if (offerProductOfDevice(d.kind, d.board) === null) return false;   // a combined board that hasn't said its board
     const target = isRomOnly(d.kind) ? romTarget : regOf(d).latest;
     return target !== null && refuseTarget(d, target, regOf(d)) === null;
   }).map((d) => d.id);
