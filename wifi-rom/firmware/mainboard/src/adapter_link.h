@@ -154,9 +154,18 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
 // Worst step on a 1 MHz link: a 1 KB WRITE_DATA written (~8 ms of SPI) plus the spin; at 4 MHz ~2 ms plus the spin.
 #define LINK_X_SPIN_US 2000u
 #define LINK_X_SEND_MS 3000u
+// An answer whose command byte is not the request's (resp[2] != cmd) is a stale one: an earlier exchange's, given up on
+// after its deadline (a NET POLL the adapter deferred, link.c ST_DEFER, answers up to ~1 s later). The adapter drops a
+// request that comes while it still owes or holds an answer (link.c: a deferred POLL's respond re-arms its receiver; a
+// request clocked in while it is responding is taken as the answer's read), so the request was never handled: the stale
+// answer is read and dropped and the request sent again, up to LINK_X_RESENDS times (then LINK_E_PROTOCOL), never
+// reported as done.
+#define LINK_X_RESENDS 3u
 typedef struct {
     uint8_t state;      // 0 idle, 1 not sent yet (tried since t0), 2 sent: its answer due by due
     int8_t port;
+    uint8_t cmd;        // the request's command byte (req[0]), checked against the answer's
+    uint8_t resends;    // sent again after a stale answer (LINK_X_RESENDS at most)
     uint32_t t0, due;   // time_us_32
 } link_x_t;
 link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,

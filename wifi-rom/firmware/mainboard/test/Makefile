@@ -87,6 +87,12 @@ HOST := $(SRC)/rom_host.c $(SRC)/rom_jobs.c $(SRC)/adapter_update.c $(SRC)/link_
 test_host: test_host.c $(HOST) $(SRC)/rom_host.h $(SRC)/rom_jobs.h $(SRC)/adapter_update.h $(DEPS) include_host/pico/time.h
 	$(CC) $(CFLAGS) -Iinclude_host -o $@ $< $(HOST)
 
+# test_link_x: adapter_link.c's non-blocking exchange compiled in place on the SDK's stand-ins (include_link) against a
+# fake adapter that keeps the adapter's link rules (a deferred NET POLL, a slow command, an answer answered late).
+LINKX := $(SRC)/adapter_link.c $(SRC)/link_clock.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c
+test_link_x: test_link_x.c $(LINKX) $(SRC)/adapter_link.h include_link/sdk_fake.h
+	$(CC) $(CFLAGS) -Iinclude_link -o $@ $< $(LINKX)
+
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
 

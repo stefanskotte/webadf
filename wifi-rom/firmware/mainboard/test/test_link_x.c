@@ -1,0 +1,239 @@
+// test_link_x: adapter_link.c's non-blocking exchange (link_x_*) compiled in place against a fake adapter that keeps
+// the adapter's link rules (firmware/adapter/src/link.c): the request arrives by DMA into rx whatever the main loop is
+// doing; the main loop sees it (link_poll) when nCS is high and it is not handling a command or holding a deferred NET
+// POLL; respond() loads the answer with rx[0] as its command byte, RE-ARMS rx (whatever came in meanwhile is lost) and
+// raises READY; any bytes clocked in while responding (the answer's read, or a request sent over it) count as the read:
+// idle(), READY low.
+//
+// The review's case (2026-12-02, item 1): a NET POLL given up on after its deadline (the pump's 200 ms; the adapter defers
+// a POLL up to ~1 s) or a slow command given up on, answered late, must never be taken as the next request's answer:
+// the next request, whatever its kind, is executed exactly once and its own answer returned.
+#include "adapter_link.h"
+#include "romnet_proto.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "hardware/gpio.h"
+
+uint64_t fk_us;
+
+// ---- the fake adapter (port A of LINK_BOARD_MAINBOARD: READY GP3, nCS GP5)
+#define READY_PIN 3
+#define NCS_PIN 5
+static uint8_t rx[4096];
+static size_t rx_n;
+static uint8_t tx[1200];
+static size_t tx_len, tx_pos;
+static bool ready, ncs = true, responding;
+static bool deferred, busy;
+static uint64_t done_at;        // a deferred POLL's answer / a busy command's end
+static size_t busy_n;
+static int executed[256];       // commands handled, by command byte
+static int handled_seq;         // every handled command's ordinal (the answer carries it)
+// The next command of this byte: deferred (RN_LINK_CMD) or slow, for this long.
+static int slow_cmd = -1;
+static uint64_t slow_us;
+static bool mislabel;           // a faulty adapter: every answer under command 0x02
+
+static void respond_to(uint8_t cmd) {
+    uint32_t len = 2 + 2;   // cmd, status, payload: [cmd again, ordinal]
+    tx[0] = (uint8_t)len;
+    tx[1] = 0;
+    tx[2] = mislabel ? 0x02 : cmd;
+    tx[3] = 0;
+    tx[4] = cmd;
+    tx[5] = (uint8_t)handled_seq;
+    tx_len = 2 + len;
+    tx_pos = 0;
+    rx_n = 0;                 // arm_rx: a request that came in meanwhile is lost
+    responding = true;
+    ready = true;
+}
+
+static void handle(void) {
+    uint8_t cmd = rx[0];
+    executed[cmd]++;
+    handled_seq++;
+    if (cmd == slow_cmd) {
+        slow_cmd = -1;
+        if (cmd == RN_LINK_CMD) deferred = true;   // ST_DEFER: link_poll stops looking until link_net_answer
+        else busy = true;                          // the main loop inside handle()
+        done_at = fk_us + slow_us;
+        busy_n = rx_n;
+        return;
+    }
+    respond_to(cmd);
+}
+
+static void adapter_poll(void) {
+    if (deferred || busy) {
+        if (fk_us < done_at) return;
+        deferred = busy = false;
+        respond_to(rx[0]);   // (rx[0]: still the command that was handled; later bytes appended after it)
+        return;
+    }
+    if (rx_n == 0 || !ncs) return;
+    if (responding) { rx_n = 0; responding = false; ready = false; return; }   // idle()
+    handle();
+}
+
+void fk_tick(uint64_t us) {
+    while (us--) { fk_us++; adapter_poll(); }
+}
+bool fk_gpio_get(uint pin) { return pin == READY_PIN ? ready : false; }
+void fk_gpio_put(uint pin, bool v) {
+    if (pin != NCS_PIN) return;
+    ncs = v;
+    fk_tick(1);
+}
+void fk_spi_write(const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) if (rx_n < sizeof rx) rx[rx_n++] = b[i];
+    if (responding) tx_pos += n;   // (the TX DMA clocks the answer out meanwhile)
+}
+void fk_spi_read(uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        b[i] = tx_pos < tx_len ? tx[tx_pos] : 0;
+        tx_pos++;
+        if (rx_n < sizeof rx) rx[rx_n++] = 0;
+    }
+}
+
+static void reset_adapter(void) {
+    memset(executed, 0, sizeof executed);
+    rx_n = 0; ready = false; ncs = true; responding = deferred = busy = mislabel = false; slow_cmd = -1;
+}
+
+// ---- driving link_x_call as a step machine would: one call a pass, 1 ms between passes.
+static link_status_t run(link_x_t *x, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                         uint32_t ready_ms) {
+    for (int pass = 0; pass < 20000; pass++) {
+        link_status_t s = link_x_call(x, 0, req, n, out, max, got, ready_ms);
+        if (s != LINK_E_PENDING) return s;
+        fk_tick(1000);
+    }
+    assert(!"link_x_call never finished");
+    return LINK_E_PENDING;
+}
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static const uint8_t KINDS[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C,
+                                0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, RN_LINK_CMD};
+
+// A request of this kind (its command byte, then a few argument bytes).
+static size_t make_req(uint8_t cmd, uint8_t *req) {
+    memset(req, 0, 8);
+    req[0] = cmd;
+    if (cmd == RN_LINK_CMD) req[1] = RN_LINK_POLL;
+    return 6;
+}
+
+static void test_plain(void) {
+    for (size_t k = 0; k < sizeof KINDS; k++) {
+        reset_adapter();
+        link_x_t x = {0};
+        uint8_t req[8], out[16];
+        size_t n = make_req(KINDS[k], req), got = 0;
+        link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
+        CHECK(s == LINK_OK && got == 2 && out[0] == KINDS[k], "plain 0x%02x: %s, answer 0x%02x", KINDS[k],
+              link_status_str(s), out[0]);
+        CHECK(executed[KINDS[k]] == 1, "plain 0x%02x executed %d times", KINDS[k], executed[KINDS[k]]);
+    }
+}
+
+// A stale answer (cause: a POLL deferred, or a slow command) after its exchange timed out, then a request of each kind,
+// sent at once and at a sweep of moments around the stale answer's arrival.
+static void test_late_answer(uint8_t stale_cmd, uint32_t stale_ready_ms, uint64_t late_us) {
+    for (size_t k = 0; k < sizeof KINDS; k++) {
+        uint8_t cmd = KINDS[k];
+        if (cmd == stale_cmd) continue;   // (same command byte: not told apart here; see the report)
+        // The next request's moment after the timeout: a sweep up to past the late answer, and every microsecond
+        // around its arrival.
+        uint64_t window = late_us - (uint64_t)stale_ready_ms * 1000u, shifts[64];
+        int ns = 0;
+        for (uint64_t t = 0; t <= window + 2000; t += window / 12 + 1) shifts[ns++] = t;
+        for (uint64_t t = window - 40; t <= window + 10; t++) shifts[ns++] = t;
+        for (int si = 0; si < ns; si++) {
+            uint64_t shift = shifts[si];
+            reset_adapter();
+            link_x_t xs = {0}, x = {0};
+            uint8_t sreq[8], req[8], out[16];
+            size_t sn = make_req(stale_cmd, sreq), n = make_req(cmd, req), got = 0;
+            slow_cmd = stale_cmd;
+            slow_us = late_us;
+            link_status_t s = run(&xs, sreq, sn, out, sizeof out, &got, stale_ready_ms);
+            CHECK(s == LINK_E_TIMEOUT, "stale 0x%02x: %s, wanted a timeout", stale_cmd, link_status_str(s));
+            fk_tick(shift);
+            memset(out, 0xee, sizeof out);
+            s = run(&x, req, n, out, sizeof out, &got, 2000);
+            // Never the stale answer taken as this one's; the request done once at most. A request sent in the very
+            // microsecond the adapter raised the stale answer is taken by the adapter as that answer's read (lost, as on
+            // the bench): a timeout, never a success.
+            if (s == LINK_OK)
+                CHECK(got == 2 && out[0] == cmd && executed[cmd] == 1,
+                      "after a late 0x%02x, 0x%02x at +%llu us: answer 0x%02x, executed %d", stale_cmd, cmd,
+                      (unsigned long long)shift, out[0], executed[cmd]);
+            else
+                CHECK(s == LINK_E_TIMEOUT && executed[cmd] == 0,
+                      "after a late 0x%02x, 0x%02x at +%llu us: %s, executed %d", stale_cmd, cmd,
+                      (unsigned long long)shift, link_status_str(s), executed[cmd]);
+            // And the port works after it.
+            link_x_t y = {0};
+            uint8_t h = 0x01;
+            int before = executed[0x01];
+            s = run(&y, &h, 1, out, sizeof out, &got, 200);
+            CHECK(s == LINK_OK && out[0] == 0x01 && executed[0x01] == before + 1,
+                  "HELLO after (stale 0x%02x, 0x%02x): %s", stale_cmd, cmd, link_status_str(s));
+        }
+    }
+}
+
+// The common case, counted: the next request sent right after the timeout, while the POLL is still deferred.
+static void test_late_poll_counted(void) {
+    int ok = 0;
+    for (size_t k = 0; k < sizeof KINDS; k++) {
+        if (KINDS[k] == RN_LINK_CMD) continue;
+        reset_adapter();
+        link_x_t xs = {0}, x = {0};
+        uint8_t sreq[8], req[8], out[16];
+        size_t sn = make_req(RN_LINK_CMD, sreq), n = make_req(KINDS[k], req), got = 0;
+        slow_cmd = RN_LINK_CMD;
+        slow_us = 600000;   // answered 600 ms later: past the pump's 200 ms
+        assert(run(&xs, sreq, sn, out, sizeof out, &got, 200) == LINK_E_TIMEOUT);
+        link_status_t s = run(&x, req, n, out, sizeof out, &got, 2000);
+        CHECK(s == LINK_OK && out[0] == KINDS[k] && executed[KINDS[k]] == 1,
+              "0x%02x after a late POLL: %s, answer 0x%02x, executed %d", KINDS[k], link_status_str(s), out[0],
+              executed[KINDS[k]]);
+        ok += s == LINK_OK && out[0] == KINDS[k];
+    }
+    printf("  %d of %zu kinds answered as themselves after a late NET POLL\n", ok, sizeof KINDS - 1);
+}
+
+// An adapter that keeps answering stale (a fault): the resends end, LINK_E_PROTOCOL, never LINK_OK.
+static void test_resends_bounded(void) {
+    reset_adapter();
+    link_x_t x = {0};
+    uint8_t req[8], out[16];
+    size_t n = make_req(0x07, req), got = 0;
+    mislabel = true;   // every request handled gets an answer under another command byte
+    link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
+    mislabel = false;
+    CHECK(s == LINK_E_PROTOCOL, "a stale answer every time: %s", link_status_str(s));
+    CHECK(executed[0x07] == 1 + (int)LINK_X_RESENDS, "sent %d times, wanted %u", executed[0x07], 1 + LINK_X_RESENDS);
+}
+
+int main(void) {
+    link_set_board(&LINK_BOARD_MAINBOARD);
+    link_init();
+    test_plain();
+    test_late_poll_counted();
+    test_late_answer(RN_LINK_CMD, 200, 800000);   // the pump's POLL (200 ms), deferred 800 ms
+    test_late_answer(0x12, 300, 900000);          // a WRITE_END given up on after 300 ms, done after 900 ms
+    test_late_answer(0x01, 100, 400000);          // a HELLO probe (LINK_PROBE_MS) answered late
+    test_resends_bounded();
+    if (fails) { printf("test_link_x: %d FAILED\n", fails); return 1; }
+    printf("test_link_x: all passed\n");
+    return 0;
+}

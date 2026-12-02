@@ -417,6 +417,7 @@ static link_status_t x_send(link_x_t *x, int port, const uint8_t *req, size_t n,
     spi_write_blocking(spi, req, n);
     gpio_put(q->ncs, 1);
     x->state = 2;
+    x->cmd = req[0];
     x->due = time_us_32() + (ready_ms > 4000000u ? 4000000u : ready_ms) * 1000u;
     s_fly_due[port] = x->due;
     s_fly_core[port] = (int8_t)get_core_num();
@@ -464,7 +465,18 @@ static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got,
     s_fly[port] = NULL;
     read_dropped(port, q);
     link_status_t s = LINK_OK;
-    if (!fits) s = LINK_E_PROTOCOL;
+    if (fits && resp[2] != x->cmd) {
+        // A stale answer (an earlier exchange's, adapter_link.h LINK_X_RESENDS): ours was dropped by the adapter. Read
+        // and let go (READY's drop is waited for by port_free); the request goes out again at the next call.
+        if (x->resends < LINK_X_RESENDS) {
+            x->resends++;
+            x->state = 1;
+            x->t0 = time_us_32();
+            link_unlock();
+            return LINK_E_PENDING;
+        }
+        s = LINK_E_PROTOCOL;
+    } else if (!fits) s = LINK_E_PROTOCOL;
     else if (resp[3]) s = (link_status_t)resp[3];
     else {
         size_t pl = len - 2;
@@ -481,7 +493,7 @@ link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, u
     if (x->state == 2) return x_await(x, out, max, got, 0);
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) { x->state = 0; return LINK_E_ARGS; }
-    if (x->state == 0) { x->state = 1; x->port = (int8_t)port; x->t0 = time_us_32(); }
+    if (x->state == 0) { x->state = 1; x->port = (int8_t)port; x->t0 = time_us_32(); x->resends = 0; }
     link_status_t s = x_send(x, port, req, n, ready_ms);
     if (s == LINK_E_PENDING) {
         uint32_t wait = ready_ms > LINK_X_SEND_MS ? ready_ms : LINK_X_SEND_MS;
