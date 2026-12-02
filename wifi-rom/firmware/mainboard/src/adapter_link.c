@@ -118,6 +118,14 @@ void link_init(void) {
         gpio_pull_down(q->ready);   // no adapter: not ready
         const uint pp[] = {q->miso, q->sck, q->mosi, q->ncs};
         for (int i = 0; i < 4; i++) { gpio_init(pp[i]); gpio_disable_pulls(pp[i]); }
+        // Slow edges on the lines this end drives over the FFC (SCK, MOSI, nCS): the link runs at 4 MHz at most, so
+        // nanosecond edges buy nothing and only add crosstalk between the cable's neighbouring wires and ringing on a
+        // long cable (operator 2026-12-02: longer FFCs). The adapter does the same for MISO and READY (link.c).
+        const uint out[] = {q->sck, q->mosi, q->ncs};
+        for (int i = 0; i < 3; i++) {
+            gpio_set_slew_rate(out[i], GPIO_SLEW_RATE_SLOW);
+            gpio_set_drive_strength(out[i], GPIO_DRIVE_STRENGTH_2MA);
+        }
     }
 }
 
