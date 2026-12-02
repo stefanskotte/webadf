@@ -450,18 +450,25 @@ void rom_host_take_job(char *body, rc_job_t *job) { rc_take_job(body, job); }
 
 void rom_host_take_body(char *body) { rom_xfer_body_take(body); }   // Transfer's cursors (xfer.v, req.v)
 
+// The boot HELLO's window for a port with no 5 V sense (the combined board's trial pins). The adapter and this board
+// are powered together and an adapter is serving ~5 ms after its boot, so 1 s is ample; the whole 5 s window would
+// delay the radio 5 s at every power-on of a board with no adapter fitted (review 2026-12-02). A port WITH a sense keeps
+// the 5 s rule: it is off (done at once) or powered and asked until it answers.
+#define BOOT_HELLO_MS          5000u
+#define BOOT_HELLO_UNSENSED_MS 1000u
+
 void rom_host_boot_hello(void) {
     bool done[LINK_PORTS] = {false};
-    for (uint32_t t0 = now_ms(); now_ms() - t0 < 5000;) {
+    for (uint32_t t0 = now_ms(); now_ms() - t0 < BOOT_HELLO_MS;) {
         bool all = true;
         link_lock(UINT32_MAX);   // (each call takes it too; held over the round so a console waits between)
         for (int p = 0; p < LINK_PORTS; p++) {
             if (done[p]) continue;
             if (!link_powered(p)) {
                 // Off, by its 5 V sense: done. A port with no sense (the combined board's trial pins) reads as unpowered
-                // until its adapter answers -- one booting a trial image may answer late -- so it is asked again (a
-                // LINK_PROBE_MS HELLO, link_powered's) for the whole window (review 2026-12-02 LOW 6).
-                if (link_power_unsensed(p)) all = false;
+                // until its adapter answers, so it is asked again (a LINK_PROBE_MS HELLO, link_powered's) for
+                // BOOT_HELLO_UNSENSED_MS, then taken as empty (review 2026-12-02 LOW 6, and the follow-up).
+                if (link_power_unsensed(p) && now_ms() - t0 < BOOT_HELLO_UNSENSED_MS) all = false;
                 else done[p] = true;
                 continue;
             }
