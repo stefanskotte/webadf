@@ -34,6 +34,13 @@ const up = (tok: string, body: Uint8Array) => POST(new Request('http://x/api/dev
   method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: body as unknown as BodyInit }));
 
 const boardState = (bus: 16 | 32) => ({ bus, adapters: ['ok'], free: 600000, running: 0, default: 0, images: [], jobAck: 0, job: null }) as never;
+// with a query (?offset=&length=: a slice)
+const getQ = (tok: string | null, s: string, q: string) => GET(
+  new Request(`http://x/api/device/rom/${s}${q}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ sha256: s }) });
+const getRefQ = (tok: string | null, ref: string, q: string) => GET_REF(
+  new Request(`http://x/api/device/rom/by-ref/${ref}${q}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ ref }) });
 const getRef = (tok: string | null, ref: string) => GET_REF(
   new Request(`http://x/api/device/rom/by-ref/${ref}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
   { params: Promise.resolve({ ref }) });
@@ -78,6 +85,23 @@ describe('GET /api/device/rom/[sha256]', () => {
     expect(r.headers.get('content-length')).toBe(String(body.length));
     expect(body.length).toBe(16 + rom.length);
     expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('serves it in slices (?offset=&length=, the board taking it in pieces): together the whole body', async () => {
+    const whole = new Uint8Array(await (await get('t-r16', s)).arrayBuffer());
+    const got = new Uint8Array(whole.length);
+    for (let o = 0; o < whole.length; o += 32768) {
+      const r = await getQ('t-r16', s, `?offset=${o}&length=32768`);
+      expect(r.status).toBe(200);
+      const b = new Uint8Array(await r.arrayBuffer());
+      expect(r.headers.get('content-length')).toBe(String(b.length));
+      expect(b.length).toBe(Math.min(32768, whole.length - o));
+      got.set(b, o);
+    }
+    expect(got).toEqual(whole);
+    expect((await getQ('t-r16', s, `?offset=${whole.length}&length=10`)).status).toBe(400);   // past the end
+    expect((await getQ('t-r16', s, '?offset=0')).status).toBe(400);                         // one without the other
+    expect((await getQ('t-r16', s, '?offset=0&length=0')).status).toBe(400);
+    expect((await getQ('t-b2', s, '?offset=0&length=10')).status).toBe(404);                  // not its org's: as whole
   });
   it('401 without a token, 400 on a bad digest', async () => {
     expect((await get(null, s)).status).toBe(401);
@@ -217,6 +241,16 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
     expect(r.headers.get('content-length')).toBe(String(body.length));
     expect(body).toEqual(new Uint8Array(await (await get('t-r16', s)).arrayBuffer()));
     expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('serves slices too, each with X-Rom-Sha256', async () => {
+    const row = await crcOf(s);
+    const ref = `${row.crc32}-${row.size}`;
+    const whole = new Uint8Array(await (await get('t-r16', s)).arrayBuffer());
+    const r = await getRefQ('t-r16', ref, '?offset=32768&length=65536');
+    expect(r.status).toBe(200);
+    expect(r.headers.get('x-rom-sha256')).toBe(s);
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(whole.slice(32768, 32768 + 65536));
+    expect((await getRefQ('t-r16', ref, '?offset=0&length=65537')).status).toBe(400);   // over WROM_SLICE_MAX
   });
   it('401 without a token, 400 on a malformed ref (upper case, bad size, no dash)', async () => {
     const row = await crcOf(s);

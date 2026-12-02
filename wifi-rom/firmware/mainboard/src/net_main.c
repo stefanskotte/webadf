@@ -344,31 +344,8 @@ static uint8_t *image_buffer(void *ctx, uint32_t *cap) {
     return ok ? s_img : NULL;
 }
 
-// An adapter update's progress: a status now (the poll loop's client; the adapter updates run only from it).
-static bool host_status_now(void *ctx) {
-    rc_result_t r = report_status(&s_client, s_token);
-    tls_release_if_unreusable();
-    return r == RC_OK;
-}
-
 static void host_service(void *ctx) { net_reboot_service(); }
 static uint32_t host_now(void *ctx) { return now_ms(); }
-
-// Runs a delivered job (rom_host_run_job) and reports its result: true when the report is in (the next poll acks it),
-// false when the board must pair again.
-static bool run_job(rom_client_t *c, const char *token, const rc_job_t *job) {
-    rom_host_run_job(job);
-    // The result must be in before the ack: keep at it.
-    for (uint32_t backoff = 1000;;) {
-        rc_result_t r = report_status(c, token);
-        tls_release_if_unreusable();
-        if (r == RC_OK) return true;
-        if (r == RC_HALTED) return false;
-        g_net_state = NET_OFFLINE;
-        rom_host_sleep(backoff);
-        backoff = backoff < 60000 ? backoff * 2 : 60000;
-    }
-}
 
 // --- the board's own firmware update ---
 
@@ -498,7 +475,6 @@ void net_fw_boot(void) {
     rom_host_env_t env;   // (copied by rom_host_init)
     memset(&env, 0, sizeof env);
     rom_host_rc_env(&env, &s_rc);
-    env.status_now = host_status_now;
     env.service = host_service;
     env.now_ms = host_now;
     env.image = image_buffer;
@@ -559,29 +535,41 @@ void net_fw_line(char *out, int cap) {
 // The poll loop. Returns when the board must pair again (its token was refused).
 static void poll_loop(rom_client_t *c, const char *token) {
     g_net_state = NET_ONLINE;
+    rom_host_cancel();   // (back from a re-pairing: a run of the old token's given up)
     // Transfer over romnet (rom_xfer.h): its requests read the token at each call (a re-pairing brings a new one).
     static const char *xfer_token;
     xfer_token = token;
     rom_xfer_init(c, &xfer_token);
     uint32_t since = 0;               // 0 on every cold boot (the device contract)
-    uint32_t backoff = 1000, last_status = 0;
-    bool owe_status = true;
+    uint32_t backoff = 1000, last_status = 0, result_backoff = 1000;
+    bool owe_status = true, result_owed = false;
     static rc_job_t job;
     transport_t *t = tls_transport();
     for (;;) {
         net_reboot_service();
         // the boot menu's fetch, the adapters' own firmware staged, the folder's pages: before the status and the poll
+        // (and a run's steps: a job's, a fetch's, a staging's)
         if (rom_host_between_polls()) owe_status = true;
+        if (rom_host_take_result()) { result_owed = true; result_backoff = 1000; }   // a job ended: its result first
         uint32_t now = now_ms();
-        if (owe_status || now - last_status >= STATUS_MS) {
+        if (owe_status || result_owed || now - last_status >= STATUS_MS) {
             rc_result_t sr = report_status(c, token);
             if (sr == RC_HALTED) { wf_logf(WF_WARN, "status: token refused: pairing again"); return; }
             owe_status = sr != RC_OK;
             last_status = now;
+            if (sr == RC_OK && result_owed) { result_owed = false; g_net_state = NET_ONLINE; }
+        }
+        if (result_owed) {
+            // The result must be in before the ack (the next poll): keep at it, no poll meanwhile (the watch and a run
+            // go on in the sleep).
+            g_net_state = NET_OFFLINE;
+            if (rom_host_sleep(result_backoff)) owe_status = true;
+            result_backoff = result_backoff < 60000 ? result_backoff * 2 : 60000;
+            continue;
         }
         if (fw_pass(c, token, owe_status)) { owe_status = true; continue; }   // the updater moved: report it, no poll
-        // Transfer over romnet: while a file moves (or a reply, the queue, an outcome is owed), one request instead of
-        // the long poll, as on the floppy (rom_host_instead_of_poll).
+        // A run's network step (a download's slice), or Transfer over romnet: while a file moves (or a reply, the queue,
+        // an outcome is owed), one request instead of the long poll, as on the floppy (rom_host_instead_of_poll).
         net_setting_service();   // `rom net on|off` to flash, if asked (core0's: core1 parks for it)
         if (rom_host_instead_of_poll(&owe_status)) continue;
         t->interrupted = watch_hook;
@@ -620,10 +608,8 @@ static void poll_loop(rom_client_t *c, const char *token) {
             owe_status |= rom_host_sleep(ROM_HOST_JOB_PACE_MS);
             continue;
         }
-        if (!run_job(c, token, &job)) { wf_logf(WF_WARN, "status: token refused: pairing again"); return; }
-        g_net_state = NET_ONLINE;
-        last_status = now_ms();
-        owe_status = false;
+        // Started: stepped from the loop's points above, the polls going on (without romAck) until its result is in.
+        rom_host_run_job(&job);
     }
 }
 

@@ -39,7 +39,8 @@ typedef struct {
     boot_mode_t mode;
     int menu_at_frame;          // > 0: the menu comes up at this FW_DATA frame (BUSY from then on)
     bool menu_stays;            // ... and stays up whatever the wait
-    uint32_t menu_ms;           // a menu up closes after this long of waiting
+    uint32_t menu_ms;           // a menu up closes after this long of waiting (0: never by itself)
+    uint32_t menu_since;        // when the menu was first met
     uint32_t down_until;        // restarting: no answer before this
     bool rebooted, hello_since_boot;
     uint8_t sha[32];
@@ -83,8 +84,10 @@ static void hello_of(int p, link_hello_t *h) {
     }
 }
 
+static int s_exch;   // exchanges (HELLOs, frames): a step's are counted by the step tests
 static link_status_t e_hello(void *ctx, int p, link_hello_t *h) {
     fake_t *f = &A[p];
+    s_exch++;
     s_now += 1;
     if (!f->powered) return LINK_E_UNPOWERED;
     if (f->rebooted && (int32_t)(s_now - f->down_until) < 0) return LINK_E_TIMEOUT;
@@ -130,18 +133,23 @@ static void power_cycle(int p) {
     if (f->proto >= LINK_PROTO_STAGE && staged_ok(f) && !f->taken) start_new(p);
 }
 
-static uint32_t s_busy_ms[0x20];   // the BUSY wait asked for, per command (the last one)
-static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
-                            uint32_t busy_ms) {
+static int s_busy_n[0x20];   // BUSY answers (the banner or the menu up), per command
+static int s_session_busy;   // > 0: a romnet session holds the adapter for this many more calls (LINK_E_BUSY_LOCAL)
+// One try (au_env_t.call): never waits. The banner or the menu up: every FW_* answers LINK_E_BUSY_MENU at once; one
+// that closes does so menu_ms after it was first met (the fake's clock: the run's own waits move it).
+static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     fake_t *f = &A[p];
-    if (req[0] < 0x20) s_busy_ms[req[0]] = busy_ms;
+    s_exch++;
     if (f->menu_at_frame && f->datas + 1 == f->menu_at_frame && req[0] == 0x14) { f->phase = 6; f->menu_at_frame = 0; }
-    // the banner or the menu up: every FW_* BUSY; with a wait given, it closes after menu_ms of it (the fake's clock)
+    if (s_session_busy > 0) { s_session_busy--; s_now += 1; return LINK_E_BUSY_LOCAL; }
     if (f->phase && f->proto >= LINK_PROTO_FW && f->slot != 3) {
-        if (!busy_ms || f->menu_stays) return LINK_E_BUSY_MENU;
-        s_now += busy_ms < f->menu_ms ? busy_ms : f->menu_ms;
-        if (busy_ms < f->menu_ms) return LINK_E_BUSY_MENU;
+        if (!f->menu_since) f->menu_since = s_now;
+        if (f->menu_stays || !f->menu_ms || s_now - f->menu_since < f->menu_ms) {
+            if (req[0] < 0x20) s_busy_n[req[0]]++;
+            return LINK_E_BUSY_MENU;
+        }
         f->phase = 0;
+        f->menu_since = 0;
     }
     s_now += 2;
     CHECK(s_lock > 0);   // every FW frame under the lock
@@ -252,6 +260,8 @@ static void reset(void) {
     s_seq[0] = 0;
     memset(s_nprog, 0, sizeof s_nprog);
     s_lock_in_sleep = false;
+    memset(s_busy_n, 0, sizeof s_busy_n);
+    s_session_busy = 0;
     for (size_t i = 0; i < sizeof s_img; i++) s_img[i] = (uint8_t)(i * 7 + 3);
     sha256_t s;
     sha256_init(&s);
@@ -709,7 +719,7 @@ static void test_menu_not_blocked(void) {
     A[0].menu_at_frame = 40;
     CHECK_STR(pass(&u, &n), "busy: the Amiga is in the boot menu or ROM switch");
     CHECK(n == 1 && A[0].datas == 39 && A[0].ends == 0 && s_lock == 0);
-    CHECK(s_busy_ms[0x13] == 0 && s_busy_ms[0x14] == 0);   // no BUSY wait anywhere
+    CHECK(s_busy_n[0x13] == 0 && s_busy_n[0x14] == 1);   // no BUSY wait anywhere: given up at the first
     CHECK_STR(state(&u, 0), "due");
     CHECK(!u.rec_dirty && u.port[0].tries == 0 && u.port[0].backoffs == 0);
     for (int i = 0; i < 10; i++) { CHECK(pass(&u, &n) == NULL && n == 0); s_now += 5000; }   // the menu still up
@@ -725,7 +735,7 @@ static void test_menu_not_blocked(void) {
     A[0].menu_ms = 3000;
     CHECK(au_job(&u, &env, -1) == NULL);
     CHECK_STR(state(&u, 0), "current");
-    CHECK(s_busy_ms[0x13] == AU_JOB_BUSY_MS);
+    CHECK(s_busy_n[0x13] >= 3 && s_busy_n[0x13] <= 4);   // FW_BEGIN tried once a second until the menu closed
     reset();
     au_init(&u, NEW, NULL);
     adapter(LINK_PORT_A, OLD);
@@ -777,7 +787,7 @@ static void test_job_info_waits(void) {
     A[0].phase = 6;
     A[0].menu_ms = 3000;
     CHECK(au_job(&u, &env, -1) == NULL);
-    CHECK(s_busy_ms[0x17] == AU_JOB_BUSY_MS && A[0].begins == 1);
+    CHECK(s_busy_n[0x17] >= 3 && s_busy_n[0x17] <= 4 && A[0].begins == 1);   // FW_INFO waited the same way
     CHECK_STR(state(&u, 0), "current");
     // the automatic path asks it with no wait: met the menu, it waits for it to close (AU_MENU_WAIT, not a failure)
     reset();
@@ -792,8 +802,123 @@ static void test_job_info_waits(void) {
     int ports[LINK_PORTS];
     n = au_begin(&u, s_now, ports);
     CHECK(n == 1 && au_run(&u, &env, ports, n, false) == AU_MENU_WAIT);
-    CHECK(s_busy_ms[0x17] == 0 && u.port[0].tries == 0 && u.port[0].backoffs == 0);
+    CHECK(s_busy_n[0x17] == 1 && u.port[0].tries == 0 && u.port[0].backoffs == 0);   // asked once, no wait
     CHECK_STR(state(&u, 0), "due");
+}
+
+// The run a step at a time (au_run_step), as rom_host.c steps it from the poll loop: one exchange a step at most; the
+// waits are timers (au_run_wait), never sleeps; the lock held from FW_BEGIN to FW_END across the steps, let go at the end
+// and at a cancel.
+typedef struct { int steps, waits, max_exch, slept; } au_steps_t;
+static au_steps_t au_step_all(au_t *u, au_run_t *r, const char **why) {
+    au_steps_t t = {0, 0, 0, 0};
+    int sleeps0 = s_lock_in_sleep;
+    (void)sleeps0;
+    for (int guard = 0; guard < 100000; guard++) {
+        uint32_t at;
+        if (au_run_wait(r, &at) && (int32_t)(at - s_now) > 0) {
+            CHECK(!au_run_step(u, &env, r, why));   // not due: nothing done
+            t.waits++;
+            s_now = at;
+            continue;
+        }
+        int x0 = s_exch;
+        bool over = au_run_step(u, &env, r, why);
+        t.steps++;
+        if (s_exch - x0 > t.max_exch) t.max_exch = s_exch - x0;
+        if (over) return t;
+    }
+    CHECK(0);
+    return t;
+}
+
+static void test_run_steps(void) {
+    // staging, stepped: HELLO, FW_BEGIN, the pieces, FW_END: one exchange a step, the lock held between them
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    look(&u);
+    int ports[LINK_PORTS];
+    int n = au_begin(&u, s_now, ports);
+    CHECK(n == 1);
+    static au_run_t r;
+    au_run_begin(&r, ports, n, false);
+    const char *why = "x";
+    // up to the 20th piece: the lock is held, the state says so
+    for (int i = 0; i < 22; i++) CHECK(!au_run_step(&u, &env, &r, &why));
+    CHECK(s_lock == 1 && A[0].datas == 20 && u.port[0].kind == AU_UPDATING);
+    au_steps_t t = au_step_all(&u, &r, &why);
+    CHECK(why == NULL && t.max_exch == 1 && t.waits == 0 && s_lock == 0);
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    CHECK(A[0].data_in_order && !memcmp(A[0].got, s_img, sizeof s_img));
+    // the job: FW_BOOT, then the new firmware's HELLO every AU_HELLO_MS -- timers, the lock let go before them
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    CHECK(au_job_begin(&u, &env, &r, -1, &why));
+    t = au_step_all(&u, &r, &why);
+    CHECK(why == NULL && t.max_exch <= 2 && t.waits >= 1 && s_lock == 0 && !s_lock_in_sleep);
+    CHECK_STR(state(&u, 0), "current");
+    // the job meets the menu at FW_BEGIN for 3 s: three timers of a second, the lock held through them, then on
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].phase = 6;
+    A[0].menu_ms = 3000;
+    CHECK(au_job_begin(&u, &env, &r, -1, &why));
+    t = au_step_all(&u, &r, &why);
+    CHECK(why == NULL && s_busy_n[0x13] >= 3 && t.waits >= 3 && t.max_exch <= 2);
+    CHECK_STR(state(&u, 0), "current");
+    // a romnet session mid-upload (LINK_E_BUSY_LOCAL a while): tried again in a moment, nothing counted, nothing lost
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    look(&u);
+    n = au_begin(&u, s_now, ports);
+    au_run_begin(&r, ports, n, false);
+    for (int i = 0; i < 30; i++) CHECK(!au_run_step(&u, &env, &r, &why));
+    s_session_busy = 50;
+    t = au_step_all(&u, &r, &why);
+    CHECK(why == NULL && t.waits >= 50 && u.port[0].tries == 0);
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    CHECK(A[0].data_in_order && !memcmp(A[0].got, s_img, sizeof s_img));
+}
+
+// Given up mid-upload (a re-pairing): the lock let go, the port due again, nothing counted; the next pass stages it whole.
+static void test_run_cancel(void) {
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    adapter(LINK_PORT_B, OLD);
+    look(&u);
+    int ports[LINK_PORTS];
+    int n = au_begin(&u, s_now, ports);
+    CHECK(n == 2);
+    static au_run_t r;
+    au_run_begin(&r, ports, n, false);
+    const char *why;
+    for (int i = 0; i < 40; i++) CHECK(!au_run_step(&u, &env, &r, &why));
+    CHECK(s_lock == 1);
+    au_run_cancel(&u, &env, &r);
+    CHECK(s_lock == 0 && u.port[0].kind == AU_DUE && u.port[1].kind == AU_DUE);
+    CHECK(u.port[0].tries == 0 && u.port[1].tries == 0 && !u.port[0].retry && !u.rec_dirty);
+    CHECK(au_run_step(&u, &env, &r, &why) && why == NULL);   // over: nothing more
+    int k;
+    CHECK(pass(&u, &k) == NULL && k == 2);
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    CHECK_STR(state(&u, 1), "staged " NEW);
+    // the job given up while it waits for the new firmware's HELLO: the lock was let go already
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    CHECK(au_job_begin(&u, &env, &r, -1, &why));
+    uint32_t at;
+    while (!au_run_wait(&r, &at)) CHECK(!au_run_step(&u, &env, &r, &why));
+    CHECK(s_lock == 0);
+    au_run_cancel(&u, &env, &r);
+    CHECK(s_lock == 0);
 }
 
 int main(void) {
@@ -809,6 +934,8 @@ int main(void) {
     test_backoff_and_record();
     test_pair_order();
     test_status_arrays();
+    test_run_steps();
+    test_run_cancel();
     for (int p = 0; p < LINK_PORTS; p++) free(A[p].got);
     if (failures) { printf("test_adapter_update: %d FAILED\n", failures); return 1; }
     printf("test_adapter_update: all passed\n");

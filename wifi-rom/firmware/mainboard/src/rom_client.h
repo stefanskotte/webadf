@@ -76,6 +76,15 @@ rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, u
 // when the answer had none (or not 64 characters).
 rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
                            uint32_t *len, char sha256[65]);
+// A slice of a WROM container, for a caller that must not hold the connection seconds long (rom_jobs.c's step machine:
+// a 512 KB download in ROM_PART_BYTES pieces, its caller's loop running between them, as the floppy's Transfer chunks):
+// GET /api/device/rom/<sha256>?offset=&length= (sha256 not NULL), or /api/device/rom/by-ref/<crc>-<size>?offset=&length=
+// (sha_out then gets X-Rom-Sha256, as rc_get_rom_ref), the bytes into buf (up to cap: more is refused), *got of them. A
+// server from before the slices answers the whole container whatever the offset: *got is then its whole length (the
+// caller tells by it, at offset 0, and takes the whole).
+rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha256, uint32_t crc, uint32_t size,
+                            uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
+                            char sha_out[65]);
 // GET /api/device/rom/library?offset=<offset>&limit=<limit>: a page of the ROM: library for the boot menu's folder
 // (JSON, rom_jobs.h rom_lib_parse): RC_OK on a whole 200 that fits the client's body buffer (the poll's BODY_MAX, 8192
 // bytes), *body then that buffer, NUL-terminated, valid until the client's next request (NULL otherwise).

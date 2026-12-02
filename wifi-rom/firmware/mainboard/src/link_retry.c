@@ -12,20 +12,33 @@ void link_upload_waits(uint8_t cmd, uint32_t *ready_ms, uint32_t *max_wait_ms) {
     *max_wait_ms = begin ? LINK_BUSY_WAIT_MS : LINK_BUSY_UPLOAD_MS;
 }
 
+link_status_t link_busy_next(link_busy_t *b, link_held_t held, uint32_t max_wait_ms, uint32_t *wait_ms) {
+    *wait_ms = 0;
+    if (held == LINK_HELD_SESSION && b->session < LINK_BUSY_SESSION_MAX_MS) {
+        b->session += LINK_BUSY_SESSION_MS;
+        *wait_ms = LINK_BUSY_SESSION_MS;
+        return LINK_OK;
+    }
+    if (held == LINK_HELD_MENU) {
+        if (b->waited >= max_wait_ms) return LINK_E_BUSY_MENU;
+        b->waited += LINK_BUSY_POLL_MS;
+        *wait_ms = LINK_BUSY_POLL_MS;
+        return LINK_OK;
+    }
+    return ++b->plain >= LINK_BUSY_TRIES ? LINK_E_BUSY : LINK_OK;
+}
+
 link_status_t link_retry_busy(const link_retry_t *r) {
-    uint32_t waited = 0;
-    int plain = 0;
+    link_busy_t b = {0, 0, 0};
     for (;;) {
         link_status_t s = r->attempt(r->ctx);
         if (s != LINK_E_BUSY) return s;
-        if (r->held_by_menu(r->ctx)) {
-            if (waited >= r->max_wait_ms) return LINK_E_BUSY_MENU;
-            if (r->waiting) r->waiting(r->ctx, waited);
-            r->sleep_ms(r->ctx, LINK_BUSY_POLL_MS);
-            waited += LINK_BUSY_POLL_MS;
-        } else if (++plain >= LINK_BUSY_TRIES) {
-            return LINK_E_BUSY;
-        }
+        bool menu = r->held_by_menu(r->ctx);
+        uint32_t waited = b.waited, wait;
+        if ((s = link_busy_next(&b, menu ? LINK_HELD_MENU : LINK_HELD_NO, r->max_wait_ms, &wait))) return s;
+        if (!wait) continue;
+        if (r->waiting) r->waiting(r->ctx, waited);
+        r->sleep_ms(r->ctx, wait);
     }
 }
 

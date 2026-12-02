@@ -2534,13 +2534,15 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     if (plen > 0 && plen < (int)sizeof path) dc_qb_params(c, path + plen, sizeof path - (size_t)plen, "&");
 #if WF_ROM_HOST
     // The combined board's ROM host (dc_set_rom): romAck (the last job finished) and romBoot (this boot's id). romAck's
-    // presence is the capability: the server sends romJob only to a poll that carries it.
+    // presence is the capability: the server sends romJob only to a poll that carries it. 0xFFFFFFFF (rom_report.h
+    // ROM_ACK_NONE): a ROM run under way, neither is sent (no job comes meanwhile, none wakes the hold).
     plen = (int)strnlen(path, sizeof path);
     if (c->_rom && c->_rom->poll_params && plen > 0 && plen < (int)sizeof path) {
         uint32_t rom_ack = 0, rom_boot = 0;
         c->_rom->poll_params(c->_rom->ctx, &rom_ack, &rom_boot);
-        snprintf(path + plen, sizeof path - (size_t)plen, "&romAck=%lu&romBoot=%08lx", (unsigned long)rom_ack,
-                 (unsigned long)rom_boot);
+        if (rom_ack != 0xFFFFFFFFu)
+            snprintf(path + plen, sizeof path - (size_t)plen, "&romAck=%lu&romBoot=%08lx", (unsigned long)rom_ack,
+                     (unsigned long)rom_boot);
     }
 #endif
     // Disk at startup (dc_set_boot): last, so every older parameter keeps its place.

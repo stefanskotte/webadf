@@ -78,6 +78,9 @@ typedef struct {
     bool standby;        // standing by (xfer.standby): echoed as &xferStandby=0|1, so a change is news to the server
 } rom_poll_xfer_t;
 #define ROM_POLL_PATH_MAX 192   // the worst: 68 + &xferAck=4294967295&rx=u (25) + &xferStandby=1 (14) + &reqAck=4294967295 (18) + &rxv=255&browse=1&write=1 (25) = 150
+// rom_ack ROM_ACK_NONE: neither romAck nor romBoot (a job is under way, rom_host.h: the server sends a poll without
+// romAck no job and is not woken by one; the job's own ack follows its result as ever).
+#define ROM_ACK_NONE 0xFFFFFFFFu
 int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot, const rom_poll_xfer_t *x);
 
 // Writes the `rom` object (JSON, NUL-terminated) to out; res NULL: "job":null. Returns its length, -1 if it

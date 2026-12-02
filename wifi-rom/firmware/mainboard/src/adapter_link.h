@@ -109,6 +109,14 @@ void link_init(void);
 // link_lock(ms) waits up to ms (UINT32_MAX: forever), false if the other core kept it. Recursive.
 bool link_lock(uint32_t ms);
 void link_unlock(void);
+// A sequence a step machine spreads over many calls (an upload frame by frame, its caller's loop running between them:
+// rom_jobs.c, adapter_update.c): link_seq_begin (waits up to ms, as link_lock) ... link_seq_end. Unlike link_lock, the
+// lock itself is taken only for each exchange: romnet's NET frames (the pump) still go between the sequence's -- the
+// adapter takes them between WRITE_DATA frames, they touch neither the store nor an upload under way (adapter link.c:
+// only WRITE_BEGIN and FW_BEGIN close one) -- while every other command from the other core, and link_lock there,
+// waits for the sequence's end. Nests on its own core.
+bool link_seq_begin(uint32_t ms);
+void link_seq_end(void);
 // True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on). A port without a 5 V sense
 // (link_port_pins_t.vsense -1): true while its adapter answers (LINK_QUIET_MAX timeouts in a row make it false), and
 // when it has gone quiet, asked HELLO now (a quick one, LINK_PROBE_MS) to find out.

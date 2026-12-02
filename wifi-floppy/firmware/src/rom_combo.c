@@ -82,7 +82,8 @@ static bool s_job_taken;   // a 200 body was read since the last combo_job_due (
 
 // romnet's link pump: the main board's console runs it (rom_console.c rom_console_idle, net_enable); here core1 runs
 // it from the poll loop's top, from every millisecond a TLS read or write waits (tls_set_idle), and from the ROM host's
-// waits -- never while the ROM host is inside a sequence of link calls of its own (s_pump_ok false around those).
+// waits -- never inside one of the ROM host's link exchanges (s_pump_ok false around the calls that could). Between the
+// steps of a run (an upload frame by frame, rom_jobs.h) it runs: the adapter takes NET frames between an upload's.
 static __uninitialized_psram("rcecho") net_echo_t s_echo;   // (combo_init clears it)
 static bool s_pump_ok, s_in_pump;
 static uint32_t s_pump_rest_until, s_enable_at;
@@ -155,10 +156,8 @@ static void tls_idle(void) { combo_pump(false); }
 
 // ---------------------------------------------------------------- the ROM host's env
 
-static void env_tick(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); }
-static void env_service(void *ctx) { env_tick(ctx); combo_pump(false); }
+static void env_service(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); combo_pump(false); }
 static uint32_t env_now(void *ctx) { (void)ctx; return now_ms(); }
-static bool env_status_now(void *ctx) { (void)ctx; return s_b.status_now && s_b.status_now(); }
 static uint8_t *env_image(void *ctx, uint32_t *cap) {
     (void)ctx;
     uint32_t c = 0;
@@ -180,7 +179,6 @@ static bool env_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
     s_au_gen++;   // flash: from core0, once the drive is idle (combo_flash_service)
     return true;
 }
-static void link_wait_tick(int port, uint32_t waited_ms) { (void)port; (void)waited_ms; env_tick(NULL); }
 
 void combo_init(const combo_board_t *b) {
     s_b = *b;
@@ -192,9 +190,7 @@ void combo_init(const combo_board_t *b) {
     s_rc.c = &s_client;
     s_rc.token = NULL;   // (combo_attach: no request is made before it)
     rom_host_rc_env(&env, &s_rc);
-    env.status_now = env_status_now;
     env.service = env_service;
-    env.tick = env_tick;
     env.now_ms = env_now;
     env.image = env_image;
     env.image_done = env_image_done;
@@ -230,6 +226,9 @@ static const dc_rom_hooks_t s_hooks = {
 
 void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
                const char *key_hex, uint8_t *tcp_ring) {
+    // A re-pairing (another token, maybe another account): a run of the old one's given up -- the link let go, the
+    // image buffer back, its job not acked (rom_host_cancel). Nothing at the first entry.
+    rom_host_cancel();
     s_dc = c;
     s_token = token;
     s_rc.token = s_token;
@@ -248,17 +247,29 @@ void combo_attach(device_client_t *c, const char *host, int port, const char *ho
 }
 
 bool combo_between_polls(void) {
-    // The ROM host's own link sequences (a fetch's upload, an adapter's firmware, the folder's pages): no pump in them.
+    // A run's steps (a job's, a fetch's, an adapter's firmware), the folder's pages: no pump inside a step (each is
+    // whole: one exchange); between them, and between the passes, it runs (the adapter takes NET frames between an
+    // upload's: rom_jobs.h "the run").
     s_pump_ok = false;
-    link_set_wait_note(link_wait_tick);   // a wait for the boot menu ticks core1's heartbeat (5 min inside an upload)
     bool owe = rom_host_between_polls();
-    link_set_wait_note(NULL);
     s_pump_ok = true;
     return owe;
 }
 
+bool combo_take_result(void) { return rom_host_take_result(); }
+
+bool combo_run_busy(void) { return rom_host_job_busy(); }
+
+// (The pump may run anywhere between two of a run's steps: a step is whole when it returns, and the pump is only ever
+// called from the loop, from env_service between steps, and from tls_read's idle -- never inside a link exchange.)
+bool combo_run_idle(void) {
+    // a wait of the loop's own (a server outage's backoff): the run's steps on the link and its timers go on
+    return rom_host_sleep(0);
+}
+
 bool combo_instead_of_poll(bool *owe) {
-    // (the pump runs on: a file moving to or from the Amiga is romnet's frames; the HTTPS half waits in tls_read)
+    // (the pump runs on: a file moving to or from the Amiga is romnet's frames; the HTTPS half waits in tls_read; a
+    // run's download slice the same)
     return rom_host_instead_of_poll(owe);
 }
 
@@ -292,13 +303,11 @@ int combo_job_due(void) {
 }
 
 void combo_run_job(void) {
-    s_pump_ok = false;
-    rom_host_run_job(&s_job);
-    s_pump_ok = true;
+    rom_host_run_job(&s_job);   // started: stepped from the loop's ROM host calls until its result is in
     s_job.seq = 0;
 }
 
-bool combo_sleep(uint32_t ms) { return rom_host_sleep(ms); }
+bool combo_sleep(uint32_t ms) { return rom_host_sleep(ms); }   // (the run's steps in it; env_service pumps between them)
 
 // ---------------------------------------------------------------- Transfer: one Amiga, two engines
 

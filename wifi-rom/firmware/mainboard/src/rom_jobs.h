@@ -1,7 +1,8 @@
 #pragma once
 /*
  * Runs one ROM job from webadf (src/lib/rom/job-wire.ts) on the adapters and says how it went: the `job` of the
- * status report that follows (rom_report.h). One job at a time, on core0, between polls (net_main.c).
+ * status report that follows (rom_report.h). One job at a time, on the network core, a step at a time from its poll loop
+ * (rom_host.c: between polls, and inside a held poll for the steps on the link alone; see "the run" below).
  *
  *   add     {sha256, size, bus}  download the WROM container (GET /api/device/rom/<sha256>) into the image buffer,
  *                                check header, payload crc and sha256, upload to each adapter that lacks it (both on
@@ -50,27 +51,47 @@
 #define ROM_IMAGE_MAX 524288u
 #define ROM_WROM_MAX (WROM_HEADER + ROM_IMAGE_MAX)
 
+// What the next step of a run needs (rom_run_step): where its caller may take it.
+typedef enum {
+    ROM_NEED_LOCAL,   // the adapters (one link exchange) or the CPU only: anywhere, a held poll's hook too
+    ROM_NEED_NET,     // a request on the board's one connection: between polls only, never inside a held poll
+    ROM_NEED_WAIT,    // nothing before the time rom_run_need gives (the banner or the menu waited out, one try a second)
+    ROM_NEED_DONE,    // over: rom_run_job_result / rom_run_fetch_result
+} rom_need_t;
+
 typedef struct {
-    // GET the WROM container of sha256 into buf (cap bytes): true with *len on a whole 200 answer.
-    bool (*download)(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len);
+    // A slice of a WROM container (rom_client.h rc_get_rom_part): of the ROM sha256, or (sha256 NULL) of the ROM: library's
+    // ROM ref (its sha256 into sha_out: the X-Rom-Sha256 header, "" if none); bytes [off, off + len) into buf (cap: the
+    // room there). True with *got on a whole 200 answer: len bytes, or, from a server that serves the whole container
+    // whatever was asked, all of it (asked at off 0 only: the run takes the whole then).
+    bool (*part)(void *ctx, const char *sha256, link_ref_t ref, uint32_t off, uint32_t len, uint8_t *buf, uint32_t cap,
+                 uint32_t *got, char sha_out[65]);
     // POST a WROM container to rom-upload: true on a 2xx answer.
     bool (*upload)(void *ctx, const uint8_t *wrom, uint32_t len);
-    // A warning for the log (may be NULL): what the job's error word can't say (a rollback that failed).
+    // A warning for the log (may be NULL): what the job's error word can't say (a rollback that failed, a long wait).
     void (*note)(void *ctx, const char *msg);
     void *ctx;
     uint8_t *buf;   // the image buffer (PSRAM on the board), at least ROM_WROM_MAX; NULL: add and fetch refused
     uint32_t cap;
-    // The boot menu's fetch (may be NULL: never fetched): GET the WROM container of the library ROM {crc, size} into
-    // buf; true with *len on a whole 200 answer, sha256 its X-Rom-Sha256 header ("" if none).
-    bool (*download_ref)(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]);
     // The boot menu's ROM: folder (may be NULL: no pages): GET a page of the library (offset, at most limit entries)
     // into a NUL-terminated body (the client's own buffer, valid until its next request): NULL unless a whole 200
     // answer that fits.
     const char *(*library)(void *ctx, uint32_t offset, uint8_t limit);
-    // The fwadapter job (may be NULL: refused as a bad job): update the adapters' firmware now (adapter_update.h
-    // au_job): port 0 (A), 1 (B), -1 every powered one. NULL when done, else the error word.
-    const char *(*fw_adapter)(void *ctx, int port);
+    // The fwadapter job, a step machine of its own (adapter_update.h au_job_begin / au_run_step; NULL: refused as a bad
+    // job). fw_begin for port 0 (A), 1 (B), -1 every powered one: true when it runs (fw_step from then on), false when it
+    // ended at once (*err NULL done, else the error word). fw_step: one step; true when over (*err as fw_begin's), else
+    // *need and *at (ROM_NEED_WAIT: when) for the next. fw_cancel: given up (the link let go).
+    bool (*fw_begin)(void *ctx, int port, const char **err);
+    bool (*fw_step)(void *ctx, const char **err, rom_need_t *need, uint32_t *at);
+    void (*fw_cancel)(void *ctx);
+    // The run's clock (its waits are timers: ROM_NEED_WAIT). NULL: 0 always (the host tests that never wait).
+    uint32_t (*now)(void *ctx);
+    // The blocking wrappers' wait (rom_job_run, rom_fetch_run) between steps of ROM_NEED_WAIT. NULL: none.
+    void (*sleep)(void *ctx, uint32_t ms);
 } rom_job_env_t;
+
+#define ROM_PART_BYTES 32768u   // a download's slice: one request (rc_get_rom_part); 17 for a 512 KB ROM
+#define ROM_HASH_SLICE 32768u   // the payload's SHA-256 and CRC-32, this many bytes a step (a few ms on the board)
 
 // --- the parsed arguments (exposed for the host tests) ---
 typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT, RJ_FWADAPTER } rom_job_kind_t;
@@ -103,7 +124,33 @@ const char *rom_job_link_word(link_status_t s);
 // Position of {crc, size} in an adapter's list, -1 if not there.
 int rom_list_find(const link_list_t *l, link_ref_t r);
 
-// Runs the job (j->seq > 0; an empty kind is a job whose args didn't parse: refused).
+// --- the run: a job or the boot menu's fetch as a step machine (one at a time) ---
+//
+// Started (rom_job_start, rom_fetch_start), then stepped (rom_run_step) from the caller's loop, each step bounded: one
+// link exchange (a frame of an upload, a HELLO, a LIST, a READ of 512 bytes, a MENU_SET piece...), one request of the
+// network (a ROM_PART_BYTES slice of the download, the copy-back's POST), or ROM_HASH_SLICE bytes hashed. A wait (the
+// banner or the boot menu answering BUSY: LINK_BUSY_WAIT_MS, LINK_BUSY_UPLOAD_MS inside an upload) is a timer, never a
+// sleep: ROM_NEED_WAIT until rom_run_need's time, one try a second, the caller's loop running meanwhile. What a step
+// needs next (rom_need_t) says where it may run: LOCAL anywhere (a held poll's hook too), NET between polls only.
+//
+// The link: a run that changes the adapters holds it as a sequence (link_seq_begin) from its look at them to its last
+// frame, as the blocking runner held its lock: the other core's commands wait, romnet's NET frames go between (the
+// adapter takes them between an upload's frames). The download is outside it, as before; so is the copy-back's POST.
+// Abandoned (rom_run_cancel: a re-pairing), the sequence is let go; an adapter's upload left open is dropped by its next
+// WRITE_BEGIN (adapter link.c). The image buffer (env->buf) is the caller's to lend and take back: the run only uses it.
+void rom_job_start(const rc_job_t *j, const rom_job_env_t *env);   // j->seq > 0; "" kind: refused ("bad job")
+void rom_fetch_start(link_ref_t want, const rom_job_env_t *env);
+rom_need_t rom_run_step(const rom_job_env_t *env);
+// What the next step needs; *at its time for ROM_NEED_WAIT (may be NULL).
+rom_need_t rom_run_need(uint32_t *at);
+bool rom_run_active(void);   // started and not over
+bool rom_run_is_fetch(void); // ... the boot menu's fetch (else a job)
+void rom_run_cancel(const rom_job_env_t *env);
+rc_job_result_t rom_run_job_result(void);   // a job's, once over
+const char *rom_run_fetch_result(void);     // the fetch's (NULL: the image is in), once over
+
+// Runs the job (j->seq > 0; an empty kind is a job whose args didn't parse: refused) to its end, the steps one after
+// the other, the waits through env->sleep: the host tests' runner, and a console's.
 rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env);
 
 // --- the boot menu's fetch ---
@@ -136,6 +183,7 @@ void rom_fetch_tried(rom_fetch_gate_t *g, link_ref_t want, uint32_t now_ms);
 // header, size, crc (the want's) and sha256 (the X-Rom-Sha256 header's) checked, then the once upload frame by frame
 // (link_upload_fetch), stopped at the first frame the adapter refuses (the want gone). Never a RESTART. NULL when the
 // image is in (the adapter boots it), else a short word for the log.
+// (rom_fetch_start, stepped to its end as rom_job_run.)
 const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env);
 
 // --- the boot menu's ROM: folder: a page of the library ---
