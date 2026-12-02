@@ -93,7 +93,9 @@ static uint32_t s_pump_rest_until, s_enable_at;
 // The adapters' update record (rom_host.h env->rec_*): a write is kept here (SRAM: flash_safe_execute programs from
 // it) and goes to flash from core0's loop, under core0's own store rule (combo_flash_service). core1 fills the page and
 // then moves s_au_gen; core0 writes until s_au_done catches up. A page core0's lockout caught mid-copy is written torn,
-// but its gen moves only after the copy, so the whole page is written again on a later pass.
+// but its gen moves only after the copy, so the whole page is written again on a later pass. Power lost before that
+// rewrite leaves the torn page in flash: au_rec_decode refuses it (the record's magic and CRC-32, host-tested on every
+// split in test_adapter_update.c), so it reads as no record -- the update is tried again, never a wrong one taken.
 static uint8_t s_au_page[AU_REC_BYTES];
 static bool s_au_have;                       // (core1's)
 static volatile uint32_t s_au_gen, s_au_done;

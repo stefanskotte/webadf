@@ -601,6 +601,26 @@ static void test_backoff_and_record(void) {
     CHECK(!au_rec_decode(page, &r));
     memset(page, 0xff, sizeof page);
     CHECK(!au_rec_decode(page, &r));
+    // a torn page -- the combined board's core0 lockout caught core1 mid-memcpy (rom_combo.c env_rec_write), then power
+    // went before the rewrite: the head of the new record over the tail of the old, at every split. The magic and the
+    // CRC-32 reject it (it reads as none: the update is tried again) unless the splice equals one of the two whole.
+    {
+        uint8_t was[AU_REC_BYTES], now[AU_REC_BYTES], torn[AU_REC_BYTES];
+        au_rec_t cleared;
+        memset(&cleared, 0, sizeof cleared);
+        snprintf(cleared.target, sizeof cleared.target, "%s", NEW);
+        au_rec_encode(&cleared, was);
+        au_rec_encode(&u.rec, now);
+        int rejected = 0;
+        for (int k = 1; k < AU_REC_BYTES; k++) {
+            memcpy(torn, now, (size_t)k);
+            memcpy(torn + k, was + k, (size_t)(AU_REC_BYTES - k));
+            if (!memcmp(torn, was, sizeof torn) || !memcmp(torn, now, sizeof torn)) continue;
+            CHECK(!au_rec_decode(torn, &r));
+            rejected++;
+        }
+        CHECK(rejected > 0);
+    }
     // the job tries again, and its success clears the record
     snprintf(A[0].ver, sizeof A[0].ver, "%s", OLD);
     au_rec_encode(&u.rec, page);
