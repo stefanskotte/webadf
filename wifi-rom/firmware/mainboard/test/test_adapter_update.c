@@ -85,7 +85,16 @@ static void hello_of(int p, link_hello_t *h) {
 }
 
 static int s_exch;   // exchanges (HELLOs, frames): a step's are counted by the step tests
+// The link without waiting (au_env_t: LINK_E_PENDING): every exchange answers "not in yet" s_pend_each times before its
+// answer (the run's next step makes the same call again); s_pendings counts them.
+static int s_pend_each, s_pend_cnt, s_pendings;
+static bool pend(void) {
+    if (s_pend_cnt < s_pend_each) { s_pend_cnt++; s_pendings++; return true; }
+    s_pend_cnt = 0;
+    return false;
+}
 static link_status_t e_hello(void *ctx, int p, link_hello_t *h) {
+    if (ctx && pend()) return LINK_E_PENDING;   // (the test's own look passes no ctx: never)
     fake_t *f = &A[p];
     s_exch++;
     s_now += 1;
@@ -138,6 +147,7 @@ static int s_session_busy;   // > 0: a romnet session holds the adapter for this
 // One try (au_env_t.call): never waits. The banner or the menu up: every FW_* answers LINK_E_BUSY_MENU at once; one
 // that closes does so menu_ms after it was first met (the fake's clock: the run's own waits move it).
 static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    if (pend()) return LINK_E_PENDING;
     fake_t *f = &A[p];
     s_exch++;
     if (f->menu_at_frame && f->datas + 1 == f->menu_at_frame && req[0] == 0x14) { f->phase = 6; f->menu_at_frame = 0; }
@@ -237,7 +247,12 @@ static link_status_t e_call(void *ctx, int p, const uint8_t *req, size_t n, uint
     return LINK_E_UNKNOWN;
 }
 
-static void e_lock(void *ctx) { s_lock++; }
+static int s_lock_refuse, s_lock_refused;   // the other core holds the link: the next this-many locks refused
+static bool e_lock(void *ctx) {
+    if (s_lock_refuse > 0) { s_lock_refuse--; s_lock_refused++; return false; }
+    s_lock++;
+    return true;
+}
 static void e_unlock(void *ctx) { s_lock--; }
 static void e_sleep(void *ctx, uint32_t ms) {
     if (s_lock) s_lock_in_sleep = true;
@@ -262,12 +277,14 @@ static void reset(void) {
     s_lock_in_sleep = false;
     memset(s_busy_n, 0, sizeof s_busy_n);
     s_session_busy = 0;
+    s_pend_each = s_pend_cnt = s_pendings = 0;
+    s_lock_refuse = s_lock_refused = 0;
     for (size_t i = 0; i < sizeof s_img; i++) s_img[i] = (uint8_t)(i * 7 + 3);
     sha256_t s;
     sha256_init(&s);
     sha256_update(&s, s_img, sizeof s_img);
     sha256_final(&s, s_sha);
-    env = (au_env_t){e_hello, e_call, e_lock, e_unlock, e_sleep, e_now, e_progress, NULL, NULL, s_img,
+    env = (au_env_t){e_hello, e_call, e_lock, e_unlock, e_sleep, e_now, e_progress, NULL, &env, s_img,
                      sizeof s_img, s_sha};
 }
 
@@ -921,6 +938,48 @@ static void test_run_cancel(void) {
     CHECK(s_lock == 0);
 }
 
+// The link without waiting: every HELLO and frame answers "not in yet" twice first, the lock refused a few times (the
+// other core's): the job and the staging end exactly as before, every frame sent once (the adapter takes them in order),
+// the 0% said once, FW_END's 6 asked about by a HELLO that is slow too.
+static void test_pending(void) {
+    reset();
+    au_t u;
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    adapter(LINK_PORT_B, OLD);
+    s_pend_each = 2;
+    s_lock_refuse = 3;
+    CHECK(au_job(&u, &env, -1) == NULL);
+    CHECK_STR(s_seq, "BBEBRBBAEARA");
+    CHECK_STR(state(&u, 0), "current");
+    CHECK_STR(state(&u, 1), "current");
+    CHECK(s_pendings > 0 && s_lock_refused == 3 && s_lock == 0);
+    CHECK(A[0].data_in_order && A[1].data_in_order && A[0].begins == 1 && A[1].begins == 1);
+    CHECK(s_nprog[0] >= 2 && s_progress[0][0] == 0 && s_progress[0][1] != 0);   // 0% once, then on
+    // the job's look slow, one port off: "amiga off" only when none answers
+    reset();
+    au_init(&u, NEW, NULL);
+    s_pend_each = 3;
+    CHECK_STR(au_job(&u, &env, -1), "amiga off");
+    // FW_END's 6 with the image there: the HELLO that says so slow as well
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    A[0].end_flash = true;
+    s_pend_each = 2;
+    CHECK(au_job(&u, &env, -1) == NULL);
+    CHECK_STR(s_seq, "BAEARA");
+    // the automatic staging the same
+    reset();
+    au_init(&u, NEW, NULL);
+    adapter(LINK_PORT_A, OLD);
+    s_pend_each = 1;
+    s_lock_refuse = 2;
+    CHECK(pass(&u, NULL) == NULL);
+    CHECK_STR(state(&u, 0), "staged " NEW);
+    CHECK(s_lock == 0 && A[0].data_in_order);
+}
+
 int main(void) {
     test_menu_not_blocked();
     test_end_marker_failed();
@@ -936,6 +995,7 @@ int main(void) {
     test_status_arrays();
     test_run_steps();
     test_run_cancel();
+    test_pending();
     for (int p = 0; p < LINK_PORTS; p++) free(A[p].got);
     if (failures) { printf("test_adapter_update: %d FAILED\n", failures); return 1; }
     printf("test_adapter_update: all passed\n");

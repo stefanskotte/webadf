@@ -5,7 +5,10 @@
  * combined board, spec 2026-12-02-combined-board-design.md):
  *
  *   - the adapter watch: HELLO + LIST on every port every ROM_HOST_WATCH_MS (ROM_HOST_WATCH_MENU_MS while a boot menu
- *     pages its folder), also while a poll is held (rom_host_hold_hook); a change ends the hold and is reported;
+ *     pages its folder), also while a poll is held (rom_host_hold_hook); a change ends the hold and is reported. A step
+ *     machine like the runs: one exchange a step without waiting for its answer (adapter_link.h link_x_*);
+ *   - every link exchange of the runs, the watch and the pages is that non-blocking form: sent, then its answer looked
+ *     for at later steps, its deadline checked per step; no step waits on the adapter more than LINK_X_SPIN_US;
  *   - the `rom` object of the status report (rom_report.c), rebuilt from each look;
  *   - jobs (romJob, rom_jobs.c), one at a time, their result in every status from then on, acked by the next poll;
  *   - the boot menu's fetch (a ROM: library row chosen on the Amiga) and its ROM: folder's pages;

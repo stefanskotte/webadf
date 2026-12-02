@@ -184,8 +184,9 @@ static bool s_job_taken;   // a 200 body was read since the last combo_job_due (
 
 // romnet's link pump: the main board's console runs it (rom_console.c rom_console_idle, net_enable); here core1 runs
 // it from the poll loop's top, from every millisecond a TLS read or write waits (tls_set_idle), and from the ROM host's
-// waits -- never inside one of the ROM host's link exchanges (s_pump_ok false around the calls that could). Between the
-// steps of a run (an upload frame by frame, rom_jobs.h) it runs: the adapter takes NET frames between an upload's.
+// waits -- never inside one of the ROM host's steps (s_pump_ok false around them). Between the steps of a run (an upload
+// frame by frame, rom_jobs.h) it runs: the adapter takes NET frames between an upload's. Its exchanges never wait
+// (link_x_*: an exchange of the ROM host's in flight on its port makes its POLL wait for the next pass, and the reverse).
 static __uninitialized_psram("rcecho") net_echo_t s_echo;   // (combo_init clears it)
 static bool s_pump_ok, s_in_pump;
 static uint32_t s_pump_rest_until, s_enable_at;
@@ -207,31 +208,56 @@ static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 // ---------------------------------------------------------------- the pump
 
-static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
-    return link_call_ms(*(const int *)ctx, req, n, out, max, got, PUMP_POLL_MS);
-}
 static bool drop_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)d; (void)n; return true; }
 
-// The router on for the adapter on port (rom_console.c net_enable, quiet, with quick waits: a port with no adapter on
-// it must not hold core1 -- the console's own waits are LINK_WAIT_LONG).
-static bool net_enable(int port) {
-    if (!link_powered(port)) return false;
+// The pump's exchanges without waiting (adapter_link.h link_x_*): a NET POLL built once (net_echo_request) and sent, its
+// answer taken (net_echo_answer) at the pass that finds it in; PUMP_POLL_MS its deadline, never a wait. A POLL with a
+// DOWN is answered once the Amiga has taken it (a few ms): the passes between go on meanwhile.
+static link_x_t s_px;
+static bool s_preq;   // a POLL built, its answer not in yet
+static size_t s_preq_n;
+static __uninitialized_psram("rcpreq") uint8_t s_preq_buf[NET_ECHO_REQ_MAX];
+static __uninitialized_psram("rcpans") uint8_t s_pans[NET_ECHO_ANS_MAX];
+static link_status_t pump_poll(void) {
+    if (!s_preq) { s_preq_n = net_echo_request(&s_echo, s_preq_buf); s_preq = true; }
+    size_t got = 0;
+    link_status_t s = link_x_call(&s_px, s_echo.port, s_preq_buf, s_preq_n, s_pans, sizeof s_pans, &got, PUMP_POLL_MS);
+    if (s == LINK_E_PENDING) return s;
+    s_preq = false;
+    net_echo_answer(&s_echo, s, s_pans, got);
+    return s;
+}
+static void pump_drop(void) { link_x_cancel(&s_px); s_preq = false; }
+
+// The router on for the adapter on port (rom_console.c net_enable, quiet), a step a pass: its HELLO (an UP held for a
+// NET POLL makes it BUSY: drained by one POLL, up to 3 times), then on if its proto has NET. s_en_port -1: none under way.
+static int8_t s_en_port = -1;
+static uint8_t s_en_tries;
+static bool s_en_drain;
+static void enable_step(void) {
+    const int port = s_en_port;
+    if (s_en_drain) {
+        if (pump_poll() == LINK_E_PENDING) return;
+        s_en_drain = false;
+    }
     link_hello_t h;
-    link_status_t s = link_hello_ms(port, &h, LINK_WAIT_QUICK);
-    for (int k = 0; (s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && k < 3; k++) {   // an UP held for a NET POLL: drained
+    link_status_t s = link_x_hello(&s_px, port, &h, LINK_WAIT_QUICK);
+    if (s == LINK_E_PENDING) return;
+    if ((s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && s_en_tries < 3) {   // an UP held for a NET POLL: drained
+        s_en_tries++;
         net_echo_reset(&s_echo, port);
         s_echo.up_fn = drop_up;
-        (void)net_echo_step(&s_echo, echo_xfer, &s_echo.port);
-        s = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+        s_en_drain = true;
+        return;
     }
-    if (s || h.proto < LINK_PROTO_NET) return false;
+    s_en_port = -1;
+    if (s || h.proto < LINK_PROTO_NET) return;
     net_echo_reset(&s_echo, port);
     s_echo.up_fn = romnet_router_up;
     s_echo.down_fn = romnet_router_down;
     romnet_router_set(true);
     s_echo.on = true;
     wf_logf(WF_INFO, "romnet: on, adapter %c: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1", 'A' + port);
-    return true;
 }
 
 static void disp_publish(void);
@@ -248,18 +274,25 @@ void combo_pump(bool may_enable) {
         // The web app's switch off (net_setting.h): the router stops, as the main board's `rom net off` stops it; or
         // another port: stopped here, and on again on that port at the next enable.
         s_enable_at = t;
+        pump_drop();
         s_echo.on = false;
         romnet_router_set(false);
         wf_logf(WF_INFO, "romnet: off (the web app's setting)");
     } else if (!s_echo.on) {
         int port;
-        if (may_enable && (int32_t)(t - s_enable_at) >= 0 && net_setting_on(&port)) {
+        if (s_en_port >= 0) {
+            if (!net_setting_on(&port) || port != s_en_port) { pump_drop(); s_en_port = -1; s_en_drain = false; }
+            else enable_step();
+        } else if (may_enable && (int32_t)(t - s_enable_at) >= 0 && net_setting_on(&port) && link_power_state(port) != 0) {
             s_enable_at = t + ENABLE_RETRY_MS;
-            (void)net_enable(port);
+            s_en_port = (int8_t)port;
+            s_en_tries = 0;
+            s_en_drain = false;
+            enable_step();
         }
     } else {
-        link_status_t st = net_echo_step(&s_echo, echo_xfer, &s_echo.port);
-        if (st != LINK_OK) s_pump_rest_until = now_ms() + PUMP_REST_MS;
+        link_status_t st = pump_poll();
+        if (st != LINK_OK && st != LINK_E_PENDING) s_pump_rest_until = now_ms() + PUMP_REST_MS;
         // A session open: romnet.device runs on the Amiga (Transfer's engine takes the driver as live: rom_xfer.c).
         if (s_echo.down_fn && s_echo.open) romnet_router_driver_seen();
     }

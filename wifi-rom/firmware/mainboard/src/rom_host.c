@@ -142,47 +142,106 @@ void rom_host_init(const rom_host_env_t *env) {
                     s_au.rec.target, 'A' + p, s_au.rec.from[p], s_au.rec.why[p]);
 }
 
-// HELLO of both ports into s_board, and LIST where the HELLO says the list may have changed (rom_list_needed), or
-// every port when force (after a job). Skipped if the console holds the link (an upload) past lock_ms: next round.
-static void board_scan(uint32_t lock_ms, bool force) {
-    if (!link_lock(lock_ms)) return;
-    for (int p = 0; p < LINK_PORTS; p++) {
+// The watch: HELLO of both ports, and LIST where the HELLO says the list may have changed (rom_list_needed), or every
+// port when forced (after a run), into s_board. A step machine (W): one exchange a step without waiting for its answer
+// (adapter_link.h link_x_*: sent, then looked for at the next step), its deadlines (LINK_WAIT_QUICK, LINK_WAIT_LIST)
+// checked per step, so the poll's hold hook, rom_host_sleep and the loop take it a step at a time. A round is skipped
+// while the console holds the link (an upload on the other core): next round.
+typedef struct {
+    bool on, force, probe;
+    int port;
+    bool list;           // the port's LIST next (its HELLO answered)
+    link_x_t x;
+} watch_t;
+static watch_t W;
+static ROM_PSRAM_COMBO("rhport") rom_port_t s_wn;   // the port's new answers, taken whole into s_board
+
+static void watch_begin(bool force) {
+    if (W.on) { W.force |= force; return; }
+    s_watch_at = now_ms();
+    W.on = true;
+    W.force = force;
+    W.port = 0;
+    W.list = false;
+}
+
+// Set aside (a run or a page needs the link now): the exchange in flight given up (its answer dropped), no look taken.
+static void watch_abort(void) {
+    link_x_cancel(&W.x);
+    W.on = false;
+}
+
+// The port done: the new answers into s_board as board_scan took them (a busy moment keeps the last answer).
+static void watch_port_done(int p) {
+    rom_port_t *q = &s_board.port[p];
+    rom_port_t *n = &s_wn;
+    bool missed = n->hello_st == LINK_E_TIMEOUT || n->list_st == LINK_E_TIMEOUT;
+    s_port_miss[p] = missed ? (uint8_t)(s_port_miss[p] < 255 ? s_port_miss[p] + 1 : 255) : 0;
+    bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
+    s_port_wait[p] = s_port_miss[p] >= PORT_MISSES;
+    if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
+    if (missed && had && s_port_miss[p] < PORT_MISSES) { q->fresh = false; return; }   // a busy moment: the last answer stands
+    n->fresh = n->hello_st == LINK_OK;
+    *q = *n;
+}
+
+// One step of the watch. True when the look is whole (W off again).
+static bool watch_step(void) {
+    while (W.on && W.port < LINK_PORTS) {
+        const int p = W.port;
         rom_port_t *q = &s_board.port[p];
-        if (p == s_rescue_port) { q->fresh = false; continue; }   // a rescue holds it: its last look stands
-        if (!link_powered(p)) {
-            memset(q, 0, sizeof *q);
-            s_port_wait[p] = false;
-            s_port_miss[p] = 0;
-            continue;
-        }
-        if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) { q->fresh = false; continue; }
-        static ROM_PSRAM_COMBO("rhport") rom_port_t n;
-        memset(&n, 0, sizeof n);
-        n.powered = true;
-        n.hello_st = link_hello_ms(p, &n.hello, LINK_WAIT_QUICK);
-        if (n.hello_st) {
-            n.list_st = n.hello_st;
-        } else if (force || rom_list_needed(q, &n.hello)) {
-            n.list_st = link_list_ms(p, &n.list, force ? LINK_WAIT_LONG : LINK_WAIT_LIST);
+        link_status_t st;
+        if (!W.list) {
+            if (!link_x_busy(&W.x)) {   // the port's turn: what needs no exchange first
+                if (p == s_rescue_port) { q->fresh = false; W.port++; continue; }   // a rescue holds it: its last look stands
+                int pw = link_power_state(p);
+                if (pw == 0) {
+                    memset(q, 0, sizeof *q);
+                    s_port_wait[p] = false;
+                    s_port_miss[p] = 0;
+                    W.port++;
+                    continue;
+                }
+                if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) {
+                    q->fresh = false;
+                    W.port++;
+                    continue;
+                }
+                W.probe = pw < 0;   // no 5 V sense, gone quiet: the HELLO is the probe (a timeout: off)
+                memset(&s_wn, 0, sizeof s_wn);
+                s_wn.powered = true;
+            }
+            st = link_x_hello(&W.x, p, &s_wn.hello, W.probe ? LINK_PROBE_MS : LINK_WAIT_QUICK);
+            if (st == LINK_E_PENDING) return false;
+            if (W.probe && st == LINK_E_TIMEOUT) {   // nothing answered: off, as link_powered would have said
+                memset(q, 0, sizeof *q);
+                s_port_wait[p] = false;
+                s_port_miss[p] = 0;
+                W.port++;
+                continue;
+            }
+            s_wn.hello_st = st;
+            if (st) {
+                s_wn.list_st = st;
+            } else if (W.force || rom_list_needed(q, &s_wn.hello)) {
+                W.list = true;
+                return false;   // the LIST next step
+            } else {
+                s_wn.list = q->list;   // the same HELLO: the same list
+                s_wn.list_st = LINK_OK;
+            }
         } else {
-            n.list = q->list;   // the same HELLO: the same list
-            n.list_st = LINK_OK;
+            st = link_x_list(&W.x, p, &s_wn.list, W.force ? LINK_WAIT_LONG : LINK_WAIT_LIST);
+            if (st == LINK_E_PENDING) return false;
+            s_wn.list_st = st;
+            W.list = false;
         }
-        bool missed = n.hello_st == LINK_E_TIMEOUT || n.list_st == LINK_E_TIMEOUT;
-        s_port_miss[p] = missed ? (uint8_t)(s_port_miss[p] < 255 ? s_port_miss[p] + 1 : 255) : 0;
-        bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
-        s_port_wait[p] = s_port_miss[p] >= PORT_MISSES;
-        if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
-        if (missed && had && s_port_miss[p] < PORT_MISSES) { q->fresh = false; continue; }   // a busy moment: the last answer stands
-        n.fresh = n.hello_st == LINK_OK;
-        *q = n;
+        watch_port_done(p);
+        W.port++;
+        return W.port >= LINK_PORTS ? (W.on = false, true) : false;   // (one exchange a step)
     }
-    link_unlock();
-    for (int p = 0; p < LINK_PORTS; p++) {
-        const rom_port_t *q = &s_board.port[p];
-        if (q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK) s_board.last_bus = rom_board_bus(&s_board);
-    }
-    s_scanned = true;
+    W.on = false;
+    return true;
 }
 
 // Rebuilds the `rom` object from the last look and the adapters' update states. True if it differs from the last one
@@ -199,27 +258,45 @@ static bool rom_rebuild(void) {
     return strcmp(s_rom_json, s_rom_sent) != 0;
 }
 
-// Scans the adapters (each look also tells the adapter update each one's version, phase and staged state) and rebuilds
-// the `rom` object. True if it differs from the last one sent.
-static bool watch_ms(uint32_t lock_ms, bool force) {
-    s_watch_at = now_ms();
-    board_scan(lock_ms, force);
+// The look is whole: last_bus, the adapter update told each one's version, phase and staged state, the `rom` object
+// rebuilt. True if it differs from the last one sent.
+static bool s_page_look;   // a page went: no page want is taken from the look before a fresh one (run_page)
+static bool watch_done(void) {
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        if (q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK) s_board.last_bus = rom_board_bus(&s_board);
+    }
+    s_scanned = true;
+    s_page_look = false;
     au_observe(&s_au, &s_board, now_ms());
     au_rec_save();   // an adapter seen current again clears what failed on it
     return rom_rebuild();
 }
 
-static bool watch(void) { return watch_ms(0, false); }
+// The watch when due (or under way): a step of it. True when a look completed in it, *changed as watch_done says.
+static bool watch_poll(bool due, bool *changed) {
+    *changed = false;
+    if (!W.on) {
+        if (!due) return false;
+        if (!link_lock(0)) { s_watch_at = now_ms(); return false; }   // the console has the link: next round
+        link_unlock();
+        watch_begin(false);
+    }
+    if (!watch_step()) return false;
+    *changed = watch_done();
+    return true;
+}
 
-// After a job, a fetch or a staging: the adapters as they are now, every port asked (a port waiting out a timeout too).
-static bool watch_all(void) {
-    memset(s_port_wait, 0, sizeof s_port_wait);
-    memset(s_port_miss, 0, sizeof s_port_miss);
-    return watch_ms(5000, true);
+// A whole look now, its steps one after another (boot only: before the radio, and the first status if boot didn't).
+static bool watch_sync(bool force) {
+    watch_abort();
+    watch_begin(force);
+    while (!watch_step()) sleep_us(100);
+    return watch_done();
 }
 
 // The watch's period: quicker while a boot menu that pages its folder is up (the last look's HELLOs).
-static uint32_t watch_period(void) {
+static uint32_t watch_period_ms(void) {
     for (int p = 0; p < LINK_PORTS; p++) {
         const rom_port_t *q = &s_board.port[p];
         if (q->powered && q->hello_st == LINK_OK && q->hello.proto >= LINK_PROTO_PAGE &&
@@ -232,7 +309,9 @@ static uint32_t watch_period(void) {
 // The boot menu's fetch: is one to start now (from the watch's look)?
 static bool fetch_due(link_ref_t *want) { return rom_fetch_due(&s_fetch_gate, &s_board, now_ms(), want); }
 // The menu's ROM: folder: is a page to ask for now (from the watch's look)?
-static bool page_due(rom_page_want_t *want) { return rom_page_due(&s_page_gate, &s_board, now_ms(), want); }
+static bool page_due(rom_page_want_t *want) {
+    return !s_page_look && rom_page_due(&s_page_gate, &s_board, now_ms(), want);
+}
 
 /*
  * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
@@ -276,14 +355,19 @@ bool rom_host_hold_hook(void) {
         if (s_run != RUN_NONE && run_due(&need) && need == ROM_NEED_NET) s_run_end = true;
         return false;
     }
-    if (now_ms() - s_watch_at < watch_period()) return false;
+    // The watch when due, a step a call (an exchange without waiting: its answer looked for at the next call).
+    bool changed;
+    if (!watch_poll(now_ms() - s_watch_at >= watch_period_ms(), &changed)) return false;
     link_ref_t w;
     rom_page_want_t pw;
-    s_hold_end = watch();
+    s_hold_end = changed;
     s_hold_end |= fetch_due(&w);   // the boot menu waits for a ROM: end the hold, the poll loop fetches it
     s_page_end = page_due(&pw);    // ... or for a page of its folder: the same (no status owed for that)
     return false;
 }
+
+// Something waits on an adapter's answer (link_x_*): a loop stepping it moves on rather than spin, and sleeps a little.
+static bool link_waiting(void);
 
 // The watch found a change, or the run ended or owes a status: reported next, however the poll ended; and a hold this
 // hook ended for anything but a page want, Transfer's reconnect or the run's network step is reported too.
@@ -303,12 +387,15 @@ bool rom_host_sleep(uint32_t ms) {
             // the run's steps on the link and its timers go on (its network steps wait for the loop)
             rom_need_t need;
             if (run_due(&need) && need != ROM_NEED_NET) { changed |= run_step(); stepped = true; }
-        } else if (now_ms() - s_watch_at >= watch_period()) {
-            changed |= watch();
+        } else {
+            bool ch;
+            if (watch_poll(now_ms() - s_watch_at >= watch_period_ms(), &ch)) changed |= ch;
+            stepped = W.on;
         }
         int32_t left = (int32_t)(end - now_ms());
         if (left <= 0) break;
         if (!stepped) sleep_ms(left < 50 ? (uint32_t)left : 50u);
+        else if (link_waiting()) sleep_ms(1);   // an answer not in yet: looked for again in a millisecond
     }
     changed |= s_owe;
     s_owe = false;
@@ -337,7 +424,7 @@ static void diag_fill(rom_diag_t *d) {
 }
 
 const char *rom_host_status_json(void) {
-    if (!s_scanned) watch();
+    if (!s_scanned) watch_sync(false);   // (rom_host_boot_hello looks first: only if it wasn't called)
     rom_rebuild();   // (no link calls: the states as they are now, a run's progress and romnet's switch among them)
     if (!s_rom_json[0]) return s_rom_json;
     // s_rom_json's closing brace, then ,"diag":{...}} (left out if it would not fit: the object as before).
@@ -393,26 +480,38 @@ static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", m
 
 // --- the adapters' own firmware (adapter_update.h) ---
 
-static link_status_t au_hello(void *ctx, int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_QUICK); }
+// The adapter update's exchanges without waiting (au_env_t: LINK_E_PENDING until the answer is in; the run steps again).
+static link_x_t s_au_x;
+static uint8_t s_au_stage;   // au_call: 0 the frame, 1 the HELLO after its BUSY
+static int s_au_tries;       // ... compaction BUSYs in a row
+static link_status_t au_hello(void *ctx, int port, link_hello_t *h) {
+    return link_x_hello(&s_au_x, port, h, LINK_WAIT_QUICK);
+}
 // One try of an FW_* frame (au_env_t.call): BUSY sorted by HELLO -- its phase not 0: the banner or the menu
 // (LINK_E_BUSY_MENU, the run waits for it, or not); HELLO itself BUSY: a romnet session, gone in a few ms
-// (LINK_E_BUSY_LOCAL); else a compaction's, tried again here as link_retry.h does (LINK_BUSY_TRIES, at once).
+// (LINK_E_BUSY_LOCAL); else a compaction's, tried again at the run's next step as link_retry.h does (LINK_BUSY_TRIES).
 static link_status_t au_call(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
     uint32_t ready_ms, max_wait_ms;
     link_upload_waits(req[0], &ready_ms, &max_wait_ms);
-    for (int tries = 0;; tries++) {
-        link_status_t s = link_call_ms(port, req, n, out, max, got, ready_ms);
-        if (s != LINK_E_BUSY) return s;
-        link_hello_t h;
-        link_status_t hs = link_hello_ms(port, &h, LINK_WAIT_QUICK);
-        if (hs == LINK_E_BUSY) return LINK_E_BUSY_LOCAL;
-        if (hs == LINK_OK && h.phase != 0) return LINK_E_BUSY_MENU;
-        if (tries + 1 >= LINK_BUSY_TRIES) return LINK_E_BUSY;
+    if (s_au_stage == 0) {
+        link_status_t s = link_x_call(&s_au_x, port, req, n, out, max, got, ready_ms);
+        if (s == LINK_E_PENDING) return s;
+        if (s != LINK_E_BUSY) { s_au_tries = 0; return s; }
+        s_au_stage = 1;
     }
+    link_hello_t h;
+    link_status_t hs = link_x_hello(&s_au_x, port, &h, LINK_WAIT_QUICK);
+    if (hs == LINK_E_PENDING) return hs;
+    s_au_stage = 0;
+    if (hs == LINK_E_BUSY) { s_au_tries = 0; return LINK_E_BUSY_LOCAL; }
+    if (hs == LINK_OK && h.phase != 0) { s_au_tries = 0; return LINK_E_BUSY_MENU; }
+    if (++s_au_tries >= LINK_BUSY_TRIES) { s_au_tries = 0; return LINK_E_BUSY; }
+    return LINK_E_PENDING;   // the frame again at the next step
 }
+static void au_x_cancel(void) { link_x_cancel(&s_au_x); s_au_stage = 0; s_au_tries = 0; }
 // The upload holds the link as a sequence across its steps (link_seq_begin): the console's commands wait, romnet's NET
-// frames go between (adapter link.c: they don't touch an FW upload under way).
-static void au_lock(void *ctx) { link_seq_begin(UINT32_MAX); }
+// frames go between (adapter link.c: they don't touch an FW upload under way). Never waited for here.
+static bool au_lock(void *ctx) { return link_seq_begin(0); }
 static void au_unlock(void *ctx) { link_seq_end(); }
 static void au_sleep(void *ctx, uint32_t ms) { nap(ms); }   // (the blocking wrappers' only: never from here)
 static uint32_t au_now(void *ctx) { return now_ms(); }
@@ -454,6 +553,7 @@ static bool job_fw_step(void *ctx, const char **err, rom_need_t *need, uint32_t 
 }
 static void job_fw_cancel(void *ctx) {
     au_env_t e = au_env();
+    au_x_cancel();
     au_run_cancel(&s_au, &e, &s_aur);
     s_fw_job = false;
 }
@@ -576,8 +676,15 @@ static void run_end(void) {
 static bool run_step(void) {
     if (s_run_look) {
         // The adapters as they are now, every port asked (a port waiting out a timeout too): the web settles the job
-        // against this list.
-        watch_all();
+        // against this list. The watch forced, a step at a time (each exchange without waiting).
+        if (!W.on || !W.force) {
+            watch_abort();
+            memset(s_port_wait, 0, sizeof s_port_wait);
+            memset(s_port_miss, 0, sizeof s_port_miss);
+            watch_begin(true);
+        }
+        if (!watch_step()) return false;
+        watch_done();
         run_end();
         return true;
     }
@@ -620,6 +727,7 @@ static bool run_some(bool net) {
         if (need == ROM_NEED_NET && !net) break;
         ended |= run_step();
         if (need == ROM_NEED_NET) break;   // one request a call
+        if (link_waiting()) break;         // an answer not in yet: the next call looks for it
     } while (now_ms() - t0 < RUN_BUDGET_MS);
     return ended;
 }
@@ -630,6 +738,7 @@ bool rom_host_run_job(const rc_job_t *job) {
         return false;
     }
     wf_logf(WF_INFO, "job %d: %s %.200s", job->seq, job->kind[0] ? job->kind : "(unreadable)", job->args);
+    watch_abort();   // (the run looks at the adapters itself)
     s_run = RUN_JOB;
     s_run_look = false;
     s_run_t0 = now_ms();
@@ -655,6 +764,7 @@ void rom_host_cancel(void) {
     wf_logf(WF_WARN, "rom: the run under way given up (pairing again)");
     if (s_run == RUN_STAGE || s_fw_job) {
         au_env_t e = au_env();
+        au_x_cancel();
         au_run_cancel(&s_au, &e, &s_aur);
         au_rec_save();
         s_fw_job = false;
@@ -675,6 +785,7 @@ void rom_host_cancel(void) {
 static void start_fetch(link_ref_t want) {
     wf_logf(WF_INFO, "menu fetch: adapter wants %08lx (%lu KB): downloading it from ROM:", (unsigned long)want.crc,
             (unsigned long)(want.size / 1024));
+    watch_abort();
     s_run = RUN_FETCH;
     s_run_look = false;
     s_run_t0 = now_ms();
@@ -692,6 +803,7 @@ static void start_fetch(link_ref_t want) {
 // only if its flash is blank), stepped as a job is. Then the adapters as they are now.
 static void start_rescue(int port) {
     wf_logf(WF_WARN, "adapter %c: powered and silent: a blank check over SWD (stepped)", 'A' + port);
+    watch_abort();
     s_run = RUN_RESCUE;
     s_run_look = false;
     s_run_t0 = now_ms();
@@ -710,6 +822,7 @@ static bool start_staging(void) {
     if (!n) return false;
     wf_logf(WF_INFO, "adapter fw: staging %s on %d adapter%s (taken at the next power-on)", adapter_fw_version, n,
             n == 1 ? "" : "s");
+    watch_abort();
     s_run = RUN_STAGE;
     s_run_look = false;
     s_run_t0 = now_ms();
@@ -717,10 +830,10 @@ static bool start_staging(void) {
     return true;   // "updating 0%" owed first (the run's steps follow the report)
 }
 
-// Answers a page want (rom_page_run): the page from the server, one LIB_PAGE. Then a quick look (HELLO; LIST only if
-// it changed), so the next page want is seen at once and this one isn't taken for a new one. True if the adapters
-// changed meanwhile (to be reported).
-static bool run_page(rom_page_want_t want) {
+// Answers a page want (rom_page_run): the page from the server, one LIB_PAGE. Then a fresh look, due at once, before any
+// page want is taken again (so this one isn't taken for a new one: s_page_look).
+static void run_page(rom_page_want_t want) {
+    watch_abort();
     rom_job_env_t env = job_env();
     env.fw_begin = NULL;
     env.fw_step = NULL;
@@ -731,7 +844,12 @@ static bool run_page(rom_page_want_t want) {
                      want.limit, err, (unsigned long)(now_ms() - t0));
     else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)want.offset,
                  (unsigned long)(now_ms() - t0));
-    return watch();
+    s_page_look = true;
+    s_watch_at = now_ms() - watch_period_ms();
+}
+
+static bool link_waiting(void) {
+    return link_x_busy(&W.x) || link_x_busy(&s_au_x) || rom_run_link_busy();
 }
 
 bool rom_host_between_polls(void) {
@@ -746,11 +864,12 @@ bool rom_host_between_polls(void) {
         rom_page_want_t page;
         // (none while a rescue holds a port: its adapter is halted, a page to it would only wait out its timeouts)
         if (s_run != RUN_NONE && s_rescue_port < 0 && run_due(&need) == false && need == ROM_NEED_WAIT &&
-            page_due(&page))
-            owe |= run_page(page);
+            !rom_run_link_busy() && page_due(&page))
+            run_page(page);
     } else {
         link_ref_t want;
         int port;
+        rom_page_want_t page;
         if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
             start_fetch(want);
             owe = true;
@@ -758,9 +877,8 @@ bool rom_host_between_polls(void) {
             start_rescue(port);   // a blank adapter: its firmware over SWD (the run's steps from the next call)
         } else if (start_staging()) {   // an adapter behind: staged (taken at its next power-on)
             owe = true;
-        } else {
-            rom_page_want_t page;
-            if (page_due(&page)) owe |= run_page(page);   // the folder waits for it (one request at a time)
+        } else if (page_due(&page)) {   // the folder waits for it (one request at a time)
+            run_page(page);
         }
     }
     owe |= s_owe;
@@ -790,8 +908,9 @@ bool rom_host_instead_of_poll(bool *owe_status) {
     if (s_run != RUN_NONE) {
         *owe_status |= run_some(false);
     } else {
-        uint32_t wp = watch_period();
-        if (now_ms() - s_watch_at >= (wp > 30000 ? wp : 30000)) *owe_status |= watch();
+        uint32_t wp = watch_period_ms();
+        bool ch;
+        if (watch_poll(now_ms() - s_watch_at >= (wp > 30000 ? wp : 30000), &ch)) *owe_status |= ch;
     }
     if (!rom_xfer_step()) sleep_ms(20);
     return true;
@@ -850,6 +969,7 @@ void rom_host_boot_hello(void) {
         sleep_ms(100);
     }
     s_boot_id = get_rand_32();
+    watch_sync(false);   // the first look, whole (boot: before the radio; the first status reports it)
 }
 
 // The console's (another core's) view of the watch's ports. s_board and s_port_miss are written by board_scan under

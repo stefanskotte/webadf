@@ -280,6 +280,7 @@ link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
 }
 
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }
+link_status_t link_list_ms(int port, link_list_t *l, uint32_t ms) { (void)ms; return link_list(port, l); }
 
 // --- the frames, as the adapter takes them (link.c), into the fakes above ---
 static uint32_t s_clock;   // the fake clock (env.now; env.sleep moves it)
@@ -397,6 +398,14 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
         if (off + k == total) { memcpy(p->menu, s_menu_acc[port], total); p->menu_len = total; }
         return LINK_OK;
     }
+    case 0x0C: {   // LIB_PAGE (the page's step machine sends the frame itself): as link_lib_page takes it
+        p->lib_pages++;
+        memcpy(p->lib_frame, req, n);
+        p->lib_len = n;
+        p->lib_answer = adapter_lib_page(p, req, n);
+        if (p->lib_answer == LINK_OK) p->hello.want_page = false;
+        return p->lib_answer;
+    }
     case 0x10: case 0x11: case 0x12:
         if (req[0] == 0x10) {
             s_fetching[port] = p->hello.phase != 0;   // the menu up: only its fetch is taken (link.c fetch_write)
@@ -407,6 +416,8 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     }
     return LINK_E_UNKNOWN;
 }
+
+#include "link_x_fake.h"
 
 static void reset_ports(void) {
     for (int p = 0; p < LINK_PORTS; p++) {
@@ -575,6 +586,9 @@ static uint32_t serve(uint32_t size, uint8_t seed, char sha_out[65]) {
 
 static void reset_all(void) {
     reset_ports();
+    s_x_pend = 0;
+    s_x_pend_each = 1;
+    s_x_pendings = s_x_busy_calls = 0;
     s_wrom_len = 0;
     s_download_ok = false;
     s_downloads = 0;
@@ -2902,6 +2916,67 @@ static void test_run_other_steps(void) {
     CHECK(F[0].frames == 0 && s_seq == 0);
 }
 
+// Every exchange's answer slow to come (link_x_*: LINK_E_PENDING three times first, as an adapter answering after the
+// spin): the run ends exactly as before, each step at most one exchange, a step that found its answer not in yet having
+// done nothing else (no exchange, no request); the frame resent never (it went out once); a BUSY's HELLO slow too.
+static void test_run_link_pending(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    uint32_t crc = serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 3;
+    start_job(130, "add", args);
+    steps_t t = step_all();
+    rc_job_result_t r = rom_run_job_result();
+    CHECK(r.ok && r.index == 0 && F[0].list.count == 1 && F[0].list.img[0].crc32 == crc && s_seq == 0);
+    CHECK(memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    CHECK(t.max_exchanges == 1 && t.net_exchanges == 0 && s_x_busy_calls > 0 && s_x_pendings >= 3 * 516);
+    CHECK(F[0].uploads == 1 && s_frames_on[0] > 0);   // one WRITE_BEGIN (a DATA twice would be "out of order")
+    // a romnet session mid-upload, its HELLOs slow as well: waited out, the upload whole
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    start_job(131, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 10 * LINK_UPLOAD_BLOCK) step1();
+    s_session = 10;
+    t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1 && memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    // remove, arrange, menu and a copy back the same way
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K256, 5);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    start_job(132, "fetch", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && s_uploads == 1);
+    start_job(133, "remove", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 0 && F[0].deletes == 1);
+    // cancelled with an answer not in: the exchange given up (x idle), the next run clean
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 5;
+    start_job(134, "add", args);
+    step1();
+    CHECK(rom_run_link_busy());
+    rom_run_cancel(&env);
+    CHECK(!rom_run_active() && !rom_run_link_busy() && s_seq == 0);
+    s_x_pend = 0;
+    start_job(135, "add", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1);
+    s_x_pend = 0;
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -2953,6 +3028,7 @@ int main(void) {
     test_run_session_busy();
     test_run_cancel();
     test_run_other_steps();
+    test_run_link_pending();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

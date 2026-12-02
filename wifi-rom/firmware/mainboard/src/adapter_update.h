@@ -117,12 +117,16 @@ int au_begin(au_t *u, uint32_t now, int ports[LINK_PORTS]);
 void au_state_text(const au_t *u, int port, char *out, size_t cap);
 
 typedef struct {
+    // Both may answer LINK_E_PENDING (the link without waiting, adapter_link.h link_x_*): the exchange's answer not in
+    // yet: the run's step ends there, and the next step makes the same call again (the same request: it goes out once).
     link_status_t (*hello)(void *ctx, int port, link_hello_t *h);   // one HELLO (a quick one: LINK_WAIT_QUICK)
     // One FW_* frame, ONE try (READY waits as link_fw_call's), never waiting for the banner or the menu: LINK_E_BUSY_MENU at
     // once while it is up (the run waits, a timer: au_run_step), LINK_E_BUSY_LOCAL while a romnet session holds the
     // adapter (a few ms: tried again in a moment), LINK_E_BUSY once a compaction's tries ran out (link_retry.h).
     link_status_t (*call)(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
-    void (*lock)(void *ctx);     // the link, from FW_INFO / FW_BEGIN to FW_END / FW_BOOT (a sequence: link_seq_begin)
+    // the link, from FW_INFO / FW_BEGIN to FW_END / FW_BOOT (a sequence: link_seq_begin), never waited for: false while
+    // the other core holds it (the run tries again at its next step, nothing sent meanwhile)
+    bool (*lock)(void *ctx);
     void (*unlock)(void *ctx);
     void (*sleep)(void *ctx, uint32_t ms);   // the blocking wrappers' waits only (au_run, au_job)
     uint32_t (*now)(void *ctx);
@@ -163,6 +167,12 @@ typedef struct {
     uint32_t t0;           // after FW_BOOT: the wait's start
     bool seen_new, stayed;
     link_busy_t busy;
+    bool want_lock;        // the lock wanted: taken at the start of a step (env->lock), nothing sent until it is
+    bool begun;            // the upload's 0% said (an FW_BEGIN tried again is not a new start)
+    // the job's look first (au_job_begin): each asked port HELLO'd a step at a time (B first), the ones behind kept
+    bool asking;
+    int ask[LINK_PORTS], nask, ai;
+    const char *ask_last;  // "amiga off" until one answers
 } au_run_t;
 void au_run_begin(au_run_t *r, const int *ports, int n, bool forced);
 // One step. True when the run is over: *why NULL when done, else the error word of the port that failed (AU_MENU_WAIT:
@@ -179,6 +189,6 @@ const char *au_run(au_t *u, const au_env_t *env, const int *ports, int n, bool f
 // cleared first. Each is asked HELLO now: one current already is left alone, and none due is done. NULL when done,
 // else the error word ("amiga off" when none is powered, the link's word for a port that doesn't answer).
 const char *au_job(au_t *u, const au_env_t *env, int port);
-// The same as a run: its HELLOs now (one per port), then the run (forced) to step: true. False when it ended at once:
-// *why as au_job's.
+// The same as a run, its HELLOs too (one a step, before the run proper): true, unless port is not one (*why). Its end
+// (au_run_step's *why) as au_job's.
 bool au_job_begin(au_t *u, const au_env_t *env, au_run_t *r, int port, const char **why);

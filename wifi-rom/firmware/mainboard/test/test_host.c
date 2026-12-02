@@ -52,6 +52,9 @@ typedef struct { uint32_t crc, size; uint8_t *bytes; } img_t;
 static img_t s_imgs[LINK_MAX_IMAGES];
 static int s_count;
 static uint8_t s_phase;            // the banner / the menu: store commands BUSY until s_phase_until
+static bool s_want_page;           // the menu's ROM: folder wants a page (HELLO's kind-2 want, proto 5)
+static uint32_t s_want_offset;
+static int s_lib_frames;           // LIB_PAGE frames that came
 static uint32_t s_phase_until;
 static int s_lock, s_seq, s_exchanges, s_in_hook_exchanges;
 static uint8_t *s_up;
@@ -78,6 +81,7 @@ link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) {
     memset(h, 0, sizeof *h);
     h->proto = LINK_PROTO_STAGE;
     h->count = (uint8_t)s_count;
+    if (s_want_page) { h->want_page = true; h->want_offset = s_want_offset; h->want_limit = 20; h->phase = 6; }
     h->phase = s_phase;
     h->free = 4u << 20;
     snprintf(h->fw, sizeof h->fw, "romserve %s Dec 2 2026", adapter_fw_version);
@@ -110,6 +114,11 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     if (s_phase && (int32_t)(s_clock - s_phase_until) >= 0) s_phase = 0;
     if (s_phase && (req[0] == 0x05 || req[0] == 0x10 || req[0] == 0x11 || req[0] == 0x12)) return LINK_E_BUSY;
     switch (req[0]) {
+    case 0x0C:   // LIB_PAGE: taken while the menu waits for that offset (link.c), else BUSY
+        s_lib_frames++;
+        if (!s_want_page || le32(req + 5) != s_want_offset) return LINK_E_BUSY;
+        s_want_page = false;
+        return LINK_OK;
     case 0x05:
         if (req[1] >= s_count) return LINK_E_ARGS;
         free(s_imgs[req[1]].bytes);
@@ -142,6 +151,8 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     return LINK_E_UNKNOWN;
 }
 
+#include "link_x_fake.h"
+
 // --- the board's env: a server with one ROM, the image buffer counted out and back ---
 static uint8_t s_wrom[WROM_HEADER + 524288];
 static uint32_t s_wrom_len;
@@ -163,6 +174,13 @@ static bool part(void *ctx, const char *sha256, link_ref_t ref, uint32_t off, ui
     return true;
 }
 static bool upload(void *ctx, const uint8_t *w, uint32_t len) { return true; }
+static int s_lib_gets, s_lib_in_hook;
+static const char *library(void *ctx, uint32_t offset, uint8_t limit) {
+    s_lib_gets++;
+    if (s_in_hook) s_lib_in_hook++;   // never: a held poll has the connection
+    s_clock += 50;
+    return "{\"total\":22,\"items\":[{\"c\":\"1a2b3c4d\",\"s\":524288,\"n\":\"Kickstart\"}]}";
+}
 static uint32_t now(void *ctx) { return s_clock; }
 static uint8_t *image(void *ctx, uint32_t *cap) {
     if (s_no_buffer) return NULL;
@@ -280,6 +298,7 @@ static void init_host(void) {
     memset(&env, 0, sizeof env);
     env.part = part;
     env.upload = upload;
+    env.library = library;
     env.now_ms = now;
     env.image = image;
     env.image_done = image_done;
@@ -459,6 +478,46 @@ static void test_rescue_automatic(void) {
     CHECK(s_rsc_begins == 1);         // once (the gate's)
 }
 
+// Every exchange's answer slow (link_x_*: "not in yet" three times first, as an adapter answering after the spin): an
+// add through the loop ends as before; inside a held poll at most one exchange a hook call, a call that found its
+// answer not in made none; the adapters looked at again after it a step at a time.
+static void test_add_link_pending(void) {
+    char args[160];
+    for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
+    s_count = 0;
+    s_phase = 0;
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", s_sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 3;
+    s_in_hook_exchanges = 0;
+    int busy0 = s_x_busy_calls;
+    job(30, "add", args);
+    CHECK(rom_host_run_job(&s_job));
+    bool result;
+    loop_until_result(20000, &result);
+    CHECK(result && s_count == 1 && memcmp(s_imgs[0].bytes, s_wrom + WROM_HEADER, 524288) == 0);
+    CHECK(strstr(rom_host_status_json(), "\"ok\":true") != NULL && s_seq == 0);
+    CHECK(s_in_hook_exchanges <= 1 && s_x_busy_calls > busy0);
+    s_x_pend = 0;
+}
+
+// The watch inside a held poll with slow answers: one exchange (or none: its answer not in) a hook call; the change it
+// finds (an image gone) ends the hold at the call after, and is owed.
+static void test_watch_pending_in_hook(void) {
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    s_in_hook_exchanges = 0;
+    (void)rom_host_status_json();
+    rom_host_status_sent();
+    free(s_imgs[0].bytes);
+    s_count = 0;   // the adapter's list changes (HELLO's count with it)
+    s_clock += ROM_HOST_WATCH_MS;
+    bool ended = held_poll();
+    CHECK(ended && rom_host_hold_end(ended) && s_in_hook_exchanges <= 1);
+    CHECK(strstr(rom_host_status_json(), "\"images\":[]") != NULL || strstr(rom_host_status_json(), "\"count\":0"));
+    s_x_pend = 0;
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -467,6 +526,8 @@ int main(void) {
     test_rescue_job_in_slices();
     test_rescue_cancel();
     test_rescue_automatic();
+    test_add_link_pending();
+    test_watch_pending_in_hook();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }

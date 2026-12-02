@@ -12,4 +12,5 @@ typedef enum {
     LINK_E_PROTOCOL,         // an answer that doesn't fit (wrong command echoed, bad length)
     LINK_E_BUSY_LOCAL,       // the other core holds the link (link_lock timed out)
     LINK_E_BUSY_MENU,        // still BUSY, the banner or boot menu up, after the wait (link_retry.h)
+    LINK_E_PENDING,          // a non-blocking exchange not over yet (link_x_call): call again later; never a result
 } link_status_t;

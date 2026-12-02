@@ -540,6 +540,12 @@ typedef struct {
     uint32_t pos;              // WRITE_DATA's, READ's, MENU_SET's
     uint32_t blob_len;
     link_busy_t busy;
+    // The link without waiting (adapter_link.h link_x_*): the exchange in flight, if any (a step that finds its answer
+    // not in yet returns, R.need unchanged: the caller steps again); a frame's BUSY asked about by a HELLO (fr_hello);
+    // the look's HELLO a quick probe (a port with no 5 V sense, gone quiet: a timeout is "off").
+    link_x_t x;
+    bool fr_hello, look_probe;
+    bool want_hold;            // the sequence wanted (hold): taken at a step's start once the other core lets it
 } run_t;
 
 // The run's state, and its own buffers: PSRAM on the combined board (ROM_PSRAM_COMBO: cleared at each start). Whether
@@ -567,6 +573,8 @@ static void enter(phase_t p) {
 }
 
 static void finish(const char *err) {
+    link_x_cancel(&R.x);   // (an exchange given up in flight: its answer dropped before the port's next request)
+    R.fr_hello = R.want_hold = false;
     if (R.seq_held) { link_seq_end(); R.seq_held = false; }
     R.err = err;
     if (err) R.index = -1;
@@ -584,27 +592,42 @@ static void look(phase_t then) {
     enter(P_LOOK);
 }
 
-// One exchange of the look. True when it is whole.
+// One exchange of the look (or its answer not in yet: false, the same exchange next step). True when it is whole.
 static bool look_step(void) {
     int p = R.look_port;
     rom_port_t *q = &s_scan.port[p];
+    link_status_t s;
     if (!R.look_list) {
-        q->powered = link_powered(p);
-        if (q->powered) q->hello_st = link_hello(p, &q->hello);
-        if (q->powered && !q->hello_st) { R.look_list = true; return false; }
-        q->list_st = q->hello_st;
+        if (!link_x_busy(&R.x)) {   // a HELLO to start: is the port powered at all (its sense, never a wait)?
+            int pw = link_power_state(p);
+            if (pw == 0) { q->powered = false; return ++R.look_port >= LINK_PORTS; }
+            R.look_probe = pw < 0;
+        }
+        s = link_x_hello(&R.x, p, &q->hello, R.look_probe ? LINK_PROBE_MS : LINK_WAIT_LONG);
+        if (s == LINK_E_PENDING) return false;
+        if (R.look_probe && s == LINK_E_TIMEOUT) { q->powered = false; return ++R.look_port >= LINK_PORTS; }   // off
+        q->powered = true;
+        q->hello_st = s;
+        if (!s) { R.look_list = true; return false; }
+        q->list_st = s;
     } else {
-        q->list_st = link_list(p, &q->list);
+        s = link_x_list(&R.x, p, &q->list, LINK_WAIT_LONG);
+        if (s == LINK_E_PENDING) return false;
+        q->list_st = s;
         R.look_list = false;
     }
     return ++R.look_port >= LINK_PORTS;
 }
 
 // The hold over the adapters from a look to the last frame (rom_jobs.h: link_seq_begin).
+// Never waited for: taken now if the other core lets it, else at the start of a later step (rom_run_step), before
+// anything goes to the adapters under it.
 static void hold(void) {
-    if (!R.seq_held) R.seq_held = link_seq_begin(UINT32_MAX);
+    R.want_hold = true;
+    if (!R.seq_held) R.seq_held = link_seq_begin(0);
 }
 static void let_go(void) {
+    R.want_hold = false;
     if (R.seq_held) { link_seq_end(); R.seq_held = false; }
 }
 
@@ -614,12 +637,21 @@ static void let_go(void) {
 // (R.need: LOCAL at once, WAIT until R.at). once: no BUSY wait at all (the boot menu's fetch, a READ); else BUSY is
 // what link_retry.h says, one answer at a time (link_busy_next), its waits timers: the banner or the menu up to
 // max_wait_ms, a romnet session's few ms, a compaction's tries.
+// Without waiting (link_x_call): an answer not in yet is FRAME_PENDING too, the same frame looked for at the next step
+// (the caller builds s_req the same way each time; it goes out once). A BUSY's HELLO the same.
 static int frame(const rom_job_env_t *env, int port, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms,
                  uint32_t max_wait_ms, bool once) {
-    link_status_t s = link_call_ms(port, s_req, n, out, max, got, ready_ms);
-    if (s != LINK_E_BUSY || once) { memset(&R.busy, 0, sizeof R.busy); return s; }
+    link_status_t s;
+    if (!R.fr_hello) {
+        s = link_x_call(&R.x, port, s_req, n, out, max, got, ready_ms);
+        if (s == LINK_E_PENDING) return FRAME_PENDING;
+        if (s != LINK_E_BUSY || once) { memset(&R.busy, 0, sizeof R.busy); return s; }
+        R.fr_hello = true;   // which BUSY: a HELLO next (now, unless its answer takes a while)
+    }
     link_hello_t h;
-    link_status_t hs = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+    link_status_t hs = link_x_hello(&R.x, port, &h, LINK_WAIT_QUICK);
+    if (hs == LINK_E_PENDING) return FRAME_PENDING;
+    R.fr_hello = false;
     link_held_t held = hs == LINK_E_BUSY ? LINK_HELD_SESSION : hs == LINK_OK && h.phase != 0 ? LINK_HELD_MENU : LINK_HELD_NO;
     uint32_t waited = R.busy.waited, wait;
     if ((s = link_busy_next(&R.busy, held, max_wait_ms, &wait))) { memset(&R.busy, 0, sizeof R.busy); return s; }
@@ -814,9 +846,13 @@ static void upload_step(const rom_job_env_t *env) {
 // else where its upload said it landed. Two steps a copy: the LIST, the DELETE (R.pos 0, 1).
 static void rollback_step(const rom_job_env_t *env) {
     if (R.pos == 0) {
-        while (++R.j < R.k && !R.need_up[R.j]) {}
-        if (R.j >= R.k) { finish(R.err); return; }
-        R.img_i = link_list(R.ports[R.j], &s_list) ? R.landed[R.j] : rom_list_find(&s_list, R.ref);
+        if (!link_x_busy(&R.x)) {   // (the next copy: once, not again while its LIST is under way)
+            while (++R.j < R.k && !R.need_up[R.j]) {}
+            if (R.j >= R.k) { finish(R.err); return; }
+        }
+        link_status_t ls = link_x_list(&R.x, R.ports[R.j], &s_list, LINK_WAIT_LONG);
+        if (ls == LINK_E_PENDING) return;
+        R.img_i = ls ? R.landed[R.j] : rom_list_find(&s_list, R.ref);
         R.pos = 1;
         return;
     }
@@ -836,14 +872,17 @@ static void rollback_step(const rom_job_env_t *env) {
 
 // add's index: where it is in the next reported list (ports[0]'s list, read now).
 static void index_step(void) {
-    R.index = link_list(R.ports[0], &s_list) ? -1 : rom_reported_index(&s_list, rom_list_find(&s_list, R.ref));
+    link_status_t ls = link_x_list(&R.x, R.ports[0], &s_list, LINK_WAIT_LONG);
+    if (ls == LINK_E_PENDING) return;
+    R.index = ls ? -1 : rom_reported_index(&s_list, rom_list_find(&s_list, R.ref));
     finish(NULL);
 }
 
 // Boot once's last steps, the link held since the write: a fresh LIST of the board's one adapter (a once upload deletes
 // the adapter's other once images: the indices move), then RESTART into it. index: where it is in the next report.
 static void boot_list_step(void) {
-    link_status_t st = link_list(R.ports[0], &s_list);
+    link_status_t st = link_x_list(&R.x, R.ports[0], &s_list, LINK_WAIT_LONG);
+    if (st == LINK_E_PENDING) return;
     if (st) { finish(rom_job_link_word(st)); return; }
     if ((R.img_i = rom_list_find(&s_list, R.ref)) < 0) { finish(ERR_NOT_FOUND); return; }
     enter(P_BOOT_GO);
@@ -939,6 +978,7 @@ static void read_step(const rom_job_env_t *env) {
         size_t got = 0;
         int st = frame(env, R.ports[0], link_frame_read(s_req, A.ref, R.pos, (uint16_t)k), img + R.pos, k, &got,
                        LINK_WAIT_LONG, 0, true);
+        if (st == FRAME_PENDING) return;   // (its answer not in yet: the same READ looked for next step)
         if (!st && got != k) st = LINK_E_PROTOCOL;
         if (st) { finish(rom_job_link_word((link_status_t)st)); return; }
         R.crc = crc32_update(R.crc, img + R.pos, k);
@@ -1044,6 +1084,8 @@ rom_need_t rom_run_step(const rom_job_env_t *env) {
     if (!s_active) return ROM_NEED_DONE;
     if (R.need == ROM_NEED_WAIT && (int32_t)(now(env) - R.at) < 0) return ROM_NEED_WAIT;
     if (R.need == ROM_NEED_WAIT) R.need = R.phase == P_DOWNLOAD || R.phase == P_POST ? ROM_NEED_NET : ROM_NEED_LOCAL;
+    if (R.want_hold && !R.seq_held && R.need == ROM_NEED_LOCAL && !(R.seq_held = link_seq_begin(0)))
+        return R.need;   // the other core holds the link (a console's upload): nothing to the adapters until it lets go
     switch (R.phase) {
     case P_LOOK:
         if (look_step()) {
@@ -1080,6 +1122,7 @@ rom_need_t rom_run_need(uint32_t *at) {
 }
 
 bool rom_run_active(void) { return s_active; }
+bool rom_run_link_busy(void) { return s_active && link_x_busy(&R.x); }
 bool rom_run_is_fetch(void) { return s_active && R.fetch; }
 
 void rom_run_cancel(const rom_job_env_t *env) {
@@ -1102,7 +1145,8 @@ rc_job_result_t rom_run_job_result(void) {
 
 const char *rom_run_fetch_result(void) { return R.err; }
 
-// The blocking runner: every step, its waits slept through (env->sleep; none: at once).
+// The blocking runner: every step, its waits slept through (env->sleep; none: at once); an answer not in yet is looked
+// for again at once.
 static void run_to_end(const rom_job_env_t *env) {
     while (s_active) {
         uint32_t at;

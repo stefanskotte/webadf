@@ -80,6 +80,7 @@ const char *link_status_str(link_status_t s) {
     case LINK_E_UNPOWERED: return "adapter not powered";
     case LINK_E_TIMEOUT: return "no answer from the adapter";
     case LINK_E_PROTOCOL: return "garbled answer";
+    case LINK_E_PENDING: return "under way";
     }
     return "?";
 }
@@ -170,11 +171,14 @@ void link_seq_end(void) {
 #define CONSOLE_LOCK_MS 1000u
 static bool lock_call_for(bool net) { return lock_ms(get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX, !net); }
 
-// The port's 5 V, from its sense (vsense >= 0 only).
+// The port's 5 V, from its sense (vsense >= 0 only). The ADC is the lock's; never waited for: while the other core
+// holds the lock, the last reading (at first: powered, so the call itself then reads it under the lock, or waits).
+static bool s_vs_last[LINK_PORTS] = {true, true};
 static bool vsense_on(int port) {
-    if (!lock_call_for(true)) return true;   // (the ADC only: never waits for another core's sequence)   // (the other core has it: say powered, the call itself then waits or says busy)
+    if (!lock_ms(0, false)) return s_vs_last[port];
     adc_select_input(pins(port)->vsense - ADC_BASE_PIN);
     bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
+    s_vs_last[port] = on;
     link_unlock();
     return on;
 }
@@ -194,6 +198,12 @@ bool link_powered(int port) {
 }
 
 bool link_power_unsensed(int port) { return port >= 0 && port < s_b->ports && pins(port)->vsense < 0; }
+
+int link_power_state(int port) {
+    if (port < 0 || port >= s_b->ports) return 0;
+    if (pins(port)->vsense >= 0) return vsense_on(port) ? 1 : 0;
+    return s_quiet[port] < LINK_QUIET_MAX ? 1 : -1;
+}
 
 static void port_pins(int port, bool on) {
     if (on == pins_on[port]) return;
@@ -225,13 +235,25 @@ static bool wait_ready(const link_port_pins_t *q, bool level, uint32_t ms) {
 
 // A response the adapter raised READY for that nobody read (an exchange given up on after its timeout, the adapter
 // answering late) holds READY high until it is read: read it now, so the adapter starts over (link.c idle()).
-static void drain_stale(const link_port_pins_t *q, spi_inst_t *spi) {
+// The blocking calls wait here for READY to drop (200 ms at most); the non-blocking ones note it (s_drop) and look at the
+// port's next request.
+static bool s_drop[LINK_PORTS];         // an answer was read, READY not yet seen low: no request until it is ...
+static uint32_t s_drop_due[LINK_PORTS]; // ... or until this time (time_us_32), when a READY still high is a stale answer
+#define DROP_US 200000u
+static void read_dropped(int port, const link_port_pins_t *q) {
+    uint32_t t = time_us_32();
+    while (gpio_get(q->ready))   // (the adapter drops it within tens of us of the read: link.c idle())
+        if (time_us_32() - t >= 100u) { s_drop[port] = true; s_drop_due[port] = time_us_32() + DROP_US; return; }
+    s_drop[port] = false;
+}
+static void drain_stale_port(int port, const link_port_pins_t *q, spi_inst_t *spi, bool wait) {
     gpio_put(q->ncs, 0);
     spi_read_blocking(spi, 0, resp, 2);
     uint32_t len = resp[0] | resp[1] << 8;
     spi_read_blocking(spi, 0, resp + 2, len > RESP_MAX ? RESP_MAX : len);
     gpio_put(q->ncs, 1);
-    wait_ready(q, false, 200);
+    if (wait) { wait_ready(q, false, 200); s_drop[port] = false; }
+    else read_dropped(port, q);
 }
 
 // ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
@@ -244,7 +266,13 @@ static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uin
     port_pins(port, true);
     uint32_t want = lc_sck(&s_clock[port]);
     if (want != s_sck_now[port]) { spi_set_baudrate(spi, want); s_sck_now[port] = want; }
-    if (gpio_get(q->ready)) drain_stale(q, spi);
+    // The last answer's READY still dropping (a non-blocking exchange read it): wait for it, as after our own reads.
+    if (s_drop[port]) {
+        int32_t left = (int32_t)(s_drop_due[port] - time_us_32());
+        if (left > 0) wait_ready(q, false, (uint32_t)left / 1000u + 1);
+        s_drop[port] = false;
+    }
+    if (gpio_get(q->ready)) drain_stale_port(port, q, spi, true);
     // Still busy with the last one (a restart).
     if (!wait_ready(q, false, ready_ms < 3000 ? ready_ms : 3000)) return LINK_E_TIMEOUT;
     gpio_put(q->ncs, 0);
@@ -271,14 +299,63 @@ static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uin
 // ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
 // question (the watch's HELLO and LIST) so a dead adapter can't hold the caller long. A port without a 5 V sense counts
 // its timeouts in a row (s_quiet: link_powered); any answer at all (READY came) clears them.
-static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
-                                 uint32_t ready_ms) {
-    link_status_t s = exchange_locked(port, req, n, out, max, got, ready_ms);
+static void count_quiet(int port, link_status_t s) {
     if (port >= 0 && port < s_b->ports && pins(port)->vsense < 0) {
         if (s == LINK_E_TIMEOUT) { if (s_quiet[port] < 255) s_quiet[port]++; }
         else if (s != LINK_E_UNPOWERED) s_quiet[port] = 0;
     }
+}
+static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                                 uint32_t ready_ms) {
+    link_status_t s = exchange_locked(port, req, n, out, max, got, ready_ms);
+    count_quiet(port, s);
     return s;
+}
+
+// --- the exchange in flight per port (link_x_*) ---
+// Its owner (ORPHAN: given up, the adapter may still answer: read and dropped before the next request), its core, and
+// when its answer is due. An owner that never comes back for its answer frees the port STALE_GRACE_US after that.
+#define ORPHAN ((link_x_t *)1)
+#define STALE_GRACE_US 1000000u
+static link_x_t *volatile s_fly[LINK_PORTS];
+static int8_t s_fly_core[LINK_PORTS];
+static uint32_t s_fly_due[LINK_PORTS];
+static bool us_passed(uint32_t t) { return (int32_t)(time_us_32() - t) >= 0; }
+
+// Under s_lock: the port free for a new request (me: the asker's own exchange, NULL for a blocking call): no other
+// exchange in flight (an orphan's answer, come, read and dropped; past its due, let go), and READY dropped after the
+// last answer (or its wait over). False: not yet.
+static bool port_free(int port, const link_x_t *me) {
+    link_x_t *o = s_fly[port];
+    if (o == ORPHAN) {
+        const link_port_pins_t *q = pins(port);
+        if (pins_on[port] && gpio_get(q->ready)) { drain_stale_port(port, q, port_spi(port), false); s_fly[port] = NULL; }
+        else if (us_passed(s_fly_due[port])) s_fly[port] = NULL;
+        else return false;
+    } else if (o && o != me) {
+        if (!us_passed(s_fly_due[port] + STALE_GRACE_US)) return false;
+        s_fly[port] = NULL;
+    }
+    if (s_drop[port]) {
+        if (pins_on[port] && gpio_get(pins(port)->ready) && !us_passed(s_drop_due[port])) return false;
+        s_drop[port] = false;
+    }
+    return true;
+}
+
+// A blocking call's wait for its port (lock held on entry and on a true return): an exchange in flight there on the
+// other core is waited for, up to ms; one on this core can't end meanwhile: false at once.
+static bool wait_port_blocking(int port, bool net, uint32_t ms) {
+    absolute_time_t end = ms == UINT32_MAX ? at_the_end_of_time : make_timeout_time_ms(ms);
+    for (;;) {
+        if (port_free(port, NULL)) return true;
+        link_x_t *o = s_fly[port];
+        bool mine = o && o != ORPHAN && s_fly_core[port] == (int8_t)get_core_num();
+        recursive_mutex_exit(&s_lock);
+        if (mine || time_reached(end)) return false;
+        sleep_us(500);
+        if (!lock_ms(ms == UINT32_MAX ? UINT32_MAX : 1000u, !net)) return false;
+    }
 }
 
 // An UP the adapter holds for a NET POLL, taken by one and let go (link_call_drained, link_retry.h): the first POLL's
@@ -303,6 +380,8 @@ static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *ou
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
     if (!lock_call_for(req[0] == RN_LINK_CMD)) return LINK_E_BUSY_LOCAL;
+    if (!wait_port_blocking(port, req[0] == RN_LINK_CMD, get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX))
+        return LINK_E_BUSY_LOCAL;   // (the lock let go there)
     one_call_t c = {port, req, n, out, max, got, ready_ms};
     link_status_t s = link_call_drained(one_attempt, one_drain, &c, req[0] == RN_LINK_CMD);
     if (lc_result(&s_clock[port], s))
@@ -318,6 +397,130 @@ link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, si
 
 link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms) {
     return call_ms(port, req, n, out, max, got, ready_ms);
+}
+
+// --- the non-blocking exchange (adapter_link.h link_x_*) ---
+
+// The request out, if the port can take it now. LINK_OK sent (x in flight), LINK_E_PENDING not yet, else final.
+static link_status_t x_send(link_x_t *x, int port, const uint8_t *req, size_t n, uint32_t ready_ms) {
+    if (!lock_ms(0, req[0] != RN_LINK_CMD)) return LINK_E_PENDING;   // the other core's exchange or sequence
+    link_status_t s = LINK_E_PENDING;
+    if (!port_free(port, x)) goto out;
+    const link_port_pins_t *q = pins(port);
+    spi_inst_t *spi = port_spi(port);
+    if (!port_live(port)) { port_pins(port, false); lc_unpowered(&s_clock[port]); s = LINK_E_UNPOWERED; goto out; }
+    port_pins(port, true);
+    uint32_t want = lc_sck(&s_clock[port]);
+    if (want != s_sck_now[port]) { spi_set_baudrate(spi, want); s_sck_now[port] = want; }
+    if (gpio_get(q->ready)) { drain_stale_port(port, q, spi, false); goto out; }   // an answer nobody read: dropped first
+    gpio_put(q->ncs, 0);
+    spi_write_blocking(spi, req, n);
+    gpio_put(q->ncs, 1);
+    x->state = 2;
+    x->due = time_us_32() + (ready_ms > 4000000u ? 4000000u : ready_ms) * 1000u;
+    s_fly_due[port] = x->due;
+    s_fly_core[port] = (int8_t)get_core_num();
+    s_fly[port] = x;
+    s = LINK_OK;
+out:
+    link_unlock();
+    return s;
+}
+
+// The exchange's end, whichever way: the port's clock and quiet count told, x idle.
+static link_status_t x_end(link_x_t *x, link_status_t s) {
+    int port = x->port;
+    x->state = 0;
+    count_quiet(port, s);
+    if (lc_result(&s_clock[port], s))
+        printf("link %c: %u failures in a row at SCK %u kHz (last: %s): back to %u kHz for this adapter\n", 'A' + port,
+               LC_FALLBACK_AFTER, LINK_SCK_FAST / 1000u, link_status_str(s), LINK_SCK_SLOW / 1000u);
+    return s;
+}
+
+// The answer, if READY is up within spin_us: read (LINK_OK or the adapter's status), else LINK_E_PENDING, or
+// LINK_E_TIMEOUT once x->due has passed.
+static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got, uint32_t spin_us) {
+    const int port = x->port;
+    const link_port_pins_t *q = pins(port);
+    if (s_fly[port] != x) return x_end(x, LINK_E_TIMEOUT);   // (let go as stale: its owner never came back in time)
+    uint32_t t0 = time_us_32();
+    while (!gpio_get(q->ready)) {
+        if (us_passed(x->due)) {
+            if (s_fly[port] == x) s_fly[port] = NULL;   // (a late answer is a stale one: the next request drops it)
+            return x_end(x, LINK_E_TIMEOUT);
+        }
+        if (time_us_32() - t0 >= spin_us) return LINK_E_PENDING;
+    }
+    if (!lock_ms(0, false)) return LINK_E_PENDING;   // (the other core's exchange on the other port: next call)
+    spi_inst_t *spi = port_spi(port);
+    gpio_put(q->ncs, 0);
+    spi_read_blocking(spi, 0, resp, 2);
+    uint32_t len = resp[0] | resp[1] << 8;
+    bool fits = len >= 2 && len <= RESP_MAX;
+    if (!fits) len = len > RESP_MAX ? RESP_MAX : len;
+    spi_read_blocking(spi, 0, resp + 2, len);
+    gpio_put(q->ncs, 1);
+    s_fly[port] = NULL;
+    read_dropped(port, q);
+    link_status_t s = LINK_OK;
+    if (!fits) s = LINK_E_PROTOCOL;
+    else if (resp[3]) s = (link_status_t)resp[3];
+    else {
+        size_t pl = len - 2;
+        if (pl > max) pl = max;
+        if (out) memcpy(out, resp + 4, pl);
+        if (got) *got = pl;
+    }
+    link_unlock();
+    return x_end(x, s);
+}
+
+link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                          uint32_t ready_ms) {
+    if (x->state == 2) return x_await(x, out, max, got, 0);
+    if (got) *got = 0;
+    if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) { x->state = 0; return LINK_E_ARGS; }
+    if (x->state == 0) { x->state = 1; x->port = (int8_t)port; x->t0 = time_us_32(); }
+    link_status_t s = x_send(x, port, req, n, ready_ms);
+    if (s == LINK_E_PENDING) {
+        uint32_t wait = ready_ms > LINK_X_SEND_MS ? ready_ms : LINK_X_SEND_MS;
+        if (time_us_32() - x->t0 >= wait * 1000u) return x_end(x, LINK_E_TIMEOUT);   // the port never came free
+        return LINK_E_PENDING;
+    }
+    if (s != LINK_OK) return x_end(x, s);
+    return x_await(x, out, max, got, LINK_X_SPIN_US);
+}
+
+void link_x_cancel(link_x_t *x) {
+    if (x->state == 2) {
+        // (a word store: the other core only ever moves s_fly[port] from another owner, never from this one)
+        bool locked = lock_ms(0, false);
+        if (s_fly[x->port] == x) s_fly[x->port] = ORPHAN;
+        if (locked) link_unlock();
+    }
+    x->state = 0;
+}
+
+link_status_t link_x_hello(link_x_t *x, int port, link_hello_t *h, uint32_t ready_ms) {
+    uint8_t c = 0x01, b[LINK_HELLO_MAX + 1];   // one more: an answer clipped to the buffer is refused, not misread
+    size_t n = 0;
+    link_status_t s = link_x_call(x, port, &c, 1, b, sizeof b, &n, ready_ms);
+    if (s) return s;
+    if (n > LINK_HELLO_MAX || !link_parse_hello(b, n, h)) return LINK_E_PROTOCOL;
+    if (lock_ms(0, false)) {   // proto 8: the fast clock from the next exchange (not now if the other core has the lock)
+        lc_hello(&s_clock[port], h->proto);
+        link_unlock();
+    }
+    return LINK_OK;
+}
+
+link_status_t link_x_list(link_x_t *x, int port, link_list_t *l, uint32_t ready_ms) {
+    static ROM_PSRAM_COMBO("lklist") uint8_t b[LINK_LIST_MAX];   // (one core's: the network core's step machines)
+    size_t n = 0;
+    link_status_t s = link_x_call(x, port, (const uint8_t[]){0x02}, 1, b, sizeof b, &n, ready_ms);
+    if (s) return s;
+    return link_parse_list(b, n, l) ? LINK_OK : LINK_E_PROTOCOL;
 }
 
 uint32_t link_set_sck(int port, uint32_t hz) {
@@ -380,7 +583,6 @@ static link_status_t call_busy(int port, const uint8_t *req, size_t n, uint8_t *
     return call_busy_for(port, req, n, out, max, got, ready_ms, LINK_BUSY_WAIT_MS);
 }
 
-static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
 link_status_t link_hello(int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_LONG); }
@@ -400,20 +602,11 @@ link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ready_ms) {
 }
 
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ready_ms) {
-    uint8_t c = 0x02, b[3 + 17 * LINK_MAX_IMAGES];
+    uint8_t c = 0x02, b[LINK_LIST_MAX];
     size_t n;
     link_status_t s = call_ms(port, &c, 1, b, sizeof b, &n, ready_ms);
     if (s) return s;
-    if (n < 3 || n < 3 + 17u * b[0] || b[0] > LINK_MAX_IMAGES) return LINK_E_PROTOCOL;
-    l->count = b[0]; l->selected = (int8_t)b[1]; l->current = (int8_t)b[2];
-    for (int i = 0; i < l->count; i++) {
-        const uint8_t *e = b + 3 + 17 * i;
-        link_image_t *m = &l->img[i];
-        m->offset = le32(e); m->size = le32(e + 4); m->crc32 = le32(e + 8);
-        m->ver = le16(e + 12); m->rev = le16(e + 14);
-        m->kick = e[16] & 1; m->servable = e[16] & 2; m->once = e[16] & 4;
-    }
-    return LINK_OK;
+    return link_parse_list(b, n, l) ? LINK_OK : LINK_E_PROTOCOL;
 }
 
 static link_status_t one_arg(int port, uint8_t cmd, int a) {

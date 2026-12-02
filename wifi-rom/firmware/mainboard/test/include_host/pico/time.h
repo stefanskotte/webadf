@@ -3,3 +3,4 @@
 #include <stdint.h>
 extern uint32_t s_clock;
 static inline void sleep_ms(uint32_t ms) { s_clock += ms; }
+static inline void sleep_us(uint64_t us) { (void)us; }

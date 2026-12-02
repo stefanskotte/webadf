@@ -9,8 +9,10 @@
  * unpowered adapter must not be fed through its pins. (A board without the 5 V sense can't wait for it: its pins are
  * driven while it is asked, link_port_pins_t.vsense.)
  *
- * Calls block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
- * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout.
+ * The calls below block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
+ * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout. A loop that must never stop for one
+ * (the network core's step machines: the watch, jobs, the adapters' own firmware, romnet's pump) uses the non-blocking
+ * form instead, link_x_* below: the request goes out, and the answer is picked up by a later call once READY is up.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -131,6 +133,44 @@ bool link_power_unsensed(int port);
 link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
 // The same, each wait for READY bounded by ready_ms.
 link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms);
+
+// --- The non-blocking exchange: one request, its answer picked up later ---
+//
+// link_x_call sends req on port and returns: LINK_E_PENDING while the answer isn't in yet, then (a later call with the
+// same x, req, out ...) the exchange's status as link_call_ms gives it, with the answer in out. The caller calls again
+// from each pass of its loop; nothing in between is held: no lock, no wait (READY is watched LINK_X_SPIN_US right after
+// the request, where most answers come in tens of microseconds; after that, looked at once a call). ready_ms is the
+// answer's deadline from the request (LINK_E_TIMEOUT after it), checked at each call: a hung adapter costs its caller
+// nothing but the deadline's passing, an adapter compacting its store (WRITE_BEGIN: LINK_WAIT_WRITE_BEGIN) the same.
+// The request is sent from req at the first call that can send it (the port may still be finishing the last exchange,
+// READY not yet dropped, or another exchange be in flight on it: LINK_E_PENDING, the request not sent yet: req must stay
+// as it is until a status other than LINK_E_PENDING comes back); out is written only at the call that returns the
+// status. An exchange not sent within ready_ms (at least LINK_X_SEND_MS) of the first try: LINK_E_TIMEOUT.
+// The adapter's rules are kept as the blocking calls keep them (adapter link.c): one exchange at a time per port, the
+// next request only once READY has dropped after the last answer was read, an answer nobody read (READY high before a
+// request) read and dropped first. The blocking calls wait for an exchange in flight on their port (another core's), or
+// answer LINK_E_BUSY_LOCAL (the same core's: it can't end while they wait). No BUSY retry here: a step machine sorts a
+// BUSY itself (link_retry.h link_busy_next, a HELLO to tell the menu from a romnet session).
+// Worst step on a 1 MHz link: a 1 KB WRITE_DATA written (~8 ms of SPI) plus the spin; at 4 MHz ~2 ms plus the spin.
+#define LINK_X_SPIN_US 2000u
+#define LINK_X_SEND_MS 3000u
+typedef struct {
+    uint8_t state;      // 0 idle, 1 not sent yet (tried since t0), 2 sent: its answer due by due
+    int8_t port;
+    uint32_t t0, due;   // time_us_32
+} link_x_t;
+link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                          uint32_t ready_ms);
+// HELLO and LIST in that form (the parse as link_hello_ms / link_list_ms; a HELLO's proto sets the port's clock).
+link_status_t link_x_hello(link_x_t *x, int port, link_hello_t *h, uint32_t ready_ms);
+link_status_t link_x_list(link_x_t *x, int port, link_list_t *l, uint32_t ready_ms);
+// Given up (a run cancelled, the watch set aside for a job): x idle again. An exchange in flight is left to the
+// adapter: its answer, when it comes, is read and dropped before the port's next request (or its deadline passes).
+void link_x_cancel(link_x_t *x);
+static inline bool link_x_busy(const link_x_t *x) { return x->state != 0; }
+// The port's power without waiting: 1 on, 0 off; -1 for a port with no 5 V sense that has gone quiet (link_powered
+// would ask a HELLO now: ask it with link_x_hello, LINK_PROBE_MS, and take a timeout as off).
+int link_power_state(int port);
 
 // The port's SCK (link_clock.h): 1 MHz until a HELLO says proto 8, then LINK_SCK_FAST (4 MHz), back to 1 MHz for good
 // if the fast clock keeps failing. link_set_sck sets one outright (`rom linkspeed`, up to LINK_SCK_FAST_MAX: adapter

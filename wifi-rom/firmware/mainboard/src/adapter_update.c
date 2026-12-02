@@ -234,9 +234,10 @@ static int staged_ours(const au_env_t *env, const uint8_t *a, size_t got) {
 
 // The run's phases, per port (r->k): HELLO; FW_INFO (an image staged or reverted there); FW_BEGIN, FW_DATA..., FW_END
 // (and HELLO after an FW_END's 6, the job's); FW_BOOT; the new firmware's HELLO every AU_HELLO_MS.
-enum { S_HELLO, S_INFO, S_BEGIN, S_DATA, S_END, S_BOOT, S_WAIT_NEW };
+enum { S_HELLO, S_INFO, S_BEGIN, S_DATA, S_END, S_END_CHECK, S_BOOT, S_WAIT_NEW };
 
 static void unlock(const au_env_t *env, au_run_t *r) {
+    r->want_lock = false;
     if (r->locked) { env->unlock(env->ctx); r->locked = false; }
 }
 
@@ -275,6 +276,7 @@ static bool port_done(au_t *u, const au_env_t *env, au_run_t *r, const char *why
         return true;
     }
     r->phase = S_HELLO;
+    r->begun = false;
     if (++r->k < r->n) return false;
     *out = NULL;
     return true;
@@ -317,10 +319,51 @@ bool au_run_wait(const au_run_t *r, uint32_t *at) {
     return r->waiting;
 }
 
+// The job's look (au_job_begin): one port's HELLO a step. False: more to do (or its answer not in yet); true: over --
+// with the ports behind made the run's (*why untouched: go on), or none (*out the run's end: NULL all current, else why).
+static bool job_ask_step(au_t *u, const au_env_t *env, au_run_t *r, const char **out) {
+    int p = r->ask[r->ai];
+    link_hello_t h;
+    link_status_t s = env->hello(env->ctx, p, &h);
+    if (s == LINK_E_PENDING) return false;
+    bool all = r->nask > 1;   // (no port named: every adapter)
+    if (s == LINK_E_UNPOWERED && all) {
+        // no adapter on that port (a 16-bit board's other one)
+    } else if (s) {
+        r->asking = false; r->n = 0; r->k = 0;   // one that can't be asked: nothing done
+        *out = link_word(s);
+        return true;
+    } else {
+        r->ask_last = NULL;
+        char ver[FW_VERSION_MAX];
+        rec_clear(u, p);   // the job asks: what failed before is tried again
+        u->port[p].no_fw = false;
+        au_kind_t k = classify(u, p, &h, ver);
+        copy(u->port[p].ver, sizeof u->port[p].ver, ver);
+        if (k == AU_CURRENT) u->port[p].kind = AU_CURRENT;
+        else { u->port[p].tries = 0; u->port[p].retry = false; r->ports[r->n++] = p; }
+    }
+    if (++r->ai < r->nask) return false;
+    r->asking = false;
+    r->k = 0;
+    if (!r->n) { *out = r->ask_last; return true; }   // none powered or answering: why; else all current already: done
+    return false;
+}
+
 bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
+    if (r->asking) {
+        const char *out = NULL;
+        if (job_ask_step(u, env, r, &out)) { *why = out; return true; }
+        return false;
+    }
     if (r->k >= r->n) { *why = NULL; return true; }
     if (r->waiting && (int32_t)(env->now(env->ctx) - r->at) < 0) return false;
     r->waiting = false;
+    if (r->want_lock && !r->locked) {
+        if (!env->lock(env->ctx)) return false;   // the other core holds the link: next step
+        r->locked = true;
+        r->want_lock = false;
+    }
     int p = r->ports[r->k];
     au_port_t *q = &u->port[p];
     static ROM_PSRAM_COMBO("aureq") uint8_t req[LINK_UPLOAD_FRAME];   // (built before each send)
@@ -328,7 +371,8 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
     switch (r->phase) {
     case S_HELLO: {
         link_hello_t h;
-        if ((s = env->hello(env->ctx, p, &h))) return port_done(u, env, r, fail_soft(u, env, p, s), why);
+        if ((s = env->hello(env->ctx, p, &h)) == LINK_E_PENDING) return false;
+        if (s) return port_done(u, env, r, fail_soft(u, env, p, s), why);
         char ver[FW_VERSION_MAX];
         au_kind_t k = classify(u, p, &h, ver);
         copy(q->ver, sizeof q->ver, ver);
@@ -341,8 +385,7 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
         }
         bool stage = h.proto >= LINK_PROTO_STAGE;
         if (!stage && !r->forced) { q->kind = AU_DUE; return port_done(u, env, r, NULL, why); }   // no staging: the job only
-        env->lock(env->ctx);
-        r->locked = true;
+        r->want_lock = true;   // (taken at the next step's start: nothing goes before it)
         if (stage && (h.fw_staged || h.fw_reverted)) { r->phase = S_INFO; return false; }
         note(env, "adapter %c: firmware %s: uploading the new one", p, ver[0] ? ver : "(unknown)");
         r->phase = S_BEGIN;
@@ -353,6 +396,7 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
         size_t got = 0;
         req[0] = 0x17;
         s = env->call(env->ctx, p, req, 1, a, sizeof a, &got);
+        if (s == LINK_E_PENDING) return false;
         if (busy_again(env, r, &s)) return false;
         if (s == LINK_E_BUSY_MENU && !r->forced) return port_done(u, env, r, menu_retry(u, env, p), why);
         if (s) return port_done(u, env, r, fail_soft(u, env, p, s), why);
@@ -368,7 +412,8 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
         return false;
     }
     case S_BEGIN: case S_DATA: case S_END: {
-        if (r->phase == S_BEGIN && !r->busy.waited && !r->busy.session) {
+        if (r->phase == S_BEGIN && !r->begun) {
+            r->begun = true;
             q->kind = AU_UPDATING;
             set_pct(q, env, p, 0);
         }
@@ -386,6 +431,7 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
             n = 1;
         }
         s = env->call(env->ctx, p, req, n, r->phase == S_DATA ? NULL : ans, r->phase == S_DATA ? 0 : sizeof ans, &got);
+        if (s == LINK_E_PENDING) return false;
         if (busy_again(env, r, &s)) return false;
         memset(&r->busy, 0, sizeof r->busy);
         if (!s && r->phase == S_BEGIN) { r->phase = S_DATA; r->pos = 0; return false; }
@@ -398,10 +444,18 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
         }
         if (s == LINK_E_FLASH && r->phase == S_END && r->forced) {
             // FW_END's 6: either its staged marker didn't program (the image is there: HELLO's bit 3, FW_BOOT starts
-            // it) or the copy of its first sector failed (no image: a flash failure, as anywhere else)
-            link_hello_t h;
-            if (env->hello(env->ctx, p, &h) == LINK_OK && h.fw_known && h.fw_ready) s = LINK_OK;
+            // it) or the copy of its first sector failed (no image: a flash failure, as anywhere else): HELLO says
+            r->phase = S_END_CHECK;
+            return false;
         }
+        bool on;
+        const char *w = upload_end(u, env, r, p, s, &on);
+        return on ? false : port_done(u, env, r, w, why);
+    }
+    case S_END_CHECK: {
+        link_hello_t h;
+        if ((s = env->hello(env->ctx, p, &h)) == LINK_E_PENDING) return false;
+        s = s == LINK_OK && h.fw_known && h.fw_ready ? LINK_OK : LINK_E_FLASH;
         bool on;
         const char *w = upload_end(u, env, r, p, s, &on);
         return on ? false : port_done(u, env, r, w, why);
@@ -409,6 +463,7 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
     case S_BOOT: {
         req[0] = 0x16;   // FW_BOOT: answered, then the adapter restarts into the idle slot on trial
         s = env->call(env->ctx, p, req, 1, NULL, 0, NULL);
+        if (s == LINK_E_PENDING) return false;
         if (busy_again(env, r, &s)) return false;
         unlock(env, r);
         if (s == LINK_E_UNKNOWN) { q->kind = AU_NEEDS_SWD; q->no_fw = true; return port_done(u, env, r, AU_ERR_SWD, why); }
@@ -425,7 +480,9 @@ bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why) {
     case S_WAIT_NEW: {
         // The new firmware's HELLO: its first one answered makes it keep itself; then no longer on trial.
         link_hello_t h;
-        if (!env->hello(env->ctx, p, &h)) {
+        link_status_t hs = env->hello(env->ctx, p, &h);
+        if (hs == LINK_E_PENDING) return false;
+        if (!hs) {
             char v[FW_VERSION_MAX];
             if (!fw_adapter_version(h.fw, v, sizeof v)) v[0] = 0;
             if (!strcmp(v, u->target)) {
@@ -492,27 +549,14 @@ const char *au_run(au_t *u, const au_env_t *env, const int *ports, int n, bool f
 }
 
 bool au_job_begin(au_t *u, const au_env_t *env, au_run_t *r, int port, const char **why) {
-    int ports[LINK_PORTS], n = 0;
-    const char *last = "amiga off";
-    for (int p = LINK_PORTS - 1; p >= 0; p--) {   // B first
-        if (port >= 0 && p != port) continue;
-        link_hello_t h;
-        link_status_t s = env->hello(env->ctx, p, &h);
-        if (s == LINK_E_UNPOWERED && port < 0) continue;   // no adapter on that port (a 16-bit board's other one)
-        if (s) { *why = link_word(s); return false; }   // one that can't be asked: nothing done
-        last = NULL;
-        char ver[FW_VERSION_MAX];
-        rec_clear(u, p);   // the job asks: what failed before is tried again
-        u->port[p].no_fw = false;
-        au_kind_t k = classify(u, p, &h, ver);
-        copy(u->port[p].ver, sizeof u->port[p].ver, ver);
-        if (k == AU_CURRENT) { u->port[p].kind = AU_CURRENT; continue; }
-        u->port[p].tries = 0;
-        u->port[p].retry = false;
-        ports[n++] = p;
-    }
-    if (!n) { *why = last; return false; }   // none powered or answering: why; else all current already: done
-    au_run_begin(r, ports, n, true);
+    (void)env;
+    if (port >= LINK_PORTS) { *why = "adapter error"; return false; }
+    au_run_begin(r, NULL, 0, true);
+    r->asking = true;
+    r->ask_last = "amiga off";
+    for (int p = LINK_PORTS - 1; p >= 0; p--)   // B first
+        if (port < 0 || p == port) r->ask[r->nask++] = p;
+    (void)u;
     return true;
 }
 

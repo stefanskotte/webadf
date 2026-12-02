@@ -142,7 +142,7 @@ int rom_list_find(const link_list_t *l, link_ref_t r);
 // --- the run: a job or the boot menu's fetch as a step machine (one at a time) ---
 //
 // Started (rom_job_start, rom_fetch_start), then stepped (rom_run_step) from the caller's loop, each step bounded: one
-// link exchange (a frame of an upload, a HELLO, a LIST, a READ of 512 bytes, a MENU_SET piece...), one request of the
+// link exchange without waiting for its answer (adapter_link.h link_x_*: sent, then looked for at the following steps) (a frame of an upload, a HELLO, a LIST, a READ of 512 bytes, a MENU_SET piece...), one request of the
 // network (a ROM_PART_BYTES slice of the download, the copy-back's POST), or ROM_HASH_SLICE bytes hashed. A wait (the
 // banner or the boot menu answering BUSY: LINK_BUSY_WAIT_MS, LINK_BUSY_UPLOAD_MS inside an upload) is a timer, never a
 // sleep: ROM_NEED_WAIT until rom_run_need's time, one try a second, the caller's loop running meanwhile. What a step
@@ -160,6 +160,9 @@ rom_need_t rom_run_step(const rom_job_env_t *env);
 rom_need_t rom_run_need(uint32_t *at);
 bool rom_run_active(void);   // started and not over
 bool rom_run_is_fetch(void); // ... the boot menu's fetch (else a job)
+// The run's last step left an exchange in flight (link_x_*: its answer not in yet): the next step looks for it; a caller
+// stepping in a loop moves on rather than spin on it.
+bool rom_run_link_busy(void);
 void rom_run_cancel(const rom_job_env_t *env);
 rc_job_result_t rom_run_job_result(void);   // a job's, once over
 const char *rom_run_fetch_result(void);     // the fetch's (NULL: the image is in), once over
