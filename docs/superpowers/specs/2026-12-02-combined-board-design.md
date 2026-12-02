@@ -63,6 +63,15 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   counts as powered when HELLO answers), no Amiga /RST (restarts use the adapter's software trap, which needs none).
   Port B is "not fitted" in status and on the card. Before wiring, the rev B netlist is checked for those pins.
 - Rev D: both ports, VSENSE A/B on ADC GPIOs, /RST out and in. Pins chosen with the rev D layout.
+- Rev D, as built (2026-12-02, branch feat/combo-revd): one build per board, `-DWF_BOARD=pim726|revd` (default pim726,
+  WF_ROM_HOST builds only); both link tables in `src/rom_combo.c`, rev D's from the rev D schematic (feat/rev-d
+  49583e8b/1b8597fc, `verify_pins.py` ROMLINK): port A SPI0 MISO 32, nCS 33, SCK 34, MOSI 35, READY 36, RUN 37,
+  SWDIO 38, SWCLK 39; port B SPI1 MISO 40, nCS 41, SCK 42, MOSI 43, READY 44, RUN 30, SWDIO 31, SWCLK 28; VSENSE_A 45,
+  VSENSE_B 46; RST_SENSE 26, RST_DRV 27. At boot `combo_board_check`: a rev D image needs 16 MB PSRAM (SDK size
+  detection; smaller: halt, a trial reverts) and rev D's straps (RUN_A/RUN_B's 10k pull-ups read high against the
+  RP2350's pull-down); a trial image refuses to drive its pins on a rev D (its GP27 is rev D's RST_DRV). On a mismatch
+  the ROM link stays off; an OTA trial halts so it reverts. Rev D sets the flash's QE bit before PSRAM (W25Q128JV-IQ
+  ships QE=0), reads U8 IO2 (floppy +5V) at power-on, and rescues adapters over SWD (`mainboard/src/adapter_rescue.h`).
 
 ### 3. Memory
 
@@ -76,7 +85,8 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   under the quick boot rule (`g_qbx`-style ownership: only while the updater is idle or failed; an update waiting for
   it takes it back within the existing cap). A ROM job that finds it busy waits and says so in its job row. romnet's
   rings (187 KB) and the moved SRAM buffers (~90 KB) are their own PSRAM. Total on the PIM726: ~280 KB of the 426 KB
-  free. Rev D (16 MB): the ROM image gets its own buffer, no borrowing.
+  free. Rev D (16 MB): the ROM image gets its own buffer, no borrowing (`s_rom_image`, 1 MB + the WROM header, for
+  webadf#17; rom_jobs takes ROM_WROM_MAX of it until then).
 
 ### 4. Never stall the floppy
 

@@ -5,8 +5,11 @@
 #include <string.h>
 #include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
 #include "hardware/flash.h"
+#include "hardware/gpio.h"
+#include "hardware/psram.h"         // psram_get_size (rev D's PSRAM check)
 #include "hardware/sync.h"         // __dmb
 #include "pico/flash.h"
+#include "pico/platform.h"   // panic
 #include "pico/time.h"
 #include "adapter_link.h"
 #include "net_echo.h"
@@ -19,21 +22,30 @@
 #include "romnet_router.h"
 #include "transport.h"
 #include "wf_log.h"
+#if WF_BOARD_REVD
+#include "adapter_fw.h"
+#include "adapter_rescue.h"
+#include "swd_pico.h"
+#include "swd_rp2350.h"
+#endif
 
 // transport_tls.c's (no header of its own: main.c declares them the same way)
 transport_t *tls_transport(void);
 void tls_set_idle(void (*fn)(void));
 
-// ---------------------------------------------------------------- the trial's link pins (spec section 2, Ruling 7)
-// Rev B (the PIM726 on the WiFiFloppy PCB), one adapter on port A on the module's spare edge pins: READY GP17, nCS GP20,
-// SCK GP26 (SPI1 SCK), MOSI GP27 (SPI1 TX), MISO GP28 (SPI1 RX). The rev B netlist leaves GP14-17, GP20 and GP26-28
-// unconnected (wifi-floppy/hardware/wifi_floppy.kicad_sch: U1 pads 19-22, 26, 31, 32, 34 on unconnected-(...) nets; GP21
-// is the buzzer, not used here), and nothing in the floppy firmware drives them (board.c: GP0-13, 18, 19, 22; the radio
-// 23-25, 29). The PIM726 ties GP26/27/28 to GP40/41/42 through 1k on the module: those stay Hi-Z, no pulls. No RUN or
-// SWD (the combined board updates the adapter over the link: adapter_update.h; adapter_link.c never drives them), no
-// 5 V sense (the port counts as powered while the adapter answers HELLO), no Amiga /RST (restarts use the adapter's
-// software trap). Port B is not fitted.
-static const link_board_t BOARD_PIM726_ROMTRIAL = {
+// ---------------------------------------------------------------- the boards' link pins (spec section 2)
+// ONE place for both tables. The build chooses the board (CMake WF_BOARD: pim726, the default, or revd); combo_board_check
+// (main.c, at boot) refuses to drive either table on the other board.
+//
+// Rev B trial (Ruling 7): the PIM726 on the WiFiFloppy PCB, one adapter on port A on the module's spare edge pins:
+// READY GP17, nCS GP20, SCK GP26 (SPI1 SCK), MOSI GP27 (SPI1 TX), MISO GP28 (SPI1 RX). The rev B netlist leaves GP14-17,
+// GP20 and GP26-28 unconnected (wifi-floppy/hardware/wifi_floppy.kicad_sch: U1 pads 19-22, 26, 31, 32, 34 on
+// unconnected-(...) nets; GP21 is the buzzer, not used here), and nothing in the floppy firmware drives them (board.c:
+// GP0-13, 18, 19, 22; the radio 23-25, 29). The PIM726 ties GP26/27/28 to GP40/41/42 through 1k on the module: those
+// stay Hi-Z, no pulls. No RUN or SWD (the combined board updates the adapter over the link: adapter_update.h;
+// adapter_link.c never drives them), no 5 V sense (the port counts as powered while the adapter answers HELLO), no
+// Amiga /RST (restarts use the adapter's software trap). Port B is not fitted.
+static const link_board_t BOARD_PIM726_ROMTRIAL __attribute__((unused)) = {
     .ports = 1,
     .port = {
         {.spi = 1, .run = -1, .swdio = -1, .swclk = -1, .ready = 17, .miso = 28, .ncs = 20, .sck = 26, .mosi = 27,
@@ -45,6 +57,88 @@ static const link_board_t BOARD_PIM726_ROMTRIAL = {
     .reset_in = -1,
     .hiz = {40, 41, 42, -1, -1, -1},
 };
+
+// Rev D: rev C (the RP2350B on our PCB, every floppy GPIO where the PIM726 has it: board.c's BOARD_PIM726 unchanged)
+// plus the wifirom main board's two FFC ports (J10 ROM A, J11 ROM B) and the Amiga reset line (J12, Q10). From the rev D
+// schematic's sheet rom-link.kicad_sch (branch feat/rev-d, commits 49583e8b and 1b8597fc); THIS TABLE MUST MATCH the
+// rev D pin map: hardware/rev-d/verify_pins.py's ROMLINK (which checks the routed board against it, 303/303 on
+// 1b8597fc) and hardware/rev-d/README.md's "ROM link pin map" table. The layout may still swap slow lines (RUN, READY,
+// SWD, VSENSE, the reset pair): change them here, in ROMLINK and in the README together.
+//   port A: SPI0  MISO GP32 (RX)  nCS GP33  SCK GP34  MOSI GP35 (TX)  READY GP36  RUN GP37  SWDIO GP38  SWCLK GP39
+//   port B: SPI1  MISO GP40 (RX)  nCS GP41  SCK GP42  MOSI GP43 (TX)  READY GP44  RUN GP30  SWDIO GP31  SWCLK GP28
+//   VSENSE_A GP45 (ADC5), VSENSE_B GP46 (ADC6): the port's +5V halved (10k/10k)
+//   RST_DRV GP27: high turns Q10 on, which pulls the Amiga's /RST low (R60 10k holds the gate low in reset)
+//   RST_SENSE GP26: the Amiga's /RST through R61 10k
+// Every link line but RUN goes through 33R at the MCU; RUN has 10k to +3.3V (R..). No 1k module links: rev C left the
+// PIM726's GP26-28/GP40-42 pairs out, so nothing is held Hi-Z here.
+static const link_board_t BOARD_REVD = {
+    .ports = 2,
+    .port = {
+        {.spi = 0, .run = 37, .swdio = 38, .swclk = 39, .ready = 36, .miso = 32, .ncs = 33, .sck = 34, .mosi = 35,
+         .vsense = 45},
+        {.spi = 1, .run = 30, .swdio = 31, .swclk = 28, .ready = 44, .miso = 40, .ncs = 41, .sck = 42, .mosi = 43,
+         .vsense = 46},
+    },
+    .reset_out = 27,
+    .reset_in = 26,
+    .hiz = {-1, -1, -1, -1, -1, -1},
+};
+
+#if WF_BOARD_REVD
+#define COMBO_LINK_BOARD BOARD_REVD
+#define COMBO_BOARD_NAME "rev D"
+#else
+#define COMBO_LINK_BOARD BOARD_PIM726_ROMTRIAL
+#define COMBO_BOARD_NAME "rev B trial (PIM726)"
+#endif
+
+// Rev D's strap: each port's RUN has 10k to +3.3V on the board (the adapter's reset, pulled up whether or not an adapter
+// is fitted or powered). With the RP2350's own pull-down on (~50k) a rev D reads both RUN pins high; the PIM726 and
+// rev C leave those GPIOs unconnected (rev C README: GPIO30-46 unreached), so they read low. Reading is all this does:
+// no pin is driven, and both are left as inputs without pulls (the 10k does the rest on rev D).
+static bool revd_straps(void) {
+    bool high = true;
+    for (int p = 0; p < BOARD_REVD.ports; p++) {
+        const uint pin = (uint)BOARD_REVD.port[p].run;
+        gpio_init(pin);
+        gpio_set_dir(pin, GPIO_IN);
+        gpio_pull_down(pin);
+        busy_wait_us(20);   // 10k against ~50k on a few pF: settled in well under a microsecond
+        high &= gpio_get(pin);
+        gpio_disable_pulls(pin);
+    }
+    return high;
+}
+
+static bool s_board_ok;   // combo_board_check said this build's table is the board's
+
+bool combo_board_check(char *why, size_t n) {
+    if (n) why[0] = 0;
+#if WF_BOARD_REVD
+    // The 16 MB PSRAM first: this image's PSRAM sections are laid out for it (pico_override_psram_size in
+    // CMakeLists.txt), and the SDK's size detection (PICO_AUTO_DETECT_PSRAM_SIZE) puts a bus fault over whatever the
+    // part does not have, so a board whose PSRAM reads back smaller must not run this image at all.
+    extern uint32_t __psram_start__, __psram_end__;
+    const size_t need = (size_t)((uintptr_t)&__psram_end__ - (uintptr_t)&__psram_start__);
+    const size_t have = psram_get_size();
+    if (have < need) {
+        snprintf(why, n, "PSRAM reads %u KB, this rev D image needs %u KB (an 8 MB part, or none detected): not a rev D",
+                 (unsigned)(have / 1024u), (unsigned)(need / 1024u));
+        s_board_ok = false;
+        return false;
+    }
+    s_board_ok = revd_straps();
+    if (!s_board_ok) snprintf(why, n, "no rev D straps (RUN_A GP37, RUN_B GP30 read low): rev C? the ROM link stays off");
+#else
+    s_board_ok = !revd_straps();
+    if (!s_board_ok)
+        snprintf(why, n, "this is a rev D board (RUN_A GP37, RUN_B GP30 pulled up): the trial pins would drive its "
+                         "Amiga reset (GP27): the ROM link stays off; install the rev D combined firmware");
+#endif
+    return s_board_ok;
+}
+
+const char *combo_board_name(void) { return COMBO_BOARD_NAME; }
 
 // ---------------------------------------------------------------- the flash map
 // The floppy's settings sectors, each one 4 KB sector counted down from the top of the 16 MB part: -1 token, -2 config,
@@ -159,8 +253,21 @@ static void env_tick(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); }
 static void env_service(void *ctx) { env_tick(ctx); combo_pump(false); }
 static uint32_t env_now(void *ctx) { (void)ctx; return now_ms(); }
 static bool env_status_now(void *ctx) { (void)ctx; return s_b.status_now && s_b.status_now(); }
+#if WF_BOARD_REVD
+// Rev D (16 MB PSRAM): the ROM image buffer is its own, never the update stage, so an add, a Boot once or a menu fetch
+// never meets "no memory" during a board OTA or a quick boot store (spec section 3). Sized for a 1 MB ROM (webadf#17:
+// 32-bit pairs' 1 MB images) and its WROM header, though rom_jobs takes no more than ROM_WROM_MAX until #17 lands
+// (env_image gives it ROM_WROM_MAX). Only core1 uses it, inside one call (a job, a fetch): nothing else can hold it.
+#define COMBO_ROM_IMAGE_BYTES (WROM_HEADER + 1024u * 1024u)
+_Static_assert(COMBO_ROM_IMAGE_BYTES >= ROM_WROM_MAX, "the own buffer holds at least what rom_jobs needs");
+static __uninitialized_psram("romimg") uint8_t s_rom_image[COMBO_ROM_IMAGE_BYTES];   // (filled before each read)
+#endif
 static uint8_t *env_image(void *ctx, uint32_t *cap) {
     (void)ctx;
+#if WF_BOARD_REVD
+    *cap = ROM_WROM_MAX;   // (the buffer is larger: an answer is never taken past what a ROM can be today)
+    return s_rom_image;
+#endif
     uint32_t c = 0;
     uint8_t *buf = s_b.image ? s_b.image(&c) : NULL;
     if (!buf || c < ROM_WROM_MAX) return NULL;
@@ -182,10 +289,98 @@ static bool env_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
 }
 static void link_wait_tick(int port, uint32_t waited_ms) { (void)port; (void)waited_ms; env_tick(NULL); }
 
+#if WF_BOARD_REVD
+// ---------------------------------------------------------------- the adapter rescue over SWD (rev D)
+// adapter_rescue.h has the rules; this is the board's half: the port's SWD and RUN pins, its 5 V, the link held for
+// the whole of it, the SWD bit-banged on core1 (swd_pico.h; every PIO state machine stays the floppy's and the radio's),
+// and the reset afterwards. The Amiga loses its ROM while the adapter is halted and reset: the web asks the person
+// first (the rescue job), and the automatic rescue acts only on a blank adapter, which serves the Amiga nothing.
+static void rescue_tick(void *ctx) { env_tick(ctx); }
+static uint32_t rescue_now(void *ctx) { (void)ctx; return now_ms(); }
+static void rescue_progress(void *ctx, int pct) {
+    wf_logf(WF_INFO, "adapter %c rescue: %d%%", 'A' + *(const int *)ctx, pct);
+}
+
+// The adapter's RUN low for 10 ms, then let go (its 10k pulls it up): a full chip reset, which boots its flash.
+static void adapter_reset(int port) {
+    const int run = link_get_board()->port[port].run;
+    if (run < 0) return;
+    gpio_init((uint)run);
+    gpio_put((uint)run, 0);
+    gpio_set_dir((uint)run, GPIO_OUT);
+    sleep_ms(10);
+    gpio_set_dir((uint)run, GPIO_IN);
+    gpio_disable_pulls((uint)run);
+}
+
+static const char *rescue(int port, bool automatic) {
+    const link_board_t *b = link_get_board();
+    if (port < 0 || port >= b->ports) return RESCUE_ERR_NO_SWD;
+    const link_port_pins_t *q = &b->port[port];
+    if (q->swdio < 0 || q->swclk < 0 || q->run < 0 || q->vsense < 0) return RESCUE_ERR_NO_SWD;
+    if (!link_powered(port)) return RESCUE_ERR_UNPOWERED;   // (the 5 V sense: never feed an unpowered adapter)
+    link_lock(UINT32_MAX);   // nothing else on this port meanwhile (the watch, a job, romnet's pump)
+    const bool pump = s_pump_ok;
+    s_pump_ok = false;
+    static swd_pico_t pins;   // (outlives the session; core1's only)
+    static rp_t rp;
+    swd_io_t io;
+    const uint32_t t0 = now_ms();
+    swd_pico_begin(&pins, &io, (unsigned)q->swdio, (unsigned)q->swclk);
+    const char *err = NULL;
+    bool halted = false;
+    if (rp_attach(&rp, &io, rescue_tick, rescue_now, NULL)) {
+        err = rp.why ? rp.why : "no SWD answer from the adapter";
+    } else {
+        if (automatic) {
+            bool blank = false;
+            err = adapter_rescue_blank(&rp, &blank);
+            if (!err && !blank) err = RESCUE_ERR_NOT_BLANK;
+        }
+        halted = rp.halted;
+        if (!err)
+            err = adapter_rescue_install(&rp, adapter_fw, adapter_fw_len, adapter_rescue_tbyb_word, adapter_rescue_pt,
+                                         adapter_rescue_pt_len, rescue_progress, &port);
+        halted = halted || rp.halted;
+        rp_detach(&rp);
+    }
+    swd_pico_end(&pins);
+    if (halted) adapter_reset(port);   // the halted core never resumes: a reset boots what is in flash
+    s_pump_ok = pump;
+    link_unlock();
+    wf_logf(err ? WF_WARN : WF_INFO, "adapter %c rescue%s: %s (%lu ms, %lu SWD WAITs)", 'A' + port,
+            automatic ? " (blank check)" : "", err ? err : "romserve installed over SWD, the adapter reset",
+            (unsigned long)(now_ms() - t0), (unsigned long)rp.swd.waits);
+    return err;
+}
+
+static const char *env_rescue(void *ctx, int port) { (void)ctx; return rescue(port, false); }
+
+// The automatic rescue (adapter_rescue.h): a port whose 5 V is there and whose adapter has not answered one HELLO
+// since, for ADAPTER_RESCUE_SILENT_MS, once per power-on; installed only if its flash reads blank. True when it ran
+// (a status is owed: the adapter comes back).
+static rescue_gate_t s_rescue_gate[LINK_PORTS];
+static bool rescue_service(void) {
+    bool ran = false;
+    for (int p = 0; p < (int)link_get_board()->ports; p++) {
+        const rom_port_t *look = rom_host_port_look(p);
+        if (!look || link_get_board()->port[p].vsense < 0 || link_get_board()->port[p].swdio < 0) continue;
+        if (!rescue_gate_step(&s_rescue_gate[p], look->powered, look->hello_st == LINK_OK, now_ms())) continue;
+        wf_logf(WF_WARN, "adapter %c: powered and silent for %u s: a blank check over SWD", 'A' + p,
+                (unsigned)(ADAPTER_RESCUE_SILENT_MS / 1000u));
+        (void)rescue(p, true);
+        ran = true;
+    }
+    return ran;
+}
+#endif
+
 void combo_init(const combo_board_t *b) {
     s_b = *b;
     memset(&s_echo, 0, sizeof s_echo);
-    link_set_board(&BOARD_PIM726_ROMTRIAL);
+    // A board this build's table is not for (combo_board_check): no ports, so no link pin is ever driven.
+    static const link_board_t NONE = {.ports = 0, .reset_out = -1, .reset_in = -1, .hiz = {-1, -1, -1, -1, -1, -1}};
+    link_set_board(s_board_ok ? &COMBO_LINK_BOARD : &NONE);
     link_init();
     rom_host_env_t env;   // (copied by rom_host_init)
     memset(&env, 0, sizeof env);
@@ -200,12 +395,25 @@ void combo_init(const combo_board_t *b) {
     env.image_done = env_image_done;
     env.rec_read = env_rec_read;
     env.rec_write = env_rec_write;
+#if WF_BOARD_REVD
+    env.rescue = env_rescue;   // (rev D: SWD to both adapters; the trial has no SWD wires)
+    for (int p = 0; p < LINK_PORTS; p++) rescue_gate_init(&s_rescue_gate[p]);
+    // The carried image's TBYB word, found again here: the build's generated offset must be the image's (it is the
+    // one word the rescue changes).
+    {
+        uint32_t off = 0;
+        uint16_t fl = 0;
+        if (!adapter_image_type(adapter_fw, adapter_fw_len, &off, &fl) || off != adapter_rescue_tbyb_word)
+            panic("adapter rescue: adapter_fw's IMAGE_TYPE word is not at 0x%lx", (unsigned long)adapter_rescue_tbyb_word);
+    }
+#endif
     rom_host_init(&env);
     // Right at boot, before the radio: an adapter that took a staged update at this power-on keeps it on its first
     // HELLO answered (rom_host.h). At most 5 s, on core1: core0 has long been serving the floppy by now.
     const uint32_t t0 = now_ms();
     rom_host_boot_hello();
-    wf_logf(WF_INFO, "rom: link port A (trial pins), HELLO at boot %lu ms", (unsigned long)(now_ms() - t0));
+    wf_logf(WF_INFO, "rom: link %s (%u port%s), HELLO at boot %lu ms", s_board_ok ? COMBO_BOARD_NAME : "off: wrong board",
+            (unsigned)link_get_board()->ports, link_get_board()->ports == 1 ? "" : "s", (unsigned long)(now_ms() - t0));
 }
 
 // ---------------------------------------------------------------- the poll and the status report
@@ -254,6 +462,9 @@ bool combo_between_polls(void) {
     bool owe = rom_host_between_polls();
     link_set_wait_note(NULL);
     s_pump_ok = true;
+#if WF_BOARD_REVD
+    owe |= rescue_service();
+#endif
     return owe;
 }
 
