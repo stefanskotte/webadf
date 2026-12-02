@@ -18,35 +18,47 @@
 _Static_assert(LINK_LIB_PAGE_FRAME <= FRAME_MAX && LINK_LIB_PAGE_FRAME <= LINK_ADAPTER_RX_MAX, "a full LIB_PAGE must fit");
 #define RESP_MAX    1100
 
-typedef struct {
-    spi_inst_t *spi;
-    uint8_t miso, ncs, sck, mosi, ready, vsense_gpio, vsense_twin;
-} port_pins_t;
-
-// Port A: SPI0 on GP4/6/7, nCS GP5, READY GP3. Port B: SPI1 on GP12/14/15, nCS GP13, READY GP11 (main-board
-// schematic, hardware/README.md).
+// The main board: port A on SPI0 on GP4/6/7, nCS GP5, READY GP3; port B on SPI1 on GP12/14/15, nCS GP13, READY GP11;
+// RUN/SWDIO/SWCLK on GP0/1/2 and GP8/9/10 (main-board schematic, hardware/README.md).
 //
 // VSENSE_A/B are on the module's header pins 31 and 32 (main-board parts.json, A1), the Pico's GP26/ADC0 and
 // GP27/ADC1. The PIM726 is an RP2350B, whose ADC is on GP40-47 (ADC_BASE_PIN 40), not GP26-29: Pimoroni wires
 // GP26 and GP40 to header pin 31, GP27 and GP41 to pin 32 (and GP28/GP42 to pin 34), with 1k between each pair. So
-// the ADC reads VSENSE on GP40/GP41 (channels 0 and 1), and GP26/GP27 are kept Hi-Z with no pulls ("twin"): an RP2350
+// the ADC reads VSENSE on GP40/GP41 (channels 0 and 1), and GP26/GP27 are kept Hi-Z with no pulls (hiz): an RP2350
 // GPIO resets with its pull-down on, which would load the 10k/10k divider through the 1k.
 #define VSENSE_A_GPIO 40
 #define VSENSE_B_GPIO 41
 _Static_assert(ADC_BASE_PIN == 40, "the PIM726 is an RP2350B: its ADC starts at GP40");
 _Static_assert(VSENSE_A_GPIO >= ADC_BASE_PIN && VSENSE_B_GPIO < ADC_BASE_PIN + NUM_ADC_CHANNELS,
                "VSENSE must be on ADC pins");
-static const port_pins_t PORTS[LINK_PORTS] = {
-    {spi0, 4, 5, 6, 7, 3, VSENSE_A_GPIO, 26},
-    {spi1, 12, 13, 14, 15, 11, VSENSE_B_GPIO, 27},
+const link_board_t LINK_BOARD_MAINBOARD = {
+    .ports = 2,
+    .port = {
+        {.spi = 0, .run = 0, .swdio = 1, .swclk = 2, .ready = 3, .miso = 4, .ncs = 5, .sck = 6, .mosi = 7,
+         .vsense = VSENSE_A_GPIO},
+        {.spi = 1, .run = 8, .swdio = 9, .swclk = 10, .ready = 11, .miso = 12, .ncs = 13, .sck = 14, .mosi = 15,
+         .vsense = VSENSE_B_GPIO},
+    },
+    .reset_out = 20,   // high = Q1 pulls the Amiga's /RST low
+    .reset_in = 21,    // the Amiga's /RST, through 10k
+    .hiz = {26, 27, -1, -1, -1, -1},
 };
 
-#define PIN_RESET_OUT 20   // high = Q1 pulls the Amiga's /RST low
-#define PIN_RESET_IN  21   // the Amiga's /RST, through 10k
+// Until link_set_board: no ports, no reset line (never the main board's pins on another board by default).
+static const link_board_t NO_BOARD = {.ports = 0, .reset_out = -1, .reset_in = -1, .hiz = {-1, -1, -1, -1, -1, -1}};
+static const link_board_t *s_b = &NO_BOARD;
+void link_set_board(const link_board_t *b) { s_b = b; }
+const link_board_t *link_get_board(void) { return s_b; }
+
+static inline const link_port_pins_t *pins(int port) { return &s_b->port[port]; }
+static inline spi_inst_t *port_spi(int port) { return spi_get_instance(pins(port)->spi); }
 
 static bool pins_on[LINK_PORTS];
 static link_clock_t s_clock[LINK_PORTS];
 static uint32_t s_sck_now[LINK_PORTS];   // what the port's SPI was set to
+// A port without a 5 V sense: timeouts in a row (LINK_QUIET_MAX or more: quiet, asked HELLO by link_powered). Starts
+// quiet: nothing has answered yet.
+static uint8_t s_quiet[LINK_PORTS];
 // Both cores use the link (core1's console, core0's adapter watch): one exchange, or one whole upload, at a time.
 // Recursive, so a sequence (link_upload, or a caller's link_lock) can hold it across its exchanges.
 static recursive_mutex_t s_lock;
@@ -73,24 +85,38 @@ const char *link_status_str(link_status_t s) {
 
 void link_init(void) {
     recursive_mutex_init(&s_lock);
-    gpio_init(PIN_RESET_OUT);
-    gpio_put(PIN_RESET_OUT, 0);
-    gpio_set_dir(PIN_RESET_OUT, GPIO_OUT);
-    gpio_init(PIN_RESET_IN);
-    gpio_set_dir(PIN_RESET_IN, GPIO_IN);
-    adc_init();
+    if (s_b->reset_out >= 0) {
+        gpio_init(s_b->reset_out);
+        gpio_put(s_b->reset_out, 0);
+        gpio_set_dir(s_b->reset_out, GPIO_OUT);
+    }
+    if (s_b->reset_in >= 0) {
+        gpio_init(s_b->reset_in);
+        gpio_set_dir(s_b->reset_in, GPIO_IN);
+    }
+    bool adc = false;
+    for (int p = 0; p < s_b->ports; p++) adc |= pins(p)->vsense >= 0;
+    if (adc) adc_init();
+    for (int i = 0; i < LINK_HIZ_MAX && s_b->hiz[i] >= 0; i++) {
+        gpio_set_function(s_b->hiz[i], GPIO_FUNC_NULL);
+        gpio_disable_pulls(s_b->hiz[i]);
+        gpio_set_input_enabled(s_b->hiz[i], false);
+    }
     for (int p = 0; p < LINK_PORTS; p++) {
-        const port_pins_t *q = &PORTS[p];
-        adc_gpio_init(q->vsense_gpio);   // ADC function, digital input off, no pulls
-        gpio_set_function(q->vsense_twin, GPIO_FUNC_NULL);
-        gpio_disable_pulls(q->vsense_twin);
-        gpio_set_input_enabled(q->vsense_twin, false);
+        pins_on[p] = false;
+        s_quiet[p] = LINK_QUIET_MAX;
+        if (p >= s_b->ports) continue;
+        const link_port_pins_t *q = pins(p);
+        if (q->vsense >= 0) {
+            if (q->vsense < ADC_BASE_PIN || q->vsense >= ADC_BASE_PIN + NUM_ADC_CHANNELS)
+                panic("link: port %c's VSENSE GPIO %d is not an ADC pin", 'A' + p, q->vsense);
+            adc_gpio_init(q->vsense);   // ADC function, digital input off, no pulls
+        }
         gpio_init(q->ready);
         gpio_set_dir(q->ready, GPIO_IN);
         gpio_pull_down(q->ready);   // no adapter: not ready
-        const uint pins[] = {q->miso, q->sck, q->mosi, q->ncs};
-        for (int i = 0; i < 4; i++) { gpio_init(pins[i]); gpio_disable_pulls(pins[i]); }
-        pins_on[p] = false;
+        const uint pp[] = {q->miso, q->sck, q->mosi, q->ncs};
+        for (int i = 0; i < 4; i++) { gpio_init(pp[i]); gpio_disable_pulls(pp[i]); }
     }
 }
 
@@ -106,22 +132,37 @@ void link_unlock(void) { recursive_mutex_exit(&s_lock); }
 #define CONSOLE_LOCK_MS 1000u
 static bool lock_call(void) { return link_lock(get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX); }
 
-bool link_powered(int port) {
+// The port's 5 V, from its sense (vsense >= 0 only).
+static bool vsense_on(int port) {
     if (!lock_call()) return true;   // (the other core has it: say powered, the call itself then waits or says busy)
-    adc_select_input(PORTS[port].vsense_gpio - ADC_BASE_PIN);
+    adc_select_input(pins(port)->vsense - ADC_BASE_PIN);
     bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
     link_unlock();
     return on;
 }
 
+// May the port's pins be driven now: a fitted port whose 5 V is seen, or that has no sense to see it by.
+static bool port_live(int port) {
+    if (port < 0 || port >= s_b->ports) return false;
+    return pins(port)->vsense < 0 || vsense_on(port);
+}
+
+bool link_powered(int port) {
+    if (port < 0 || port >= s_b->ports) return false;
+    if (pins(port)->vsense >= 0) return vsense_on(port);
+    if (s_quiet[port] < LINK_QUIET_MAX) return true;
+    link_hello_t h;
+    return link_hello_ms(port, &h, LINK_PROBE_MS) == LINK_OK;   // (an answer clears s_quiet: call_locked)
+}
+
 static void port_pins(int port, bool on) {
     if (on == pins_on[port]) return;
-    const port_pins_t *q = &PORTS[port];
+    const link_port_pins_t *q = pins(port);
     pins_on[port] = on;
     if (on) {
         s_sck_now[port] = lc_sck(&s_clock[port]);
-        spi_init(q->spi, s_sck_now[port]);
-        spi_set_format(q->spi, 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
+        spi_init(port_spi(port), s_sck_now[port]);
+        spi_set_format(port_spi(port), 8, SPI_CPOL_1, SPI_CPHA_1, SPI_MSB_FIRST);
         gpio_set_function(q->miso, GPIO_FUNC_SPI);
         gpio_set_function(q->sck, GPIO_FUNC_SPI);
         gpio_set_function(q->mosi, GPIO_FUNC_SPI);
@@ -129,13 +170,13 @@ static void port_pins(int port, bool on) {
         gpio_put(q->ncs, 1);
         gpio_set_dir(q->ncs, GPIO_OUT);
     } else {
-        spi_deinit(q->spi);
+        spi_deinit(port_spi(port));
         const uint pins[] = {q->miso, q->sck, q->mosi, q->ncs};
         for (int i = 0; i < 4; i++) { gpio_init(pins[i]); gpio_disable_pulls(pins[i]); }
     }
 }
 
-static bool wait_ready(const port_pins_t *q, bool level, uint32_t ms) {
+static bool wait_ready(const link_port_pins_t *q, bool level, uint32_t ms) {
     absolute_time_t end = make_timeout_time_ms(ms);
     while (gpio_get(q->ready) != level)
         if (time_reached(end)) return false;
@@ -144,37 +185,38 @@ static bool wait_ready(const port_pins_t *q, bool level, uint32_t ms) {
 
 // A response the adapter raised READY for that nobody read (an exchange given up on after its timeout, the adapter
 // answering late) holds READY high until it is read: read it now, so the adapter starts over (link.c idle()).
-static void drain_stale(const port_pins_t *q) {
+static void drain_stale(const link_port_pins_t *q, spi_inst_t *spi) {
     gpio_put(q->ncs, 0);
-    spi_read_blocking(q->spi, 0, resp, 2);
+    spi_read_blocking(spi, 0, resp, 2);
     uint32_t len = resp[0] | resp[1] << 8;
-    spi_read_blocking(q->spi, 0, resp + 2, len > RESP_MAX ? RESP_MAX : len);
+    spi_read_blocking(spi, 0, resp + 2, len > RESP_MAX ? RESP_MAX : len);
     gpio_put(q->ncs, 1);
     wait_ready(q, false, 200);
 }
 
 // ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
 // question (the watch's HELLO and LIST) so a dead adapter can't hold the caller long.
-static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
-                                 uint32_t ready_ms) {
-    const port_pins_t *q = &PORTS[port];
-    if (!link_powered(port)) { port_pins(port, false); lc_unpowered(&s_clock[port]); return LINK_E_UNPOWERED; }
+static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                                     uint32_t ready_ms) {
+    const link_port_pins_t *q = pins(port);
+    spi_inst_t *spi = port_spi(port);
+    if (!port_live(port)) { port_pins(port, false); lc_unpowered(&s_clock[port]); return LINK_E_UNPOWERED; }
     port_pins(port, true);
     uint32_t want = lc_sck(&s_clock[port]);
-    if (want != s_sck_now[port]) { spi_set_baudrate(q->spi, want); s_sck_now[port] = want; }
-    if (gpio_get(q->ready)) drain_stale(q);
+    if (want != s_sck_now[port]) { spi_set_baudrate(spi, want); s_sck_now[port] = want; }
+    if (gpio_get(q->ready)) drain_stale(q, spi);
     // Still busy with the last one (a restart).
     if (!wait_ready(q, false, ready_ms < 3000 ? ready_ms : 3000)) return LINK_E_TIMEOUT;
     gpio_put(q->ncs, 0);
-    spi_write_blocking(q->spi, req, n);
+    spi_write_blocking(spi, req, n);
     gpio_put(q->ncs, 1);
     if (!wait_ready(q, true, ready_ms)) return LINK_E_TIMEOUT;  // erases and CRCs over flash take a while
     gpio_put(q->ncs, 0);
-    spi_read_blocking(q->spi, 0, resp, 2);
+    spi_read_blocking(spi, 0, resp, 2);
     uint32_t len = resp[0] | resp[1] << 8;
     bool fits = len >= 2 && len <= RESP_MAX;
     if (!fits) len = len > RESP_MAX ? RESP_MAX : len;
-    spi_read_blocking(q->spi, 0, resp + 2, len);
+    spi_read_blocking(spi, 0, resp + 2, len);
     gpio_put(q->ncs, 1);
     wait_ready(q, false, 200);
     if (!fits || resp[2] != req[0]) return LINK_E_PROTOCOL;
@@ -184,6 +226,19 @@ static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t
     if (out) memcpy(out, resp + 4, pl);
     if (got) *got = pl;
     return LINK_OK;
+}
+
+// ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
+// question (the watch's HELLO and LIST) so a dead adapter can't hold the caller long. A port without a 5 V sense counts
+// its timeouts in a row (s_quiet: link_powered); any answer at all (READY came) clears them.
+static link_status_t call_locked(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                                 uint32_t ready_ms) {
+    link_status_t s = exchange_locked(port, req, n, out, max, got, ready_ms);
+    if (port >= 0 && port < s_b->ports && pins(port)->vsense < 0) {
+        if (s == LINK_E_TIMEOUT) { if (s_quiet[port] < 255) s_quiet[port]++; }
+        else if (s != LINK_E_UNPOWERED) s_quiet[port] = 0;
+    }
+    return s;
 }
 
 // An UP the adapter holds for a NET POLL, taken by one and let go (link_call_drained, link_retry.h): the first POLL's
@@ -231,7 +286,7 @@ uint32_t link_set_sck(int port, uint32_t hz) {
     link_lock(UINT32_MAX);
     lc_override(&s_clock[port], hz);
     uint32_t want = lc_sck(&s_clock[port]), real = want;
-    if (pins_on[port]) { real = spi_set_baudrate(PORTS[port].spi, want); s_sck_now[port] = want; }
+    if (pins_on[port]) { real = spi_set_baudrate(port_spi(port), want); s_sck_now[port] = want; }
     link_unlock();
     return real;
 }
@@ -451,9 +506,10 @@ link_status_t link_upload_fetch(int port, const uint8_t *img, uint32_t size, int
 }
 
 void link_amiga_reset(uint32_t ms) {
-    gpio_put(PIN_RESET_OUT, 1);
+    if (s_b->reset_out < 0) return;
+    gpio_put(s_b->reset_out, 1);
     sleep_ms(ms);
-    gpio_put(PIN_RESET_OUT, 0);
+    gpio_put(s_b->reset_out, 0);
 }
 
-bool link_amiga_in_reset(void) { return !gpio_get(PIN_RESET_IN); }
+bool link_amiga_in_reset(void) { return s_b->reset_in >= 0 && !gpio_get(s_b->reset_in); }

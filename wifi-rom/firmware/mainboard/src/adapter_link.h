@@ -1,11 +1,13 @@
 #pragma once
 /*
  * The main board's end of the adapter link (the adapter's end: firmware/adapter/src/link.c, which documents
- * the frames and commands). One adapter per FFC port: port A on SPI0, port B on SPI1, the main board the SPI
- * master (mode 3, 1 MHz), with the adapter's READY line and the port's 5 V sense.
+ * the frames and commands). One adapter per FFC port: on the main board port A on SPI0, port B on SPI1, the board the
+ * SPI master (mode 3, 1 MHz), with the adapter's READY line and the port's 5 V sense. The pins come from the board's
+ * table (link_board_t, link_set_board): another board (the WiFiFloppy with the ROM host) has its own.
  *
  * Every link pin stays an input (Hi-Z) until the port's 5 V is seen, as the main board requires: an
- * unpowered adapter must not be fed through its pins.
+ * unpowered adapter must not be fed through its pins. (A board without the 5 V sense can't wait for it: its pins are
+ * driven while it is asked, link_port_pins_t.vsense.)
  *
  * Calls block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
  * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout.
@@ -74,6 +76,32 @@ typedef struct {
 
 #define LINK_READ_MAX 512   // READ's largest piece
 
+// The board's link pins (one table per board; GPIO numbers, -1 where the board has none). ports: how many FFC ports are
+// fitted (0..LINK_PORTS; port indices from ports on are "not fitted": never powered, every call LINK_E_UNPOWERED).
+typedef struct {
+    uint8_t spi;                        // the SPI block: 0 or 1 (its hardware pins: MISO = RX, nCS, SCK, MOSI = TX)
+    int8_t run, swdio, swclk;           // the adapter's RUN and SWD: not driven by this firmware (left as reset leaves them)
+    int8_t ready, miso, ncs, sck, mosi;
+    // The port's 5 V, halved, on an ADC GPIO; -1: no sense. A port without one counts as powered while its adapter
+    // answers (link_powered), and its pins are driven whenever it is asked (they can't wait for a 5 V nobody sees).
+    int8_t vsense;
+} link_port_pins_t;
+#define LINK_HIZ_MAX 6
+typedef struct {
+    uint8_t ports;
+    link_port_pins_t port[LINK_PORTS];
+    int8_t reset_out;                   // high pulls the Amiga's /RST low (link_amiga_reset); -1 none
+    int8_t reset_in;                    // the Amiga's /RST, read (link_amiga_in_reset); -1 none
+    // GPIOs tied to a link pin through a resistor on the module (the PIM726 pairs GP26-28 with GP40-42): held Hi-Z with
+    // no pulls (an RP2350 GPIO resets with its pull-down on, which would load the pin). -1 ends the list.
+    int8_t hiz[LINK_HIZ_MAX];
+} link_board_t;
+// The wifirom main board's (main-board schematic, hardware/README.md).
+extern const link_board_t LINK_BOARD_MAINBOARD;
+// The board's table, once, before link_init (the table must outlive the firmware: a static const).
+void link_set_board(const link_board_t *b);
+const link_board_t *link_get_board(void);
+
 // Sets up the pins and the lock: before core1 starts.
 void link_init(void);
 // Both cores use the link: every call below takes the lock for its exchange (link_upload for the whole upload).
@@ -81,8 +109,12 @@ void link_init(void);
 // link_lock(ms) waits up to ms (UINT32_MAX: forever), false if the other core kept it. Recursive.
 bool link_lock(uint32_t ms);
 void link_unlock(void);
-// True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on).
+// True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on). A port without a 5 V sense
+// (link_port_pins_t.vsense -1): true while its adapter answers (LINK_QUIET_MAX timeouts in a row make it false), and
+// when it has gone quiet, asked HELLO now (a quick one, LINK_PROBE_MS) to find out.
 bool link_powered(int port);
+#define LINK_QUIET_MAX 3
+#define LINK_PROBE_MS  100
 
 // One raw exchange: req[0..n) out, the answer's payload (after cmd and status) into out[0..max), *got bytes.
 link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
@@ -176,6 +208,7 @@ link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const lin
 typedef void (*link_wait_note_t)(int port, uint32_t waited_ms);
 void link_set_wait_note(link_wait_note_t f);
 
-// Hold the Amiga's /RST for ms (Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
+// Hold the Amiga's /RST for ms (the main board: Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
+// A board without the line (reset_out -1): nothing happens; without reset_in, never "in reset".
 void link_amiga_reset(uint32_t ms);
 bool link_amiga_in_reset(void);
