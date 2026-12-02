@@ -61,30 +61,32 @@ static const link_board_t BOARD_PIM726_ROMTRIAL __attribute__((unused)) = {
 };
 
 // Rev D: rev C (the RP2350B on our PCB, every floppy GPIO where the PIM726 has it: board.c's BOARD_PIM726 unchanged)
-// plus the wifirom main board's two FFC ports (J10 ROM A, J11 ROM B) and the Amiga reset line (J12, Q10). From the rev D
-// schematic's sheet rom-link.kicad_sch (branch feat/rev-d, commits 49583e8b and 1b8597fc); THIS TABLE MUST MATCH the
-// rev D pin map: hardware/rev-d/verify_pins.py's ROMLINK (which checks the routed board against it, 303/303 on
-// 1b8597fc) and hardware/rev-d/README.md's "ROM link pin map" table. The layout may still swap slow lines (RUN, READY,
-// SWD, VSENSE, the reset pair): change them here, in ROMLINK and in the README together.
-//   port A: SPI0  MISO GP32 (RX)  nCS GP33  SCK GP34  MOSI GP35 (TX)  READY GP36  RUN GP37  SWDIO GP38  SWCLK GP39
-//   port B: SPI1  MISO GP40 (RX)  nCS GP41  SCK GP42  MOSI GP43 (TX)  READY GP44  RUN GP30  SWDIO GP31  SWCLK GP28
+// plus the wifirom main board's two FFC ports (J10 ROM A, J11 ROM B) and the Amiga reset line (J12, Q10). THIS TABLE IS
+// THE FIRMWARE'S ONE COPY of the rev D pin map and MUST MATCH hardware/rev-d/verify_pins.py's ROMLINK (which checks the
+// routed board against it) and hardware/rev-d/README.md's "ROM link pin map" (branch feat/rev-d; the layout re-assigned
+// the slow lines in 5e578332). The layout may still swap slow lines (RUN, READY, SWD, nCS, VSENSE, the reset pair): change
+// them here, in ROMLINK and in the README together (REVD_STRAP_GPIO below follows port B's RUN by itself).
+//   port A: SPI0  MISO GP32 (RX)  SCK GP34  MOSI GP35 (TX)  nCS GP36  READY GP33  RUN GP28  SWDIO GP30  SWCLK GP31
+//   port B: SPI1  MISO GP40 (RX)  SCK GP42  MOSI GP43 (TX)  nCS GP44  READY GP41  RUN GP37  SWDIO GP38  SWCLK GP39
 //   VSENSE_A GP45 (ADC5), VSENSE_B GP46 (ADC6): the port's +5V halved (10k/10k)
 //   RST_DRV GP27: high turns Q10 on, which pulls the Amiga's /RST low (R60 10k holds the gate low in reset)
 //   RST_SENSE GP26: the Amiga's /RST through R61 10k
-// Every link line but RUN goes through 33R at the MCU; RUN has 10k to +3.3V (R..). No 1k module links: rev C left the
-// PIM726's GP26-28/GP40-42 pairs out, so nothing is held Hi-Z here.
+// Every link line but RUN goes through 33R at the MCU; RUN has 10k to +3.3V (R47, R57). No 1k module links: rev C left
+// the PIM726's GP26-28/GP40-42 pairs out, so nothing is held Hi-Z here.
 static const link_board_t BOARD_REVD = {
     .ports = 2,
     .port = {
-        {.spi = 0, .run = 37, .swdio = 38, .swclk = 39, .ready = 36, .miso = 32, .ncs = 33, .sck = 34, .mosi = 35,
+        {.spi = 0, .run = 28, .swdio = 30, .swclk = 31, .ready = 33, .miso = 32, .ncs = 36, .sck = 34, .mosi = 35,
          .vsense = 45},
-        {.spi = 1, .run = 30, .swdio = 31, .swclk = 28, .ready = 44, .miso = 40, .ncs = 41, .sck = 42, .mosi = 43,
+        {.spi = 1, .run = 37, .swdio = 38, .swclk = 39, .ready = 41, .miso = 40, .ncs = 44, .sck = 42, .mosi = 43,
          .vsense = 46},
     },
     .reset_out = 27,
     .reset_in = 26,
     .hiz = {-1, -1, -1, -1, -1, -1},
 };
+// The SPI blocks' pin rules (RX = 4k, SCK = 4k+2, TX = 4k+3; SPI0 on GPIO 32-39, SPI1 on 40-47), as verify_pins.py checks
+_Static_assert(32 % 4 == 0 && 34 % 4 == 2 && 35 % 4 == 3 && 40 % 4 == 0 && 42 % 4 == 2 && 43 % 4 == 3, "rev D SPI pins");
 
 #if WF_BOARD_REVD
 #define COMBO_LINK_BOARD BOARD_REVD
@@ -94,21 +96,25 @@ static const link_board_t BOARD_REVD = {
 #define COMBO_BOARD_NAME "rev B trial (PIM726)"
 #endif
 
-// Rev D's strap: each port's RUN has 10k to +3.3V on the board (the adapter's reset, pulled up whether or not an adapter
-// is fitted or powered). With the RP2350's own pull-down on (~50k) a rev D reads both RUN pins high; the PIM726 and
-// rev C leave those GPIOs unconnected (rev C README: GPIO30-46 unreached), so they read low. Reading is all this does:
-// no pin is driven, and both are left as inputs without pulls (the 10k does the rest on rev D).
-static bool revd_straps(void) {
-    bool high = true;
-    for (int p = 0; p < BOARD_REVD.ports; p++) {
-        const uint pin = (uint)BOARD_REVD.port[p].run;
-        gpio_init(pin);
-        gpio_set_dir(pin, GPIO_IN);
-        gpio_pull_down(pin);
-        busy_wait_us(20);   // 10k against ~50k on a few pF: settled in well under a microsecond
-        high &= gpio_get(pin);
-        gpio_disable_pulls(pin);
-    }
+// Rev D's strap: port B's RUN (GP37) has 10k to +3.3V on the board (R57: the adapter's reset, pulled up whether or not
+// an adapter is fitted or powered). With the RP2350's own pull-down on (~50k) a rev D reads it high; the PIM726 and rev C
+// don't reach GP30-39 at all (the module's edge has GP0-29 and GP40-47; rev C README: GPIO30-46 unreached), so it reads
+// low there. Port A's RUN (GP28 since the rev D layout's 5e578332) is NOT used: on the PIM726 GP28 is a header pin with
+// a 1k twin to GP42 and is the trial's own SPI1 MISO, which a fitted adapter may hold high -- a trial could read as a
+// rev D. Reading is all this does: no pin is driven, and it is left an input without pulls (the 10k does the rest).
+// (The PSRAM size is no second witness for the trial image: its build reads the board header's 8 MB, not the part, so
+// it says 8 MB on a rev D too. A rev D image does read the part: PICO_AUTO_DETECT_PSRAM_SIZE, checked first.)
+#define REVD_STRAP_GPIO 37
+_Static_assert(REVD_STRAP_GPIO >= 30 && REVD_STRAP_GPIO <= 39, "the strap must be a GPIO the PIM726 doesn't reach");
+static bool revd_strap(void) {
+    _Static_assert(REVD_STRAP_GPIO == 37, "the strap is port B's RUN: keep BOARD_REVD.port[1].run and it together");
+    const uint pin = REVD_STRAP_GPIO;
+    gpio_init(pin);
+    gpio_set_dir(pin, GPIO_IN);
+    gpio_pull_down(pin);
+    busy_wait_us(20);   // 10k against ~50k on a few pF: settled in well under a microsecond
+    bool high = gpio_get(pin);
+    gpio_disable_pulls(pin);
     return high;
 }
 
@@ -129,13 +135,13 @@ bool combo_board_check(char *why, size_t n) {
         s_board_ok = false;
         return false;
     }
-    s_board_ok = revd_straps();
-    if (!s_board_ok) snprintf(why, n, "no rev D straps (RUN_A GP37, RUN_B GP30 read low): rev C? the ROM link stays off");
+    s_board_ok = revd_strap();
+    if (!s_board_ok) snprintf(why, n, "no rev D strap (RUN_B GP37 reads low): rev C? the ROM link stays off");
 #else
-    s_board_ok = !revd_straps();
+    s_board_ok = !revd_strap();
     if (!s_board_ok)
-        snprintf(why, n, "this is a rev D board (RUN_A GP37, RUN_B GP30 pulled up): the trial pins would drive its "
-                         "Amiga reset (GP27): the ROM link stays off; install the rev D combined firmware");
+        snprintf(why, n, "this is a rev D board (RUN_B GP37 pulled up): the trial pins would drive its Amiga reset "
+                         "(GP27): the ROM link stays off; install the rev D combined firmware");
 #endif
     return s_board_ok;
 }

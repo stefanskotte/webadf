@@ -29,8 +29,8 @@ typedef struct {
 
 // core0, at boot (main.c, after PSRAM and the floppy's board_check, before core1): is this the board the build's link
 // table is for (CMake WF_BOARD)? A rev D build: the PSRAM must be the 16 MB its sections are laid out for (false, with
-// why, when it reads smaller: the caller halts, a trial is reverted), and rev D's straps must read (RUN_A/RUN_B's 10k
-// pull-ups). A trial (PIM726) build: rev D's straps must NOT read (its pins are rev D's Amiga reset). On a wrong board
+// why, when it reads smaller: the caller halts, a trial is reverted), and rev D's strap must read (RUN_B GP37's 10k
+// pull-up). A trial (PIM726) build: rev D's strap must NOT read (its pins are rev D's Amiga reset). On a wrong board
 // the ROM link stays off (no port, no pin driven) and why says so; the floppy runs.
 bool combo_board_check(char *why, size_t n);
 const char *combo_board_name(void);   // "rev D", "rev B trial (PIM726)": the build's board
