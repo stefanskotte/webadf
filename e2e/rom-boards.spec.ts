@@ -167,14 +167,17 @@ test('copy ROM: -> board is an add job; the board fetches the WROM, reports it, 
 
   // Restart now: the next poll carries a restart with that crc. The default star stays where it was.
   await strip.getByRole('button', { name: 'Restart now' }).click();
-  const restart = await pollRomJob(request, token, 1);
-  expect(restart).toMatchObject({ seq: 2, kind: 'restart', args: { crc: D.crc, size: D.size } });
+  // The add being done queued the boot menu again first (status route sendMenuAfterAdd: the new ROM's name), so the
+  // restart comes after it.
+  expect(await pollRomJob(request, token, 1)).toMatchObject({ seq: 2, kind: 'menu' });
+  const restart = await pollRomJob(request, token, 2);
+  expect(restart).toMatchObject({ seq: 3, kind: 'restart', args: { crc: D.crc, size: D.size } });
   await expect(page.getByTestId(`rom-restart-offer-${deviceId}`)).toHaveCount(0);
   const rows = page.getByTestId(`rom-card-${deviceId}`).getByTestId('rom-row');
   await expect(rows.nth(0)).toHaveAttribute('data-default', 'true');
   await expect(page.locator('[data-testid="rom-row"][data-default="true"]')).toHaveCount(1);
   // The board restarts into it: nothing in flight, so the card stops refreshing before the page closes.
-  await reportRom(request, token, romReport([A, B, C, D], { running: 3, jobAck: 2, job: { seq: 2, ok: true, error: null, index: null } }));
+  await reportRom(request, token, romReport([A, B, C, D], { running: 3, jobAck: 3, job: { seq: 3, ok: true, error: null, index: null } }));
   await expect(page.getByTestId(`rom-card-${deviceId}`).getByTestId('rom-row-doing')).toHaveCount(0, LIVE);
 });
 
