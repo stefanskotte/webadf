@@ -5,6 +5,7 @@ import { roms } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { diskStore } from '@/lib/storage';
 import { encodeWrom } from '@/lib/rom/wrom';
+import { hasRom } from '@/lib/device-kind';
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -25,7 +26,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ sha256: str
   const [dev] = await db.select({ kind: devices.kind, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   // 404 throughout: a caller learns nothing about whether the ROM exists elsewhere.
-  if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!dev || !hasRom(dev.kind)) return Response.json({ error: 'not_found' }, { status: 404 });
   // The org must hold the ROM (a roms row; deleted ROMs are hard-deleted), confirmed for the bus the board reported:
   // a guessed bus never reaches a board (the add and boot jobs refuse it; this is the last door).
   const [owned] = await db.select({ id: roms.id, bus: roms.bus, busConfirmed: roms.busConfirmed }).from(roms)

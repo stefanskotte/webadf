@@ -5,6 +5,7 @@ import { roms } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { diskStore } from '@/lib/storage';
 import { encodeWrom } from '@/lib/rom/wrom';
+import { hasRom } from '@/lib/device-kind';
 
 /** `<crc32 8 lower-case hex>-<size>`, as the boot menu's library item names a ROM (menu-config.ts buildMenuArgs). */
 const REF_RE = /^([0-9a-f]{8})-(262144|524288)$/;
@@ -32,7 +33,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ ref: string
   const [dev] = await db.select({ kind: devices.kind, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   // 404 throughout: a caller learns nothing about whether the ROM exists elsewhere.
-  if (dev?.kind !== 'rom' || dev.romState?.bus !== 16) return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!dev || !hasRom(dev.kind) || dev.romState?.bus !== 16) return Response.json({ error: 'not_found' }, { status: 404 });
   const [rom] = await db.select({ sha256: roms.sha256 }).from(roms)
     .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.bus, dev.romState.bus), eq(roms.busConfirmed, true)))
     .orderBy(roms.createdAt).limit(1);

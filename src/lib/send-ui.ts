@@ -1,5 +1,6 @@
 import type { TransferStatus } from '@/lib/transfers';
 import { SEND_FILE_MAX, SEND_QUEUE_MAX_BYTES, SEND_QUEUE_MAX_FILES } from '@/lib/send-limits';
+import type { DeviceKind } from '@/lib/device-kind';
 
 // Every word the web app says about sending to the Amiga (spec 2026-10-16 §4; plan 2026-10-17). Pure and
 // client-safe: the type import above is erased, so nothing server-side reaches the bundle.
@@ -18,8 +19,9 @@ export type SendTarget = {
   firmwareVersion: string | null; rxProto: number | null; browseOn: boolean;
   /** Transfer 2.5's writing switch (NET: volumes phase 2, writeBlock). */
   writeOn: boolean;
-  /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet): the floppy's firmware minimums are the floppy's (floppyFwAtLeast). */
-  kind: 'floppy' | 'rom';
+  /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet) | 'combo' (both, device-kind.ts): the floppy's
+   *  firmware minimums are the floppy line's (floppyFwAtLeast). */
+  kind: DeviceKind;
   /** One Amiga, two boards (amiga-link.ts): "<the other board> standing by" when this board serves a linked pair, else null. */
   linkNote?: string | null;
 };

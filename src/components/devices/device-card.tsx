@@ -21,6 +21,7 @@ import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
 import { RomAdapterFirmware, RomBoardCard, RomChipTile } from './rom-board-card';
 import { romHeaderLine } from '@/lib/rom/card-look';
+import { hasFloppy, hasRom, isRomOnly } from '@/lib/device-kind';
 import { romMainFirmwareText } from '@/lib/rom/fw-look';
 import type { RomOffer } from '@/lib/rom/fw-offer-rules';
 import type { ReleaseRef } from '@/lib/firmware-state';
@@ -89,8 +90,13 @@ export function DeviceCard(
   // A ROM board (rom boards spec, "Devices: the ROM board card"): its chip and ROM list in place of the drive pieces;
   // the alias, Board settings, the online pill and the facts are shared. Its main board updates itself (wifirom OTA):
   // its own firmware words, no Update button but for a bench org's TEST build.
-  const rom = device.kind === 'rom';
-  const romFw = rom ? romMainFirmwareText(device, firmware, romOffer) : null;
+  // A combined board (spec 2026-12-02 §6, src/lib/device-kind.ts) is a floppy with the ROM board's section added: the
+  // drive pieces AND the ROM header, adapters, boot menu and ROM list. Its firmware is the floppy's flow (an Update
+  // click) on its own line, so it gets none of the ROM main board's self-update words.
+  const romOnly = isRomOnly(device.kind);
+  const drive = hasFloppy(device.kind);
+  const rom = hasRom(device.kind);
+  const romFw = romOnly ? romMainFirmwareText(device, firmware, romOffer) : null;
   const behind = romFw ? romFw.warn : update !== null || firmware.kind === 'behind';
   const target = updateTarget ?? (firmware.kind === 'behind' ? firmware.latest : null);
   const offerUpdate = onUpdate && target && (romFw ? !romFw.busy : !update && firmware.kind === 'behind');
@@ -103,7 +109,7 @@ export function DeviceCard(
              data-state={state}>
       {/* TOP ROW: the drive tile and the info column. A column below md. */}
       <div className="flex flex-col gap-5 px-5 pb-6 pt-6 sm:px-7 sm:pt-7 md:flex-row md:items-center md:gap-8">
-        {rom ? <RomChipTile device={device} now={now} /> : <DriveFront device={device} online={online} />}
+        {romOnly ? <RomChipTile device={device} now={now} /> : <DriveFront device={device} online={online} />}
         <div className="flex min-w-0 flex-1 flex-col gap-3.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <div className="min-w-0 max-w-full">
@@ -164,7 +170,7 @@ export function DeviceCard(
                         data-testid={`device-firmware-${device.id}`}>
                     {firmwareCardText(romFw ? romFw.text : update ?? firmwareLabel(firmware))}
                   </span>
-                  <HelpTip topic={rom ? 'rom-boards' : 'boards'} className="-mt-1" />
+                  <HelpTip topic={romOnly ? 'rom-boards' : 'boards'} className="-mt-1" />
                 </span>
                 {offerUpdate && (
                   <button type="button" onClick={() => onUpdate(device.id)} data-testid={`device-update-${device.id}`}
@@ -222,14 +228,14 @@ export function DeviceCard(
 
       {/* Offline strip (spec §9.3): the card keeps every control, requests queue. Only offline cards carry
           device-last-seen. */}
-      {rom && (
+      {romOnly && (
         <>
           <RomBoardCard device={device} now={now} floppies={floppies} />
           <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />
         </>
       )}
 
-      {!rom && !online && (
+      {drive && !online && (
         <div className="mx-3 mb-3 rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }}
              data-testid={`device-offline-${device.id}`}>
           <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{device.name} is offline</p>
@@ -242,11 +248,11 @@ export function DeviceCard(
         </div>
       )}
 
-      {!rom && needsGetStarted(device) && (
+      {drive && needsGetStarted(device) && (
         <div className="mx-3 mb-3"><GetStarted deviceId={device.id} /></div>
       )}
 
-      {!rom && (<>
+      {drive && (<>
       <div className="mx-3 mb-3">
         <DriveBox device={device} state={state} next={next ?? null} preload={preload} />
       </div>
@@ -285,6 +291,10 @@ export function DeviceCard(
         )}
       </div>
       </>)}
+
+      {/* A combined board: the ROM board's section after the drives (the same component a ROM board's card uses; never
+          linked to another board, so no floppies). */}
+      {drive && rom && <RomBoardCard device={device} now={now} />}
     </article>
   );
 }

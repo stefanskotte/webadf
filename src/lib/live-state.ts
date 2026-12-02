@@ -24,7 +24,7 @@ export interface LiveStateRow {
   lastSeenAt: Date | null;
   /** A ROM board's last report (rom boards): the ROM card renders it, so a change refreshes the page. */
   romState?: RomState | null;
-  /** 'floppy' | 'rom': a ROM board has no drive chip in the header (drive-chips.ts). */
+  /** 'floppy' | 'rom' | 'combo' (device-kind.ts): a ROM board has no drive chip in the header (drive-chips.ts). */
   kind?: string;
   // Board server override (fw 1.13.0): page inputs (the device-server line), so in the fingerprint.
   serverCustom: boolean | null; serverTls: string | null;

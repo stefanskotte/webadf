@@ -19,6 +19,7 @@ import { WifiNetworksSetting } from './wifi-networks-setting';
 import { RomMenuSetting, type MenuDraft } from './rom-menu-setting';
 import { saveRomMenu } from './rom-board-actions';
 import { DEFAULT_MENU, MENU_RESET_HOLD_DEFAULT, lookOf } from '@/lib/rom/menu-config';
+import { hasFloppy, hasRom } from '@/lib/device-kind';
 import { panelHeight } from '@/lib/display-editor-geometry';
 
 /** The boot menu settings the Board settings draft starts from (defaults for a board that has none saved). */
@@ -76,8 +77,10 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
     get current() { return deleting.current ? cancelRef.current : triggerRef.current; },
   }) as RefObject<HTMLElement | null>, []);
 
-  const rom = device.kind === 'rom';
-  const attention = !rom && needsAttention(device);
+  // What the board is made of (src/lib/device-kind.ts): a combined board gets both the floppy's settings and the boot menu.
+  const drive = hasFloppy(device.kind);
+  const rom = hasRom(device.kind);
+  const attention = drive && needsAttention(device);
   const i2c = describeI2cScan(device.nfcReader, device.i2cAddrs, device.firmwareVersion);
   const bootDirty = draft !== device.bootDisk;
   const baseDirty = base !== device.driveBase;
@@ -237,7 +240,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
              )}>
         <div className="flex flex-col gap-[22px] px-6 py-5">
           {/* A ROM board has no drive, display or NFC reader: only its Wi-Fi networks and what it is (rom boards). */}
-          {!rom && (<>
+          {drive && (<>
           <div className="flex flex-col gap-2">
             <span className="flex items-center gap-1 text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
               Display
@@ -270,7 +273,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
           </>)}
           {rom && <RomMenuSetting device={device} value={menu} onChange={setMenu} busy={busy} />}
           <WifiNetworksSetting device={device} serverNow={now} busy={busy} />
-          {!rom && (
+          {drive && (
           <div className="flex flex-col gap-2">
             <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>NFC reader</span>
             <div className="flex items-center gap-3 rounded-[12px] px-3.5 py-3" style={{ background: 'var(--surface-2)' }}>

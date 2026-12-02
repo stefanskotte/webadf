@@ -8,6 +8,7 @@ import type { LiveStateRow } from '@/lib/live-state';
 // Type-only, for the same reason: drive-chips.ts is handed to a client component.
 import type { NextInfo, PreloadLine } from '@/lib/next-disk';
 import { df1LineText } from '@/lib/df1-pick';
+import { hasFloppy } from '@/lib/device-kind';
 
 /** The preload line's words (nextInfo's PreloadLine) -- one place, so the
  *  drive chip and the device card can never word a state differently. Here
@@ -156,10 +157,11 @@ export function toDriveChip(r: LiveStateRow, now: number): DriveChip {
   };
 }
 
-/** Ordered like /devices (listDevices orders by name), id as the tiebreak. A ROM board has no drive: no chip. */
+/** Ordered like /devices (listDevices orders by name), id as the tiebreak. A ROM board has no drive: no chip (a combined
+ *  board has one: hasFloppy). */
 export function driveChips(rows: readonly LiveStateRow[], now: number): DriveChip[] {
   return rows
-    .filter((r) => r.kind !== 'rom')
+    .filter((r) => hasFloppy(r.kind))
     .map((r) => toDriveChip(r, now))
     .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

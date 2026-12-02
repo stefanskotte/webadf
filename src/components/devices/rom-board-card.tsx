@@ -24,6 +24,7 @@ import {
   ADAPTERS_UPDATED_WORDS, UPDATE_ADAPTERS_TITLE, UPDATE_ADAPTERS_WORDS, adapterFirmwareLines, adapterFwUpdatable, adapterJobNews,
   type AdapterFwTone,
 } from '@/lib/rom/fw-look';
+import { hasFloppy } from '@/lib/device-kind';
 import {
   DEFAULT_MENU, MENU_KEY_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, boardKeys, isDefaultImage, keyLabel, menuKey, menuName, type RomMenuItem,
 } from '@/lib/rom/menu-config';
@@ -142,9 +143,11 @@ export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; no
 export function RomBoardCard({ device, now, floppies = [] }: { device: DeviceListItem; now: number; floppies?: { id: string; name: string }[] }) {
   const st = device.romState;
   const status = romBoardStatus(device.lastSeenAt, st, now);
+  // A combined board's card already says it is offline (the floppy's strip above): no second red strip for that.
+  const offlineSaid = !status.ok && status.reason === 'offline' && hasFloppy(device.kind);
   return (
     <div className="mx-3 mb-3 flex flex-col gap-3" data-testid={`rom-card-${device.id}`}>
-      {!status.ok && status.reason !== 'no_report' && (
+      {!status.ok && status.reason !== 'no_report' && !offlineSaid && (
         <div className="rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }} data-testid={`rom-offline-${device.id}`}>
           <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{status.words}</p>
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>

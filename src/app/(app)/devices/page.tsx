@@ -13,6 +13,8 @@ import { firmwareState, countBehind, buildRegistry } from '@/lib/firmware-state'
 import { refuseTarget } from '@/lib/firmware-update-rules';
 import { isTestBuild } from '@/lib/firmware-github-release';
 import { decideRomOffer, type RomOffer } from '@/lib/rom/fw-offer-rules';
+import { productOfDevice } from '@/lib/firmware-product';
+import { isRomOnly } from '@/lib/device-kind';
 import { isOnline } from '@/lib/device-state';
 import { readNextForDevices, nextInfo } from '@/lib/next-disk';
 import { listNextCardWriters } from '@/lib/nfc/store';
@@ -34,11 +36,11 @@ export default async function DevicesPage() {
   // The user's own skip-password preference decides whether Update asks for
   // the password; the route checks the same preference again, so this only
   // shapes the dialog.
-  // Two firmware lines (firmware-product.ts): a floppy is measured against the WiFiFloppy's releases, a ROM board
-  // against wifirom's, never the other's.
-  const [devices, releases, romReleases, writers, prefs] = await Promise.all([
+  // Three firmware lines (firmware-product.ts): a floppy is measured against the WiFiFloppy's releases, a ROM board
+  // against wifirom's, a combined board against its own (combo), never another's.
+  const [devices, releases, romReleases, comboReleases, writers, prefs] = await Promise.all([
     listDevices(orgId, { withRomBoards: true }), listReleases(orgId, 'floppy'), listReleases(orgId, 'rom'),
-    listNextCardWriters(orgId), getUserPrefs(userId),
+    listReleases(orgId, 'combo'), listNextCardWriters(orgId), getUserPrefs(userId),
   ]);
 
   const online = devices.filter((d) => isOnline(d.lastSeenAt, now)).length;
@@ -73,10 +75,13 @@ export default async function DevicesPage() {
   // of the whole release list.
   const registry = buildRegistry(releases);
   const romRegistry = buildRegistry(romReleases);
-  const regOf = (d: { kind: string }) => (d.kind === 'rom' ? romRegistry : registry);
+  const comboRegistry = buildRegistry(comboReleases);
+  const registries = { floppy: registry, rom: romRegistry, combo: comboRegistry };
+  const regOf = (d: { kind: string }) => registries[productOfDevice(d.kind)];
   const states = devices.map((d) => firmwareState(d.firmwareVersion, regOf(d)));
-  // The banner is the floppy's: a ROM board behind updates itself (src/lib/rom/fw-offer-rules.ts).
-  const floppyStates = states.filter((_, i) => devices[i].kind !== 'rom');
+  // The banner is the floppy line's (it names the WiFiFloppy's newest release): a ROM board behind updates itself
+  // (src/lib/rom/fw-offer-rules.ts), and a combined board's card offers its own line's release.
+  const floppyStates = states.filter((_, i) => productOfDevice(devices[i].kind) === 'floppy');
   const behind = countBehind(floppyStates);
   // True when any release a BEHIND device is missing is a security release --
   // not merely when the newest one is. A security release followed by an
@@ -87,14 +92,14 @@ export default async function DevicesPage() {
   // build, which only a bench org sees and only a request sends: then its card offers "Update to <test>".
   const romTarget = romRegistry.latest && isTestBuild(romRegistry.latest.notes) ? romRegistry.latest : null;
   // What the server's automatic offer will do for each ROM board (the same rule, fw-offer-rules.ts): the card says it.
-  const romOfferById: Record<string, RomOffer> = Object.fromEntries(devices.filter((d) => d.kind === 'rom')
+  const romOfferById: Record<string, RomOffer> = Object.fromEntries(devices.filter((d) => isRomOnly(d.kind))
     .map((d) => [d.id, decideRomOffer(d, romRegistry, now)]));
 
   // Computed HERE, with the same refuseTarget the batch route rejects with, so
   // the UI can never offer a checkbox for something the server would refuse.
   // A board that cannot update gets no control at all rather than a dead one.
   const selectableIds = devices.filter((d) => {
-    const target = d.kind === 'rom' ? romTarget : registry.latest;
+    const target = isRomOnly(d.kind) ? romTarget : regOf(d).latest;
     return target !== null && refuseTarget(d, target, regOf(d)) === null;
   }).map((d) => d.id);
 
@@ -124,7 +129,7 @@ export default async function DevicesPage() {
       <div className="flex flex-col gap-6 px-4 pb-10 sm:px-7">
         <PairingPanel />
         <DeviceList devices={devices} now={now} states={states}
-                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} romOfferById={romOfferById} behind={behind} security={securityPending}
+                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} comboLatest={comboRegistry.latest} romOfferById={romOfferById} behind={behind} security={securityPending}
                     nextById={nextById} sendLineById={sendLineById} transferById={transferById} uploadLineById={uploadLineById}
                     skipPassword={prefs.firmware.skipPassword} />
       </div>

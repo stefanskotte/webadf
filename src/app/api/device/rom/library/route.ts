@@ -4,6 +4,7 @@ import { devices } from '@/db/schema/devices';
 import { roms } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { menuName } from '@/lib/rom/menu-config';
+import { hasRom } from '@/lib/device-kind';
 
 /** At most this many entries a page: one LIB_PAGE frame on the adapter link holds 20. */
 const LIBRARY_PAGE_MAX = 20;
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
   const db = getDb();
   const [dev] = await db.select({ kind: devices.kind, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
-  if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!dev || !hasRom(dev.kind)) return Response.json({ error: 'not_found' }, { status: 404 });
   const empty: LibraryPage = { total: 0, items: [] };
   if (dev.romState?.bus !== 16) return Response.json(empty, { headers: { 'cache-control': 'no-store' } });
 

@@ -29,6 +29,7 @@ import {
 } from '@/lib/display-layout';
 import { DEFAULT_PREFS, type LibrarySort } from '@/lib/user-prefs-schema';
 import { isLocal, deviceTitle, linkableGameId } from '@/lib/remote-hidden';
+import { asDeviceKind, hasRom, FLOPPY_KINDS, type DeviceKind } from '@/lib/device-kind';
 
 export interface GameListItem {
   id: string; title: string; year: number | null; publisher: string | null;
@@ -555,12 +556,13 @@ export interface DeviceListItem {
   quickBootBootSha256: string | null;
   quickBootNewer: boolean;
   quickBootTiming: string | null;
-  /** 'floppy' | 'rom' (rom boards): a ROM board's card is the ROM card (rom-board-card.tsx). */
-  kind: 'floppy' | 'rom';
+  /** 'floppy' | 'rom' | 'combo' (src/lib/device-kind.ts): a ROM board's card is the ROM card (rom-board-card.tsx); a
+   *  combined board's is the floppy's card with the ROM board's section added. */
+  kind: DeviceKind;
   /** One Amiga, two boards (amiga-link.ts): the other board on this board's Amiga, and which link serves the pair. */
   sameAmigaAs: string | null;
   linkPrefer: string;
-  /** A ROM board's last report and when it came; null for a floppy board or before the first report. */
+  /** A ROM (or combined) board's last report and when it came; null for a floppy board or before the first report. */
   romState: RomState | null;
   romMenu: RomMenuConfig | null;
   romStateAt: Date | null;
@@ -583,7 +585,7 @@ export interface DeviceListItem {
  */
 /**
  * `withRomBoards`: ROM boards too (the Devices page). Every other caller lists the boards a disk can be mounted on, which a
- * ROM board is not, so they are left out by default (rom boards).
+ * ROM board is not, so they are left out by default (rom boards). A combined board has a drive: always listed.
  */
 export async function listDevices(orgId: string, { withRomBoards = false }: { withRomBoards?: boolean } = {}): Promise<DeviceListItem[]> {
   // Only the game titles are needed, and devices already carries
@@ -722,10 +724,10 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
     .leftJoin(lastGame, and(eq(lastGame.id, lastDisk.gameId), eq(lastGame.orgId, orgId)))
     .leftJoin(qbDisk, and(eq(qbDisk.id, devices.quickBootDiskId), eq(qbDisk.orgId, orgId)))
     .leftJoin(qbGame, and(eq(qbGame.id, qbDisk.gameId), eq(qbGame.orgId, orgId)))
-    .where(withRomBoards ? orgFilter(devices, orgId) : and(orgFilter(devices, orgId), eq(devices.kind, 'floppy')))
+    .where(withRomBoards ? orgFilter(devices, orgId) : and(orgFilter(devices, orgId), inArray(devices.kind, [...FLOPPY_KINDS])))
     .orderBy(devices.name);
-  // ROM boards: their recent jobs and the org's ROM: library, read only when there is one.
-  const romIds = rows.filter((r) => r.kind === 'rom').map((r) => r.id);
+  // ROM boards (and combined boards): their recent jobs and the org's ROM: library, read only when there is one.
+  const romIds = rows.filter((r) => hasRom(r.kind)).map((r) => r.id);
   const [romJobsById, romLibrary] = romIds.length
     ? await Promise.all([listRecentRomJobs(orgId, romIds), listRoms(orgId)])
     : [{} as Record<string, RomJobView[]>, [] as RomRow[]];
@@ -733,11 +735,11 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
   // not survive the server -> client props boundary as bytes).
   return rows.map((r) => ({
     ...r,
-    kind: r.kind === 'rom' ? 'rom' as const : 'floppy' as const,
-    romState: r.kind === 'rom' ? r.romState ?? null : null,
-    romMenu: r.kind === 'rom' ? r.romMenu ?? null : null,
+    kind: asDeviceKind(r.kind),
+    romState: hasRom(r.kind) ? r.romState ?? null : null,
+    romMenu: hasRom(r.kind) ? r.romMenu ?? null : null,
     romJobs: romJobsById[r.id] ?? [],
-    romLibrary: r.kind === 'rom' ? romLibrary : [],
+    romLibrary: hasRom(r.kind) ? romLibrary : [],
     displayPanel: r.displayPanel === '128x64' ? '128x64' : '128x32',
     displayLayouts: r.displayLayouts === true,
     displayNfcElement: r.displayLayouts === true && firmwareAtLeast(r.firmwareVersion, NFC_ELEMENT_FIRMWARE),

@@ -1,7 +1,7 @@
 // src/lib/files/rom-files.ts
 // What ROM: and WIFIROM: share: the org's rom boards, how a board shows its state, and what a refused job says.
 // SERVER ONLY.
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { romBoardOnline } from '@/lib/rom/board';
@@ -11,6 +11,7 @@ import type { RomState } from '@/lib/rom/state';
 import { boardKeys, menuKey, type RomMenuConfig } from '@/lib/rom/menu-config';
 import { refuse } from './driver';
 import type { FsPath } from './path';
+import { ROM_KINDS } from '@/lib/device-kind';
 
 export type RomBoard = { id: string; name: string; lastSeenAt: Date | null; romState: RomState | null; romMenu?: RomMenuConfig | null };
 
@@ -28,12 +29,12 @@ export const keyMark = (k: number) => `F${k}`;
 
 export async function listRomBoards(orgId: string): Promise<RomBoard[]> {
   return getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState, romMenu: devices.romMenu })
-    .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.kind, 'rom'))).orderBy(asc(devices.name), asc(devices.id));
+    .from(devices).where(and(eq(devices.orgId, orgId), inArray(devices.kind, [...ROM_KINDS]))).orderBy(asc(devices.name), asc(devices.id));
 }
 
 export async function findRomBoard(orgId: string, id: string): Promise<RomBoard | null> {
   const [b] = await getDb().select({ id: devices.id, name: devices.name, lastSeenAt: devices.lastSeenAt, romState: devices.romState, romMenu: devices.romMenu })
-    .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.id, id), eq(devices.kind, 'rom'))).limit(1);
+    .from(devices).where(and(eq(devices.orgId, orgId), eq(devices.id, id), inArray(devices.kind, [...ROM_KINDS]))).limit(1);
   return b ?? null;
 }
 

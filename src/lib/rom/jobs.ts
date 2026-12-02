@@ -11,6 +11,7 @@ import { adapterFwUpdatable } from './fw-look';
 import { romJobArgsSchemas } from './job-wire';
 import type { RomJobRefusal } from './job-words';
 import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
+import { hasRom } from '@/lib/device-kind';
 
 export type { RomJobKind, RomJobView } from './types';
 export type { RomJobRefusal } from './job-words';
@@ -54,7 +55,7 @@ export async function createRomJob(
     kind: devices.kind, lastSeenAt: devices.lastSeenAt, romState: devices.romState,
   }).from(devices).where(and(eq(devices.id, deviceId), eq(devices.orgId, orgId))).limit(1);
   if (!dev) return { ok: false, reason: 'not_found' };
-  if (dev.kind !== 'rom') return { ok: false, reason: 'not_rom' };
+  if (!hasRom(dev.kind)) return { ok: false, reason: 'not_rom' };   // a ROM main board or a combined board (device-kind.ts)
 
   if (!KINDS.includes(kind)) return { ok: false, reason: 'bad_args' };
   const parsed = romJobArgsSchemas[kind].safeParse(args);

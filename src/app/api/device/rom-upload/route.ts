@@ -7,6 +7,7 @@ import { decodeWrom } from '@/lib/rom/wrom';
 import { registerRom, RomRegisterError } from '@/lib/rom/library';
 import { RomLayoutError } from '@/lib/rom/layout';
 import { readCapped, ROM_BODY_MAX } from '@/lib/rom/read-capped';
+import { hasRom } from '@/lib/device-kind';
 
 const MAX_BODY = ROM_BODY_MAX;
 
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
   const db = getDb();
   const [dev] = await db.select({ kind: devices.kind, name: devices.name, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
-  if (dev?.kind !== 'rom') return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!dev || !hasRom(dev.kind)) return Response.json({ error: 'not_found' }, { status: 404 });
 
   const read = await readCapped(request, MAX_BODY);
   if (!read.ok) return read.res;
