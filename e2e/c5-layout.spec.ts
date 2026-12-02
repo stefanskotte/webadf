@@ -319,7 +319,7 @@ test('Help: topics in four groups, the one arrived at marked current, each artic
   await expect(page.getByTestId('help-nav-toggle')).toBeHidden();   // the phone summary is not drawn from lg
 });
 
-test('Help: the filter keeps only matching topics, says how many, and Escape brings all 24 back', async ({ page }) => {
+test('Help: the filter keeps only matching topics, says how many, and Escape brings all 31 back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signUpFresh(page);
   await page.goto('/help');
@@ -327,23 +327,23 @@ test('Help: the filter keeps only matching topics, says how many, and Escape bri
   await hydrated(page, 'help-filter', 'onChange');
   await filter.fill('d');
   await expect(page.getByTestId('help-filter-count')).toHaveText('');
-  await expect(articles(page)).toHaveCount(24);
+  await expect(articles(page)).toHaveCount(31);
   // filterHelpTopics('drive') is second-drive, orig-drive, boards, network, send (pinned in src/lib/help/match.test.ts).
   await filter.fill('drive');
-  await expect(page.getByTestId('help-filter-count')).toHaveText('5 of 24 topics');
+  await expect(page.getByTestId('help-filter-count')).toHaveText('5 of 31 topics');
   await expect(articles(page)).toHaveCount(5);
   await expect(page.getByTestId('help-section-library')).toBeHidden();
   await expect(page.getByTestId('help-group-disks')).toHaveCount(0);
   await expect(page.getByTestId('help-nav').getByRole('link')).toHaveCount(5);
   await filter.fill('zzqx');
-  await expect(page.getByTestId('help-filter-empty')).toHaveText('No topic matches “zzqx”. Clear the search to see all 24.');
+  await expect(page.getByTestId('help-filter-empty')).toHaveText('No topic matches “zzqx”. Clear the search to see all 31.');
   await expect(articles(page)).toHaveCount(0);
-  await expect(page.getByTestId('help-filter-count')).toHaveText('0 of 24 topics');
+  await expect(page.getByTestId('help-filter-count')).toHaveText('0 of 31 topics');
   await expect(page.getByTestId('help-group-server')).toBeVisible();
   await expect(page.getByTestId('help-nav').getByRole('link')).toHaveCount(0);
   await filter.press('Escape');
   await expect(filter).toHaveValue('');
-  await expect(articles(page)).toHaveCount(24);
+  await expect(articles(page)).toHaveCount(31);
   await expect(page.getByTestId('help-filter-empty')).toHaveCount(0);
 });
 
@@ -353,12 +353,12 @@ test('Help at 390 px: the filter and a closed Topics disclosure sit above the ar
   await page.goto('/help');
   await hydrated(page, 'help-filter', 'onChange');
   const toggle = page.getByTestId('help-nav-toggle');
-  await expect(toggle).toHaveText('Topics · 24');
+  await expect(toggle).toHaveText('Topics · 31');
   await expect(page.getByTestId('help-nav')).toBeHidden();
   await toggle.click();
   await expect(page.getByTestId('help-nav')).toBeVisible();
   await page.getByTestId('help-filter').fill('drive');
-  await expect(toggle).toHaveText('Topics · 5 of 24');
+  await expect(toggle).toHaveText('Topics · 5 of 31');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
@@ -692,7 +692,7 @@ test('at 390 px: Settings stacks with no list, Help folds its topics, Search has
   await noSideways();
 
   await page.goto('/help');
-  await expect(page.getByTestId('help-nav-toggle')).toHaveText('Topics · 24');
+  await expect(page.getByTestId('help-nav-toggle')).toHaveText('Topics · 31');
   await noSideways();
 
   await hydrated(page, 'search-open');
