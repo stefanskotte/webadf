@@ -252,3 +252,32 @@ describe('recordStatus i2c (boot scan, fw 1.17.0)', () => {
     expect(patches[0]).not.toHaveProperty('i2cAddrs');
   });
 });
+
+// Combined board (spec 2026-12-02 §6, Ruling 3): the kind moves floppy <-> combo from the report, in the one UPDATE,
+// as a CASE on the row's own value that never touches a 'rom' row.
+describe('recordStatus kind (combined board)', () => {
+  const params = (v: unknown) => dialect.sqlToQuery(v as SQL).params;
+
+  it('a report saying "combo" sets the kind, except on a rom row', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo' });
+    const k = patches[0].kind;
+    expect(render(k)).toMatch(/^case when "devices"\."kind" in \('floppy', 'combo'\) then \$1 else "devices"\."kind" end$/);
+    expect(params(k)).toEqual(['combo']);
+  });
+
+  it('a report saying "floppy" moves a combo row back the same way', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'floppy' });
+    expect(params(patches[0].kind)).toEqual(['floppy']);
+    expect(render(patches[0].kind)).toContain(`in ('floppy', 'combo')`);
+  });
+
+  it('a report naming its firmware without a kind is plain floppy firmware: a combo row goes back to floppy', async () => {
+    await recordStatus('dev-1', { ...base });
+    expect(render(patches[0].kind)).toBe(`case when "devices"."kind" = 'combo' then 'floppy' else "devices"."kind" end`);
+  });
+
+  it('a heartbeat with neither firmware nor kind leaves the kind alone', async () => {
+    await recordStatus('dev-1', { mountedSha256: null });
+    expect('kind' in patches[0]).toBe(false);
+  });
+});

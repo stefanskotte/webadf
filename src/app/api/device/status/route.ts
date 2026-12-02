@@ -11,6 +11,7 @@ import { recordRomState } from '@/lib/rom/board';
 import { sendMenuAfterAdd } from '@/lib/rom/menu';
 import { offerRomFirmware } from '@/lib/rom/fw-offer';
 import { WIFI_HEX_RE, WIFI_NETS_MAX } from '@/lib/wifi-networks';
+import { hasRom, isRomOnly } from '@/lib/device-kind';
 
 export const maxDuration = 60;
 
@@ -117,9 +118,13 @@ const statusBody = z.object({
     present: z.boolean(),
     active: z.boolean(),
   }).optional().catch(undefined),
-  // ROM board report (src/lib/rom/state.ts): only kept for a kind='rom' device. Dropped whole when malformed -- the
-  // telemetry rule above.
+  // ROM board report (src/lib/rom/state.ts): only kept for a device that hosts ROMs (kind 'rom' or 'combo',
+  // device-kind.ts). Dropped whole when malformed -- the telemetry rule above.
   rom: romStateSchema.optional().catch(undefined),
+  // Combined board (spec 2026-12-02 §6, Ruling 3): the floppy firmware built with the ROM host says "combo" in every
+  // report that names its firmware; recordStatus moves a floppy row to combo and back (kindPatch), never a 'rom' row.
+  // Dropped, never rejected, when it is anything else -- the telemetry rule above.
+  kind: z.enum(['floppy', 'combo']).optional().catch(undefined),
   error: z.string().max(500).nullable().optional(),
   psramFree: z.number().int().nonnegative().nullable().optional(),
   // Real WiFi RSSI ranges roughly -100..0 dBm, but a marginal link can report
@@ -205,19 +210,24 @@ export async function POST(request: Request) {
     server: parsed.data.server,
     wifi: parsed.data.wifi,
     origDrive: parsed.data.origDrive,
+    kind: parsed.data.kind,
   });
 
-  // The kind comes back from recordStatus's own write: a floppy's report costs no further query. A floppy board's rom
-  // field is ignored: only a board registered as 'rom' has ROM state.
-  if (recorded?.kind === 'rom') {
+  // The kind comes back from recordStatus's own write (after this report's own kind move): a floppy's report costs no
+  // further query. A floppy board's rom field is ignored: only a board that hosts ROMs (a 'rom' main board or a
+  // 'combo' board) has ROM state.
+  if (recorded && hasRom(recorded.kind)) {
     if (parsed.data.rom) {
       const { addDone } = await recordRomState(device.deviceId, parsed.data.rom);
       // An add is done: send the boot menu again so the new ROM's name reaches the Amiga (best effort).
       if (addDone) await sendMenuAfterAdd(device.deviceId).catch(() => undefined);
     }
-    // A ROM board that can update is offered the newest wifirom release by itself (fw-offer-rules.ts), after this
+  }
+  if (recorded && isRomOnly(recorded.kind)) {
+    // A ROM main board that can update is offered the newest wifirom release by itself (fw-offer-rules.ts), after this
     // report is recorded so the rule reads what it just said (its version, a failure). Best effort: a failed offer
-    // must not cost the report, and the next report decides again.
+    // must not cost the report, and the next report decides again. Never a combined board: its firmware is the combo
+    // line, updated the floppy's way (an Update click), and wifirom's image would not boot on it.
     await offerRomFirmware(device.deviceId).catch(() => undefined);
   }
 

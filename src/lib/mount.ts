@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
@@ -397,6 +397,9 @@ export async function recordStatus(
     wifi?: { nets: string[]; cur: number; ack: number; res: string | null; setup: number };
     /** Original drive (rev C, 2026-11-19): sent only by a board with the expander -- its presence means capable. */
     origDrive?: { mode: OrigDriveMode; version: number; present: boolean; active: boolean };
+    /** What the running build is (combined board spec 2026-12-02 §6, Ruling 3): 'combo' from the floppy firmware built
+     *  with the ROM host. Plain floppy firmware sends nothing. See kindPatch. */
+    kind?: 'floppy' | 'combo';
   },
 ): Promise<{ kind: string } | null> {
   const db = getDb();
@@ -420,6 +423,8 @@ export async function recordStatus(
     patch.lastErrorAt = s.error ? new Date() : null;
   }
   if (s.version !== undefined) patch.mountedVersion = s.version;
+  const kind = kindPatch(s);
+  if (kind) patch.kind = kind;
   // Absent leaves the column alone; an explicit null clears it. Same rule as
   // every other optional field here -- a partial report must never wipe a
   // value a fuller one established.
@@ -675,6 +680,20 @@ export async function recordStatus(
   // to its ROM follow-ups and a floppy's nowhere. Null when the row is gone.
   const [row] = await db.update(devices).set(patch).where(eq(devices.id, deviceId)).returning({ kind: devices.kind });
   return row ?? null;
+}
+
+/**
+ * A board paired as a floppy that boots the combined firmware becomes a combined board, and back when plain floppy
+ * firmware returns (spec 2026-12-02 §6, Ruling 3): no re-pairing, its disks and settings kept. The kind is build-bound,
+ * like trackMaxBytes: a report that names its firmware without a kind comes from a build that is not combined (plain
+ * floppy firmware never sends one), so a 'combo' row goes back to 'floppy'. A 'rom' row (the wifirom main board) is
+ * never moved either way: it registered as one and its firmware is another line. Column-relative, so it is decided
+ * against the row's own value under the update's lock (no read first). Exported for the tests.
+ */
+export function kindPatch(s: { kind?: 'floppy' | 'combo'; firmwareVersion?: string | null }): SQL | null {
+  if (s.kind !== undefined) return sql`case when ${devices.kind} in ('floppy', 'combo') then ${s.kind} else ${devices.kind} end`;
+  if (s.firmwareVersion !== undefined) return sql`case when ${devices.kind} = 'combo' then 'floppy' else ${devices.kind} end`;
+  return null;
 }
 
 /**

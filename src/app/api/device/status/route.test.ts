@@ -18,6 +18,7 @@ type RecordStatusArg = {
   lastBoot?: unknown; nfcFail?: string; upKey?: string;
   wifi?: { nets: string[]; cur: number; ack: number; res: string | null; setup: number };
   origDrive?: { mode: string; version: number; present: boolean; active: boolean };
+  kind?: 'floppy' | 'combo';
 };
 // recordStatus returns the device's kind from its own write (a floppy's report needs no further query).
 const recordStatus = vi.fn<(deviceId: string, s: RecordStatusArg) => Promise<{ kind: string } | null>>(
@@ -372,5 +373,52 @@ describe('POST /api/device/status -- the automatic main board offer', () => {
     const { POST } = await import('./route');
     expect((await POST(post({ mountedSha256: null, rom }))).status).toBe(204);
     expect(offerRomFirmware).not.toHaveBeenCalled();
+  });
+});
+
+// Combined board (spec 2026-12-02 §6, Ruling 3): the report's top-level kind goes to recordStatus (which moves the row
+// floppy <-> combo); a combo board's rom object is kept like a ROM board's, but it is never offered wifirom firmware.
+describe('POST /api/device/status -- combined board kind', () => {
+  const rom = { bus: 16, adapters: ['ok'], free: 0, running: 0, default: 0, images: [], jobAck: 0, job: null };
+
+  it('passes kind "combo" through to recordStatus', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'combo' });
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, firmwareVersion: '1.0.0+g1', kind: 'combo' }))).status).toBe(204);
+    expect(recordStatus.mock.calls[0]![1].kind).toBe('combo');
+  });
+
+  it('passes kind "floppy" through too', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'floppy' });
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, kind: 'floppy' }))).status).toBe(204);
+    expect(recordStatus.mock.calls[0]![1].kind).toBe('floppy');
+  });
+
+  it('an absent kind reaches recordStatus as undefined', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'floppy' });
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null }))).status).toBe(204);
+    expect(recordStatus.mock.calls[0]![1].kind).toBeUndefined();
+  });
+
+  it('drops kind "rom" (a board never claims to be a ROM main board here) or garbage, never a 400', async () => {
+    const { POST } = await import('./route');
+    for (const kind of ['rom', 'toaster', 7]) {
+      recordStatus.mockResolvedValueOnce({ kind: 'floppy' });
+      expect((await POST(post({ mountedSha256: null, kind }))).status).toBe(204);
+    }
+    expect(recordStatus).toHaveBeenCalledTimes(3);
+    for (const c of recordStatus.mock.calls) expect(c[1].kind).toBeUndefined();
+  });
+
+  it('a combo board report keeps its rom object, and is not offered wifirom firmware', async () => {
+    recordStatus.mockResolvedValueOnce({ kind: 'combo' });
+    const { POST } = await import('./route');
+    expect((await POST(post({ mountedSha256: null, firmwareVersion: '1.0.0+g1', updateProtocol: 1, kind: 'combo', rom }))).status).toBe(204);
+    expect(recordRomState).toHaveBeenCalledTimes(1);
+    expect(recordRomState.mock.calls[0]![0]).toBe('dev-1');
+    expect(offerRomFirmware).not.toHaveBeenCalled();
+    expect(getDbCalls).not.toHaveBeenCalled();
   });
 });

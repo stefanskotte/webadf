@@ -7,6 +7,7 @@ import { getDb } from '@/db';
 import { devices, pairingCodes } from '@/db/schema/devices';
 import { mintDeviceToken } from '@/lib/device-token';
 import { nameForNewBoard } from '@/lib/device-name';
+import { DEVICE_KINDS } from '@/lib/device-kind';
 
 // Device plane: deliberately unauthenticated. The device has no bearer token
 // yet -- the pairing code it presents here IS the credential for this one
@@ -21,8 +22,9 @@ const registerBody = z.object({
   firmwareVersion: firmwareVersionSchema,
   updateProtocol: updateProtocolSchema.optional(),
   macAddress: z.string().regex(MAC_RE),
-  // ROM boards say so once, here; absent means a floppy board (the column default).
-  kind: z.enum(['floppy', 'rom']).optional(),
+  // ROM boards say so once, here; absent means a floppy board (the column default). A combined board (the floppy
+  // firmware built with the ROM host, spec 2026-12-02 §6) says 'combo'; its status reports keep it current after that.
+  kind: z.enum(DEVICE_KINDS).optional(),
 });
 
 async function readJsonBody(request: Request): Promise<unknown | null> {

@@ -314,7 +314,8 @@ export const devices = pgTable('devices', {
   upKey: text('up_key'),
 
   // --- ROM boards (Kickstart ROM adapter, migration 0062; src/lib/rom/) ---
-  /** 'floppy' | 'rom': set once at registration from "kind":"rom". */
+  /** 'floppy' | 'rom' | 'combo' (src/lib/device-kind.ts): set at registration from "kind"; a floppy row moves to
+   *  'combo' and back from its status reports (mount.ts kindPatch, migration 0068), a 'rom' row never moves. */
   kind: text('kind').notNull().default('floppy'),
   /**
    * One Amiga, two boards (romnet spec phase 5): the other board on the same Amiga (a WiFiFloppy and a wifirom), set
