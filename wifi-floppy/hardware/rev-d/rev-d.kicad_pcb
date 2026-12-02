@@ -7572,7 +7572,7 @@
 				)
 			)
 		)
-		(property "Value" "1.1A"
+		(property "Value" "1.5A"
 			(at 0 1.83 180)
 			(layer "F.Fab")
 			(uuid "b53dfb14-9e6c-4470-9cff-55ef1aa99ba5")
@@ -7594,7 +7594,7 @@
 				)
 			)
 		)
-		(property "Description" "Resettable fuse 1.1 A hold, 2.2 A trip, 16 V, 1206 (RUILON SMD1206P110TF/16)"
+		(property "Description" "Resettable fuse 1.5 A hold, 3.0 A trip, 16 V, 1206 (LUTE 1206L150/16NR)"
 			(at 0 0 180)
 			(layer "F.Fab")
 			(hide yes)
@@ -7617,7 +7617,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C46970781"
+		(property "LCSC" "C22379952"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
