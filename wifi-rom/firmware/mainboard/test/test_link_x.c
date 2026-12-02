@@ -34,13 +34,15 @@ static int handled_seq;         // every handled command's ordinal (the answer c
 // The next command of this byte: deferred (RN_LINK_CMD) or slow, for this long.
 static int slow_cmd = -1;
 static uint64_t slow_us;
-static bool mislabel;           // a faulty adapter: every answer under command 0x02
+static uint8_t mislabel;        // a faulty adapter: every answer under this command byte (0: off)
+static uint8_t corrupt_next;    // the next answer's command byte XORed with this (a bit error on the wire), once
 
 static void respond_to(uint8_t cmd) {
     uint32_t len = 2 + 2;   // cmd, status, payload: [cmd again, ordinal]
     tx[0] = (uint8_t)len;
     tx[1] = 0;
-    tx[2] = mislabel ? 0x02 : cmd;
+    tx[2] = mislabel ? mislabel : cmd ^ corrupt_next;
+    corrupt_next = 0;
     tx[3] = 0;
     tx[4] = cmd;
     tx[5] = (uint8_t)handled_seq;
@@ -101,7 +103,8 @@ void fk_spi_read(uint8_t *b, size_t n) {
 
 static void reset_adapter(void) {
     memset(executed, 0, sizeof executed);
-    rx_n = 0; ready = false; ncs = true; responding = deferred = busy = mislabel = false; slow_cmd = -1;
+    rx_n = 0; ready = false; ncs = true; responding = deferred = busy = false; mislabel = corrupt_next = 0;
+    slow_cmd = -1;
 }
 
 // ---- driving link_x_call as a step machine would: one call a pass, 1 ms between passes.
@@ -116,8 +119,8 @@ static link_status_t run(link_x_t *x, const uint8_t *req, size_t n, uint8_t *out
     return LINK_E_PENDING;
 }
 
-static int fails;
-#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static const uint8_t KINDS[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C,
                                 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, RN_LINK_CMD};
@@ -217,11 +220,68 @@ static void test_resends_bounded(void) {
     link_x_t x = {0};
     uint8_t req[8], out[16];
     size_t n = make_req(0x07, req), got = 0;
-    mislabel = true;   // every request handled gets an answer under another command byte
+    mislabel = RN_LINK_CMD;   // every request handled gets an answer under NET's byte (one the adapter can owe)
     link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
-    mislabel = false;
+    mislabel = 0;
     CHECK(s == LINK_E_PROTOCOL, "a stale answer every time: %s", link_status_str(s));
     CHECK(executed[0x07] == 1 + (int)LINK_X_RESENDS, "sent %d times, wanted %u", executed[0x07], 1 + LINK_X_RESENDS);
+}
+
+// Review 2026-12-02 round 2 item 1: an answer to a command that DID run, its command byte garbled on the wire (no
+// checksum), is LINK_E_PROTOCOL at once: never sent again (DELETE i twice deletes another image, RESTART restarts
+// twice, a WRITE_END reports failure after it succeeded).
+static void test_garbled_not_resent(void) {
+    static const uint8_t CMDS[] = {0x05 /* DELETE */, 0x07 /* RESTART */, 0x12 /* WRITE_END */, 0x10, 0x03};
+    for (size_t k = 0; k < sizeof CMDS; k++) {
+        reset_adapter();
+        link_x_t x = {0};
+        uint8_t req[8], out[16];
+        size_t n = make_req(CMDS[k], req), got = 0;
+        corrupt_next = 0x20;   // 0x05 -> 0x25 ...: neither NET's byte nor one given up on
+        link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
+        CHECK(s == LINK_E_PROTOCOL, "garbled 0x%02x: %s, wanted garbled", CMDS[k], link_status_str(s));
+        CHECK(executed[CMDS[k]] == 1, "garbled 0x%02x: executed %d times, wanted once", CMDS[k], executed[CMDS[k]]);
+        CHECK(x.resends == 0, "garbled 0x%02x: sent again %u times", CMDS[k], x.resends);
+        // The port works after it.
+        link_x_t y = {0};
+        uint8_t h = 0x01;
+        s = run(&y, &h, 1, out, sizeof out, &got, 200);
+        CHECK(s == LINK_OK && out[0] == 0x01, "HELLO after garbled 0x%02x: %s", CMDS[k], link_status_str(s));
+    }
+    // Garbled into the byte of a command given up on earlier but whose answer was already drained: not stale either.
+    reset_adapter();
+    link_x_t xs = {0}, x = {0};
+    uint8_t sreq[8], req[8], out[16];
+    size_t sn = make_req(0x12, sreq), n = make_req(0x05, req), got = 0;
+    slow_cmd = 0x12;
+    slow_us = 300000;
+    assert(run(&xs, sreq, sn, out, sizeof out, &got, 100) == LINK_E_TIMEOUT);
+    fk_tick(400000);              // the late WRITE_END answer comes and waits on READY
+    corrupt_next = 0x05 ^ 0x12;   // DELETE's answer comes back under WRITE_END's byte
+    link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
+    CHECK(s == LINK_E_PROTOCOL && executed[0x05] == 1,
+          "DELETE garbled into a drained abandoned byte: %s, executed %d", link_status_str(s), executed[0x05]);
+}
+
+// A NET POLL the adapter defers with no record of it here (sent before the main board rebooted): its answer, under NET's
+// byte, comes for the next request, which the adapter dropped: sent again, once, and done once.
+static void test_stale_net_resent_once(void) {
+    static const uint8_t CMDS[] = {0x05, 0x07, 0x12};
+    for (size_t k = 0; k < sizeof CMDS; k++) {
+        reset_adapter();
+        rx[0] = RN_LINK_CMD;   // the POLL being held
+        rx[1] = RN_LINK_POLL;
+        rx_n = 6;
+        deferred = true;
+        done_at = fk_us + 50000;
+        link_x_t x = {0};
+        uint8_t req[8], out[16];
+        size_t n = make_req(CMDS[k], req), got = 0;
+        link_status_t s = run(&x, req, n, out, sizeof out, &got, 200);
+        CHECK(s == LINK_OK && out[0] == CMDS[k] && executed[CMDS[k]] == 1 && x.resends == 1,
+              "0x%02x after an unknown deferred POLL: %s, answer 0x%02x, executed %d, resends %u", CMDS[k],
+              link_status_str(s), out[0], executed[CMDS[k]], x.resends);
+    }
 }
 
 int main(void) {
@@ -233,7 +293,9 @@ int main(void) {
     test_late_answer(0x12, 300, 900000);          // a WRITE_END given up on after 300 ms, done after 900 ms
     test_late_answer(0x01, 100, 400000);          // a HELLO probe (LINK_PROBE_MS) answered late
     test_resends_bounded();
+    test_garbled_not_resent();
+    test_stale_net_resent_once();
     if (fails) { printf("test_link_x: %d FAILED\n", fails); return 1; }
-    printf("test_link_x: all passed\n");
+    printf("test_link_x: all %d checks passed\n", checks);
     return 0;
 }

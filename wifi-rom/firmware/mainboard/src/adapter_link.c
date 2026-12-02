@@ -239,6 +239,10 @@ static bool wait_ready(const link_port_pins_t *q, bool level, uint32_t ms) {
 // answering late) holds READY high until it is read: read it now, so the adapter starts over (link.c idle()).
 // The blocking calls wait here for READY to drop (200 ms at most); the non-blocking ones note it (s_drop) and look at the
 // port's next request.
+// The command byte of the last request given up on per port (0: none; no command is 0x00): an exchange that timed out
+// or was cancelled after its request went out. The adapter may still answer it (late); any answer read on the port
+// clears it (the adapter holds at most one request: once an answer is read it owes none).
+static volatile uint8_t s_abandoned[LINK_PORTS];
 static bool s_drop[LINK_PORTS];         // an answer was read, READY not yet seen low: no request until it is ...
 static uint32_t s_drop_due[LINK_PORTS]; // ... or until this time (time_us_32), when a READY still high is a stale answer
 #define DROP_US 200000u
@@ -254,6 +258,7 @@ static void drain_stale_port(int port, const link_port_pins_t *q, spi_inst_t *sp
     uint32_t len = resp[0] | resp[1] << 8;
     spi_read_blocking(spi, 0, resp + 2, len > RESP_MAX ? RESP_MAX : len);
     gpio_put(q->ncs, 1);
+    s_abandoned[port] = 0;
     if (wait) { wait_ready(q, false, 200); s_drop[port] = false; }
     else read_dropped(port, q);
 }
@@ -280,7 +285,10 @@ static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uin
     gpio_put(q->ncs, 0);
     spi_write_blocking(spi, req, n);
     gpio_put(q->ncs, 1);
-    if (!wait_ready(q, true, ready_ms)) return LINK_E_TIMEOUT;  // erases and CRCs over flash take a while
+    if (!wait_ready(q, true, ready_ms)) {   // erases and CRCs over flash take a while
+        s_abandoned[port] = req[0];
+        return LINK_E_TIMEOUT;
+    }
     gpio_put(q->ncs, 0);
     spi_read_blocking(spi, 0, resp, 2);
     uint32_t len = resp[0] | resp[1] << 8;
@@ -288,6 +296,7 @@ static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uin
     if (!fits) len = len > RESP_MAX ? RESP_MAX : len;
     spi_read_blocking(spi, 0, resp + 2, len);
     gpio_put(q->ncs, 1);
+    s_abandoned[port] = 0;
     wait_ready(q, false, 200);
     if (!fits || resp[2] != req[0]) return LINK_E_PROTOCOL;
     if (resp[3]) return (link_status_t)resp[3];
@@ -446,11 +455,15 @@ static link_status_t x_end(link_x_t *x, link_status_t s) {
 static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got, uint32_t spin_us) {
     const int port = x->port;
     const link_port_pins_t *q = pins(port);
-    if (s_fly[port] != x) return x_end(x, LINK_E_TIMEOUT);   // (let go as stale: its owner never came back in time)
+    if (s_fly[port] != x) {   // (let go as stale: its owner never came back in time)
+        s_abandoned[port] = x->cmd;
+        return x_end(x, LINK_E_TIMEOUT);
+    }
     uint32_t t0 = time_us_32();
     while (!gpio_get(q->ready)) {
         if (us_passed(x->due)) {
             if (s_fly[port] == x) s_fly[port] = NULL;   // (a late answer is a stale one: the next request drops it)
+            s_abandoned[port] = x->cmd;
             return x_end(x, LINK_E_TIMEOUT);
         }
         if (time_us_32() - t0 >= spin_us) return LINK_E_PENDING;
@@ -466,11 +479,17 @@ static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got,
     gpio_put(q->ncs, 1);
     s_fly[port] = NULL;
     read_dropped(port, q);
+    uint8_t abandoned = s_abandoned[port];
+    s_abandoned[port] = 0;   // (an answer read: the adapter owes none now)
     link_status_t s = LINK_OK;
     if (fits && resp[2] != x->cmd) {
-        // A stale answer (an earlier exchange's, adapter_link.h LINK_X_RESENDS): ours was dropped by the adapter. Read
-        // and let go (READY's drop is waited for by port_free); the request goes out again at the next call.
-        if (x->resends < LINK_X_RESENDS) {
+        // Another command byte. A stale answer (adapter_link.h LINK_X_RESENDS) only under a command the adapter can
+        // still owe: a NET POLL (the one it defers) or the one given up on here; then ours was dropped by the adapter:
+        // read and let go (READY's drop is waited for by port_free), the request out again at the next call. Any other
+        // byte is a garbled answer to a request that may well have run (frames carry no check): LINK_E_PROTOCOL, never
+        // sent again (a DELETE i twice deletes another image, the adapter re-indexes after a delete).
+        bool stale = resp[2] == RN_LINK_CMD || (abandoned && resp[2] == abandoned);
+        if (stale && x->resends < LINK_X_RESENDS) {
             x->resends++;
             x->state = 1;
             x->t0 = time_us_32();
@@ -511,6 +530,7 @@ void link_x_cancel(link_x_t *x) {
         // (a word store: the other core only ever moves s_fly[port] from another owner, never from this one)
         bool locked = lock_ms(0, false);
         if (s_fly[x->port] == x) s_fly[x->port] = ORPHAN;
+        s_abandoned[x->port] = x->cmd;
         if (locked) link_unlock();
     }
     x->state = 0;
