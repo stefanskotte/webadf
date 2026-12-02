@@ -277,6 +277,9 @@ if REV_D:
     for (ref, pin), net in want.items():
         if net_of(ref, pin) != net:
             fail(f'{ref} pin {pin}: net {net_of(ref, pin)!r}, expected {net}')
+    # floppy-5V sense: U8 IO2 reads +5V through R62 4.7k / R63 10k (on ROM power alone the floppy bus must be ignored)
+    if net_of('U8', 3) != 'FLOPPY_5V_SENSE' or not pulled('FLOPPY_5V_SENSE', '10k', 'GND') or not pulled('FLOPPY_5V_SENSE', '4.7k', '+5V'):
+        fail('floppy-5V sense: expected U8 pin 3 on FLOPPY_5V_SENSE, 4.7k from +5V and 10k to GND')
     if not pulled('RST_DRV', '10k', 'GND'):
         fail('RST_DRV has no 10k pull-down (Q10 must be off while U1 is in reset)')
     if not any(comps.get(r) == '10k' and {net_of(r, 1), net_of(r, 2)} == {'AMIGA_nRST', 'RST_SENSE'} for r, _ in on_net('RST_SENSE')):

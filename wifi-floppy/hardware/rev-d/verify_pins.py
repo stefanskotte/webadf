@@ -61,8 +61,8 @@ for f in r.Footprints():
         kept += 1; check(f'rev B {ref}.{p.GetNumber()}', pad(c, ref, p.GetNumber())[0] if pad(c, ref, p.GetNumber()) else None, p.GetNetname().replace('/VSYS', 'VSYS'))
 # --- rev D: the ROM-adapter host (2026-12-02) -------------------------------------------------------------------
 # GPIO map (README "ROM link pin map"; the firmware's board table for rev D is written from it)
-ROMLINK = {'RUN_A': 37, 'SWDIO_A_MCU': 38, 'SWCLK_A_MCU': 39, 'READY_A_MCU': 36, 'nCS_A_MCU': 33, 'MISO_A_MCU': 32, 'MOSI_A_MCU': 35, 'SCK_A_MCU': 34,
-           'RUN_B': 30, 'SWDIO_B_MCU': 31, 'SWCLK_B_MCU': 28, 'READY_B_MCU': 44, 'nCS_B_MCU': 41, 'MISO_B_MCU': 40, 'MOSI_B_MCU': 43, 'SCK_B_MCU': 42,
+ROMLINK = {'RUN_A': 28, 'SWDIO_A_MCU': 30, 'SWCLK_A_MCU': 31, 'READY_A_MCU': 33, 'nCS_A_MCU': 36, 'MISO_A_MCU': 32, 'MOSI_A_MCU': 35, 'SCK_A_MCU': 34,
+           'RUN_B': 37, 'SWDIO_B_MCU': 38, 'SWCLK_B_MCU': 39, 'READY_B_MCU': 41, 'nCS_B_MCU': 44, 'MISO_B_MCU': 40, 'MOSI_B_MCU': 43, 'SCK_B_MCU': 42,
            'VSENSE_A': 45, 'VSENSE_B': 46, 'RST_SENSE': 26, 'RST_DRV': 27}
 for net, g in ROMLINK.items(): check(f'ROM link {net} GP{g} pin {gp(g)}', pad(c, 'U1', gp(g)), [net])
 # hardware SPI: RX = GPIO 4k, SCK = 4k+2, TX = 4k+3; SPI0 on GPIO 0-7/16-23/32-39, SPI1 on 8-15/24-31/40-47
@@ -100,5 +100,8 @@ check('J8 drive power only from +5V through F2', (pad(c, 'J8', 1), pad(c, 'F2', 
 check('J12 pin 1 /RST, pin 2 GND', (pad(c, 'J12', 1), pad(c, 'J12', 2)), (['AMIGA_nRST'], ['GND']))
 check('Q10 gate/source/drain', (pad(c, 'Q10', 1), pad(c, 'Q10', 2), pad(c, 'Q10', 3)), (['RST_DRV'], ['GND'], ['AMIGA_nRST']))
 joins('R60', 'RST_DRV', 'GND', '10k'); joins('R61', 'AMIGA_nRST', 'RST_SENSE', '10k')
+# floppy-5V sense into U8 (PCA9536) IO2, pin 3
+check('U8 pin 3 (IO2) is the floppy-5V sense', pad(c, 'U8', 3), ['FLOPPY_5V_SENSE'])
+joins('R62', '+5V', 'FLOPPY_5V_SENSE', '4.7k'); joins('R63', 'FLOPPY_5V_SENSE', 'GND', '10k')
 print(f'{ok} checks passed ({kept} rev B pads), {len(bad)} failed')
 for b in bad: print(' FAIL', b)

@@ -10620,7 +10620,7 @@
 			)
 		)
 	)
-	(global_label "SWCLK_B_MCU"
+	(global_label "RUN_A"
 		(shape bidirectional)
 		(at 241.3 165.1 0)
 		(fields_autoplaced yes)
@@ -10644,7 +10644,7 @@
 			)
 		)
 	)
-	(global_label "RUN_B"
+	(global_label "SWDIO_A_MCU"
 		(shape bidirectional)
 		(at 241.3 170.18 0)
 		(fields_autoplaced yes)
@@ -10668,7 +10668,7 @@
 			)
 		)
 	)
-	(global_label "SWDIO_B_MCU"
+	(global_label "SWCLK_A_MCU"
 		(shape bidirectional)
 		(at 241.3 172.72 0)
 		(fields_autoplaced yes)
@@ -10716,7 +10716,7 @@
 			)
 		)
 	)
-	(global_label "nCS_A_MCU"
+	(global_label "READY_A_MCU"
 		(shape bidirectional)
 		(at 241.3 177.8 0)
 		(fields_autoplaced yes)
@@ -10788,7 +10788,7 @@
 			)
 		)
 	)
-	(global_label "READY_A_MCU"
+	(global_label "nCS_A_MCU"
 		(shape bidirectional)
 		(at 241.3 185.42 0)
 		(fields_autoplaced yes)
@@ -10812,7 +10812,7 @@
 			)
 		)
 	)
-	(global_label "RUN_A"
+	(global_label "RUN_B"
 		(shape bidirectional)
 		(at 241.3 187.96 0)
 		(fields_autoplaced yes)
@@ -10836,7 +10836,7 @@
 			)
 		)
 	)
-	(global_label "SWDIO_A_MCU"
+	(global_label "SWDIO_B_MCU"
 		(shape bidirectional)
 		(at 241.3 190.5 0)
 		(fields_autoplaced yes)
@@ -10860,7 +10860,7 @@
 			)
 		)
 	)
-	(global_label "SWCLK_A_MCU"
+	(global_label "SWCLK_B_MCU"
 		(shape bidirectional)
 		(at 241.3 193.04 0)
 		(fields_autoplaced yes)
@@ -10908,7 +10908,7 @@
 			)
 		)
 	)
-	(global_label "nCS_B_MCU"
+	(global_label "READY_B_MCU"
 		(shape bidirectional)
 		(at 190.5 177.8 180)
 		(fields_autoplaced yes)
@@ -10980,7 +10980,7 @@
 			)
 		)
 	)
-	(global_label "READY_B_MCU"
+	(global_label "nCS_B_MCU"
 		(shape bidirectional)
 		(at 190.5 185.42 180)
 		(fields_autoplaced yes)

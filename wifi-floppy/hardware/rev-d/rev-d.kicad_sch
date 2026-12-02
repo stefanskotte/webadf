@@ -16458,10 +16458,6 @@
 			)
 		)
 	)
-	(no_connect
-		(at 393.7 109.22)
-		(uuid "00bbedb8-b0fd-4feb-a532-9979f1bfe38c")
-	)
 	(symbol
 		(lib_id "power:GND")
 		(at 381.0 116.84 0)
@@ -18918,6 +18914,30 @@
 					(reference "#PWR073")
 					(unit 1)
 				)
+			)
+		)
+	)
+	(global_label "FLOPPY_5V_SENSE"
+		(shape input)
+		(at 393.7 109.22 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "4ebda051-d4c4-5005-bee9-97dd3e967613")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 393.7 109.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
 			)
 		)
 	)
