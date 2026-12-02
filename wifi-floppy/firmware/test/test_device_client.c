@@ -4379,6 +4379,26 @@ static void orig_drive_params_only_from_a_board_with_u8(void) {
     CHECK(!dc_orig_report_owed(&c), "heard");
 }
 
+// Rev D's floppy power (floppy_power.h, 2026-12-02): only a board that sensed it reports it.
+static void floppy_power_only_from_a_board_that_senses_it(void) {
+    boot();
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 0, -50, NULL, "1.0.0"), "sent");
+    CHECK(strstr(fake_last_request(), "\"floppy\"") == NULL, "no sense: no floppy key");
+
+    boot();
+    dc_set_floppy_power(&c, false);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 0, -50, NULL, "1.0.0"), "sent");
+    CHECK(strstr(fake_last_request(), ",\"floppy\":{\"power\":false}") != NULL, "absent at power-on");
+
+    boot();
+    dc_set_floppy_power(&c, true);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 0, -50, NULL, "1.0.0"), "sent");
+    CHECK(strstr(fake_last_request(), ",\"floppy\":{\"power\":true}") != NULL, "present");
+}
+
 static void orig_drive_setting_is_taken_once_and_acked_by_the_caller(void) {
     boot();
     dc_set_orig(&c, false, false, ORIG_MODE_AUTO);
@@ -4655,6 +4675,7 @@ int main(void) {
     RUN(test_status_body_fits_at_maximum);
     RUN(orig_drive_params_only_from_a_board_with_u8);
     RUN(orig_drive_setting_is_taken_once_and_acked_by_the_caller);
+    RUN(floppy_power_only_from_a_board_that_senses_it);
     RUN(orig_drive_unknown_mode_is_acked_and_ignored);
     RUN(orig_drive_is_ignored_by_a_board_without_u8);
     RUN(test_status_reports_plays_hd_only_when_set);
