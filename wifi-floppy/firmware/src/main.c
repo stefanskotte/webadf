@@ -553,9 +553,12 @@ static volatile uint32_t g_df1_req_seq, g_df1_applied_seq;
 // acted on at the next power-on. Written before core1 launches, except the handoff.
 #if DF1_CAPABLE   // the swap needs the drive-ID responder: the main drive answers as DF1
 static orig_state_t      g_orig_state;
+#if WF_BOARD_REVD
 // Rev D's floppy power (floppy_power.h): this power-on's decision, set before the bus is driven and read everywhere
-// after (core0 releases the outputs and rechecks; core1 reports it). FP_UNSENSED on every other board.
+// after (core0 releases the outputs and rechecks; core1 reports it). FP_UNSENSED when U8 does not answer. Every other
+// board has no sense and none of this code (its image as before).
 static volatile fp_boot_t g_fp_boot = FP_UNSENSED;
+#endif
 static volatile uint8_t  g_orig_boot_mode;      // orig_mode_t
 static volatile uint32_t g_orig_boot_version;
 static volatile uint8_t  g_orig_req_mode;
@@ -3302,7 +3305,9 @@ static void core1_main(void) {
         }
         if (g_orig_state.expander)
             dc_set_orig(&c, g_orig_state.present, g_orig_state.active, orig_mode_from_byte(g_orig_boot_mode));
+#if WF_BOARD_REVD
         if (g_fp_boot != FP_UNSENSED) dc_set_floppy_power(&c, g_fp_boot == FP_PRESENT);
+#endif
 #endif
         // HANDOFF 4g rule 1: a token chosen per boot, so a rebooted board's seq 1
         // is never mistaken for the previous boot's seq 1.
@@ -5343,6 +5348,7 @@ static void df0_present(int slot, int32_t token) {
 // driven low -- the FET off, the bus line released. The state machines run on with no pad (a machine writes only
 // pads whose function is its PIO's), so nothing else changes: the inputs read all low, which bus_power.h already
 // takes for "the Amiga is off". Called after each init that hands an output pad to PIO. Other boards: nothing.
+#if WF_BOARD_REVD
 static void fp_release_outputs(void) {
     if (g_fp_boot != FP_ABSENT) return;
     const uint outs[] = {PIN_WPROT, PIN_RDATA, PIN_RDY, PIN_TRK0, PIN_INDEX, PIN_CHNG};
@@ -5351,6 +5357,9 @@ static void fp_release_outputs(void) {
         gpio_set_dir(outs[i], GPIO_OUT); // low: the BSS138 off, the line released
     }
 }
+#else
+static inline void fp_release_outputs(void) {}
+#endif
 
 // ---------------------------------------------------------------- main
 // Defined by the SDK (hardware_psram/psram.c) but not declared in any public

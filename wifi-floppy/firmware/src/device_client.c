@@ -1437,10 +1437,12 @@ void dc_set_orig(device_client_t *c, bool present, bool active, orig_mode_t mode
     c->_orig_mode = (uint8_t)mode;
 }
 
+#if DC_FLOPPY_POWER
 void dc_set_floppy_power(device_client_t *c, bool present) {
     c->_floppy_sensed = true;
     c->_floppy_power = present;
 }
+#endif
 
 bool dc_orig_take(device_client_t *c, uint32_t *seq, orig_mode_t *mode) {
     if (!c->orig_owed) return false;
@@ -2078,6 +2080,7 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
         c->_plays_hd ? ",\"playsHd\":true" : "",
         sel1_tail, df1_tail, drive_tail, orig_tail, net_tail, server_tail);
     if (body_len < 0 || body_len >= (int)DC_SB_CAP) return false; // should never happen; give up quietly
+#if DC_FLOPPY_POWER
     // Rev D's floppy power (dc_set_floppy_power), straight into the body like the keys below. 25 bytes.
     if (c->_floppy_sensed) {
         int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"floppy\":{\"power\":%s}",
@@ -2085,6 +2088,7 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
         if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) body_len += k;
         else body[body_len] = '\0';
     }
+#endif
     // The boot I2C scan, written straight into the body (no tail buffer of its own: .bss), then the
     // closing brace. "" until the scan is done, or from a client never given one.
     body_len += i2c_scan_json(c->_i2c, body + body_len, DC_SB_CAP - (size_t)body_len);

@@ -76,7 +76,7 @@ set(WFMF_FIRMWARE_SOURCES
   src/activity_led.c src/led_activity.c src/i2c_probe.c src/i2c_scan.c src/boot_trail.c src/boot_trail_hw.c src/core1_wd.c src/ssd1306.c src/oled_cmds.c src/display.c src/display_layout.c src/display_store.c src/drive_store.c src/qb_store.c src/df1_live.c src/nfc_tag.c
   src/nfc_reader.c src/nfc_si512.c src/nfc_pn532.c src/nfc_bus_i2c.c src/nfc_handoff.c src/nfc_ui.c
   src/flux_capture.c src/flux_bits.c
-  src/board.c src/bus_gate.c src/bus_out.c src/orig_drive.c src/floppy_power.c
+  src/board.c src/bus_gate.c src/bus_out.c src/orig_drive.c
   src/sha256.c
   src/fw_stage.c
   src/uploader.c
@@ -243,7 +243,9 @@ if (WF_ROM_HOST)
     add_dependencies(adapter_rescue_fw adapter_build)
     # Rev D: the SWD rescue (the adapter's flash written by this board when it is blank, or on the web's "Rescue"), the
     # flash's QE bit before PSRAM (the adapter's own flash_qe.c), the 16 MB PSRAM (wf_firmware_target).
-    list(APPEND WFMF_FIRMWARE_SOURCES ${WFROM_ADAPTER_SRC}/flash_qe.c
+    # (floppy_power.c too: rev D's floppy +5V sense. Only here: an unused object in the link still moves the linker's
+    # veneers, and every other image must stay as it was.)
+    list(APPEND WFMF_FIRMWARE_SOURCES src/floppy_power.c ${WFROM_ADAPTER_SRC}/flash_qe.c
       ${WFROM_MB}/swd_wire.c ${WFROM_MB}/swd_rp2350.c ${WFROM_MB}/adapter_rescue.c ${WFROM_MB}/swd_pico.c
       ${WFROM_RESCUE_C})
     list(APPEND WFMF_COMMON_DEFS WF_BOARD_REVD=1

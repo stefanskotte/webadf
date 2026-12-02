@@ -17,6 +17,17 @@
 #include "display_layout.h"   // pure: layout_t, for dc_display_verdict_t
 #include "drive_store.h"
 #include "orig_drive.h"      // pure: df1_mode_t
+
+// Rev D's floppy power report (dc_set_floppy_power) is built only where the board has the sense (the combined board's
+// rev D build, WF_BOARD_REVD) and in the host tests: every other image (the plain floppy, the rev B trial) is as it
+// was, byte for byte.
+#ifndef DC_FLOPPY_POWER
+#if (defined(WF_BOARD_REVD) && WF_BOARD_REVD) || (defined(WFMF_HOST_TEST) && WFMF_HOST_TEST)
+#define DC_FLOPPY_POWER 1
+#else
+#define DC_FLOPPY_POWER 0
+#endif
+#endif
 struct i2c_scan;              // i2c_scan.h; dc_set_i2c_scan keeps a pointer
 
 typedef enum {
@@ -407,9 +418,11 @@ typedef struct {
     uint8_t    orig_want_mode;    // orig_mode_t
     bool       orig_owed;
     bool       _orig_capable, _orig_present, _orig_active;
+#if DC_FLOPPY_POWER
     // Rev D's floppy power (floppy_power.h, dc_set_floppy_power): 0 none at power-on, 1 present; anything else (a
     // board without the sense, U8 silent) reports nothing. Zero from dc_init's memset is "not set": _floppy_sensed.
     bool       _floppy_sensed, _floppy_power;
+#endif
     uint8_t    _orig_mode;
     bool       _orig_sent_valid;
     uint8_t    _orig_sent_mode;
@@ -950,9 +963,11 @@ bool dc_drive_take(device_client_t *c, uint32_t *seq, df1_mode_t *mode);
 // origDrive change. dc_orig_handled: the stored setting is now `mode` (core0 took it), acked as `seq`.
 // dc_orig_report_owed: the server has not yet heard the current setting and ack.
 void dc_set_orig(device_client_t *c, bool present, bool active, orig_mode_t mode);
+#if DC_FLOPPY_POWER
 // Rev D's floppy power at power-on (floppy_power.h): the status report then carries "floppy":{"power":true|false}.
 // A board without the sense never calls it and sends nothing.
 void dc_set_floppy_power(device_client_t *c, bool present);
+#endif
 bool dc_orig_take(device_client_t *c, uint32_t *seq, orig_mode_t *mode);
 void dc_orig_handled(device_client_t *c, uint32_t seq, orig_mode_t mode);
 bool dc_orig_report_owed(const device_client_t *c);
