@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { requireOrg } from '@/lib/session';
 import {
-  decodeLayout, ELEMENT_NAMES, encodeLayout, LEGACY_HEAD_NAME, layoutMinFirmware, NFC_ELEMENT_FIRMWARE,
+  decodeLayout, ELEMENT_NAMES, encodeLayout, LEGACY_HEAD_NAME, layoutMinFirmware, NFC_ELEMENT_FIRMWARE, PAGES,
   ROTATION_FIRMWARE, STATUS_ICON_FIRMWARE, type LayoutJson,
 } from '@/lib/display-layout';
 import { loadDisplayWasm, type DisplayWasm } from '@/lib/display-wasm';
@@ -28,9 +28,11 @@ const element = z.object({
 });
 // The panel turned 180 degrees (firmware 1.17.0); absent = 0.
 const rotation = z.union([z.literal(0), z.literal(180)]).optional();
+// Which pages show while a disk runs (a combined board only, 2026-12-02); absent = the floppy page alone.
+const pages = z.enum(PAGES).optional();
 const body = z.union([
-  z.object({ reset: z.literal(true), panel: z.enum(['128x32', '128x64']), rotation }),
-  z.object({ panel: z.enum(['128x32', '128x64']), rotation, elements: z.array(element).max(16) }),
+  z.object({ reset: z.literal(true), panel: z.enum(['128x32', '128x64']), rotation, pages }),
+  z.object({ panel: z.enum(['128x32', '128x64']), rotation, pages, elements: z.array(element).max(16) }),
 ]);
 
 /** Why a 1.17.0+ layout was refused for an older board: the feature it uses, by name. */
@@ -62,10 +64,18 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     // Stored layouts that already have it are NOT migrated: they are stripped
     // when read (display-layout.ts stripHeadRecords).
     layout = { ...parsed.data, elements: parsed.data.elements.filter((e) => e.id !== LEGACY_HEAD_NAME) as LayoutJson['elements'] };
-  } else if (parsed.data.rotation === 180) {
+  } else if (parsed.data.rotation === 180 || (parsed.data.pages && parsed.data.pages !== 'floppy')) {
+    // ... and the same for a reset that keeps the ROM page (a pages record).
     const panel = parsed.data.panel;
-    layout = { ...decodeLayout((await getWasm()).defaultBlob(panel === '128x64' ? 1 : 0)), rotation: 180 };
+    const def = decodeLayout((await getWasm()).defaultBlob(panel === '128x64' ? 1 : 0));
+    layout = {
+      ...def,
+      ...(parsed.data.rotation === 180 ? { rotation: 180 as const } : {}),
+      ...(parsed.data.pages && parsed.data.pages !== 'floppy' ? { pages: parsed.data.pages } : {}),
+    };
   }
+  if (layout && layout.pages === 'floppy') delete layout.pages;
+  const comboOnly = layout?.pages !== undefined;
   // The 'nfc' element (1.10.0), the status icon (1.15.0), a rotation (1.17.0), shown OR hidden, make older firmware refuse the
   // whole layout (or, from 1.10.0, ignore what it does not know), so a layout
   // that uses one is stored only for a board reporting that version or newer.
@@ -80,10 +90,15 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   }
   // not_found covers an unknown device and another org's -- deliberately
   // indistinguishable, like every org-scoped device route.
-  const r = minFirmware
-    ? await saveDisplay(orgId, id, parsed.data.panel, blob, minFirmware)
-    : await saveDisplay(orgId, id, parsed.data.panel, blob);
+  const r = comboOnly
+    ? await saveDisplay(orgId, id, parsed.data.panel, blob, minFirmware ?? undefined, { comboOnly })
+    : minFirmware
+      ? await saveDisplay(orgId, id, parsed.data.panel, blob, minFirmware)
+      : await saveDisplay(orgId, id, parsed.data.panel, blob);
   if (r === 'not_found') return Response.json({ error: 'not_found' }, { status: 404 });
+  if (r === 'not_combo') {
+    return Response.json({ error: 'not_combo', reason: 'Only a board that also hosts ROM adapters has a ROM page' }, { status: 409 });
+  }
   if (r === 'firmware_too_old') {
     return Response.json({ error: 'firmware_too_old', reason: tooOldReason(layout, minFirmware) }, { status: 409 });
   }

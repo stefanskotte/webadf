@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 
-export type SaveDisplayOutcome = { version: number } | 'not_found' | 'firmware_too_old';
+export type SaveDisplayOutcome = { version: number } | 'not_found' | 'firmware_too_old' | 'not_combo';
 
 /**
  * Store a board's display panel and layout (OLED layouts spec §7) and raise
@@ -27,12 +27,16 @@ export async function saveDisplay(
   panel: '128x32' | '128x64',
   blob: Uint8Array | null,
   minFirmware?: string,
+  // A layout with the ROM page (display-layout.ts PAGES_RECORD): only a combined board draws it, so only one takes it --
+  // in the same WHERE, for the same reason as the firmware gate.
+  opts: { comboOnly?: boolean } = {},
 ): Promise<SaveDisplayOutcome> {
   const db = getDb();
   const scope = and(eq(devices.id, deviceId), eq(devices.orgId, orgId));
-  const gate = minFirmware
-    ? and(eq(devices.displayLayouts, true), firmwareAtLeastSql(minFirmware))
-    : eq(devices.displayLayouts, true);
+  const gate = and(
+    minFirmware ? and(eq(devices.displayLayouts, true), firmwareAtLeastSql(minFirmware)) : eq(devices.displayLayouts, true),
+    opts.comboOnly ? eq(devices.kind, 'combo') : undefined,
+  );
   const [row] = await db.update(devices)
     .set({
       displayPanel: panel,
@@ -46,8 +50,9 @@ export async function saveDisplay(
     .returning({ version: devices.displayVersion });
   if (row) return { version: row.version };
 
-  const [exists] = await db.select({ id: devices.id }).from(devices).where(scope).limit(1);
-  return exists ? 'firmware_too_old' : 'not_found';
+  const [exists] = await db.select({ id: devices.id, kind: devices.kind }).from(devices).where(scope).limit(1);
+  if (!exists) return 'not_found';
+  return opts.comboOnly && exists.kind !== 'combo' ? 'not_combo' : 'firmware_too_old';
 }
 
 /**
