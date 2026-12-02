@@ -56,6 +56,8 @@ typedef struct {
     void *ctx;
     uint32_t dpidr, chip_id;
     bool halted, prepared;
+    bool halt_asked;                   // C_HALT written since attach: the core may be halted though no poll saw it
+                                       // (rp_halt_poll failed): the rescue's end then treats it as halted (reset)
     uint16_t f_sr, f_if, f_ex, f_re, f_rp, f_fc, f_ra;   // ROM function addresses (0: not in this ROM, SR/RA only)
     const char *why;                   // after a failure: what failed, for the log and the job's word
     // the stepped half's state: a halt or a run under way (rp_run_poll), the ROM table's walk (rp_lookup_next)
@@ -87,6 +89,10 @@ swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t
 
 // --- the stepped half: none of these waits (each is a handful of SWD transactions, or one block write) ---
 #define RP_HALT_MS 500u   // a halt (rp_halt_poll) before SWD_E_TIMEOUT
+// A core register's transfer (DCRSR, DHCSR.S_REGRDY): done in a few core cycles on a halted core; given this long, so
+// that the four of run_begin and the PC read of rp_run_poll keep one step under ~40 ms even when it never comes (review
+// 2026-12-02 item 7: they were 100 ms each, 400 ms in one step).
+#define RP_REGRDY_MS 8u
 #define RP_RCP_MS  1000u  // the RCP init stub
 // C_HALT written; rp_halt_poll until done (the watchdog then stopped: r->halted).
 swd_status_t rp_halt_begin(rp_t *r);
@@ -102,7 +108,9 @@ swd_status_t rp_call_begin(rp_t *r, uint16_t fn, uint32_t a0, uint32_t a1, uint3
 // SWD_E_TARGET elsewhere (a fault) -- else not yet, or SWD_E_TIMEOUT once its time ran out (the core halted again
 // where it was).
 swd_status_t rp_run_poll(rp_t *r, bool *done);
-// Debug off (DHCSR.C_DEBUGEN 0): the caller resets the chip next (its RUN), which boots what is in flash.
+// Debug off (DHCSR.C_DEBUGEN 0) and the debug domain's power requests let go (DP CTRL/STAT CDBGPWRUPREQ and
+// CSYSPWRUPREQ 0): the caller resets the chip next (its RUN), which boots what is in flash. Safe to call whatever state
+// the attach reached (a write nothing answers is only a failed transaction).
 void rp_detach(rp_t *r);
 
 // The RP2350 ROM table's walk (exposed for the tests): the entry for tag with an Arm Secure function, given the

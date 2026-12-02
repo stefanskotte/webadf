@@ -119,8 +119,10 @@ void adapter_rescue_begin(rescue_run_t *s, rp_t *rp, const swd_io_t *io, void (*
 // under way).
 bool adapter_rescue_step(rescue_run_t *s, uint32_t *wait_ms);
 static inline const char *adapter_rescue_err(const rescue_run_t *s) { return s->err; }
-// Whether the adapter's core was halted at any point (it never resumes: a reset boots what is in flash).
+// Whether the adapter's core was halted at any point, or a halt was asked for (it never resumes: a reset boots what is in
+// flash).
 bool adapter_rescue_halted(const rescue_run_t *s);
+
 
 // The whole install on an attached chip, stepped to its end: halt, the ROM's flash functions, the writes, the
 // read-back. NULL when done (the caller resets the chip next), else the error.

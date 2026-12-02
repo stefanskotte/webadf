@@ -121,17 +121,18 @@ static swd_status_t wait_dhcsr(rp_t *r, uint32_t bits, uint32_t ms) {
 static swd_status_t reg_write(rp_t *r, uint32_t reg, uint32_t v) {
     swd_status_t st;
     if ((st = swd_mem_write(&r->swd, DCRDR, v)) || (st = swd_mem_write(&r->swd, DCRSR, DCRSR_WRITE | reg))) return st;
-    return wait_dhcsr(r, DHCSR_S_REGRDY, 100);
+    return wait_dhcsr(r, DHCSR_S_REGRDY, RP_REGRDY_MS);
 }
 
 static swd_status_t reg_read(rp_t *r, uint32_t reg, uint32_t *v) {
     swd_status_t st;
-    if ((st = swd_mem_write(&r->swd, DCRSR, reg)) || (st = wait_dhcsr(r, DHCSR_S_REGRDY, 100))) return st;
+    if ((st = swd_mem_write(&r->swd, DCRSR, reg)) || (st = wait_dhcsr(r, DHCSR_S_REGRDY, RP_REGRDY_MS))) return st;
     return swd_mem_read(&r->swd, DCRDR, v);
 }
 
 swd_status_t rp_halt_begin(rp_t *r) {
     swd_status_t st = swd_mem_write(&r->swd, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT);
+    r->halt_asked = true;   // (even when the write's ack was lost: it may have landed)
     if (st) return fail(r, st, "the adapter's core did not halt");
     r->halting = true;
     r->run_t0 = now(r);
@@ -360,5 +361,6 @@ swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t
 
 void rp_detach(rp_t *r) {
     (void)swd_mem_write(&r->swd, DHCSR, DHCSR_KEY);
-    r->halted = r->prepared = r->running = r->halting = false;
+    (void)swd_power_down(&r->swd);   // CDBGPWRUPREQ, CSYSPWRUPREQ let go
+    r->halted = r->prepared = r->running = r->halting = r->halt_asked = false;
 }

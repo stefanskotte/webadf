@@ -37,6 +37,8 @@ typedef struct {
     int calls[8];                       // per function: IF EX RE RP FC SR RA
     int protect_violations, misaligned;
     bool hang;                          // a let-go core never halts again (a lockup)
+    bool hide_halt;                     // DHCSR never shows S_HALT (the halt lands; its poll times out)
+    bool regrdy_stuck;                  // DHCSR never shows S_REGRDY (a register transfer never completes)
     int delay_polls;                    // a let-go core halts at its BKPT only after this many DHCSR reads
     int busy;                           // ... the reads still to come for the run under way
     char log[512];
@@ -142,7 +144,8 @@ static bool mem_read(uint32_t a, uint32_t *v) {
     case 0x40060000u: *v = c->accessctrl_lock; return true;
     case 0xE000EDF0u:
         if (c->busy && --c->busy == 0) c->halted = true;
-        *v = (c->halted ? 1u << 17 : 0) | 1u << 16 | (c->debugen ? 1u : 0); return true;
+        *v = (c->halted && !c->hide_halt ? 1u << 17 : 0) | (c->regrdy_stuck ? 0 : 1u << 16) | (c->debugen ? 1u : 0);
+        return true;
     case 0xE000EDF8u: *v = c->regs[31]; return true;
     case 0xE000EE08u: *v = c->dscsr; return true;
     case 0xE000EDD0u: *v = c->sau; return true;
@@ -635,6 +638,7 @@ static void install_writes_what_swd_sh_install_writes(void) {
     printf("  (install: %llu SWD clock cycles, %d program calls)\n", (unsigned long long)cycles, c->calls[3]);
     rp_detach(&r);
     CHECK(!c->debugen);
+    CHECK((T.ctrl & SWD_CTRL_PWRUPREQ) == 0);   // the debug domain's power requests let go (item 7)
     free(want);
     free(img);
     free(c);
@@ -811,15 +815,19 @@ static uint64_t s_max_step_cycles;
 static uint32_t s_steps, s_waits;
 
 // Steps s to its end, measuring each step's SWD clock cycles; stops early (false) after max_steps.
+static uint32_t s_max_step_ms;   // the longest step on the fake clock (each look at it is a millisecond)
 static bool step_all(rescue_run_t *s, uint32_t max_steps) {
     s_max_step_cycles = 0;
+    s_max_step_ms = 0;
     s_steps = s_waits = 0;
     for (;;) {
         const uint64_t c0 = cycles;
+        const uint32_t m0 = fake_ms;
         uint32_t wait = 0;
         const bool over = adapter_rescue_step(s, &wait);
         const uint64_t d = cycles - c0;
         if (d > s_max_step_cycles) s_max_step_cycles = d;
+        if (fake_ms - m0 > s_max_step_ms) s_max_step_ms = fake_ms - m0;
         s_steps++;
         if (wait) s_waits++;
         if (over) return true;
@@ -930,6 +938,49 @@ static void auto_installs_only_a_blank_adapter(void) {
     free(img);
 }
 
+// Review 2026-12-02 item 7: a halt whose poll never sees S_HALT (it timed out, or an SWD error) still counts as
+// halted for the end (the board resets the adapter); the debug domain's requests are let go at the end; a register
+// transfer that never completes keeps every step under ~40 ms (it was 4 x 100 ms in one step).
+static void an_unseen_halt_still_resets(void) {
+    uint32_t tw;
+    uint8_t *img = make_image(5000, 0x9021, &tw);
+    uint8_t pt[16] = {1};
+    rp_t r;
+    rescue_run_t s;
+    chip_t *c = chip_new();
+    c->hide_halt = true;
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000));
+    CHECK(adapter_rescue_err(&s) != NULL && strstr(adapter_rescue_err(&s), "halt") != NULL);
+    CHECK(c->halted);                    // (the core did halt)
+    CHECK(adapter_rescue_halted(&s));    // ... so the end resets it
+    CHECK(c->calls[2] == 0 && c->calls[3] == 0);
+    rp_detach(&r);
+    CHECK(!c->debugen && (T.ctrl & SWD_CTRL_PWRUPREQ) == 0);
+    free(c);
+    free(img);
+}
+
+static void a_stuck_register_transfer_keeps_steps_short(void) {
+    uint32_t tw;
+    uint8_t *img = make_image(5000, 0x9021, &tw);
+    uint8_t pt[16] = {1};
+    rp_t r;
+    rescue_run_t s;
+    chip_t *c = chip_new();
+    c->regrdy_stuck = true;
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000));
+    CHECK(adapter_rescue_err(&s) != NULL);   // (the RCP stub can't be started)
+    CHECK(adapter_rescue_halted(&s));
+    CHECK(s_max_step_ms <= 40);
+    if (s_max_step_ms > 40) printf("  (the longest step: %u ms)\n", (unsigned)s_max_step_ms);
+    free(c);
+    free(img);
+}
+
 static void a_bad_image_ends_before_the_wire(void) {
     uint32_t tw;
     uint8_t *img = make_image(5000, 0x1021, &tw);   // no TBYB
@@ -996,6 +1047,8 @@ int main(void) {
     a_stepped_rescue_cut_mid_erase_leaves_the_store();
     auto_installs_only_a_blank_adapter();
     blank_check_reads_the_install();
+    an_unseen_halt_still_resets();
+    a_stuck_register_transfer_keeps_steps_short();
     auto_finishes_a_cut_install();
     a_bad_image_ends_before_the_wire();
     gate_only_for_a_silent_adapter_once_per_power_on();

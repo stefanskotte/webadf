@@ -162,6 +162,16 @@ swd_status_t swd_power_up(swd_t *s, int tries) {
     return SWD_E_TIMEOUT;
 }
 
+swd_status_t swd_power_down(swd_t *s) {
+    swd_status_t st;
+    if (!s->select_ok || (s->select & 0xFu)) {   // CTRL/STAT is bank 0
+        if ((st = swd_dp_write(s, SWD_DP_SELECT, s->select & ~0xFu))) return st;
+        s->select &= ~0xFu;
+        s->select_ok = true;
+    }
+    return swd_dp_write(s, SWD_DP_CTRLSTAT, 0);
+}
+
 static swd_status_t ap_select(swd_t *s, uint32_t reg) {
     const uint32_t sel = (s->ap + reg) & ~0xFu;
     if (s->select_ok && s->select == sel) return SWD_OK;

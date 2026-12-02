@@ -375,11 +375,13 @@ bool adapter_rescue_step(rescue_run_t *s, uint32_t *wait_ms) {
     case P_VERIFY: step_verify(s); break;
     default: over(s, "the rescue lost its place"); break;
     }
-    s->was_halted |= r->halted;
+    s->was_halted |= r->halted || r->halt_asked;
     return s->over;
 }
 
-bool adapter_rescue_halted(const rescue_run_t *s) { return s->was_halted || s->rp->halted; }
+// A halt asked for counts as one (review 2026-12-02 item 7): a halt poll that failed (an SWD error, its time out) may
+// still have left the core halted, and a halted core never resumes: the end must reset it.
+bool adapter_rescue_halted(const rescue_run_t *s) { return s->was_halted || s->rp->halted || s->rp->halt_asked; }
 
 const char *adapter_rescue_install(rp_t *r, const uint8_t *img, uint32_t img_len, uint32_t tbyb_word,
                                    const uint8_t *pt, uint32_t pt_len, void (*progress)(void *ctx, int pct),

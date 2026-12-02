@@ -77,6 +77,8 @@ swd_status_t swd_dp_write(swd_t *s, uint8_t a, uint32_t v);
 // The DP powered up (CTRL/STAT's two power-up requests, waited for their acks: up to tries reads) and any sticky
 // error cleared.
 swd_status_t swd_power_up(swd_t *s, int tries);
+// CDBGPWRUPREQ and CSYSPWRUPREQ let go (CTRL/STAT 0): the debug domain may power down again.
+swd_status_t swd_power_down(swd_t *s);
 
 // A MEM-AP register (an offset from the AP's base, e.g. 0xD00 CSW). Reads are posted: swd_ap_read returns the real
 // value (it reads RDBUFF after).
