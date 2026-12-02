@@ -301,20 +301,20 @@ test('Settings: the delete form ignores Cancel, Escape and a second submit while
 const HELP_LAST_TITLE = 'About this server';
 const articles = (page: Page) => page.locator('article[data-testid^="help-section-"]:visible');
 
-test('Help: topics in four groups, the one arrived at marked current, each article named by its group', async ({ page }) => {
+test('Help: topics in five groups, the one arrived at marked current, each article named by its group', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signUpFresh(page);
   await page.goto('/help#write-protect');
   const nav = page.getByTestId('help-nav');
   await expect(nav).toBeVisible();
-  for (const g of ['drives', 'disks', 'network', 'server']) await expect(page.getByTestId(`help-group-${g}`)).toBeVisible();
-  await expect(page.getByTestId('help-group-drives').getByRole('link')).toHaveCount(8);
+  for (const g of ['drives', 'roms', 'disks', 'network', 'server']) await expect(page.getByTestId(`help-group-${g}`)).toBeVisible();
+  await expect(page.getByTestId('help-group-drives').getByRole('link')).toHaveCount(9);
   await expect(page.locator('#help-h-write-protect')).toBeInViewport();
   await expect(nav.getByRole('link', { name: 'Write protection' })).toHaveAttribute('aria-current', 'true');
   await expect(page.getByTestId('help-section-write-protect')).toContainText('Help · Drives');
   await expect(page.getByTestId('help-section-library')).toContainText('Help · Library and disks');
   const order = await page.locator('article[data-testid^="help-section-"]').evaluateAll((els) => els.map((e) => e.id));
-  expect(order).toHaveLength(24);
+  expect(order).toHaveLength(31);
   expect(order.slice(0, 3)).toEqual(['boards', 'wifi-networks', 'display']);
   await expect(page.getByTestId('help-nav-toggle')).toBeHidden();   // the phone summary is not drawn from lg
 });
