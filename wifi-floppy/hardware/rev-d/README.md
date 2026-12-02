@@ -5,12 +5,12 @@ original drive pass-through) **and** the host for the wifirom ROM adapters: two 
 Amiga reset line (J12). It runs from either ROM socket, the floppy power header, or USB. Rev D supersedes rev C
 (`../rev-c`, kept for history only; rev D started 2026-12-02 as its copy).
 
-**Status (2026-12-02, evening): fully routed and every check passes; the whole-board hand re-route is under way and
-not finished** (operator: "rev c is dead and surpassed by rev d", no Freerouting, "handroute to same standard"). Done:
+**Status (2026-12-02, night): fully routed and every check passes; the whole-board hand re-route is done to the
+operator's standard** (2 jogs and 5 off-45 segments left, all Raspberry Pi's fixed regulator pattern; 0 90-degree bends) (operator: "rev c is dead and surpassed by rev d", no Freerouting, "handroute to same standard"). Done:
 the power group (C16's own plane via, C29 at U5, the DVDD ring, power widths), a re-draw of every flawed chain that
 could be fixed on its own pads, vias and layer, group (a), QSPI + USB (the two check45 exceptions and five jogs gone), and
 group (b), the floppy bus west of U1 with everything that crossed it (bus, FET lines, BUZZER, OLED, SWD, J7 to the top
-edge, C11, the +5V/VBUS width ruling), group (c), the crystal, and group (d), the radio. Not done: the I2C/misc group (e). See "Whole-board hand re-route". Not yet ordered: see "Owed before a fab order" (no gerbers yet).
+edge, C11, the +5V/VBUS width ruling), group (c), the crystal, group (d), the radio, and group (e), the misc lines; track widths per class are DRC-enforced. See "Whole-board hand re-route". Not yet ordered: see "Owed before a fab order" (no gerbers yet).
 
 **How the board reads, end to end (west to east):** the floppy side at the west end (J5 EXT DRV and J1 FROM MB, the
 strip of select-gate parts outside J5, the 1k pull-ups and the open-drain FETs Q1-Q6, the power headers J2/J8 at the
@@ -19,19 +19,19 @@ at the east end (the 33R column, J11/J10, J12 RESET, SW1), with the RM2 radio in
 the board edge there. Operator preference (2026-12-02): keep it that way, floppy at one end and Wi-Fi at the other; no
 move made in the re-route works against it, and nothing new is closer to the antenna.
 
-## Checks (2026-12-02, after re-route groups 1-2, (a) QSPI + USB, (b) floppy bus, (c) crystal and (d) radio)
+## Checks (2026-12-02, after re-route groups 1-2, (a) QSPI + USB, (b) floppy bus, (c) crystal, (d) radio and (e) misc)
 
 | Check | Result |
 |---|---|
-| KiCad DRC, with schematic parity | 0 errors, 0 unconnected, 0 parity, with the Reg-class width rules of `rev-d.kicad_dru` (below). 43 warnings, all silkscreen: 23 silk over copper (M1's outline over its own pads, TP1's ring over U1 pin 35 and C15), 16 silk to board edge (2 of them J7's outline at the 45-degree corner cut), 4 silk overlaps (the SEL2 text at J5/J9, TP1's ring and C15, J7's outline and U3's pin-1 mark) |
+| KiCad DRC, with schematic parity | 0 errors, 0 unconnected, 0 parity, with every class's track-width minimum enforced by `rev-d.kicad_dru` (Default 0.15, Power 0.2, Reg 0.5 mm; named exceptions below). 43 warnings, all silkscreen: 23 silk over copper (M1's outline over its own pads, TP1's ring over U1 pin 35 and C15), 16 silk to board edge (2 of them J7's outline at the 45-degree corner cut), 4 silk overlaps (the SEL2 text at J5/J9, TP1's ring and C15, J7's outline and U3's pin-1 mark) |
 | ERC | 0 errors, 0 warnings |
 | `verify_sch.py` | 122 of 122 nets match (board 122, schematic 122, differing 0) |
 | `verify_pins.py rev-d.kicad_pcb` | 310 of 310: firmware/SDK/datasheet pins, the ROM-link GPIO map, SPI functions, ADC pins, J10/J11 pin by pin against the wifirom main board's `parts.json`, 33R per link line, pull-ups, dividers, OR diodes, J8 fed only from +5V |
 | `verify_reg.py` | 0 differences (Raspberry Pi's core-regulator pattern untouched) |
 | `check45.py` | PASS, no accepted exception; the regulator's own 10 flags |
-| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1121 segments, 265 vias (was 1225 / 283 before group (b)): 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 2 jogs (was 14; both the regulator's own) and 2 90-degree bends (was 9), each listed with its reason under "45-degree rules" |
-| ralice `trackgeom.py`, copper new since rev C | 551 segments, 105 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
-| `.bench/rev-d/widths.py` (class widths) | below class: only the regulator pattern's own 0.15 mm tracks, the named 0.25 mm +5V/VBUS branches, ADC_AVDD's two 0.15 mm tracks (group (e)); above class: +5V_A/+5V_B 0.3 mm (the FFC pad width), the DVDD ring 0.4 mm (recorded exception) and the regulator's 0.6 mm feed |
+| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1119 segments, 265 vias (was 1225 / 283 before group (b)): 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 2 jogs (was 14; both the regulator's own) and 0 90-degree bends (was 9), each listed with its reason under "45-degree rules" |
+| ralice `trackgeom.py`, copper new since rev C | 560 segments, 106 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
+| `.bench/rev-d/widths.py` (class widths) | below class: only the regulator pattern's own 0.15 mm tracks and the named 0.25 mm +5V/VBUS branches; above class: +5V_A/+5V_B 0.3 mm (the FFC pad width), the DVDD ring 0.4 mm (recorded exception) and the regulator's 0.6 mm feed |
 | `pnpm hw:verify rev-d` | passes |
 | `.bench/rev-d/build.sh` | rebuilds this board from rev C's file with every step in order: 0 tracks, vias or footprints differ from the committed board |
 
@@ -182,12 +182,7 @@ Jogs (2 after group (d), both in the regulator's pattern; the leg between the tw
 | GND, top | (150.46, 116.39) | 0.17 | C22's ground stub between U1 pin 61 (VREG_AVDD, 0.34 mm) and VREG_LX (0.36 mm), in the regulator's pattern |
 | DVDD, top | (149.03, 116.38) | 0.50 | USB_DM_RP on both sides (0.28 mm); DVDD is the regulator's net |
 
-90-degree bends (2 after group (d); the floppy bus's, RDATA's and the radio's are gone):
-
-| Net, layer | At | Why the mitre does not fit |
-|---|---|---|
-| ADC_AVDD, back | (154.28, 119.03) | group (e): the chamfer moves toward VSENSE_B's back lane (0.30 mm away) |
-| OLED_SDA, top | (95.83, 104.51) | group (e): OLED_SCL 0.23 mm, running alongside |
+90-degree bends: none (9 before group (b); the floppy bus's, RDATA's, the radio's, ADC_AVDD's and OLED_SDA's are gone).
 
 ## The U1 escape: the 20 lines from U1 to the ROM link (routed 2026-12-02)
 
@@ -239,7 +234,7 @@ slow lines (open-drain reset, reset sense, RUN); nothing runs round the chip or 
 | pin 50's +3.3V plane via 0.2 mm west/north, (150.75, 122.55) -> (150.55, 122.4) | pin to via 1.35 -> 1.48 mm; room for pins 49/48's vias. C17 and C18 are not touched (pin to cap 1.31 / 1.22 mm, unchanged) |
 | WL_CLK's top run 0.43 mm south (y 127.72 -> 128.15), its via onto that line (154.96, 128.15) | +0.35 mm on the top, -0.10 mm on the back: +0.25 mm in all. 0.30 mm from WL_CS's run (y 128.6), 0.15 mm from WL_CS's via at (150.15, 128.6), 0.57 mm from SWDIO_A above it, the via 0.30 mm from WL_CS's diagonal |
 | R57's pull-up shares R47's +3.3V plane via (a 1 mm link between the two pads; R57's own via removed) | its via sat beside SWDIO_B's row |
-## Whole-board hand re-route (operator 2026-12-02; in progress)
+## Whole-board hand re-route (operator 2026-12-02; done)
 
 Rule set: every segment at a multiple of 45 degrees, 45-degree bends, 90s only where a mitre does not fit (listed), no
 acute corner, spur, hairpin or jog (a +45/-45 pair round a leg under 0.5 mm); widths from `rules.py`'s classes (signals
@@ -394,14 +389,27 @@ tracks into pad 16 now 0.2 mm (Power class). Before -> after: WL_D U1.25-M1.5 28
 4 vias each:** both must cross the ROM link's back fence (VSYS/VBUS) on the top and WL_CLK's back run, and WL_D's last hop
 passes under WL_DO, which runs down beside RM2's pads on the top; fewer vias means moving those runs (not in this group).
 
-**Not done yet, and the plan for each** (rip the group, re-place it by hand, DRC + parity + geom, commit):
+**Group (e), the misc lines (done; `route_misc.py`).** The U1 ends of OLED, BUZZER, ACT_LED and SWD went with group (b);
+what was left: ADC_AVDD's back run from R21's via to U1 pin 59 now runs its south-west leg straight on to the westward run
+(one 45-degree bend; was a 90-degree corner beside VSENSE_B's lane), 0.137 mm off C19's via; C24 turned round (as planned)
+so R21 to C24 is one straight 0.2 mm track (was two 0.15 mm tracks with a bend), its GND via moved west with its pad (GND
+path 0.70 mm, unchanged; the +3.3V back run from R21's via keeps it off x 153.825). OLED_SDA's top-edge run from J4 to U8
+made a 90-degree turn round a 0.27 mm north-west stub at J5; its westward run now goes 0.36 mm further and the south-west
+leg starts from its end (J5 pin 1 and OLED_SCL still clear). Before -> after: ADC_AVDD U1.59-C24.1 8.46 -> 7.64 mm, R21.2-C24.1
+2.26 -> 1.63 mm; OLED_SDA J4.4-U8.7 34.30 -> 34.14 mm.
 
-- **I2C/OLED/NFC, misc** (OLED_SDA's 90-degree bend at J5 on the top-edge run, ADC_AVDD's 90 and its two 0.15 mm tracks,
-  BOOT_R, DRV_EN_N, DRV_DET_B, FLOPPY_5V_SENSE, SEL0_B/SEL0M_B): one by one, shortest path with the fewest vias. The U1 ends
-  of OLED, BUZZER, ACT_LED and SWD went with group (b).
-- **Power-class widths in DRC**: when (e) has fixed ADC_AVDD's two 0.15 mm tracks, add the Default (0.15)
-  and Power (0.2) class minimums to `rev-d.kicad_dru` as for Reg, with the regulator pattern's own 0.15 mm tracks excepted by
-  its area.
+**Class widths in DRC.** `rev-d.kicad_dru` now has the Default (0.15 mm) and Power (0.2 mm) class minimums too; the only
+tracks below them are Raspberry Pi's core-regulator stubs (0.15 mm, +3.3V/DVDD/VREG_AVDD/GND, guarded by `verify_reg.py`),
+excepted by a rule area drawn on the pattern's outline (`reg_pattern.CLEAR_TOP`, "Core regulator pattern (Raspberry Pi)").
+A test narrowing a signal to 0.12 mm and a +3.3V stub outside the pattern to 0.15 mm was flagged by both rules.
+
+**What stays as it is, with the reason:**
+
+- the regulator pattern's 2 jogs, 5 off-45 segments and 3 kinks (fixed, `verify_reg.py` 0 differences);
+- WL_CS and WL_D keep 4 vias each (they cross the ROM link's back fence and WL_CLK's back run, see group (d));
+- J7's courtyard overlaps J3's by 0.43 mm (rule in `rev-d.kicad_dru`; see group (b));
+- +5V_A/+5V_B 0.3 mm (the FFC pad width) and the DVDD ring 0.4 mm (operator ruling), above their class;
+- 3 silkscreen warnings new with J7 (2 to the corner cut, 1 over U3's pin-1 mark).
 
 ## Owed before a fab order
 
@@ -530,5 +538,5 @@ Rev C (`../rev-c`) was rev B with the PIM726 module's parts on the board, the or
 headers; its README records the 2026-11-11 copper review and the 2026-11-16 routing-rule pass. Rev D's scripts are in
 `.bench/rev-d/` (gitignored): `gen_sch.py` (ROM-link sheet, pin map from `pinmap.json`), and `build.sh`, which rebuilds the board from rev C's in order:
 `place.py`, `edits.py` / `edits2.py` (around U1), `ne.py` (SW1, BOOT_R, VSYS branch), `silk.py`, `route_ext.py` (the widening),
-`route_sense.py`, `dejog.py`, `route_u1.py` (the U1 escape, with `u1_prep.py` and `u1_anchor.py`), then the whole-board hand re-route: `route_power.py`, `route_se.py`, `redraw.py` (twice; helpers in `hr.py`), `route_qspi.py` (group (a)), `route_floppy.py` (group (b)), `route_crystal.py` (group (c)), `route_radio.py` (group (d)); `capm.py` and `netlen.py` measure decaps and line lengths; `geom.py` is the trackgeom report,
+`route_sense.py`, `dejog.py`, `route_u1.py` (the U1 escape, with `u1_prep.py` and `u1_anchor.py`), then the whole-board hand re-route: `route_power.py`, `route_se.py`, `redraw.py` (twice; helpers in `hr.py`), `route_qspi.py` (group (a)), `route_floppy.py` (group (b)), `route_crystal.py` (group (c)), `route_radio.py` (group (d)), `route_misc.py` (group (e)); `capm.py` and `netlen.py` measure decaps and line lengths; `geom.py` is the trackgeom report,
 `widths.py` the class-width report, `why.py` the nearest copper at each jog and 90-degree bend.

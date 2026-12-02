@@ -31,3 +31,16 @@
 (rule "VBUS link between USB-C's pin pairs A4/B9 and A9/B4: 0.25 mm (the most that fits between the mounting holes)"
 	(condition "A.Type == 'Track' && A.NetName == 'VBUS' && A.enclosedByArea('VBUS branch: USB-C A9/B4 pin link')")
 	(constraint track_width (min 0.25mm)))
+
+# Track widths of the signal (Default, 0.15 mm) and Power (0.2 mm) classes (rules.py), enforced like Reg's above. The only
+# tracks below them are Raspberry Pi's core-regulator pattern's own 0.15 mm stubs (verify_reg.py guards them), excepted by
+# the rule area drawn on that pattern's outline (reg_pattern.CLEAR_TOP).
+(rule "Default class: 0.15 mm tracks"
+	(condition "A.Type == 'Track' && A.NetClass == 'Default'")
+	(constraint track_width (min 0.15mm)))
+(rule "Power class: 0.2 mm tracks"
+	(condition "A.Type == 'Track' && A.NetClass == 'Power'")
+	(constraint track_width (min 0.2mm)))
+(rule "Core regulator pattern (Raspberry Pi): its own 0.15 mm tracks"
+	(condition "A.Type == 'Track' && A.NetClass == 'Power' && A.enclosedByArea('Core regulator pattern (Raspberry Pi)')")
+	(constraint track_width (min 0.15mm)))
