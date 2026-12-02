@@ -76,9 +76,15 @@ bool net_setting_service(void) { return false; }
 #define NET_SETTING_DEFAULT_ON 0
 #endif
 
-static volatile bool s_owed, s_want_on;
+// The wanted setting, and its generation: a want is owed while s_want_gen differs from s_done_gen. The service takes a
+// want by its generation (s_done_gen = the one it read), so a want that arrives while it reads, or while the flash is
+// written, keeps a newer generation and is written at the next service -- never dropped (review 2026-12-02 item 13: a
+// plain owed flag cleared after the read lost a web change that landed in between).
+static volatile bool s_want_on;
 static volatile int s_want_port;
 static volatile uint32_t s_want_seq;
+static volatile uint32_t s_want_gen, s_done_gen;
+static bool owed(void) { return s_want_gen != s_done_gen; }
 
 // Read once and kept (the console asks every pass; a flash read under core0's flash write would stall it). NOTRANSLATE:
 // from a partitioned (A/B) boot XIP_BASE is the running partition, and the top of flash past it faults (bench 6af5bcd8
@@ -103,19 +109,20 @@ static void stored_read(void) {
 // combined board waits for an idle drive.
 bool net_setting_on(int *port) {
     stored_read();
-    if (s_owed) { *port = s_want_port; return s_want_on; }
+    if (owed()) { *port = s_want_port; return s_want_on; }
     *port = s_port;
     return s_on;
 }
 
 uint32_t net_setting_ack(void) {
     stored_read();
-    return s_owed ? s_want_seq : s_seq;
+    return owed() ? s_want_seq : s_seq;
 }
 
 void net_setting_want_seq(bool on, int port, uint32_t seq) {
     s_want_on = on; s_want_port = port; s_want_seq = seq;
-    s_owed = true;
+    __sync_synchronize();   // the want whole before its generation moves (the service reads them in that order)
+    s_want_gen++;
 }
 void net_setting_want(bool on, int port) { net_setting_want_seq(on, port, net_setting_ack()); }
 
@@ -125,18 +132,31 @@ static void program(void *page) {
 }
 
 bool net_setting_service(void) {
-    if (!s_owed) return false;
+    if (!owed()) return false;
     stored_read();
-    const bool on = s_want_on;
-    const int port = s_want_port;
-    const uint32_t seq = s_want_seq;
+    // The latest want, read whole: its generation before and after (a want written meanwhile: read again).
+    uint32_t gen;
+    bool on;
+    int port;
+    uint32_t seq;
+    do {
+        gen = s_want_gen;
+        __sync_synchronize();
+        on = s_want_on;
+        port = s_want_port;
+        seq = s_want_seq;
+        __sync_synchronize();
+    } while (gen != s_want_gen);
+#ifdef NET_SETTING_TEST_WINDOW
+    NET_SETTING_TEST_WINDOW();   // (test_net_setting: another core's want lands here, after the read)
+#endif
     const bool was_on = s_on;
     const int was_port = s_port;
     const uint32_t was_seq = s_seq;
     // The kept view moves first, then the flag: a reader on the other core sees the new setting throughout (never the
     // old one for the length of the write, which would switch the router off and on again).
     s_on = on; s_port = port; s_seq = seq;
-    s_owed = false;
+    s_done_gen = gen;   // (a want after gen stays owed: written at the next service)
     if (on == was_on && (!on || port == was_port) && seq == was_seq) return false;   // (already so: no write)
     static uint8_t page[FLASH_PAGE_SIZE];
     memset(page, 0xFF, sizeof page);
