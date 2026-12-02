@@ -189,8 +189,10 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
 }
 
 int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t boot, const rom_poll_xfer_t *x) {
-    int n = snprintf(out, (size_t)cap, "/api/device/poll?since=%lu&romAck=%lu&romBoot=%08lx", (unsigned long)since,
-                     (unsigned long)rom_ack, (unsigned long)boot);
+    int n = rom_ack == ROM_ACK_NONE
+                ? snprintf(out, (size_t)cap, "/api/device/poll?since=%lu", (unsigned long)since)
+                : snprintf(out, (size_t)cap, "/api/device/poll?since=%lu&romAck=%lu&romBoot=%08lx", (unsigned long)since,
+                           (unsigned long)rom_ack, (unsigned long)boot);
     if (n < 0 || n >= cap) return -1;
     if (x) {
         char rx = x->rx == 'c' || x->rx == 'r' || x->rx == 'u' ? x->rx : '-';

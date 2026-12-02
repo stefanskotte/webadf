@@ -319,6 +319,28 @@ rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uin
     return r;
 }
 
+rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha256, uint32_t crc, uint32_t size,
+                            uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
+                            char sha_out[65]) {
+    char path[160], label[40];
+    if (sha256) {
+        snprintf(path, sizeof path, "/api/device/rom/%s?offset=%lu&length=%lu", sha256, (unsigned long)offset,
+                 (unsigned long)length);
+        snprintf(label, sizeof label, "%.12s@%lu", sha256, (unsigned long)offset);
+        return get_wrom(c, token, path, label, buf, cap, got);
+    }
+    snprintf(path, sizeof path, "/api/device/rom/by-ref/%08lx-%lu?offset=%lu&length=%lu", (unsigned long)crc,
+             (unsigned long)size, (unsigned long)offset, (unsigned long)length);
+    snprintf(label, sizeof label, "%08lx-%lu@%lu", (unsigned long)crc, (unsigned long)size, (unsigned long)offset);
+    sha_out[0] = 0;
+    s_on_header = sha_header;
+    s_on_header_ctx = sha_out;
+    rc_result_t r = get_wrom(c, token, path, label, buf, cap, got);
+    s_on_header = NULL;
+    s_on_header_ctx = NULL;
+    return r;
+}
+
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body) {
     char path[96];
     *body = NULL;

@@ -1120,7 +1120,8 @@ int dc_fetch_qb(device_client_t *c, const char *sha256, void (*sink)(void *ctx, 
 // --- The combined board (WiFiFloppy + ROM host, WF_ROM_HOST; spec 2026-12-02-combined-board-design.md section 1) ---
 // The floppy's poll and status report carry the ROM host's fields too: one poll, one status report, one device.
 typedef struct dc_rom_hooks {
-    // The poll's &romAck=<ack>&romBoot=<8 lowercase hex> (rom_host_poll_params): every poll, before the boot parameters.
+    // The poll's &romAck=<ack>&romBoot=<8 lowercase hex> (rom_host_poll_params): every poll, before the boot parameters;
+    // neither when it says 0xFFFFFFFF (rom_report.h ROM_ACK_NONE: a ROM run under way).
     void (*poll_params)(void *ctx, uint32_t *rom_ack, uint32_t *rom_boot);
     // A 200 poll body, before anything of the floppy's reads it: the romJob lifted out and blanked (its args must never
     // be read as the floppy's keys), then Transfer-over-romnet's cursors (xfer.v, req.v: read, not blanked).
