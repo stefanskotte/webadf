@@ -136,6 +136,11 @@ bool rom_host_instead_of_poll(bool *owe_status);
 // unreported: no romAck, no romBoot on the poll), romBoot (this boot's id), Transfer's (NULL while off).
 void rom_host_poll_params(uint32_t *rom_ack, uint32_t *rom_boot, const rom_poll_xfer_t **xfer);
 uint32_t rom_host_ack(void);
+// A job that can't be run or acked (no readable seq, or the one acked already), skipped without stopping the loop (the
+// combined board, whose core1 carries the floppy's network side): the polls go on at their normal pace, without
+// romAck for ROM_HOST_JOB_PACE_MS -- no job comes meanwhile, so a server that keeps sending it can't make the polls
+// spin -- then with it again. (The main board's loop sleeps ROM_HOST_JOB_PACE_MS instead, as it always has.)
+void rom_host_job_skip(void);
 
 // A held poll: rom_host_hold_begin before it; rom_host_hold_hook from the transport's interrupted() hook, every ms
 // while it waits, but never once any byte of the answer has arrived (the server may have marked a job in it sent):

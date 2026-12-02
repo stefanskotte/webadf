@@ -169,7 +169,6 @@ const char *combo_board_hw(void) { return s_board_revd ? "revd" : "pim726"; }
 _Static_assert(NET_SETTING_SECTOR_FROM_TOP == RC_NET_SECTOR, "romnet's setting is the ninth sector from the top");
 _Static_assert(RC_AU_FLASH_OFFSET >= 10784u * 1024u, "the ROM records sit above quick boot's region");
 _Static_assert(AU_REC_BYTES == FLASH_PAGE_SIZE, "the record is one page");
-_Static_assert(COMBO_JOB_PACE_MS == ROM_HOST_JOB_PACE_MS, "the job pace is rom_host.h's");
 
 // ---------------------------------------------------------------- state
 
@@ -646,12 +645,18 @@ int combo_job_due(void) {
     return 1;
 }
 
+void combo_job_skip(void) {
+    wf_logf(WF_WARN, "rom: job %ld skipped (no usable seq, or acked already): no romAck for %u s", (long)s_job.seq,
+            (unsigned)(ROM_HOST_JOB_PACE_MS / 1000u));
+    rom_host_job_skip();
+    s_job.seq = 0;
+}
+
 void combo_run_job(void) {
     rom_host_run_job(&s_job);   // started: stepped from the loop's ROM host calls until its result is in
     s_job.seq = 0;
 }
 
-bool combo_sleep(uint32_t ms) { return rom_host_sleep(ms); }   // (the run's steps in it; env_service pumps between them)
 
 // ---------------------------------------------------------------- Transfer: one Amiga, two engines
 

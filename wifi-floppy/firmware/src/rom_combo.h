@@ -73,12 +73,12 @@ bool combo_hold_end(bool interrupted);
 
 // After a 200 poll: a romJob it carried. 1: one to run (combo_run_job starts it; stepped from the calls above, the polls
 // going on without romAck; at its end combo_take_result, then a status until it is in, before the next poll); -1: one
-// that can't be run or acked (no usable seq): combo_sleep(ROM_HOST_JOB_PACE_MS) before polling again; 0: none.
+// that can't be run or acked (no usable seq, or acked already): combo_job_skip; 0: none.
 int combo_job_due(void);
-#define COMBO_JOB_PACE_MS 5000   // rom_host.h ROM_HOST_JOB_PACE_MS (rom_combo.c checks)
 void combo_run_job(void);
-// Sleeps ms on core1 (the watch, the heartbeat and the pump kept going). True when the adapters changed meanwhile.
-bool combo_sleep(uint32_t ms);
+// A job combo_job_due answered -1 for: skipped, the loop going on at its pace, the polls without romAck for
+// ROM_HOST_JOB_PACE_MS (rom_host.h rom_host_job_skip). Core1 never sleeps for it.
+void combo_job_skip(void);
 
 // Transfer: one Amiga, two engines (spec section 5, Ruling 6). romnet's serves while its link is up (the router on and
 // the Amiga's driver heard within 10 s), PaulaNET's otherwise; the one leaving lets go of the socket before the other

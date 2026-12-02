@@ -1009,10 +1009,22 @@ bool rom_host_instead_of_poll(bool *owe_status) {
     return true;
 }
 
+// rom_host_job_skip's quiet: no romAck on the polls until s_quiet_until (now_ms), while s_quiet.
+static bool s_quiet;
+static uint32_t s_quiet_until;
+static bool job_quiet(void) {
+    if (s_quiet && (int32_t)(now_ms() - s_quiet_until) >= 0) s_quiet = false;
+    return s_quiet;
+}
+void rom_host_job_skip(void) {
+    s_quiet = true;
+    s_quiet_until = now_ms() + ROM_HOST_JOB_PACE_MS;
+}
+
 void rom_host_poll_params(uint32_t *rom_ack, uint32_t *rom_boot, const rom_poll_xfer_t **xfer) {
     // No romAck while a run is under way (rom_report.h ROM_ACK_NONE): no job comes, none wakes the hold; nor while a
     // result is still to be reported (the caller doesn't poll then anyway: its ack would settle the job without it)
-    *rom_ack = s_run != RUN_NONE || s_result_new ? ROM_ACK_NONE : s_rom_ack;
+    *rom_ack = s_run != RUN_NONE || s_result_new || job_quiet() ? ROM_ACK_NONE : s_rom_ack;
     *rom_boot = s_boot_id;
     *xfer = rom_xfer_poll();
 }

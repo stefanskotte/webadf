@@ -4304,13 +4304,14 @@ static void core1_main(void) {
 #if WF_ROM_HOST
             // The combined board: a romJob the poll brought, run now -- after WPROT and the panel (Item 3) and the mount's
             // report (Item 4) are current for anything the same poll changed -- its result then reported before the next
-            // poll (rom_result_owed). One that can't be run or acked: a pause before polling again (rom_host.h).
+            // poll (rom_result_owed). One that can't be run or acked: skipped, and the polls go on at their pace without
+            // romAck for a while (rom_host_job_skip) -- core1 never sleeps on it (review 2026-12-02 item 14).
             if (polled && s != DC_HALTED && c.state != DC_HALTED) {
                 const int job = combo_job_due();
                 if (job > 0) {
                     combo_run_job();   // started: stepped from the passes to come; its result owed at its end (above)
                 } else if (job < 0) {
-                    if (combo_sleep(COMBO_JOB_PACE_MS)) rom_owed = true;
+                    combo_job_skip();
                 }
             }
             // (The ROM side's flash records are core0's to write: combo_flash_service in core0's loop, by its store rule.)

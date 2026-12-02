@@ -608,6 +608,26 @@ static void test_pages_while_a_job_waits(void) {
     s_phase = 0;
 }
 
+// Review 2026-12-02 item 14: a job that can't be run or acked is skipped without a sleep: the polls go on, without
+// romAck for ROM_HOST_JOB_PACE_MS (no job comes meanwhile, so one the server keeps sending can't spin them), then with it.
+static void test_job_skip_quiets_the_ack(void) {
+    uint32_t ack, boot;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack != ROM_ACK_NONE);
+    const uint32_t before = ack, t0 = s_clock;
+    rom_host_job_skip();
+    CHECK(s_clock == t0);   // no sleep
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == ROM_ACK_NONE);
+    s_clock += ROM_HOST_JOB_PACE_MS - 1;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == ROM_ACK_NONE);
+    s_clock += 1;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == before);
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -621,6 +641,7 @@ int main(void) {
     test_watch_pending_in_hook();
     test_page_through_the_loop();
     test_pages_while_a_job_waits();
+    test_job_skip_quiets_the_ack();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }
