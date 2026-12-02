@@ -35,9 +35,12 @@ describe('recordStatus firmware completion', () => {
     await recordStatus('dev-1', { ...base, firmwareUpdateState: 'applying', firmwareUpdateError: null });
     expect(patches).toHaveLength(1);
     const p = patches[0];
-    expect(p.desiredFirmwareVersion).toBeUndefined();
-    expect(p.desiredFirmwareSetAt).toBeUndefined();
-    expect(p.desiredFirmwareSetByUserId).toBeUndefined();
+    // No completion: the desired version is never compared with the reported one. (A report naming its firmware
+    // carries the kind, and with it the floppy <-> combo move's clear, kindFlipPatch: a CASE on the kind alone.)
+    for (const k of ['desiredFirmwareVersion', 'desiredFirmwareSetAt', 'desiredFirmwareSetByUserId'] as const) {
+      expect(render(p[k])).toMatch(/^case when \(case when "devices"\."kind" = 'combo' then 'floppy' else "devices"\."kind" end\) is distinct from "devices"\."kind" then null else "devices"\."desired_firmware_\w+" end$/);
+      expect(dialect.sqlToQuery(p[k] as SQL).params).toEqual([]);
+    }
     // The trial's own progress still lands, plainly.
     expect(p.firmwareUpdateState).toBe('applying');
     expect(p.firmwareVersion).toBe('1.1.3+gabc');
@@ -279,5 +282,23 @@ describe('recordStatus kind (combined board)', () => {
   it('a heartbeat with neither firmware nor kind leaves the kind alone', async () => {
     await recordStatus('dev-1', { mountedSha256: null });
     expect('kind' in patches[0]).toBe(false);
+    for (const k of ['desiredFirmwareVersion', 'sameAmigaAs', 'linkPrefer', 'sendVersion']) expect(k in patches[0]).toBe(false);
+  });
+
+  // Review 2026-12-02 LOW 9a: the two lines share version strings; a move clears what the person asked for.
+  it('a move clears the desired firmware, keeping the completion CASE otherwise', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo', firmwareUpdateState: null });
+    const v = render(patches[0].desiredFirmwareVersion);
+    expect(v).toMatch(/^case when \(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+ else "devices"\."kind" end\) is distinct from "devices"\."kind" then null else case when "devices"\."desired_firmware_version" = \$\d+ then null/);
+    expect(render(patches[0].desiredFirmwareSetAt)).toMatch(/is distinct from "devices"\."kind" then null else case when/);
+  });
+
+  // Review 2026-12-02 MEDIUM 4: a row becoming combo lets go of its wifirom link, its own side in the same UPDATE.
+  it('becoming combo clears the link (preference back to auto, the send cursor moved only if it was linked)', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo' });
+    const p = patches[0];
+    expect(render(p.sameAmigaAs)).toMatch(/^case when \(case when .* end\) = 'combo' then null else "devices"\."same_amiga_as" end$/);
+    expect(render(p.linkPrefer)).toMatch(/^case when \(\(case when .* end\) = 'combo' and "devices"\."same_amiga_as" is not null\) then 'auto' else "devices"\."link_prefer" end$/);
+    expect(render(p.sendVersion)).toMatch(/then "devices"\."send_version" \+ 1 else "devices"\."send_version" end$/);
   });
 });

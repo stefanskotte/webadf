@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
@@ -676,10 +676,44 @@ export async function recordStatus(
     }
   }
 
+  if (kind) Object.assign(patch, kindFlipPatch(kind, patch));
+
   // The device's kind comes back with the write (no second query): the status route sends a ROM board's report on
   // to its ROM follow-ups and a floppy's nowhere. Null when the row is gone.
   const [row] = await db.update(devices).set(patch).where(eq(devices.id, deviceId)).returning({ kind: devices.kind });
+  // A combined board is one Amiga's both boards (device-kind.ts): never linked to a wifirom (amiga-link.ts). Its own
+  // side was let go in the write above (kindFlipPatch); a wifirom still naming it lets go here, with its send cursor
+  // moved so its poll hears it serves alone. Normally no row matches.
+  if (row?.kind === 'combo') {
+    await db.update(devices)
+      .set({ sameAmigaAs: null, linkPrefer: 'auto', sendVersion: sql`${devices.sendVersion} + 1` })
+      .where(eq(devices.sameAmigaAs, deviceId));
+  }
   return row ?? null;
+}
+
+/**
+ * What a floppy <-> combo move (kindPatch) changes besides the kind, in the same UPDATE against the row's pre-image
+ * (review 2026-12-02 MEDIUM 4, LOW 9a). `kind` is kindPatch's expression, `patch` the update so far (its
+ * desiredFirmware* may already hold the completion CASE). Exported for the tests.
+ *  - A move clears the firmware the person asked for: the two lines share version strings, so a floppy release asked for
+ *    could name a combo image of the same string, or none (the instruction joins on product = kind).
+ *  - A row that becomes combo lets go of a link to a wifirom (sameAmigaAs): servingBoard would prefer the wifirom and
+ *    stand the combined board back, and the wifirom's card would no longer list it. Its link preference goes back to
+ *    'auto' and its send cursor moves (its poll's standing changes), as linkBoards does on an unlink.
+ */
+export function kindFlipPatch(kind: SQL, patch: PgUpdateSetSource<typeof devices>): PgUpdateSetSource<typeof devices> {
+  const flips = sql`(${kind}) is distinct from ${devices.kind}`;
+  const keep = (cur: unknown, col: SQLWrapper) => sql`case when ${flips} then null else ${cur !== undefined ? cur : col} end`;
+  const linked = sql`((${kind}) = 'combo' and ${devices.sameAmigaAs} is not null)`;
+  return {
+    desiredFirmwareVersion: keep(patch.desiredFirmwareVersion, devices.desiredFirmwareVersion),
+    desiredFirmwareSetAt: keep(patch.desiredFirmwareSetAt, devices.desiredFirmwareSetAt),
+    desiredFirmwareSetByUserId: keep(patch.desiredFirmwareSetByUserId, devices.desiredFirmwareSetByUserId),
+    sameAmigaAs: sql`case when (${kind}) = 'combo' then null else ${devices.sameAmigaAs} end`,
+    linkPrefer: sql`case when ${linked} then 'auto' else ${devices.linkPrefer} end`,
+    sendVersion: sql`case when ${linked} then ${devices.sendVersion} + 1 else ${devices.sendVersion} end`,
+  };
 }
 
 /**
