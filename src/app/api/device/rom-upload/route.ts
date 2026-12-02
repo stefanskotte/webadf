@@ -1,7 +1,8 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, lt, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
-import { romJobs } from '@/db/schema/roms';
+import { romJobs, romUploadParts, romUploadSessions } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { decodeWrom } from '@/lib/rom/wrom';
 import { registerRom, RomRegisterError } from '@/lib/rom/library';
@@ -10,8 +11,122 @@ import { readCapped, ROM_BODY_MAX } from '@/lib/rom/read-capped';
 import { hasRom } from '@/lib/device-kind';
 
 const MAX_BODY = ROM_BODY_MAX;
+/** A part's most (the board sends 32 KB). */
+const ROM_UPLOAD_PART_MAX = 64 * 1024;
+/** A session not committed within this is dropped (at the next session opened). */
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
-// A ROM board copies a ROM back from the Amiga: the body is a WROM container.
+type Dev = { kind: string; name: string; romState: { bus?: number } | null };
+type DeviceRef = { deviceId: string; orgId: string };
+
+// The container's registration (a whole body, or the parts put together): the ROM into the library, the newest fetch
+// job still waiting on this board told its id.
+async function registerContainer(device: DeviceRef, dev: Dev, body: Uint8Array):
+  Promise<{ ok: true; romId: string; existed: boolean } | { ok: false; res: Response }> {
+  const db = getDb();
+  let payload: Uint8Array;
+  try {
+    payload = decodeWrom(body).payload;
+  } catch (e) {
+    return { ok: false, res: Response.json({ error: 'bad_container', detail: (e as Error).message }, { status: 400 }) };
+  }
+
+  if (payload.length !== 262144 && payload.length !== 524288) {
+    return { ok: false, res: Response.json({ error: 'size_not_rom' }, { status: 400 }) };
+  }
+
+  let out;
+  try {
+    // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not). The
+    // board's bus is only a suggestion (its images are no proof of their bus): the user confirms it in ROM:.
+    const boardBus = dev.romState?.bus === 16 || dev.romState?.bus === 32 ? dev.romState.bus : undefined;
+    out = await registerRom(device.orgId, null, {
+      files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true, boardBus,
+    });
+  } catch (e) {
+    if (e instanceof RomLayoutError) return { ok: false, res: Response.json({ error: 'not_a_rom', detail: e.message }, { status: 400 }) };
+    if (e instanceof RomRegisterError) {
+      return { ok: false, res: Response.json({ error: e.code }, { status: e.code === 'blob_unavailable' ? 503 : 400 }) };
+    }
+    throw e;
+  }
+
+  // The newest fetch job still waiting on this board gets the ROM id; the board's status report then settles it.
+  const [job] = await db.select({ id: romJobs.id }).from(romJobs)
+    .where(and(eq(romJobs.deviceId, device.deviceId), eq(romJobs.kind, 'fetch'), eq(romJobs.state, 'sent')))
+    .orderBy(desc(romJobs.seq)).limit(1);
+  if (job) {
+    await db.update(romJobs)
+      .set({ result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || ${JSON.stringify({ romId: out.rom.id })}::jsonb` })
+      .where(eq(romJobs.id, job.id));
+  }
+  return { ok: true, romId: out.rom.id, existed: out.existed };
+}
+
+const int = (v: string | null) => (v !== null && /^\d{1,9}$/.test(v) ? Number(v) : NaN);
+
+// A part of a container (?offset=&total=&sha256=): staged; the one that ends it commits the whole. Idempotent per offset
+// (the same offset again replaces it); a part arriving after the commit gets the commit's answer (a retry of the last
+// part, its answer lost). Offset 0 of a committed container starts it over (the same ROM copied back again).
+async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSearchParams): Promise<Response> {
+  const offset = int(q.get('offset')), total = int(q.get('total'));
+  const sha256 = q.get('sha256') ?? '';
+  if (!Number.isFinite(offset) || !Number.isFinite(total) || total < 1 || total > MAX_BODY || !/^[0-9a-f]{64}$/.test(sha256)) {
+    return Response.json({ error: 'bad_part' }, { status: 400 });
+  }
+  const read = await readCapped(request, ROM_UPLOAD_PART_MAX);
+  if (!read.ok) return read.res;
+  const data = read.bytes;
+  if (data.length === 0 || offset + data.length > total) return Response.json({ error: 'bad_part' }, { status: 400 });
+
+  const db = getDb();
+  const key = and(eq(romUploadSessions.deviceId, device.deviceId), eq(romUploadSessions.sha256, sha256));
+  const partsKey = and(eq(romUploadParts.deviceId, device.deviceId), eq(romUploadParts.sha256, sha256));
+  let [s]: (typeof romUploadSessions.$inferSelect | undefined)[] = await db.select().from(romUploadSessions).where(key).limit(1);
+  const last = offset + data.length === total;
+  if (s && s.romId && !(offset === 0 && !last)) {
+    if (s.total !== total) return Response.json({ error: 'bad_part' }, { status: 400 });
+    return Response.json(last ? { romId: s.romId, existed: s.existed ?? true } : { ok: true, committed: true });
+  }
+  if (s && (s.total !== total || s.romId)) {   // another total for the same sha (never from a board), or starting over
+    await db.delete(romUploadParts).where(partsKey);
+    await db.delete(romUploadSessions).where(key);
+    s = undefined;
+  }
+  if (!s) {
+    await db.delete(romUploadSessions).where(lt(romUploadSessions.createdAt, new Date(Date.now() - SESSION_TTL_MS)));
+    await db.delete(romUploadParts).where(sql`(${romUploadParts.deviceId}, ${romUploadParts.sha256}) not in (select device_id, sha256 from rom_upload_sessions)`);
+    await db.insert(romUploadSessions).values({ deviceId: device.deviceId, sha256, total }).onConflictDoNothing();
+  }
+  await db.insert(romUploadParts).values({ deviceId: device.deviceId, sha256, offset, data })
+    .onConflictDoUpdate({ target: [romUploadParts.deviceId, romUploadParts.sha256, romUploadParts.offset], set: { data } });
+  if (!last) return Response.json({ ok: true, offset, length: data.length });
+
+  // The last part: the parts in order must tile [0, total) exactly, and hash to sha256.
+  const parts = await db.select({ offset: romUploadParts.offset, data: romUploadParts.data }).from(romUploadParts)
+    .where(partsKey).orderBy(asc(romUploadParts.offset));
+  const body = new Uint8Array(total);
+  let end = 0;
+  for (const p of parts) {
+    if (p.offset !== end || end + p.data.length > total) return Response.json({ error: 'parts_missing', have: end }, { status: 409 });
+    body.set(p.data, end);
+    end += p.data.length;
+  }
+  if (end !== total) return Response.json({ error: 'parts_missing', have: end }, { status: 409 });
+  if (createHash('sha256').update(body).digest('hex') !== sha256) {
+    await db.delete(romUploadParts).where(partsKey);
+    await db.delete(romUploadSessions).where(key);
+    return Response.json({ error: 'sha_mismatch' }, { status: 400 });
+  }
+  const r = await registerContainer(device, dev, body);
+  await db.delete(romUploadParts).where(partsKey);
+  if (!r.ok) { await db.delete(romUploadSessions).where(key); return r.res; }
+  await db.update(romUploadSessions).set({ romId: r.romId, existed: r.existed }).where(key);
+  return Response.json({ romId: r.romId, existed: r.existed });
+}
+
+// A ROM board copies a ROM back from the Amiga: the body is a WROM container -- whole, or a part of it
+// (?offset=&total=&sha256=: postPart).
 export async function POST(request: Request) {
   let device;
   try {
@@ -26,41 +141,12 @@ export async function POST(request: Request) {
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   if (!dev || !hasRom(dev.kind)) return Response.json({ error: 'not_found' }, { status: 404 });
 
+  const q = new URL(request.url).searchParams;
+  if (q.has('offset') || q.has('total') || q.has('sha256')) return postPart(request, device, dev as Dev, q);
+
   const read = await readCapped(request, MAX_BODY);
   if (!read.ok) return read.res;
-  const body = read.bytes;
-
-  let payload: Uint8Array;
-  try {
-    payload = decodeWrom(body).payload;
-  } catch (e) {
-    return Response.json({ error: 'bad_container', detail: (e as Error).message }, { status: 400 });
-  }
-
-  if (payload.length !== 262144 && payload.length !== 524288) return Response.json({ error: 'size_not_rom' }, { status: 400 });
-
-  let out;
-  try {
-    // Normalised like every ROM into the library (lenient: the board already runs this image, Kickstart or not). The
-    // board's bus is only a suggestion (its images are no proof of their bus): the user confirms it in ROM:.
-    const boardBus = dev.romState?.bus === 16 || dev.romState?.bus === 32 ? dev.romState.bus : undefined;
-    out = await registerRom(device.orgId, null, {
-      files: [{ name: `From ${dev.name}`, bytes: payload }], sourceName: `From ${dev.name}`, lenient: true, boardBus,
-    });
-  } catch (e) {
-    if (e instanceof RomLayoutError) return Response.json({ error: 'not_a_rom', detail: e.message }, { status: 400 });
-    if (e instanceof RomRegisterError) return Response.json({ error: e.code }, { status: e.code === 'blob_unavailable' ? 503 : 400 });
-    throw e;
-  }
-
-  // The newest fetch job still waiting on this board gets the ROM id; the board's status report then settles it.
-  const [job] = await db.select({ id: romJobs.id }).from(romJobs)
-    .where(and(eq(romJobs.deviceId, device.deviceId), eq(romJobs.kind, 'fetch'), eq(romJobs.state, 'sent')))
-    .orderBy(desc(romJobs.seq)).limit(1);
-  if (job) {
-    await db.update(romJobs)
-      .set({ result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || ${JSON.stringify({ romId: out.rom.id })}::jsonb` })
-      .where(eq(romJobs.id, job.id));
-  }
-  return Response.json({ romId: out.rom.id, existed: out.existed });
+  const r = await registerContainer(device, dev as Dev, read.bytes);
+  if (!r.ok) return r.res;
+  return Response.json({ romId: r.romId, existed: r.existed });
 }

@@ -2993,6 +2993,58 @@ static void test_run_link_pending(void) {
     s_x_pend = 0;
 }
 
+// The copy back in parts (env->upload_part): the container's SHA-256 a slice a step, then one 32 KB part a step at its
+// offset, the link let go; a part the server failed is sent again at the next step (ROM_POST_TRIES), then "upload failed".
+static uint8_t s_parts_buf[WROM_HEADER + K512];
+static uint32_t s_parts_end;
+static int s_part_calls, s_part_fail;   // s_part_fail: the next this-many part requests fail
+static char s_part_sha[65];
+static bool fake_upload_part(void *ctx, const uint8_t *part, uint32_t off, uint32_t len, uint32_t total, const char *sha) {
+    s_part_calls++;
+    CHECK(s_seq == 0 && len <= ROM_POST_PART && off + len <= total && total <= sizeof s_parts_buf);
+    if (s_part_fail > 0) { s_part_fail--; return false; }
+    CHECK(off == s_parts_end);   // in order, none twice once taken
+    memcpy(s_parts_buf + off, part, len);
+    s_parts_end = off + len;
+    snprintf(s_part_sha, sizeof s_part_sha, "%s", sha);
+    return true;
+}
+static void test_copy_back_in_parts(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K512, 3);
+    rom_job_env_t e = env;
+    e.upload_part = fake_upload_part;
+    s_parts_end = 0;
+    s_part_calls = 0;
+    s_part_fail = 2;   // the first part fails twice: sent a third time
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":524288}", c);
+    start_job(140, "fetch", args);
+    int nets = 0, guard = 0;
+    while (rom_run_active() && guard++ < 100000) { if (rom_run_need(NULL) == ROM_NEED_NET) nets++; rom_run_step(&e); }
+    CHECK(rom_run_job_result().ok && s_uploads == 0);
+    const uint32_t total = WROM_HEADER + K512, parts = (total + ROM_POST_PART - 1) / ROM_POST_PART;
+    CHECK(s_parts_end == total && s_part_calls == (int)parts + 2 && nets == (int)parts + 2);
+    CHECK(!memcmp(s_parts_buf + WROM_HEADER, F[0].bytes[0], K512) && le32(s_parts_buf) == WROM_MAGIC);
+    sha256_t h;
+    uint8_t d[32];
+    char hex[65];
+    sha256_init(&h);
+    sha256_update(&h, s_parts_buf, total);
+    sha256_final(&h, d);
+    sha256_hex(d, hex);
+    CHECK(!strcmp(hex, s_part_sha));   // the container's own SHA-256
+    // a part that keeps failing: "upload failed" after ROM_POST_TRIES
+    s_parts_end = 0;
+    s_part_fail = 100;
+    start_job(141, "fetch", args);
+    guard = 0;
+    while (rom_run_active() && guard++ < 100000) rom_run_step(&e);
+    CHECK_STR(rom_run_job_result().error, "upload failed");
+    CHECK(s_seq == 0);
+    s_part_fail = 0;
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -3045,6 +3097,7 @@ int main(void) {
     test_run_cancel();
     test_run_other_steps();
     test_run_link_pending();
+    test_copy_back_in_parts();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

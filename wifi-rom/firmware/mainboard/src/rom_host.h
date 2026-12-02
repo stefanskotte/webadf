@@ -62,6 +62,9 @@ typedef struct {
     const char *(*library)(void *req_ctx, uint32_t offset, uint8_t limit);
     // POST a WROM container to rom-upload: true on a 2xx answer.
     bool (*upload)(void *req_ctx, const uint8_t *wrom, uint32_t len);
+    // ... in parts (rom_jobs.h rom_job_env_t.upload_part; NULL: the whole body through upload).
+    bool (*upload_part)(void *req_ctx, const uint8_t *part, uint32_t off, uint32_t len, uint32_t total,
+                        const char *sha_hex);
     void *req_ctx;
 
     // --- the board; ctx is theirs ---

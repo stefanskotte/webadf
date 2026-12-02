@@ -510,7 +510,8 @@ typedef enum {
     P_OTHER,       // remove, arrange, restart, menu, fetch (copy back): the look's checks, then the kind's phase
     P_REMOVE, P_ARRANGE, P_RESTART, P_MENU,
     P_READ,        // fetch (copy back): READ 512 bytes a step, the CRC-32 as they come
-    P_POST,        // NET: ... and the POST to rom-upload
+    P_POST_HASH,   // ... the container's SHA-256, ROM_HASH_SLICE a step (the parts' upload names it)
+    P_POST,        // NET: ... and the POST to rom-upload, one ROM_POST_PART part a step (or the whole, without parts)
     P_FW,          // fwadapter: env->fw_step
     P_RESCUE,      // rescue: env->rescue_step
     P_DONE,
@@ -539,6 +540,8 @@ typedef struct {
     uint8_t cmd;               // P_UPLOAD's frame next: 0x10, 0x11, 0x12
     uint32_t pos;              // WRITE_DATA's, READ's, MENU_SET's
     uint32_t blob_len;
+    char post_sha[65];         // the copy back's container SHA-256 (hex)
+    uint8_t post_tries;        // the part's failed requests so far
     link_busy_t busy;
     // The link without waiting (adapter_link.h link_x_*): the exchange in flight, if any (a step that finds its answer
     // not in yet returns, R.need unchanged: the caller steps again); a frame's BUSY asked about by a HELLO (fr_hello);
@@ -992,11 +995,40 @@ static void read_step(const rom_job_env_t *env) {
     put_le32(env->buf + 12, A.ref.crc);
     R.index = rom_reported_index(&s_scan.port[R.ports[0]].list, R.img_i);
     let_go();   // the upload is network only: the console gets the link meanwhile
-    enter(P_POST);
+    if (!env->upload_part) { enter(P_POST); return; }
+    sha256_init(&R.sha);
+    R.hashed = 0;
+    enter(P_POST_HASH);
 }
 
+// The container's SHA-256 for the parts' upload, a slice a step.
+static void post_hash_step(const rom_job_env_t *env) {
+    const uint32_t total = WROM_HEADER + A.ref.size;
+    uint32_t n = total - R.hashed < ROM_HASH_SLICE ? total - R.hashed : ROM_HASH_SLICE;
+    sha256_update(&R.sha, env->buf + R.hashed, n);
+    R.hashed += n;
+    if (R.hashed < total) return;
+    uint8_t d[32];
+    sha256_final(&R.sha, d);
+    sha256_hex(d, R.post_sha);
+    enter(P_POST);   // (R.pos 0: the first part)
+}
+
+// One request a step: the whole container (no parts), or the next part; a failed part tried again at the next step.
 static void post_step(const rom_job_env_t *env) {
-    if (!env->upload(env->ctx, env->buf, WROM_HEADER + A.ref.size)) { finish(ERR_UPLOAD); return; }
+    const uint32_t total = WROM_HEADER + A.ref.size;
+    if (!env->upload_part) {
+        if (!env->upload(env->ctx, env->buf, total)) { finish(ERR_UPLOAD); return; }
+    } else {
+        uint32_t n = total - R.pos < ROM_POST_PART ? total - R.pos : ROM_POST_PART;
+        if (!env->upload_part(env->ctx, env->buf + R.pos, R.pos, n, total, R.post_sha)) {
+            if (++R.post_tries >= ROM_POST_TRIES) finish(ERR_UPLOAD);
+            return;
+        }
+        R.post_tries = 0;
+        R.pos += n;
+        if (R.pos < total) return;
+    }
     int index = R.index;
     finish(NULL);
     R.index = index;
@@ -1107,6 +1139,7 @@ rom_need_t rom_run_step(const rom_job_env_t *env) {
     case P_RESTART: restart_step(env); break;
     case P_MENU: menu_step(env); break;
     case P_READ: read_step(env); break;
+    case P_POST_HASH: post_hash_step(env); break;
     case P_POST: post_step(env); break;
     case P_FW: fw_step(env); break;
     case P_RESCUE: rescue_step(env); break;

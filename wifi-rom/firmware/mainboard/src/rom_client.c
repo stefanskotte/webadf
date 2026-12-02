@@ -377,6 +377,21 @@ rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, 
     return common_status(s_resp.status, s_body.buf);
 }
 
+rc_result_t rc_put_rom_part(rom_client_t *c, const char *token, const uint8_t *part, uint32_t off, uint32_t len,
+                            uint32_t total, const char *sha_hex) {
+    if (len == 0 || len > RC_ROM_PART_MAX || off + len > total || strlen(sha_hex) != 64) return RC_RETRY;
+    char path[160];
+    snprintf(path, sizeof path, "/api/device/rom-upload?offset=%lu&total=%lu&sha256=%s", (unsigned long)off,
+             (unsigned long)total, sha_hex);
+    int n = http_build_head(s_req, sizeof s_req, "POST", path, c->host_header, token, "application/octet-stream", (int)len);
+    if (n < 0 || !exchange_to(c, n, part, len, READ_TIMEOUT_MS, NULL, NULL, NULL) || !s_resp.body_complete)
+        return RC_RETRY;
+    if (s_resp.status / 100 == 2) return RC_OK;
+    wf_logf(WF_WARN, "rom-upload part %lu+%lu: HTTP %d %.80s", (unsigned long)off, (unsigned long)len, s_resp.status,
+            s_body.buf);
+    return common_status(s_resp.status, s_body.buf);
+}
+
 // --- Transfer over romnet (rom_client.h) ---
 
 typedef struct { uint8_t *buf; uint32_t cap, len; } cut_t;

@@ -43,6 +43,8 @@ rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha2
                             uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
                             char sha_out[65]) { return RC_RETRY; }
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len) { return RC_RETRY; }
+rc_result_t rc_put_rom_part(rom_client_t *c, const char *token, const uint8_t *part, uint32_t off, uint32_t len,
+                            uint32_t total, const char *sha_hex) { return RC_RETRY; }
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body) {
     return RC_RETRY;
 }

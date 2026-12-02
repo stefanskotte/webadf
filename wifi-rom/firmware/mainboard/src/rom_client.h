@@ -95,6 +95,12 @@ rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha2
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
+// The same in parts (POST /api/device/rom-upload?offset=&total=&sha256=): bytes [off, off + len) of a container of total
+// bytes whose SHA-256 is sha_hex (64 lower-case hex), len <= RC_ROM_PART_MAX. The server stages each part (the same
+// offset again replaces it: a retry is safe) and commits at the one that ends the container. RC_OK on a 2xx answer.
+#define RC_ROM_PART_MAX 65536u
+rc_result_t rc_put_rom_part(rom_client_t *c, const char *token, const uint8_t *part, uint32_t off, uint32_t len,
+                            uint32_t total, const char *sha_hex);
 
 // GET /api/device/firmware/<version>: this board's own firmware image (a release's .bin, the main board's), its body
 // handed to sink as it arrives (fw_stage_sink: PSRAM, with a running SHA-256); restart (may be NULL) before a retry on

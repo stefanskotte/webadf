@@ -607,6 +607,7 @@ static rom_job_env_t job_env(void) {
     memset(&env, 0, sizeof env);
     env.part = s_env.part;
     env.upload = s_env.upload;
+    env.upload_part = s_env.upload_part;
     env.note = job_note;
     env.ctx = s_env.req_ctx;
     env.buf = s_img;
@@ -1060,6 +1061,16 @@ static bool rc_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
     return r == RC_OK;
 }
 
+static bool rc_upload_part(void *ctx, const uint8_t *part, uint32_t off, uint32_t len, uint32_t total,
+                           const char *sha_hex) {
+    rom_host_rc_t *n = ctx;
+    rc_result_t r = rc_put_rom_part(n->c, *n->token, part, off, len, total, sha_hex);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "job: rom-upload part at %lu failed (%d, HTTP %lu)", (unsigned long)off, (int)r,
+                            (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
 static const char *rc_library(void *ctx, uint32_t offset, uint8_t limit) {
     rom_host_rc_t *n = ctx;
     const char *body;
@@ -1074,5 +1085,6 @@ void rom_host_rc_env(rom_host_env_t *env, rom_host_rc_t *rc) {
     env->part = rc_part;
     env->library = rc_library;
     env->upload = rc_upload;
+    env->upload_part = rc_upload_part;
     env->req_ctx = rc;
 }

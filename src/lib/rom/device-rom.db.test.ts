@@ -226,6 +226,77 @@ describe('POST /api/device/rom-upload', () => {
   });
 });
 
+describe('POST /api/device/rom-upload in parts (?offset=&total=&sha256=)', () => {
+  const part = (tok: string, w: Uint8Array, off: number, len: number, shaHex = sha(w), total = w.length) =>
+    POST(new Request(`http://x/api/device/rom-upload?offset=${off}&total=${total}&sha256=${shaHex}`, {
+      method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: w.slice(off, off + len) as unknown as BodyInit }));
+  const sendAll = async (tok: string, w: Uint8Array, size = 32768) => {
+    let last: Response | undefined;
+    for (let o = 0; o < w.length; o += size) last = await part(tok, w, o, Math.min(size, w.length - o));
+    return last!;
+  };
+  it('stages the parts and commits at the last one: the same ROM as a whole upload, its fetch job told', async () => {
+    const r = makeTestRom({ ver: 40, rev: 63, size: 524288 });
+    const w = encodeWrom(r);
+    await getDb().insert(romJobs).values({ id: 'jp', orgId: 'd1', deviceId: 'b1', seq: 30, kind: 'fetch', args: {}, state: 'sent' });
+    for (let o = 0; o + 32768 < w.length; o += 32768) {
+      const res = await part('t-b1', w, o, 32768);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, offset: o, length: 32768 });
+    }
+    const lastOff = Math.floor((w.length - 1) / 32768) * 32768;
+    const fin = await part('t-b1', w, lastOff, w.length - lastOff);
+    expect(fin.status).toBe(200);
+    const fj = await fin.json();
+    expect(fj.existed).toBe(false);
+    expect((await listRoms('d1')).find((x) => x.id === fj.romId)?.sha256).toBe(sha(r));
+    const [j] = await getDb().select().from(romJobs).where(eq(romJobs.id, 'jp'));
+    expect(j.result).toEqual({ romId: fj.romId });
+    // the last part again (its answer lost): the same answer, nothing registered twice; a middle part again: committed
+    expect(await (await part('t-b1', w, lastOff, w.length - lastOff)).json()).toEqual(fj);
+    expect(await (await part('t-b1', w, 32768, 32768)).json()).toEqual({ ok: true, committed: true });
+    const { romUploadParts } = await import('@/db/schema/roms');
+    expect((await getDb().select().from(romUploadParts)).length).toBe(0);   // the parts go at the commit
+    // the same ROM copied back again later (offset 0 starts it over): existed
+    expect(await (await sendAll('t-b1', w)).json()).toEqual({ romId: fj.romId, existed: true });
+  });
+  it('a part sent twice (a retry) is taken once; parts out of order are fine', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 64, size: 262144 }));   // 9 parts of 32 KB, the last 16 bytes
+    const offs = [32768, 0, 0, 98304, 65536, 131072, 163840, 196608, 229376, 196608];
+    for (const o of offs) expect((await part('t-b1', w, o, 32768)).status).toBe(200);
+    const res = await part('t-b1', w, 262144, 16);
+    expect(res.status).toBe(200);
+    expect((await res.json()).existed).toBe(false);
+  });
+  it('the last part with one missing: 409 with how much is whole; sent, then the last again commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 65, size: 262144 }));
+    for (let o = 0; o < 262144; o += 32768) if (o !== 65536) await part('t-b1', w, o, 32768);
+    const miss = await part('t-b1', w, 262144, 16);
+    expect(miss.status).toBe(409);
+    expect(await miss.json()).toEqual({ error: 'parts_missing', have: 65536 });
+    await part('t-b1', w, 65536, 32768);
+    expect((await part('t-b1', w, 262144, 16)).status).toBe(200);
+  });
+  it('refuses a sha that does not match (and drops the parts), bad numbers, a part too big, a floppy board', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 66, size: 262144 }));
+    const wrong = 'f'.repeat(64);
+    for (let o = 0; o < 262144; o += 65536) await part('t-b1', w, o, 65536, wrong);
+    const res = await part('t-b1', w, 262144, 16, wrong);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('sha_mismatch');
+    const { romUploadSessions } = await import('@/db/schema/roms');
+    expect((await getDb().select().from(romUploadSessions).where(eq(romUploadSessions.sha256, wrong))).length).toBe(0);
+    expect((await part('t-b1', w, 0, 65536, 'xyz')).status).toBe(400);
+    expect((await POST(new Request(`http://x/api/device/rom-upload?offset=${w.length - 10}&total=${w.length}&sha256=${sha(w)}`, {
+      method: 'POST', headers: { authorization: 'Bearer t-b1' }, body: new Uint8Array(20) as unknown as BodyInit }))).status).toBe(400);   // past total
+    expect((await part('t-b1', w, 0, 65536, sha(w), 700 * 1024)).status).toBe(400);      // total over a ROM's
+    const big = encodeWrom(makeTestRom({ ver: 40, rev: 67, size: 524288 }));
+    expect((await part('t-b1', big, 0, 70000)).status).toBe(413);                          // over 64 KB
+    expect((await part('t-f1', w, 0, 65536)).status).toBe(404);
+    expect((await part('t-b2', w, 0, 65536)).status).toBe(200);   // another org's board: its own session
+  });
+});
+
 describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
   const crcOf = async (sha256: string) => (await getDb().select().from(roms).where(eq(roms.sha256, sha256)))[0];
   it('serves the same WROM body as the sha route, with X-Rom-Sha256, to a 16-bit board of the org', async () => {

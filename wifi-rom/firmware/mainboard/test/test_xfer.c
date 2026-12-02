@@ -206,8 +206,28 @@ static void t_rom_part(void) {
     CHECK(rc_get_rom_part(&C, TOKEN, s64, 0, 0, 0, 8, buf, sizeof buf, &got, sha) != RC_OK);
 }
 
+// The copy back's parts: POST /api/device/rom-upload?offset=&total=&sha256= with the part as the body; a 2xx is RC_OK,
+// anything else not; a part past its total or too long never sent.
+static void t_rom_upload_part(void) {
+    setup();
+    static const char sha[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static uint8_t part[32];
+    for (int i = 0; i < 32; i++) part[i] = (uint8_t)i;
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 32768, 32, 524304, sha) == RC_OK);
+    CHECK(starts(fake_last_request(), "POST /api/device/rom-upload?offset=32768&total=524304&sha256=0123456789abcdef"));
+    CHECK(strstr(fake_last_request(), "Content-Length: 32\r\n") != NULL);
+    fake_push_response("HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 0, 32, 524304, sha) != RC_OK);
+    int n = fake_request_count();
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 524300, 32, 524304, sha) != RC_OK);   // past its total
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 0, RC_ROM_PART_MAX + 1, 600000, sha) != RC_OK);
+    CHECK(fake_request_count() == n);
+}
+
 int main(void) {
     t_rom_part();
+    t_rom_upload_part();
     t_take_job();
     t_queue_and_requests();
     t_chunk();

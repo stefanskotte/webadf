@@ -73,6 +73,10 @@ typedef struct {
                  uint32_t *got, char sha_out[65]);
     // POST a WROM container to rom-upload: true on a 2xx answer.
     bool (*upload)(void *ctx, const uint8_t *wrom, uint32_t len);
+    // ... or in parts (may be NULL: the whole body through upload): bytes [off, off + len) of the container of total bytes
+    // whose SHA-256 is sha_hex (rom_client.h rc_put_rom_part): true on a 2xx answer. The copy back sends one part a step
+    // (ROM_POST_PART bytes), each tried ROM_POST_TRIES times (the server takes the same offset again: a retry is safe).
+    bool (*upload_part)(void *ctx, const uint8_t *part, uint32_t off, uint32_t len, uint32_t total, const char *sha_hex);
     // A warning for the log (may be NULL): what the job's error word can't say (a rollback that failed, a long wait).
     void (*note)(void *ctx, const char *msg);
     void *ctx;
@@ -107,6 +111,8 @@ typedef struct {
 
 #define ROM_PART_BYTES 32768u   // a download's slice: one request (rc_get_rom_part); 17 for a 512 KB ROM
 #define ROM_HASH_SLICE 32768u   // the payload's SHA-256 and CRC-32, this many bytes a step (a few ms on the board)
+#define ROM_POST_PART  32768u   // the copy back's upload: one request a step (17 for a 512 KB ROM's container)
+#define ROM_POST_TRIES 3        // ... each part tried this often (a request that failed: the next step, the same part)
 
 // --- the parsed arguments (exposed for the host tests) ---
 typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT, RJ_FWADAPTER, RJ_RESCUE } rom_job_kind_t;
