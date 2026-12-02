@@ -5,22 +5,22 @@ original drive pass-through) **and** the host for the wifirom ROM adapters: two 
 Amiga reset line (J12). It runs from either ROM socket, the floppy power header, or USB. Rev D supersedes rev C
 (`../rev-c`, kept for history only; rev D started 2026-12-02 as its copy).
 
-**Status (2026-12-02): not ready to order. The 20 lines from U1 to the ROM link are not routed** (DRC: 22 unconnected
-items for those 20 lines; everything else is routed): see "What is left". Everything else on this page is done and checked.
+**Status (2026-12-02): fully routed and every check passes** (the 20 lines from U1 to the ROM link were routed by hand
+on 2026-12-02, see "The U1 escape"). Not yet ordered: see "Owed before a fab order" (no gerbers yet).
 
 ## Checks (2026-12-02)
 
 | Check | Result |
 |---|---|
-| KiCad DRC, with schematic parity | 0 errors, 0 parity, **22 unconnected** (the 20 U1 -> ROM link lines). Warnings as listed by `hw:verify` (silk at edges/over M1's pads, TP1's silk ring, one pour neck) |
+| KiCad DRC, with schematic parity | 0 errors, 0 unconnected, 0 parity. 40 warnings, all silkscreen: 23 silk over copper (M1's outline over its own pads, TP1's ring over U1 pin 35 and C15), 14 silk to board edge, 3 silk overlaps (the SEL2 text at J5/J9, TP1's ring and C15) |
 | ERC | 0 errors, 0 warnings |
 | `verify_sch.py` | 122 of 122 nets match |
 | `verify_pins.py rev-d.kicad_pcb` | 310 of 310: firmware/SDK/datasheet pins, the ROM-link GPIO map, SPI functions, ADC pins, J10/J11 pin by pin against the wifirom main board's `parts.json`, 33R per link line, pull-ups, dividers, OR diodes, J8 fed only from +5V |
 | `verify_reg.py` | 0 differences (Raspberry Pi's core-regulator pattern untouched) |
 | `check45.py` | PASS (2 accepted QSPI steps at U1 pins 71/73, the regulator's own 10 flags) |
-| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1084 segments, 241 vias: 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 22 jogs and 13 90-degree bends left (rev C had 27 and 26), see "45-degree rules" |
-| ralice `trackgeom.py`, copper new since rev C | 192 segments, 38 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
-| `pnpm hw:verify rev-d` | fails only on the 22 unconnected items |
+| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1254 segments, 282 vias: 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 22 jogs and 13 90-degree bends, all in rev C's copper, each listed with its reason under "45-degree rules" |
+| ralice `trackgeom.py`, copper new since rev C | 368 segments, 82 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
+| `pnpm hw:verify rev-d` | passes |
 
 ## ROM link pin map (paste into the firmware's rev D board table)
 
@@ -144,7 +144,7 @@ goes high, start the floppy side as at power-on.
 
 | Change | Why |
 |---|---|
-| C18 (DVDD pin 51) and C17 (IOVDD pin 50) level and stacked at y 121.6 / 122.6, their GND pads sharing one plane via (154.8, 122.1); C17's +3.3V plane via on pin 50's inner side under U1 | the back is clear of decap vias from y 119.3 to 125.1 but for that one via. **Pin to cap: C18 1.62 -> 1.22 mm, C17 2.24 -> 1.31 mm.** C16 and C19 unchanged |
+| C18 (DVDD pin 51) and C17 (IOVDD pin 50) level and stacked at y 121.6 / 122.6, their GND pads sharing one plane via (154.8, 122.1); C17's +3.3V plane via on pin 50's inner side under U1 | the back is clear of decap vias from y 119.3 to 125.1 but for that one via. **Pin to cap: C18 1.62 -> 1.22 mm, C17 2.24 -> 1.31 mm.** C19 unchanged; C16 turned level later the same day (see "The U1 escape") |
 | SW1 (BOOTSEL) to the widening's top right corner; BOOT_R to it on the back (18 mm, 1 via) from where it used to turn south; its run down the east side, via and the top-layer track under SW1 gone | out of the corridor east of U1 |
 | RUN's track (under pins 36-40, east to TP1) removed; TP1 directly below pin 35 on a 1.05 mm stub | it boxed in GPIO28-32. TP1's courtyard overlaps U1's and C15's: `rev-d.kicad_dru` allows that for TP1 only (bare probe pad, nothing fitted); no clean spot has freed up |
 | VSYS's back-layer run 0.72 mm east (x 157.6), its via below D3's cathode; the branch to D6/D7 north of the corridor | room for the up-vias west of it |
@@ -156,28 +156,109 @@ Copper added for rev D: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-deg
 the chamfer keeps its clearance, `.bench/rev-d/dejog.py ALL=1`): see the checks table; what is left:
 
 - the 5 off-45 segments and 3 kinks are Raspberry Pi's core-regulator copper (`reg_pattern.py`), which must not change;
-- the remaining jogs and 90-degree corners are where a 0.15-0.5 mm shift or a mitre would come closer than 0.127 mm to the neighbouring copper (listed by `geom.py --list`);
+- the remaining jogs and 90-degree corners are all rev C copper, where `dejog.py`'s slide or mitre would come closer than
+  0.127 mm (0.15 mm for VSYS/VBUS) to the copper named below, or must not change. `dejog.py ALL=1` was run again on the
+  finished board (2026-12-02, after the U1 escape) and changes nothing, so none of them can be fixed by a slide or a
+  mitre alone: each needs its neighbour moved first. The lists are `geom.py --list` with `.bench/rev-d/why.py`'s nearest copper;
 - `check45-exceptions.json`'s two QSPI steps at U1 pins 71/73 remain (they would need C20 and its via moved).
 
-## What is left: the 20 lines from U1 (not routed)
+Jogs (22; the leg between the two 45-degree turns, and why it stays):
 
-SWDIO/SWCLK/READY/nCS/MISO/MOSI/SCK_x_MCU (U1 -> 33R), RUN_A/RUN_B, VSENSE_A/B, RST_SENSE/RST_DRV. The north-east quadrant is
-re-laid for them (SW1 out of the corridor, BOOT_R off the back east of U1, the VSYS branch north of the corridor, both
-connectors in front of their corridors), so from x 157 east the top layer is free from y 116.5 to 128 and the lines only
-have to cross VSYS's back-layer run on the top. What remains is the escape from U1 itself, and the plan for it is:
+| Net, layer | At | Leg mm | Why it stays |
+|---|---|---|---|
+| GND, top | (150.46, 116.39) | 0.17 | C22's ground stub between U1 pin 61 (VREG_AVDD, 0.34 mm) and VREG_LX (0.36 mm), in the regulator's pattern |
+| QSD1, top | (145.70, 116.51) | 0.28 | the QSPI fan-out under U1 pins 70-74 (QSD2's pad 0.22 mm, its track 0.25 mm): the squeeze behind the check45 exceptions |
+| QSD2, top | (146.05, 116.59) | 0.14 | the same squeeze (check45 exception, pin 73) |
+| QSD0, top | (146.25, 110.37) | 0.43 | QSD2's via 0.48 mm on one side, QSCLK 0.61 mm on the other: the straight run crosses the via's clearance |
+| QSCLK, top | (146.74, 116.58) | 0.17 | the same squeeze (U1 pin 72 0.18 mm, QSD3 0.24 mm) |
+| QSD3, top | (147.08, 116.48) | 0.34 | the same squeeze (check45 exception, pin 71) |
+| WL_D, top | (159.60, 142.18) | 0.34 | the entry into RM2's pad 5 between pads 4 (GND) and 6 (WL_DO): the step lines the track up with the pad |
+| SWCLK, top | (148.09, 125.09) | 0.25 | under U1 between DVDD's via (0.28 mm) and DVDD's track (0.39 mm), both the regulator's |
+| BUZZER, top | (136.85, 123.59) | 0.43 | J7 pin 1 (0.28 mm) and a GND via (0.54 mm) |
+| INDEX_B, top | (114.59, 108.41) | 0.30 | between Q1's pads 1 and 3 (0.31 / 0.34 mm) |
+| OLED_SDA, back | (142.57, 120.72) | 0.35 | between SWDIO (0.31 mm) and OLED_SCL (0.32 mm) |
+| XIN, top | (146.90, 130.10) | 0.28 | XOUT_RP on both sides of the step (0.46 / 0.47 mm): the crystal pair |
+| VBUS, back | (145.88, 135.49) | 0.32 | between VSYS's two 0.5 mm runs (0.55 / 0.68 mm; 0.15 mm Reg clearance) |
+| VBUS, back | (159.60, 114.25) | 0.42 | the 0.5 mm run steps onto D3's anode via; straightening it puts the via inside D3's anode pad (tried 2026-12-02) |
+| SIDE, top | (140.77, 120.70) | 0.29 | between the WGATE and WPROT vias (0.34 / 0.39 mm) |
+| SIDE, back | (138.81, 122.56) | 0.30 | SWCLK's via 0.22 mm away |
+| DIR, top | (133.10, 129.97) | 0.46 | U2 pin 16 (MTR) 0.08 mm away |
+| SEL1, top | (137.62, 117.03) | 0.36 | WDATA on both sides (0.23 mm) |
+| DVDD, top | (149.03, 116.38) | 0.50 | USB_DM_RP on both sides (0.26 mm); DVDD is the regulator's net |
+| DVDD, top | (147.76, 128.46) | 0.45 | XOUT_RP (0.49 mm) and TP1 (0.64 mm) |
+| RDY, top | (133.78, 135.45) | 0.25 | RDATA 0.37 mm, U5's GND pad 0.58 mm |
+| RDY, top | (115.16, 148.30) | 0.35 | Q5 pin 1 (RDATA) 0.07 mm away |
+
+90-degree bends (13):
+
+| Net, layer | At | Why the mitre does not fit |
+|---|---|---|
+| WL_DO, top | (159.70, 140.80) | the corner at RM2's pad 6, between pads 5 and 7: a chamfer would leave the pad's straight entry |
+| WL_IRQ, top | (155.65, 136.80) | the corner at RM2's pad 10, between pads 9 and 11, the same |
+| WL_ON, top | (149.60, 134.82) | between C31's two pads (0.55 mm each side) |
+| ADC_AVDD, back | (154.28, 119.03) | the chamfer moves toward VSENSE_B's back lane (0.30 mm away) |
+| VSYS, top | (134.82, 129.44) | RDATA 0.56 mm (0.15 mm Reg clearance and the 0.375 mm track) |
+| OLED_SDA, top | (95.83, 104.51) | OLED_SCL 0.23 mm, running alongside |
+| RDATA, top | (116.45, 148.13) | RDY's track (0.35 mm) and via (0.43 mm) |
+| WGATE, back | (140.55, 127.68) | a GND via (0.93 mm) and ACT_LED (1.07 mm) on the chamfer's side |
+| DIR, top | (133.41, 129.90) | U2 pin 16 (MTR) 0.32 mm |
+| SEL0, top | (133.41, 126.25) | U2 pin 19 (GND) 0.40 mm |
+| DVDD, back | (144.10, 119.10) | a corner of the regulator's DVDD ring round U1 (verify_reg: must not change) |
+| DVDD, back | (149.90, 119.10) | the regulator's DVDD ring, the same |
+| DVDD, back | (149.90, 124.90) | the regulator's DVDD ring, the same |
+
+## The U1 escape: the 20 lines from U1 to the ROM link (routed 2026-12-02)
+
+Routed by hand (operator 2026-12-02: no Freerouting): every track and via is placed by `.bench/rev-d/route_u1.py` and
+clearance-checked as it is placed; `build.sh` runs it last. The plan in the earlier README (nine back-layer lanes up to
+one column of vias, then the top east) could not work as written: the back cannot change the order of the lines, and
+U1's pad order is the wrong way round for both connectors (pads nCS, MOSI, SCK, READY, MISO, SWCLK, SWDIO against the
+33R column's SCK, MOSI, MISO, nCS, READY, SWCLK, SWDIO, for each port), so some lines must swap layers twice. What was
+built:
+
+**The fence.** VSYS's 0.5 mm back run (x 157.6 down to y 124, then south-west) and VBUS's (x 159.65, then south-west)
+close the back layer off round U1's east and south-east sides. Every line crosses them on the top. West of them a line
+is on the top through a gap between U1's decaps, or on the back from a via under U1; east of them both layers are free.
 
 | Group | Lines (U1 pad) | Path |
 |---|---|---|
-| upper (port B, both VSENSE) | 57, 56, 55, 54, 53, 52 (outer and under-U1 vias), 49, 48, 47 (under-U1 vias) | back-layer lanes between the ADC line (y 119.03) and C17/C18's shared via (154.8, 122.1): 9 lanes at 0.277 mm; each lane fans out to its own up-via in two staggered columns (x 156.10 / 156.53, y 117.9-121.55, 0.43 mm apart), then the top layer east to its row; the three top lines climb to rows 112.75-115.75 just west of the column |
-| lower, straight | 46, 45, 44, 43 | top layer straight east through the gap between C17 and C16 (y 123.12-125.34 once C16 is 0.5 mm lower, which keeps pin 41 -> C16 within +0.5 mm) |
-| lower, south corner | 40, 39, 38 | top layer under U1's south-east corner: pad 40 east from its side, 39/38 outward then east, between C16 and WL_CLK. Needs option 2: WL_CLK 0.43 mm south (y 127.72 -> 128.15; +0.29 mm length, 0.15 mm from WL_CS) |
-| lower, back | 42, 36, 28, 27 | the four that are left: back-layer lanes under C16's vias and an up-via each south of the straight lanes; this is the tightest spot (two via sites by count): if it does not fit, C16 turns level as C17/C18 did, with pin 41's plane via under U1 |
+| G1, top | MOSI_B (54), SCK_B (53) | straight east between PSRAM_CS and C18, then north-east beside PSRAM_CS (0.3 mm off it) and across the fence at y 116.65 / 117.1 |
+| G2, top | SWDIO_B (47), RUN_B (46), nCS_A (45), MOSI_A (44), READY_A (42) | straight east between C17 and C16 at their own pad heights (C16 turned level for this, below) |
+| G3, top | MISO_A (40), SWCLK_A (39), SWDIO_A (38) | under C16: pad 40 east from its side, 39 and 38 down past pad 40's tip and east, then up 0.4 mm once past the pads (to clear WL_CLK's via) |
+| under U1, back | VSENSE_B (57), VSENSE_A (56), nCS_B (55), READY_B (52), MISO_B (49), SWCLK_B (48), SCK_A (43), RUN_A (36), RST_DRV (28), RST_SENSE (27) | a via at the pad's inner end (one 45-degree stub at most), then back-layer lanes under C18/C17 (north of C17/C18's GND via) and, for 43/36/28/27, under U1's south pads (between the DVDD ring and SWDIO's via) and north-east under G2; up again in two staggered columns at x 156.25 / 156.85, y 118.1-122.83, 0.45-0.6 mm apart, just west of VSYS |
+| east of the fence, top | MOSI_B, nCS_B, READY_B, SWCLK_B, SWDIO_B (port B); nCS_A, READY_A, SWCLK_A, SWDIO_A (port A) | the top layer into each 33R's pad: port B fans up north-east to its rows, port A turns south into the pocket between J12 and the column, westmost line lowest |
+| east of the fence, back | SCK_B, MISO_B; MOSI_A, MISO_A, SCK_A | the lines whose order is the wrong way round: a via after the fence, the back under the others, up again at a via 0.94 mm west of their pad (x 162.95) |
+| back-delivered | VSENSE_B, VSENSE_A, RUN_B, RUN_A, RST_DRV, RST_SENSE | their pads are boxed in on the top (dividers, pull-ups, Q10/R60/R61), so they reach them on the back: VSENSE_B and VSENSE_A to a via just east of R58 / R48, RUN_B to a via east of R57, RUN_A to the back run from R47 to J10 pin 4, RST_DRV/RST_SENSE down the back west of the pocket and east under it to a via by Q10's track and by R61 |
 
-Freerouting cannot do it cleanly (it detours over USB/QSPI and round the chip; kept to the corridor it leaves lines
-unrouted), so it is a hand job with the scripts in `.bench/rev-d/`.
+Per line (U1 pad to its 33R or anchor; the RUN_x totals include the pull-up-to-FFC link):
+
+| Line | Top / back mm | Vias | Line | Top / back mm | Vias |
+|---|---|---|---|---|---|
+| MOSI_B | 13.95 / 0 | 0 | nCS_A | 17.48 / 0 | 0 |
+| SCK_B | 11.01 / 4.40 | 2 | MOSI_A | 14.21 / 1.05 | 2 |
+| nCS_B | 8.48 / 6.24 | 2 | SCK_A | 6.85 / 14.09 | 4 |
+| READY_B | 8.83 / 5.80 | 2 | READY_A | 17.28 / 0 | 0 |
+| MISO_B | 7.60 / 10.24 | 4 | MISO_A | 13.67 / 1.95 | 2 |
+| SWCLK_B | 9.27 / 6.65 | 2 | SWCLK_A | 18.74 / 0 | 0 |
+| SWDIO_B | 13.04 / 0 | 0 | SWDIO_A | 20.00 / 0 | 0 |
+| VSENSE_B | 9.94 / 12.70 | 4 | RUN_A | 9.64 / 38.09 (14 of it R47 to J10) | 5 (2 of them the link's) |
+| VSENSE_A | 9.69 / 14.43 | 4 | RST_DRV | 10.94 / 30.23 (5.2 of it R60 to Q10) | 4 |
+| RUN_B | 19.02 / 3.04 (6 of it R57 to J11) | 2 | RST_SENSE | 5.39 / 33.89 | 4 |
+
+All 14 SPI/SWD/READY lines are 13-21 mm. RUN_A, RST_DRV and RST_SENSE are the long ones (35-48 mm): they leave U1's
+south side, must cross the fence where everything else does, and their parts sit at the far south-east corner. They are
+slow lines (open-drain reset, reset sense, RUN); nothing runs round the chip or over the USB/QSPI area.
+
+**Copper and parts changed for it** (operator-approved: C16 turned level or moved, WL_CLK 0.43 mm south; the rest is copper):
+
+| Change | Numbers |
+|---|---|
+| C16 (pin 41's decap) turned level like C17/C18, at (153.57, 125.98), below pin 42's straight run | pin 41 to cap 1.65 -> 1.21 mm. Its GND via east of the cap (154.75, 125.88), limited by VSYS's back diagonal. Its +3.3V plane via is gone: pin 41 reaches pin 50's plane via under U1 (5.2 mm; was 2.35 mm to its own via), because a via under pin 41 would sit across the south lines' back lanes |
+| pin 50's +3.3V plane via 0.2 mm west/north, (150.75, 122.55) -> (150.55, 122.4) | pin to via 1.35 -> 1.48 mm; room for pins 49/48's vias. C17 and C18 are not touched (pin to cap 1.31 / 1.22 mm, unchanged) |
+| WL_CLK's top run 0.43 mm south (y 127.72 -> 128.15), its via onto that line (154.96, 128.15) | +0.35 mm on the top, -0.10 mm on the back: +0.25 mm in all. 0.30 mm from WL_CS's run (y 128.6), 0.15 mm from WL_CS's via at (150.15, 128.6), 0.57 mm from SWDIO_A above it, the via 0.30 mm from WL_CS's diagonal |
+| R57's pull-up shares R47's +3.3V plane via (a 1 mm link between the two pads; R57's own via removed) | its via sat beside SWDIO_B's row |
 ## Owed before a fab order
 
-- The U1 escape above, then DRC 0 unconnected, check45, trackgeom, `hw:verify rev-d`.
 - VSYS and +3.3V measured at Wi-Fi transmit from a socket at 4.75 V (U5 headroom, see "Power from either side").
 - A person reading the schematic and the copper (as for rev C).
 - Footprints against samples: RM2, USB-C, buttons, AFC01.
@@ -303,4 +384,5 @@ Rev C (`../rev-c`) was rev B with the PIM726 module's parts on the board, the or
 headers; its README records the 2026-11-11 copper review and the 2026-11-16 routing-rule pass. Rev D's scripts are in
 `.bench/rev-d/` (gitignored): `gen_sch.py` (ROM-link sheet, pin map from `pinmap.json`), and `build.sh`, which rebuilds the board from rev C's in order:
 `place.py`, `edits.py` / `edits2.py` (around U1), `ne.py` (SW1, BOOT_R, VSYS branch), `silk.py`, `route_ext.py` (the widening),
-`route_sense.py`, `dejog.py`; `geom.py` is the trackgeom report.
+`route_sense.py`, `dejog.py`, `route_u1.py` (the U1 escape, with `u1_prep.py` and `u1_anchor.py`); `geom.py` is the trackgeom report,
+`why.py` the nearest copper at each jog and 90-degree bend.
