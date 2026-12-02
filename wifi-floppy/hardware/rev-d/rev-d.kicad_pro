@@ -586,6 +586,14 @@
         "pattern": "/MCU/VREG_LX"
       },
       {
+        "netclass": "Power",
+        "pattern": "+5V_A"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "+5V_B"
+      },
+      {
         "netclass": "Reg",
         "pattern": "VSYS"
       },

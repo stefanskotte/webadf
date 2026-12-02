@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-fab check for the wifi-floppy board: `pnpm hw:verify`, or `pnpm hw:verify rev-c` for rev C.
+"""Pre-fab check for the wifi-floppy board: `pnpm hw:verify`, `pnpm hw:verify rev-c` for rev C, `pnpm hw:verify rev-d` for rev D.
 
 Runs KiCad's own ERC and DRC (kicad-cli) on the project in this directory, then checks the
 netlist against what the firmware and the recorded design decisions require. Exits non-zero
@@ -20,9 +20,11 @@ import re
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REV_C = 'rev-c' in sys.argv[1:]
-SCH = os.path.join(HERE, 'rev-c/rev-c.kicad_sch' if REV_C else 'wifi_floppy.kicad_sch')
-PCB = os.path.join(HERE, 'rev-c/rev-c.kicad_pcb' if REV_C else 'wifi_floppy.kicad_pcb')
+REV_D = 'rev-d' in sys.argv[1:]
+REV_C = 'rev-c' in sys.argv[1:] or REV_D        # rev D is rev C plus the ROM link: every rev C check applies
+REV = 'rev-d' if REV_D else 'rev-c'
+SCH = os.path.join(HERE, f'{REV}/{REV}.kicad_sch' if REV_C else 'wifi_floppy.kicad_sch')
+PCB = os.path.join(HERE, f'{REV}/{REV}.kicad_pcb' if REV_C else 'wifi_floppy.kicad_pcb')
 
 def kicad_cli():
     for c in (shutil.which('kicad-cli'),
@@ -135,7 +137,7 @@ PICO = {1: 'INDEX', 2: 'CHNG', 4: 'SEL0', 5: 'SEL1', 6: 'MTR', 7: 'DIR', 9: 'STE
         17: 'TRK0', 24: 'OLED_SDA', 25: 'OLED_SCL', 27: 'BUZZER', 29: 'ACT_LED'}
 if REV_C:
     # U1 is the RP2350B itself. Same GPIOs as the PIM726, at the QFN-80 pins of the datasheet's table.
-    DS = json.load(open(os.path.join(HERE, 'rev-c/rp2350-qfn80-pins.json')))
+    DS = json.load(open(os.path.join(HERE, f'{REV}/rp2350-qfn80-pins.json')))
     def qfn(gpio):
         return DS.get(f'GPIO{gpio}') or DS[[k for k in DS if k.startswith(f'GPIO{gpio}_')][0]]
     GP = {1: 0, 2: 1, 4: 2, 5: 3, 6: 4, 7: 5, 9: 6, 10: 7, 11: 8, 12: 9, 14: 10, 15: 11, 16: 12, 17: 13, 24: 18, 25: 19, 27: 21, 29: 22}
@@ -231,10 +233,48 @@ if REV_C and 'J5' in comps:
 
 if REV_C:
     # The core regulator against Raspberry Pi's pattern and the datasheet's limits.
-    r = subprocess.run([sys.executable, 'verify_reg.py', 'rev-c.kicad_pcb', 'mcu.kicad_sch', 'support.kicad_sch'],
-                       cwd=os.path.join(HERE, 'rev-c'), capture_output=True, text=True)
+    r = subprocess.run([sys.executable, 'verify_reg.py', f'{REV}.kicad_pcb', 'mcu.kicad_sch', 'support.kicad_sch'],
+                       cwd=os.path.join(HERE, REV), capture_output=True, text=True)
     if r.returncode:
         fail('core regulator differs from the pattern:\n' + r.stdout)
+
+if REV_D:
+    # The ROM-adapter host (rev D, 2026-12-02): both FFC ports pinned as the wifirom main board's J1/J2,
+    # 33R at the MCU end of every link line but RUN, RUN pulled up, VSENSE halved, no power path across the FFC,
+    # and the Amiga reset (Q10 open drain, R60 gate pull-down, R61 sense).
+    mb = json.load(open(os.path.join(HERE, '../../wifi-rom/hardware/main-board/parts.json')))
+    for theirs, ours, port in (('J1', 'J10', 'A'), ('J2', 'J11', 'B')):
+        for n, net in mb[theirs]['nets'].items():
+            if net_of(ours, n) != net:
+                fail(f'{ours} pin {n}: net {net_of(ours, n)!r}, main board {theirs} has {net}')
+        for x in ('SWDIO', 'SWCLK', 'READY', 'nCS', 'MISO', 'MOSI', 'SCK'):
+            rs = [r for r, _ in on_net(f'{x}_{port}') if r.startswith('R')]
+            if len(rs) != 1 or comps.get(rs[0]) != '33' or net_of(rs[0], 1) != f'{x}_{port}_MCU':
+                fail(f'{x}_{port}: expected one 33R from {x}_{port}_MCU, got {rs}')
+            if not any(r == 'U1' for r, _ in on_net(f'{x}_{port}_MCU')):
+                fail(f'{x}_{port}_MCU does not reach U1')
+        if not pulled(f'RUN_{port}', '10k', '+3.3V'):
+            fail(f'RUN_{port} has no 10k pull-up to +3.3V (a blank RP2350 would hold the adapter in reset)')
+        if not any(r == 'U1' for r, _ in on_net(f'RUN_{port}')):
+            fail(f'RUN_{port} does not reach U1')
+        refs = {r for r, _ in on_net(f'+5V_{port}')}
+        if any(r.startswith(('D', 'U', 'F')) for r in refs) or '+5V' in [net_of(r, p) for r in refs for p in (1, 2)]:
+            fail(f'+5V_{port} has a power path ({sorted(refs)}); ruling: it feeds only its divider and cap')
+        if not any(r == 'U1' for r, _ in on_net(f'VSENSE_{port}')) or not pulled(f'VSENSE_{port}', '10k', 'GND'):
+            fail(f'VSENSE_{port}: expected U1 and a 10k to GND')
+    want = {('J12', 1): 'AMIGA_nRST', ('J12', 2): 'GND', ('Q10', 1): 'RST_DRV', ('Q10', 2): 'GND', ('Q10', 3): 'AMIGA_nRST'}
+    for (ref, pin), net in want.items():
+        if net_of(ref, pin) != net:
+            fail(f'{ref} pin {pin}: net {net_of(ref, pin)!r}, expected {net}')
+    if not pulled('RST_DRV', '10k', 'GND'):
+        fail('RST_DRV has no 10k pull-down (Q10 must be off while U1 is in reset)')
+    if not any(comps.get(r) == '10k' and {net_of(r, 1), net_of(r, 2)} == {'AMIGA_nRST', 'RST_SENSE'} for r, _ in on_net('RST_SENSE')):
+        fail('RST_SENSE does not read AMIGA_nRST through 10k')
+    # U1's GPIOs for the link, from the README table (verify_pins.py checks the SPI functions and ADC pins)
+    for net, g in {'MISO_A_MCU': 32, 'SCK_A_MCU': 34, 'MOSI_A_MCU': 35, 'MISO_B_MCU': 40, 'SCK_B_MCU': 42, 'MOSI_B_MCU': 43,
+                   'VSENSE_A': 45, 'VSENSE_B': 46, 'RST_SENSE': 26, 'RST_DRV': 27}.items():
+        if net_of('U1', qfn(g)) != net:
+            fail(f'U1 GP{g} (pin {qfn(g)}): net {net_of("U1", qfn(g))!r}, expected {net}')
 
 # --- report ------------------------------------------------------------------------------
 for n in notes:

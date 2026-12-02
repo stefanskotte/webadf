@@ -1,0 +1,6 @@
+(version 1)
+# TP1 (RUN test point) is a bare probe pad, nothing is fitted on it. Rev D moved it to just below U1 pin 35
+# (its old track boxed in GPIO28-32), where its 2 mm courtyard overlaps U1's and C15's. Allowed for TP1 only.
+(rule "TP1 bare probe pad below U1 pin 35"
+	(condition "A.Reference == 'TP1' || B.Reference == 'TP1'")
+	(constraint courtyard_clearance (min -1.5mm)))

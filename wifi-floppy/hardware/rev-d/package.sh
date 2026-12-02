@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 out="$tmp/rev-d"
 mkdir "$out"
 cd "$here"
-cp rev-d.kicad_pro rev-d.kicad_sch mcu.kicad_sch support.kicad_sch rev-d.kicad_pcb \
+cp rev-d.kicad_pro rev-d.kicad_dru rev-d.kicad_sch mcu.kicad_sch support.kicad_sch rom-link.kicad_sch rev-d.kicad_pcb \
    rev-d-lib.kicad_sym rev-d-schematic.pdf README.md "$out/"
 cp -R rev-d-lib.pretty "$out/"
 cp ../wifi-floppy-lib.kicad_sym ../NOTICE.md ../KICAD-LIBRARY-LICENSE.md ../LICENSE "$out/"

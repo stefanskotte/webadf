@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# verify_pins.py <board>: checks rev C's connections against sources that did not build it: the RP2350 datasheet's pin
+# verify_pins.py <board>: checks rev D's connections (rev C's, plus the ROM link) against sources that did not build it: the RP2350 datasheet's pin
 # table, the firmware's board.c, the pico-sdk board header, the RM2 datasheet's table 2 and rev B's own board.
 import re, sys, json, os, pcbnew
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,5 +59,42 @@ for f in r.Footprints():
             check('J2.1 is +5V_IN', pad(c, 'J2', 1), ['+5V_IN'])
             continue
         kept += 1; check(f'rev B {ref}.{p.GetNumber()}', pad(c, ref, p.GetNumber())[0] if pad(c, ref, p.GetNumber()) else None, p.GetNetname().replace('/VSYS', 'VSYS'))
+# --- rev D: the ROM-adapter host (2026-12-02) -------------------------------------------------------------------
+# GPIO map (README "ROM link pin map"; the firmware's board table for rev D is written from it)
+ROMLINK = {'RUN_A': 37, 'SWDIO_A_MCU': 38, 'SWCLK_A_MCU': 39, 'READY_A_MCU': 36, 'nCS_A_MCU': 33, 'MISO_A_MCU': 32, 'MOSI_A_MCU': 35, 'SCK_A_MCU': 34,
+           'RUN_B': 30, 'SWDIO_B_MCU': 31, 'SWCLK_B_MCU': 28, 'READY_B_MCU': 44, 'nCS_B_MCU': 41, 'MISO_B_MCU': 40, 'MOSI_B_MCU': 43, 'SCK_B_MCU': 42,
+           'VSENSE_A': 45, 'VSENSE_B': 46, 'RST_SENSE': 26, 'RST_DRV': 27}
+for net, g in ROMLINK.items(): check(f'ROM link {net} GP{g} pin {gp(g)}', pad(c, 'U1', gp(g)), [net])
+# hardware SPI: RX = GPIO 4k, SCK = 4k+2, TX = 4k+3; SPI0 on GPIO 0-7/16-23/32-39, SPI1 on 8-15/24-31/40-47
+spi = lambda g: (g // 8) % 2
+for port in 'AB':
+    rx, sck, tx = (ROMLINK[f'{x}_{port}_MCU'] for x in ('MISO', 'SCK', 'MOSI'))
+    check(f'port {port} MISO GP{rx} is SPI RX', rx % 4, 0); check(f'port {port} SCK GP{sck} is SPI SCK', sck % 4, 2)
+    check(f'port {port} MOSI GP{tx} is SPI TX', tx % 4, 3); check(f'port {port} on one SPI block', len({spi(rx), spi(sck), spi(tx)}), 1)
+check('ports A and B on different SPI blocks', spi(ROMLINK['MISO_A_MCU']) != spi(ROMLINK['MISO_B_MCU']), True)
+for port in 'AB': check(f'VSENSE_{port} on an ADC pin', 40 <= ROMLINK[f'VSENSE_{port}'] <= 47, True)
+# the FFC ports against the wifirom main board's J1/J2 (its parts.json, written from its schematic)
+mb = json.load(open(os.path.join(HERE, '../../../wifi-rom/hardware/main-board/parts.json')))
+for theirs, ours in (('J1', 'J10'), ('J2', 'J11')):
+    check(f'{ours} footprint as main board {theirs}', c.FindFootprintByReference(ours).GetFPIDAsString().split(':')[1], mb[theirs]['footprint'].split(':')[1])
+    for n, net in mb[theirs]['nets'].items():
+        got = sorted(set(pad(c, ours, n)))
+        check(f'{ours} pin {n} as main board {theirs}', got, [net])
+    # each link line but RUN through 33R from its MCU net; the main board's series resistors join X_P to X
+    for x in ('SWDIO', 'SWCLK', 'READY', 'nCS', 'MISO', 'MOSI', 'SCK'):
+        port = ours == 'J10' and 'A' or 'B'
+        rs = [f for f in c.Footprints() if sorted(p.GetNetname() for p in f.Pads()) == sorted([f'{x}_{port}', f'{x}_{port}_MCU'])]
+        check(f'{x}_{port}: one 33R between U1 and {ours}', [(f.GetValue(), f.GetFPIDAsString()) for f in rs], [('33', 'Resistor_SMD:R_0402_1005Metric')])
+def joins(ref, a, b_, val):
+    f = c.FindFootprintByReference(ref); check(f'{ref} {val} joins {a} and {b_}', (f.GetValue(), sorted(p.GetNetname() for p in f.Pads())), (val, sorted([a, b_])))
+for port, r0, cap in (('A', 47, 'C35'), ('B', 57, 'C36')):
+    joins(f'R{r0}', '+3.3V', f'RUN_{port}', '10k'); joins(f'R{r0+1}', f'+5V_{port}', f'VSENSE_{port}', '10k'); joins(f'R{r0+2}', f'VSENSE_{port}', 'GND', '10k')
+    joins(cap, f'+5V_{port}', 'GND', '10uF')
+    # ruling 2026-12-02: no power path across the FFC: +5V_x reaches only its connector, divider and cap
+    check(f'+5V_{port} reaches only J/divider/cap', sorted({p.GetParentFootprint().GetReference() for f in c.Footprints() for p in f.Pads() if p.GetNetname() == f'+5V_{port}'}),
+          sorted({'J10' if port == 'A' else 'J11', f'R{r0+1}', cap}))
+check('J12 pin 1 /RST, pin 2 GND', (pad(c, 'J12', 1), pad(c, 'J12', 2)), (['AMIGA_nRST'], ['GND']))
+check('Q10 gate/source/drain', (pad(c, 'Q10', 1), pad(c, 'Q10', 2), pad(c, 'Q10', 3)), (['RST_DRV'], ['GND'], ['AMIGA_nRST']))
+joins('R60', 'RST_DRV', 'GND', '10k'); joins('R61', 'AMIGA_nRST', 'RST_SENSE', '10k')
 print(f'{ok} checks passed ({kept} rev B pads), {len(bad)} failed')
 for b in bad: print(' FAIL', b)

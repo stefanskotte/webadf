@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# rules.py <pro>: the rev C design rules, in the project file KiCad and the DSN export read.
+# rules.py <pro>: the rev C design rules (rev D: +5V_A/+5V_B, the FFC ports' 5 V, join the Power class), in the project file KiCad and the DSN export read.
 import json, sys
 p = sys.argv[1]; d = json.load(open(p))
 r = d['board']['design_settings']['rules']
@@ -11,7 +11,7 @@ for c in d['net_settings']['classes']:
 base = [c for c in d['net_settings']['classes'] if c['name'] == 'Default'][0]
 d['net_settings']['classes'] = [base, dict(base, name='Power', track_width=0.2, clearance=0.127, via_diameter=0.5, via_drill=0.25, priority=0),
     dict(base, name='Reg', track_width=0.5, clearance=0.15, via_diameter=0.7, via_drill=0.35, priority=1)]
-d['net_settings']['netclass_patterns'] = [{'netclass':'Power','pattern':n} for n in ('+3.3V','GND','/MCU/DVDD','/MCU/VDDBAT','/MCU/VREG_AVDD','/MCU/ADC_AVDD','/MCU/VREG_LX')] + \
+d['net_settings']['netclass_patterns'] = [{'netclass':'Power','pattern':n} for n in ('+3.3V','GND','/MCU/DVDD','/MCU/VDDBAT','/MCU/VREG_AVDD','/MCU/ADC_AVDD','/MCU/VREG_LX','+5V_A','+5V_B')] + \
     [{'netclass':'Reg','pattern':n} for n in ('VSYS','+5V','VBUS','+5V_IN','+5V_DRV')]
 d['net_settings']['netclass_assignments'] = None
 json.dump(d, open(p, 'w'), indent=2)
