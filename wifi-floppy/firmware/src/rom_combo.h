@@ -9,6 +9,7 @@
 // Every call is core1's (the floppy's network core). core0, the floppy's timing core, runs none of it: no ROM code,
 // no ROM interrupt there (spec section 4).
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "amiga_send.h"
 #include "device_client.h"
@@ -25,6 +26,14 @@ typedef struct {
     uint8_t *(*image)(uint32_t *cap);
     void (*image_done)(void);
 } combo_board_t;
+
+// core0, at boot (main.c, after PSRAM and the floppy's board_check, before core1): is this the board the build's link
+// table is for (CMake WF_BOARD)? A rev D build: the PSRAM must be the 16 MB its sections are laid out for (false, with
+// why, when it reads smaller: the caller halts, a trial is reverted), and rev D's straps must read (RUN_A/RUN_B's 10k
+// pull-ups). A trial (PIM726) build: rev D's straps must NOT read (its pins are rev D's Amiga reset). On a wrong board
+// the ROM link stays off (no port, no pin driven) and why says so; the floppy runs.
+bool combo_board_check(char *why, size_t n);
+const char *combo_board_name(void);   // "rev D", "rev B trial (PIM726)": the build's board
 
 // core1, first thing (before the radio): the trial's link table (port A on the PIM726's spare pins), the link, the ROM
 // host (its adapter-update record read back), and HELLO to every adapter (rom_host_boot_hello: at most 5 s).

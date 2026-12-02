@@ -1952,6 +1952,45 @@ static void test_fwadapter_job(void) {
     env = saved;
 }
 
+// The rescue job ("Rescue adapter"): {port: "a"|"b"}, required, handed to the board's SWD rescue (env->rescue); a board
+// without one (the main board, the PIM726 trial) answers that it has no SWD.
+static int s_rsc_calls, s_rsc_port;
+static const char *s_rsc_answer;
+static const char *fake_rescue(void *ctx, int port) {
+    s_rsc_calls++;
+    s_rsc_port = port;
+    return s_rsc_answer;
+}
+static void test_rescue_job(void) {
+    rom_job_args_t a;
+    CHECK(rom_job_parse("rescue", "{\"port\":\"a\"}", &a) && a.kind == RJ_RESCUE && a.port == LINK_PORT_A);
+    CHECK(rom_job_parse("rescue", "{\"port\":\"b\"}", &a) && a.kind == RJ_RESCUE && a.port == LINK_PORT_B);
+    CHECK(!rom_job_parse("rescue", "{}", &a));   // never "every adapter": one, named
+    CHECK(!rom_job_parse("rescue", "{\"port\":\"c\"}", &a));
+    CHECK(!rom_job_parse("rescue", "{\"port\":0}", &a));
+    reset_all();
+    rom_job_env_t saved = env;
+    env.rescue = NULL;
+    rc_job_result_t r = run(80, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok);
+    CHECK_STR(r.error, ROM_JOB_ERR_NO_SWD);
+    env.rescue = fake_rescue;
+    s_rsc_calls = 0;
+    s_rsc_answer = NULL;
+    r = run(81, "rescue", "{\"port\":\"b\"}");
+    CHECK(r.ok && r.seq == 81 && r.index == -1 && s_rsc_calls == 1 && s_rsc_port == LINK_PORT_B);
+    s_rsc_answer = "adapter not powered";
+    r = run(82, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok && s_rsc_calls == 2 && s_rsc_port == LINK_PORT_A);
+    CHECK_STR(r.error, "adapter not powered");
+    r = run(83, "rescue", "{}");
+    CHECK(!r.ok && s_rsc_calls == 2);
+    CHECK_STR(r.error, "bad job");
+    CHECK(F[0].uploads == 0 && F[0].deletes == 0);
+    CHECK(sizeof ((rc_job_t *)0)->kind > strlen("rescue"));
+    env = saved;
+}
+
 // A 16-bit board, its one adapter of proto 4 on port A, wanting the image served (512 KB).
 static uint32_t fetch_board(char sha[65]) {
     reset_all();
@@ -2851,6 +2890,7 @@ int main(void) {
     test_hello_parse();
     test_hello_parse_proto6();
     test_fwadapter_job();
+    test_rescue_job();
     test_fetch_wanted();
     test_fetch_run();
     test_fetch_want_gone();

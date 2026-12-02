@@ -8,7 +8,7 @@ import { stableId } from '@/lib/ingest';
 import { romBoardOnline } from './board';
 import { bootFits } from './card-look';
 import { adapterFwUpdatable } from './fw-look';
-import { romJobArgsSchemas } from './job-wire';
+import { canRescue, romJobArgsSchemas } from './job-wire';
 import type { RomJobRefusal } from './job-words';
 import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
 import { hasRom } from '@/lib/device-kind';
@@ -58,6 +58,7 @@ export async function createRomJob(
   if (!hasRom(dev.kind)) return { ok: false, reason: 'not_rom' };   // a ROM main board or a combined board (device-kind.ts)
 
   if (!KINDS.includes(kind)) return { ok: false, reason: 'bad_args' };
+  if (kind === 'rescue' && !canRescue(dev.kind)) return { ok: false, reason: 'no_swd' };
   const parsed = romJobArgsSchemas[kind].safeParse(args);
   if (!parsed.success) return { ok: false, reason: 'bad_args' };
   const a = parsed.data as Record<string, unknown>;

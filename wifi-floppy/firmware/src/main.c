@@ -95,6 +95,10 @@
 #endif
 #endif
 #endif
+#include "floppy_power.h"      // rev D: the floppy side's power, from U8's IO2 (pure half; acted on below)
+#if WF_BOARD_REVD
+#include "flash_qe.h"        // rev D: the flash's QE bit before PSRAM (wifi-rom/firmware/adapter/src, compiled in place)
+#endif
 #if WF_ROM_HOST
 #include "rom_combo.h"       // the combined board: the ROM host on core1 (spec 2026-12-02-combined-board-design.md)
 #include "status_pace.h"     // ...its status before a poll (review 2026-12-02 HIGH 1)
@@ -549,6 +553,9 @@ static volatile uint32_t g_df1_req_seq, g_df1_applied_seq;
 // acted on at the next power-on. Written before core1 launches, except the handoff.
 #if DF1_CAPABLE   // the swap needs the drive-ID responder: the main drive answers as DF1
 static orig_state_t      g_orig_state;
+// Rev D's floppy power (floppy_power.h): this power-on's decision, set before the bus is driven and read everywhere
+// after (core0 releases the outputs and rechecks; core1 reports it). FP_UNSENSED on every other board.
+static volatile fp_boot_t g_fp_boot = FP_UNSENSED;
 static volatile uint8_t  g_orig_boot_mode;      // orig_mode_t
 static volatile uint32_t g_orig_boot_version;
 static volatile uint8_t  g_orig_req_mode;
@@ -3295,6 +3302,7 @@ static void core1_main(void) {
         }
         if (g_orig_state.expander)
             dc_set_orig(&c, g_orig_state.present, g_orig_state.active, orig_mode_from_byte(g_orig_boot_mode));
+        if (g_fp_boot != FP_UNSENSED) dc_set_floppy_power(&c, g_fp_boot == FP_PRESENT);
 #endif
         // HANDOFF 4g rule 1: a token chosen per boot, so a rebooted board's seq 1
         // is never mistaken for the previous boot's seq 1.
@@ -5331,6 +5339,19 @@ static void df0_present(int slot, int32_t token) {
     }
 }
 
+// Rev D with no floppy power (floppy_power.h, g_fp_boot FP_ABSENT): every floppy output pad taken back from PIO and
+// driven low -- the FET off, the bus line released. The state machines run on with no pad (a machine writes only
+// pads whose function is its PIO's), so nothing else changes: the inputs read all low, which bus_power.h already
+// takes for "the Amiga is off". Called after each init that hands an output pad to PIO. Other boards: nothing.
+static void fp_release_outputs(void) {
+    if (g_fp_boot != FP_ABSENT) return;
+    const uint outs[] = {PIN_WPROT, PIN_RDATA, PIN_RDY, PIN_TRK0, PIN_INDEX, PIN_CHNG};
+    for (unsigned i = 0; i < count_of(outs); i++) {
+        gpio_init(outs[i]);              // SIO, its output latch 0
+        gpio_set_dir(outs[i], GPIO_OUT); // low: the BSS138 off, the line released
+    }
+}
+
 // ---------------------------------------------------------------- main
 // Defined by the SDK (hardware_psram/psram.c) but not declared in any public
 // header; normally run before main() by runtime init, which this build skips
@@ -5347,6 +5368,19 @@ int main(void) {
     fw_rom_boot_early(WF_FIRMWARE_VERSION);
     // The flash half of the trail (boot_trail.h): read only here (an XIP read); written from PSRAM on.
     ut_hw_capture(fw_rom_bought_this_boot());
+#if WF_BOARD_REVD
+    // Rev D's flash (W25Q128JVSIQ) shares the QSPI lines with the PSRAM (CS1), and the -IQ part ships with QE = 0: its
+    // IO2/IO3 are then /WP and /HOLD, and every quad PSRAM transfer would make the NEXT flash read return zeros (the
+    // wifirom adapter's GD25Q128 did exactly that in bring-up, 2026-11-25: zeros in the XIP cache, a hard fault). So QE
+    // is set before PSRAM comes up: SR2 read first (0x35), written (0x31, non-volatile) only when the bit is 0, from
+    // RAM (the adapter's flash_qe.c, compiled in place). IRQs off: XIP is down while it runs.
+    bool qe_set;
+    {
+        uint32_t irq = save_and_disable_interrupts();
+        qe_set = flash_ensure_qe();
+        restore_interrupts(irq);
+    }
+#endif
     bt_hw_mark(0, BT0_PSRAM_INIT);
     // THEN PSRAM, on every boot, before anything that touches it (the log
     // ring is SRAM; track_cache_init/psram_image_init and everything after
@@ -5387,6 +5421,29 @@ int main(void) {
             }
         }
         wf_logf(WF_INFO, "board: %s", g_board->name);
+#if WF_BOARD_REVD
+        if (qe_set) wf_logf(WF_WARN, "flash: QE was 0: set in SR2 (non-volatile), before PSRAM");
+#endif
+#if WF_ROM_HOST
+        // The combined board: is this the board the build's ROM link table is for? A rev D image on a smaller PSRAM
+        // cannot run at all (its PSRAM sections are past the part's end): halt as above, a trial is reverted. Any other
+        // mismatch (a trial image on rev D, whose pins would drive the Amiga's reset; a rev D image on rev C) leaves
+        // the ROM link off; a TBYB trial halts instead, so an OTA to the wrong board's image reverts by itself.
+        if (!combo_board_check(why, sizeof why)) {
+            const bool fatal = WF_BOARD_REVD && psram_get_size() < (16u << 20);
+            wf_logf(WF_ERR, "board: the %s combined firmware: %s", combo_board_name(), why);
+            if (fatal || fw_rom_trial_boot()) {
+                wf_logf(WF_ERR, "board: halted (%s)", fatal ? "no 16 MB PSRAM" : "a trial on the wrong board: reverted at the next reset");
+                if (!fw_rom_trial_boot()) watchdog_disable();
+                while (1) {
+                    wf_log_drain(4);
+                    tight_loop_contents();
+                }
+            }
+        } else {
+            wf_logf(WF_INFO, "board: combined firmware for %s", combo_board_name());
+        }
+#endif
     }
 
     // inputs. PIN_WDATA belongs here too even though only PIO reads it: an
@@ -5518,6 +5575,20 @@ int main(void) {
                                  : "no drive on EXT DRV -- the board is DF0 + DF1");
     }
 #endif
+#if WF_BOARD_REVD
+    // Rev D can run from the ROM sockets' 5 V alone; the floppy bus pull-ups hang from the floppy +5V, which U8 reads
+    // on IO2 (floppy_power.h). Read now, with the original drive's read and before any output is handed to PIO.
+    {
+        uint8_t in = 0;
+        const bool ok = i2c_early_init() && i2c_early_reg_read(ORIG_PCA9536_ADDR, ORIG_REG_INPUT, &in);
+        g_fp_boot = fp_boot_decide(true, ok, in);
+        wf_logf(g_fp_boot == FP_ABSENT ? WF_WARN : WF_INFO, "floppy: %s",
+                g_fp_boot == FP_ABSENT ? "no floppy +5V (IO2 low): the bus is left alone, every output released; "
+                                         "the network and the ROM host run; a reboot when it comes"
+                : g_fp_boot == FP_PRESENT ? "floppy +5V present"
+                                          : "U8 did not answer: the floppy power is not sensed (as before)");
+    }
+#endif
     // One word per drive; PIN_* are board reads, so filled here, not static.
     uint32_t boot_lines[WF_DRIVES];
     boot_lines[0] = (1u << PIN_TRK0) | (1u << PIN_WPROT);   // DF0, as before
@@ -5531,6 +5602,7 @@ int main(void) {
     boot_lines[1] = (1u << PIN_TRK0) | (1u << PIN_WPROT) | (1u << PIN_CHNG);
     n_drives = DF1_CAPABLE ? 2u : 1u;
     bus_out_init(bus_pio, n_drives, boot_lines);   // starts DF0's gate only
+    fp_release_outputs();   // rev D with no floppy power: the status pads back off PIO at once
 
     dskchg_init();
     dskchg_set_drives(n_drives);
@@ -5731,6 +5803,7 @@ int main(void) {
     // 7 + 15 = 22 of its 32 instruction slots, one copy of each program,
     // shared by DF0's and DF1's machines.
     bus_out_drive_id_init(pio, n_drives);         // starts DF0's only
+    fp_release_outputs();   // (RDY, which drive_id took last, and RDATA, which the flux streams took above)
     // DF1: the kind first (written into its machine's Y while it is still
     // disabled), then -- only while DF1 is on -- its status gate and drive_id
     // machines start together, so its first answer is already DD. Off, they
@@ -6786,6 +6859,22 @@ int main(void) {
         // the blit failed -- and a failed blit has already used the bus this
         // pass. A panel whose blits keep failing (a loose lead) is given every
         // other pass, so it cannot starve the reader either.
+#if WF_BOARD_REVD
+        // Rev D with no floppy power at power-on: IO2 again every second, in this slot (the I2C bus is core0's, one
+        // user per pass); floppy power seen to stay: reboot into normal floppy operation (floppy_power.h).
+        static fp_watch_t fp_watch;
+        static bool fp_watch_init_done, fp_reboot_asked;
+        if (!fp_watch_init_done) { fp_watch_init(&fp_watch, g_fp_boot, clock_ms()); fp_watch_init_done = true; }
+        if (!fp_reboot_asked && fp_watch_due(&fp_watch, clock_ms())) {
+            uint8_t in = 0;
+            const bool ok = i2c_early_reg_read(ORIG_PCA9536_ADDR, ORIG_REG_INPUT, &in);
+            if (fp_watch_step(&fp_watch, ok, in, clock_ms())) {
+                fp_reboot_asked = true;
+                wf_logf(WF_INFO, "floppy: +5V came (IO2 high twice): rebooting into normal floppy operation");
+                fw_rom_request_reboot(0);
+            }
+        } else
+#endif
         if (g_panel_addr != 0 && !display_in_sync(&g_disp) && !pump_failed) {
             pump_failed = display_pump(&g_disp, disk_mounted ? DISP_BUDGET_MOUNTED
                                                              : DISP_BUDGET_IDLE) == 0;

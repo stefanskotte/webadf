@@ -1,0 +1,90 @@
+#pragma once
+/*
+ * An RP2350 on SWD (swd_wire.h), as far as the ROM adapter's rescue needs it: wake it, select it (multidrop TARGETSEL,
+ * core 0's MEM-AP at 0x2000), halt core 0, and write its QSPI flash through the RP2350 boot ROM's own flash functions,
+ * called over SWD (the method of openocd's rp2xxx flash driver, src/flash/nor/rp2xxx.c, which is the reference):
+ *
+ *   1. ACCESSCTRL reset (CFGRESET, unless locked), core 0 Secure (DSCSR.CDS), SAU and MPU off;
+ *   2. the RCP init stub (the boot ROM's functions check the redundancy coprocessor; a core halted outside the boot
+ *      path may never have set it up), run from SRAM to its BKPT;
+ *   3. the ROM functions looked up in the ROM's table ('SR' state reset, 'IF' connect_internal_flash, 'EX'
+ *      flash_exit_xip, 'RE' flash_range_erase, 'RP' flash_range_program, 'FC' flash_flush_cache, 'RA'
+ *      flash_reset_address_trans), and each called through a 32-byte batch stub (openocd's armv8m one) with its
+ *      arguments in a record after it: PC at the stub, xPSR Thumb, interrupts masked (DHCSR.C_MASKINTS), run to the
+ *      stub's BKPT, which halts the core (C_DEBUGEN).
+ *
+ * Everything the stubs, records, page buffer and stack need is in the 8 KB scratch banks (SRAM8/9, 0x20080000), which
+ * the adapter's firmware uses for its own variables only: main SRAM (the Amiga's ROM table) is never written. After a
+ * write the caller resets the chip (the adapter's RUN), which boots the new flash: nothing here resumes the old code.
+ *
+ * Every wait (a halt, a ROM call: an erase of 128 KB takes a second or two) is bounded and calls tick (the caller's
+ * watchdog heartbeat) at least every 50 ms.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include "swd_wire.h"
+
+#define RP_TARGETSEL     0x00040927u   // RP2350's DP: TARGETID (designer 0x493, part 0x0004), instance 0 (openocd rp2350.cfg)
+#define RP_DPIDR         0x4c013477u   // RP2350's DP (ADIv6, DPv3)
+#define RP_AP_CORE0      0x00002000u   // core 0's AHB5-AP (rp2350.cfg -ap-num 0x2000)
+#define RP_CHIP_ID_ADDR  0x40000000u   // SYSINFO CHIP_ID
+#define RP_CHIP_ID_MASK  0x0FFFFFFFu
+#define RP_CHIP_ID_2350  0x00004927u   // part 0x0004, manufacturer 0x493, bit 0 (swd.sh check: "ends in 0004927")
+
+#define RP_XIP_RAW       0x1C000000u   // flash, uncached and untranslated (the partition table's slots don't move it)
+#define RP_FLASH_PAGE    256u
+#define RP_FLASH_SECTOR  4096u
+
+// The scratch banks: the stub and its records, then a page buffer, the stack at the top.
+#define RP_SCRATCH       0x20080000u
+#define RP_ALGO          RP_SCRATCH              // 32-byte stub + records (<= 0x100)
+#define RP_BOUNCE        (RP_SCRATCH + 0x100u)   // the page buffer: RP_BOUNCE_BYTES
+#define RP_BOUNCE_BYTES  0x1800u                 // 24 pages
+#define RP_STACK_TOP     0x20082000u             // 4 KB below it (the ROM's functions use well under 1 KB)
+
+#define RP_CALL_MS       5000u   // one ROM call (an erase of up to 128 KB) before SWD_E_TIMEOUT
+#define RP_ERASE_CHUNK   (128u * 1024u)
+
+typedef struct {
+    swd_t swd;
+    void (*tick)(void *ctx);           // may be NULL
+    uint32_t (*now_ms)(void *ctx);
+    void *ctx;
+    uint32_t dpidr, chip_id;
+    bool halted, prepared;
+    uint16_t f_sr, f_if, f_ex, f_re, f_rp, f_fc, f_ra;   // ROM function addresses (0: not in this ROM, SR/RA only)
+    const char *why;                   // after a failure: what failed, for the log and the job's word
+} rp_t;
+
+// Wakes the SWD port, selects the chip (TARGETSEL, then a plain line reset if that gets no answer), powers the debug
+// domain up, sets the AP's CSW and checks CHIP_ID says RP2350. Halts nothing.
+swd_status_t rp_attach(rp_t *r, const swd_io_t *io, void (*tick)(void *), uint32_t (*now_ms)(void *), void *ctx);
+
+// Memory over the AP (attached; the core may run).
+swd_status_t rp_read(rp_t *r, uint32_t addr, uint32_t *out, uint32_t words);
+
+// Halts core 0 (DHCSR) and stops the watchdog (a firmware that armed it with pause-on-debug off would reset the chip in
+// the middle of a write).
+swd_status_t rp_halt(rp_t *r);
+
+// Steps 1-3 above and connect_internal_flash + flash_exit_xip: the flash is the debugger's until rp_flash_done.
+swd_status_t rp_flash_prepare(rp_t *r);
+// flash_range_erase over [off, off+len): both multiples of RP_FLASH_SECTOR; in chunks of RP_ERASE_CHUNK.
+swd_status_t rp_flash_erase(rp_t *r, uint32_t off, uint32_t len);
+// flash_range_program of n bytes of src at off (off a page multiple, the range erased); the tail padded with 0xFF to
+// a page. patch_at/patch_clear: the word at byte offset patch_at of src has those bits cleared (UINT32_MAX: none).
+swd_status_t rp_flash_program(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
+                              uint32_t patch_clear);
+// flash_flush_cache, then flash_reset_address_trans: reads at RP_XIP_RAW see the new contents.
+swd_status_t rp_flash_done(rp_t *r);
+// Compares n bytes at flash off (through RP_XIP_RAW) with src (patched as for rp_flash_program); src NULL: all 0xFF.
+// SWD_E_TARGET on a difference (why says where).
+swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
+                             uint32_t patch_clear);
+// Debug off (DHCSR.C_DEBUGEN 0): the caller resets the chip next (its RUN), which boots what is in flash.
+void rp_detach(rp_t *r);
+
+// The RP2350 ROM table's walk (exposed for the tests): the entry for tag with an Arm Secure function, given the
+// table's halfwords read by rd16. 0 when absent.
+uint16_t rp_rom_lookup(bool (*rd16)(void *ctx, uint32_t addr, uint16_t *v), void *ctx, uint32_t table, uint16_t tag);
+#define RP_TAG(a, b) ((uint16_t)((b) << 8 | (a)))

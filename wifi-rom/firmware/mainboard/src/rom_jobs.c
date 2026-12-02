@@ -330,6 +330,15 @@ bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
         return parse_menu(args, &a->cfg) && menu_config_build(&a->cfg, scratch, sizeof scratch) > 0;
     }
     if (!strcmp(kind, "arrange")) { a->kind = RJ_ARRANGE; return parse_arrange(args, a); }
+    if (!strcmp(kind, "rescue")) {   // {"port": "a" | "b"}: one adapter, named
+        a->kind = RJ_RESCUE;
+        char port[4];
+        if (!json_str(args, "port", port, sizeof port)) return false;
+        if (!strcmp(port, "a")) a->port = LINK_PORT_A;
+        else if (!strcmp(port, "b")) a->port = LINK_PORT_B;
+        else return false;
+        return true;
+    }
     if (!strcmp(kind, "fwadapter")) {   // {} or {"port": "a" | "b"}
         a->kind = RJ_FWADAPTER;
         a->port = -1;
@@ -503,6 +512,7 @@ typedef enum {
     P_READ,        // fetch (copy back): READ 512 bytes a step, the CRC-32 as they come
     P_POST,        // NET: ... and the POST to rom-upload
     P_FW,          // fwadapter: env->fw_step
+    P_RESCUE,      // rescue: env->rescue
     P_DONE,
 } phase_t;
 
@@ -961,6 +971,8 @@ static void fw_step(const rom_job_env_t *env) {
     R.at = at;
 }
 
+static void rescue_step(const rom_job_env_t *env) { finish(env->rescue(env->ctx, A.port)); }
+
 static void start(void) {
     memset(&R, 0, sizeof R);
     R.index = -1;
@@ -987,6 +999,11 @@ void rom_job_start(const rc_job_t *j, const rom_job_env_t *env) {
         else finish(err);
         break;
     }
+    case RJ_RESCUE:
+        // the board's own (its SWD pins, its locking, the adapter's reset); a board without SWD says so
+        if (env->rescue) enter(P_RESCUE);
+        else finish(ROM_JOB_ERR_NO_SWD);
+        break;
     default:
         // A job holds the link while it works on the adapters (the console waits; the watch doesn't run while a job
         // does), from its look on.
@@ -1040,6 +1057,7 @@ rom_need_t rom_run_step(const rom_job_env_t *env) {
     case P_READ: read_step(env); break;
     case P_POST: post_step(env); break;
     case P_FW: fw_step(env); break;
+    case P_RESCUE: rescue_step(env); break;
     default: finish(ERR_BAD_JOB); break;
     }
     return R.need;

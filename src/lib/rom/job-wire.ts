@@ -43,7 +43,20 @@ export const romJobArgsSchemas = {
   // adapter that is due or staged (a 32-bit pair B then A), `{"port":"a"|"b"}` one. The board switches the adapter to
   // the new firmware at once, so the Amiga loses its ROM for a moment and needs a reset afterwards (the card asks).
   fwadapter: z.union([z.object({}).strict(), z.object({ port: z.enum(['a', 'b']) }).strict()]),
+  // "Rescue adapter" (combined board rev D, 2026-12-02: mainboard/src/adapter_rescue.h): the board writes the adapter's
+  // firmware over SWD itself, as tools/swd.sh install does (partition table + romserve in slot A; never the ROM image
+  // store or the settings), then resets it. One adapter, always named. The Amiga needs a reset afterwards.
+  rescue: z.object({ port: z.enum(['a', 'b']) }).strict(),
 } as const;
+
+/**
+ * Which boards can take a rescue job: only a combined board (its rev D has SWD wires to both adapters; its rev B trial
+ * answers "this board has no SWD to the adapters", which the card shows). The wifirom main board's firmware has no
+ * rescue (its adapters are installed with tools/swd.sh).
+ */
+export function canRescue(kind: string | null | undefined): boolean {
+  return kind === 'combo';
+}
 
 /** What the poll body carries: `romJob` (the board's poll budget, device-limits.test.ts). */
 export function buildRomJob(j: { seq: number; kind: RomJobKind; args: unknown }): { seq: number; kind: RomJobKind; args: object } {

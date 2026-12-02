@@ -117,6 +117,7 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
     case 'menu': return 'Saving the boot menu to the adapter…';
     case 'boot': return bootingWords(jobName(j, library));
     case 'fwadapter': return 'Updating the adapters…';
+    case 'rescue': return `Rescuing adapter ${String(a.port ?? '').toUpperCase()}…`;
   }
 }
 
@@ -143,6 +144,7 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
     boot: `Booting ${jobName(newest, library)} once`,
     fwadapter: 'Updating the adapters',
+    rescue: `Rescuing adapter ${String(a.port ?? '').toUpperCase()}`,
   }[newest.kind];
   const why = jobFailure(s, newest.error, newest.kind);
   return { job: newest, words: `${what} did not work: ${why}.` };

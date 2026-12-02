@@ -78,6 +78,12 @@ describe('jobs', () => {
     expect(jobDoing(job(1, 'remove', { crc: 'aaaaaaaa', size: 524288 }), LIB)).toBe('Removing…');
     expect(jobDoing(job(1, 'restart', { menu: true }), LIB)).toBe('Opening the boot menu on the Amiga…');
     expect(jobDoing(job(1, 'menu', { t: 'x', c: 10, k: 1, i: [] }), LIB)).toBe('Saving the boot menu to the adapter…');
+    expect(jobDoing(job(1, 'rescue', { port: 'b' }), LIB)).toBe('Rescuing adapter B…');
+  });
+  it('a failed rescue says which adapter and why', () => {
+    const failed = job(5, 'rescue', { port: 'a' }, { state: 'failed', error: 'adapter not powered' });
+    expect(jobProblem([failed], LIB, NOW)?.words)
+      .toBe('Rescuing adapter A did not work: That adapter has no power: switch the Amiga on and try again.');
   });
   it('the newest job failed or expired is the problem; a newer good job clears it', () => {
     const failed = job(2, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 }, { state: 'failed', error: 'flash write failed' });

@@ -33,6 +33,11 @@ bool rom_xfer_has_work(void) { return false; }
 bool rom_xfer_step(void) { return false; }
 const rom_poll_xfer_t *rom_xfer_poll(void) { return NULL; }
 void rom_xfer_body_take(char *body) { (void)body; }
+// romnet's switch and router (net_setting.c, romnet_router.c): off, nothing from the web app
+bool net_setting_on(int *port) { if (port) *port = 0; return false; }
+uint32_t net_setting_ack(void) { return 0; }
+bool net_setting_web(uint32_t seq, bool on, int port) { (void)seq; (void)on; (void)port; return false; }
+bool romnet_router_on(void) { return false; }
 void rc_take_job(char *body, rc_job_t *job) { (void)body; memset(job, 0, sizeof *job); }
 rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha256, uint32_t crc, uint32_t size,
                             uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
@@ -59,6 +64,9 @@ bool link_seq_begin(uint32_t ms) { (void)ms; s_seq++; return true; }
 void link_seq_end(void) { s_seq--; }
 bool link_powered(int port) { return port == 0; }
 bool link_power_unsensed(int port) { (void)port; return false; }
+static const link_board_t s_link_board = {.ports = 2, .reset_out = -1, .reset_in = -1, .hiz = {-1, -1, -1, -1, -1, -1}};
+const link_board_t *link_get_board(void) { return &s_link_board; }
+void link_clock_info(int port, uint32_t *sck_hz, bool *fell_back) { (void)port; *sck_hz = 0; *fell_back = false; }
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) {
     (void)ms;
     if (port) return LINK_E_UNPOWERED;

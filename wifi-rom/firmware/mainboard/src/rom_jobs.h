@@ -21,6 +21,10 @@
  *                                web's "Update now", which the user confirms knowing the Amiga needs a reset after it
  *                                (the adapter's ROM goes dark while it restarts). Without port, every adapter (a pair: B,
  *                                then A); one current already is left alone. Error words: adapter_update.h AU_ERR_*.
+ *   rescue  {port: "a"|"b"}      the web's "Rescue adapter" (a board with SWD wires to its adapters: the combined
+ *                                board's rev D): the adapter's firmware written over SWD as tools/swd.sh install writes
+ *                                it (adapter_rescue.h), the adapter reset; the Amiga needs a reset after it. Error words:
+ *                                ROM_JOB_ERR_NO_SWD, adapter_rescue.h RESCUE_ERR_*, or what failed on the way.
  *   menu    {t, c, k, i:[{c,s,n,o,h,l?}]}  the boot menu's settings (title, countdown, start-up trigger, per image
  *                                crc, size, name, note, hidden, and l: 1 for a ROM: library item, not on the board,
  *                                fetched over Wi-Fi when chosen): encoded into menu_config.h's blob (the adapter's own
@@ -88,13 +92,17 @@ typedef struct {
     uint32_t (*now)(void *ctx);
     // The blocking wrappers' wait (rom_job_run, rom_fetch_run) between steps of ROM_NEED_WAIT. NULL: none.
     void (*sleep)(void *ctx, uint32_t ms);
+    // The rescue job (may be NULL: a board without SWD to its adapters answers ROM_JOB_ERR_NO_SWD): the adapter's
+    // firmware written over SWD (adapter_rescue.h) on port 0 (A) or 1 (B). NULL when done, else the error word.
+    const char *(*rescue)(void *ctx, int port);
 } rom_job_env_t;
+#define ROM_JOB_ERR_NO_SWD "this board has no SWD to the adapters"
 
 #define ROM_PART_BYTES 32768u   // a download's slice: one request (rc_get_rom_part); 17 for a 512 KB ROM
 #define ROM_HASH_SLICE 32768u   // the payload's SHA-256 and CRC-32, this many bytes a step (a few ms on the board)
 
 // --- the parsed arguments (exposed for the host tests) ---
-typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT, RJ_FWADAPTER } rom_job_kind_t;
+typedef enum { RJ_ADD, RJ_REMOVE, RJ_ARRANGE, RJ_RESTART, RJ_FETCH, RJ_MENU, RJ_BOOT, RJ_FWADAPTER, RJ_RESCUE } rom_job_kind_t;
 typedef struct {
     rom_job_kind_t kind;
     char sha256[65];             // add, boot
@@ -108,7 +116,7 @@ typedef struct {
     bool has_default;
     link_ref_t def;
     menu_config_t cfg;           // menu (~2.3 KB)
-    int port;                    // fwadapter: 0 (A), 1 (B), -1 (no port given: every adapter)
+    int port;                    // fwadapter: 0 (A), 1 (B), -1 (no port given: every adapter); rescue: 0 or 1
 } rom_job_args_t;
 
 // Parses kind + args (the raw JSON object). False if either doesn't fit the wire contract.
