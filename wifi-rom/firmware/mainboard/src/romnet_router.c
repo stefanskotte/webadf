@@ -24,7 +24,7 @@ static critical_section_t s_cs;
 static bool s_cs_up, s_on;
 // The translation table: PSRAM (not zeroed: nat_ready clears it before its first use; read in lwIP's input hook only
 // while s_on, which is set after it). Off every timing path (the link's pump is core1's, the hook is the network's).
-static ROM_PSRAM("rnnat") nat_t s_nat;
+static ROM_PSRAM_COMBO("rnnat") nat_t s_nat;
 static bool s_nat_ready;
 static void nat_ready(void) { if (!s_nat_ready) { nat_init(&s_nat); s_nat_ready = true; } }
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;

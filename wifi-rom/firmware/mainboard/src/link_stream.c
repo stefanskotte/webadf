@@ -45,8 +45,8 @@ bool ls_source_check(const uint8_t *b, size_t n, uint32_t seq, uint16_t len) {
 static bool transient(link_status_t s) { return s == LINK_E_TIMEOUT || s == LINK_E_PROTOCOL; }
 
 link_status_t ls_sink(ls_xfer_t x, void *ctx, uint32_t bytes, uint16_t frame, ls_stats_t *st) {
-    static ROM_PSRAM("lsreq") uint8_t req[LT_SINK_FRAME(LT_SINK_MAX)];   // (PSRAM: built before each use)
-    static ROM_PSRAM("lsdata") uint8_t data[LT_SINK_MAX];
+    static ROM_PSRAM_COMBO("lsreq") uint8_t req[LT_SINK_FRAME(LT_SINK_MAX)];   // (PSRAM: built before each use)
+    static ROM_PSRAM_COMBO("lsdata") uint8_t data[LT_SINK_MAX];
     uint8_t ans[24];
     size_t got;
     memset(st, 0, sizeof *st);
@@ -104,7 +104,7 @@ link_status_t ls_sink(ls_xfer_t x, void *ctx, uint32_t bytes, uint16_t frame, ls
 }
 
 link_status_t ls_source(ls_xfer_t x, void *ctx, uint32_t bytes, uint16_t frame, ls_stats_t *st) {
-    static ROM_PSRAM("lsans") uint8_t ans[LT_SOURCE_ANSWER(LT_SOURCE_MAX)];   // (PSRAM: read into before each use)
+    static ROM_PSRAM_COMBO("lsans") uint8_t ans[LT_SOURCE_ANSWER(LT_SOURCE_MAX)];   // (PSRAM: read into before each use)
     uint8_t req[8];
     size_t got;
     memset(st, 0, sizeof *st);

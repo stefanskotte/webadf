@@ -64,9 +64,9 @@ static uint32_t s_boot_id;            // random per boot, sent as romBoot on eve
 static rc_job_result_t s_job_res;     // its result, reported with every status from then on (settling is idempotent)
 static bool s_have_res;
 // The `rom` object as last built (worst case ~2440 bytes with adapterFw and adapterFwState, test_report.c), and as
-// last sent in a status. PSRAM (ROM_PSRAM: not zeroed; rom_host_init empties both).
-static ROM_PSRAM("romjson") char s_rom_json[2816];
-static ROM_PSRAM("romsent") char s_rom_sent[sizeof s_rom_json];
+// last sent in a status. PSRAM on the combined board (ROM_PSRAM_COMBO: not zeroed there; rom_host_init empties both).
+static ROM_PSRAM_COMBO("romjson") char s_rom_json[2816];
+static ROM_PSRAM_COMBO("romsent") char s_rom_sent[sizeof s_rom_json];
 
 // The adapters' own firmware (adapter_update.h): their states, and the failures that stand (env->rec_*).
 static ROM_PSRAM_COMBO("rhau") au_t s_au;   // (au_init, from rom_host_init, clears it)

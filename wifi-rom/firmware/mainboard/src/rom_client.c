@@ -23,11 +23,11 @@ typedef struct {
     bool answered;      // a byte of the response has been read (rc_answer_started)
 } body_t;
 
-static ROM_PSRAM("rcbody") body_t s_body;   // (PSRAM, not zeroed: rc_init and every exchange clear it)
+static ROM_PSRAM_COMBO("rcbody") body_t s_body;   // (ROM_PSRAM_COMBO, not zeroed there: rc_init and every exchange clear it)
 // A header the request in progress wants to see (rc_get_rom_ref: X-Rom-Sha256), installed on every attempt.
 static void (*s_on_header)(void *ctx, const char *name, const char *val, int vlen);
 static void *s_on_header_ctx;
-static ROM_PSRAM("rcreq") char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body (PSRAM: built before each use)
+static ROM_PSRAM_COMBO("rcreq") char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body (ROM_PSRAM_COMBO: built before each use)
 static bool s_no_retry;   // the request in progress is not sent again on a fresh connection (the server acts on it)
 static ROM_PSRAM_COMBO("rcresp") http_resp_t s_resp;   // (http_resp_init before each exchange)
 
@@ -149,7 +149,7 @@ static rc_result_t common_status(int status, const char *body) {
 
 void rc_take_job(char *body, rc_job_t *job) {
     memset(job, 0, sizeof *job);
-    static ROM_PSRAM("rcjob") char obj[BODY_MAX + 1];   // (PSRAM, not zeroed: read only where json_object filled it)
+    static ROM_PSRAM_COMBO("rcjob") char obj[BODY_MAX + 1];   // (ROM_PSRAM_COMBO, not zeroed there: read only where json_object filled it)
     if (json_has(body, "romJob") && !json_is_null(body, "romJob")) {
         uint32_t seq;
         if (!json_object(body, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||
