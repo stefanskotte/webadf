@@ -1,0 +1,140 @@
+#pragma once
+/*
+ * The ROM host: everything a board that drives ROM adapters does between and during its polls, apart from the poll
+ * itself and the status report (the board's own: net_main.c on the wifirom main board, the floppy's core1 loop on the
+ * combined board, spec 2026-12-02-combined-board-design.md):
+ *
+ *   - the adapter watch: HELLO + LIST on every port every ROM_HOST_WATCH_MS (ROM_HOST_WATCH_MENU_MS while a boot menu
+ *     pages its folder), also while a poll is held (rom_host_hold_hook); a change ends the hold and is reported;
+ *   - the `rom` object of the status report (rom_report.c), rebuilt from each look;
+ *   - jobs (romJob, rom_jobs.c), one at a time, their result in every status from then on, acked by the next poll;
+ *   - the boot menu's fetch (a ROM: library row chosen on the Amiga) and its ROM: folder's pages;
+ *   - the adapters' own firmware (adapter_update.h): staged by itself, or the fwadapter job;
+ *   - Transfer over romnet (rom_xfer.h): its tick, its work instead of a poll, its poll parameters and body cursors;
+ *   - HELLO at boot (an adapter on trial keeps its new firmware).
+ *
+ * One core calls all of it (the network core), never two at once. The link's own lock keeps a console on the other
+ * core apart (adapter_link.h). The network requests, the image buffer, the waits and the adapter-update record go
+ * through rom_host_env_t, so the board decides how (rom_host_rc_env fills the requests from a rom_client).
+ *
+ * The poll loop's shape (net_main.c poll_loop is the reference):
+ *
+ *   for (;;) {
+ *       owe |= rom_host_between_polls();            // menu fetch, adapter firmware staging, folder pages
+ *       if (owe || 60 s) report status, its "rom" member rom_host_status_json(), then rom_host_status_sent();
+ *       ... the board's own work (its firmware update) ...
+ *       if (rom_host_instead_of_poll(&owe)) continue;   // Transfer moves a file: one step, no poll
+ *       rom_host_hold_begin();
+ *       poll (path with rom_host_poll_params), its hold hook calling rom_host_hold_hook() every ms (unless the answer
+ *            has started to arrive); every 200 body through rom_host_take_job() and rom_host_take_body();
+ *       owe |= rom_host_hold_end(interrupted);
+ *       a job (seq > 0, not rom_host_ack()): rom_host_run_job(), then a status until it is in (the next poll acks it);
+ *       a job without a usable seq: rom_host_sleep(ROM_HOST_JOB_PACE_MS) before polling again.
+ *   }
+ */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "adapter_link.h"
+#include "adapter_update.h"
+#include "rom_client.h"
+#include "rom_report.h"
+
+#define ROM_HOST_WATCH_MS      5000    // the adapter watch's period
+#define ROM_HOST_WATCH_MENU_MS 1000    // ... while an adapter of proto 5 shows its boot menu (its folder pages)
+#define ROM_HOST_JOB_PACE_MS   5000    // after a job that can't be run or acked (no readable seq): wait before polling
+
+typedef struct {
+    // --- the network (rom_host_rc_env: a rom_client's requests); req_ctx is theirs ---
+    // GET the WROM container of sha256 into buf (cap bytes): true with *len on a whole 200 answer.
+    bool (*download)(void *req_ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len);
+    // GET the WROM container of the ROM: library's ROM {crc, size}: as download, sha256 its X-Rom-Sha256 ("" if none).
+    bool (*download_ref)(void *req_ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]);
+    // GET a page of the ROM: library (JSON, NUL-terminated, valid until the next request): NULL unless a whole 200.
+    const char *(*library)(void *req_ctx, uint32_t offset, uint8_t limit);
+    // POST a WROM container to rom-upload: true on a 2xx answer.
+    bool (*upload)(void *req_ctx, const uint8_t *wrom, uint32_t len);
+    void *req_ctx;
+
+    // --- the board; ctx is theirs ---
+    // A status report now (its "rom" member rom_host_status_json(), already rebuilt): an adapter update's progress
+    // ("updating NN%" on the card). True when it went. May be NULL: none.
+    bool (*status_now)(void *ctx);
+    // Called wherever the host waits, every 50 ms at most (the main board serves an asked-for reboot from it: it may
+    // never return). May be NULL.
+    void (*service)(void *ctx);
+    uint32_t (*now_ms)(void *ctx);
+    // The image buffer of an add, a Boot once or a fetch (ROM_WROM_MAX at least, PSRAM): *cap its size; NULL when there
+    // is none now (add and fetch then answer "no memory"). image_done (may be NULL) when the job or fetch is over.
+    uint8_t *(*image)(void *ctx, uint32_t *cap);
+    void (*image_done)(void *ctx);
+    // The adapter update's record (adapter_update.h au_rec_t, AU_REC_BYTES): rec_read the page as stored (NULL: none),
+    // rec_write a new one (rarely: a failure for good, or one cleared). Both may be NULL: nothing kept over a reboot.
+    const uint8_t *(*rec_read)(void *ctx);
+    bool (*rec_write)(void *ctx, const uint8_t page[AU_REC_BYTES]);
+    void *ctx;
+} rom_host_env_t;
+
+// The requests through a rom_client (rom_client.h): the client and the token as they are at each request (*token).
+typedef struct {
+    rom_client_t *c;
+    const char *const *token;
+} rom_host_rc_t;
+// Fills env's download, download_ref, library, upload and req_ctx (= rc, which must outlive the host).
+void rom_host_rc_env(rom_host_env_t *env, rom_host_rc_t *rc);
+
+// Once, before anything else here (the env is copied): the adapter update's state, with the record read back (its
+// failures that stand logged). Before rom_host_boot_hello.
+void rom_host_init(const rom_host_env_t *env);
+
+// Right at boot, before the radio: HELLO every powered adapter until each has answered and is no longer on trial (at
+// most 5 s). An adapter that took a staged update at this power-on keeps it on its first HELLO answered (adapter
+// fw_slot.h). Also draws this boot's id (romBoot).
+void rom_host_boot_hello(void);
+
+// Between polls, before the status: the boot menu's fetch, the adapters' own firmware staged, the ROM: folder's pages.
+// True when a status is owed.
+bool rom_host_between_polls(void);
+
+// After the status and the board's own work: Transfer over romnet's tick; true when it has work, after one step of it
+// (and the watch, at most every 30 s meanwhile): the caller skips the poll and goes round again. *owe_status |= the
+// watch's change.
+bool rom_host_instead_of_poll(bool *owe_status);
+
+// The poll's parameters: romAck (the last job finished, 0 none), romBoot (this boot's id), Transfer's (NULL while off).
+void rom_host_poll_params(uint32_t *rom_ack, uint32_t *rom_boot, const rom_poll_xfer_t **xfer);
+uint32_t rom_host_ack(void);
+
+// A held poll: rom_host_hold_begin before it; rom_host_hold_hook from the transport's interrupted() hook, every ms
+// while it waits, but never once any byte of the answer has arrived (the server may have marked a job in it sent):
+// the watch when due, and true to end the hold (the adapters changed, the menu waits for a ROM or a page, Transfer
+// should connect). A change found ends the hold at the NEXT call, so an answer that came in meanwhile is read first.
+// rom_host_hold_end after the poll (interrupted: it ended by the hook): true when a status is owed.
+void rom_host_hold_begin(void);
+bool rom_host_hold_hook(void);
+bool rom_host_hold_end(bool interrupted);
+
+// A 200 poll body: the romJob lifted out (blanked, so flat lookups can't see its args) into job (rom_client.h
+// rc_take_job); the main board's rc_poll does this itself. Then Transfer's cursors (xfer.v, req.v).
+void rom_host_take_job(char *body, rc_job_t *job);
+void rom_host_take_body(char *body);
+
+// Runs a delivered job (job->seq > 0 and not rom_host_ack()): on the adapters, its result kept for every status from
+// now on, romAck set; then the adapters as they are now. The caller reports a status until it is in.
+void rom_host_run_job(const rc_job_t *job);
+
+// Sleeps ms, keeping the watch going (env->service every 50 ms). True if the adapters changed meanwhile.
+bool rom_host_sleep(uint32_t ms);
+
+// The status report's "rom" object as the last look built it ("" none; the first call looks first): a status about to
+// go. rom_host_status_sent once it is built into the report (counted as sent even if it fails: the retry comes after
+// the next poll, not from the watch ending each hold).
+const char *rom_host_status_json(void);
+void rom_host_status_sent(void);
+// The status report's upKey: the board key's first four hex digits (Transfer over romnet); NULL while off.
+const char *rom_host_up_key(void);
+
+// A console's (another core's) lines: the last look per port (powered, HELLO and LIST status, misses in a row), read
+// under the link lock; and an adapter's update state ("" nothing to say).
+void rom_host_ports_line(char *out, int cap);
+void rom_host_adapter_fw_state(int port, char *out, size_t cap);

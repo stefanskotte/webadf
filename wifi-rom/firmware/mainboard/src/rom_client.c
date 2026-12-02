@@ -143,22 +143,12 @@ static rc_result_t common_status(int status, const char *body) {
     return RC_RETRY;
 }
 
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
-                    const rom_poll_xfer_t *x, rc_job_t *job) {
-    char path[ROM_POLL_PATH_MAX];
+void rc_take_job(char *body, rc_job_t *job) {
     memset(job, 0, sizeof *job);
-    if (rom_poll_path(path, sizeof path, since, rom_ack, boot, x) < 0) return RC_RETRY;
-    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
-    if (n < 0) return RC_RETRY;
-    if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;
-    if (s_resp.status == 204) return RC_IDLE;
-    if (s_resp.status != 200) return common_status(s_resp.status, s_body.buf);
-    if (s_body.truncated) { wf_logf(WF_WARN, "poll: body over %d bytes: refused", BODY_MAX); return RC_RETRY; }
-    // The job first, blanked out of the body, so the flat lookups below can't see keys inside its args.
     static char obj[BODY_MAX + 1];
-    if (json_has(s_body.buf, "romJob") && !json_is_null(s_body.buf, "romJob")) {
+    if (json_has(body, "romJob") && !json_is_null(body, "romJob")) {
         uint32_t seq;
-        if (!json_object(s_body.buf, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||
+        if (!json_object(body, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||
             seq == 0 || seq > 0x7fffffffu) {
             wf_logf(WF_WARN, "poll: a romJob without a seq (or too big to read): not run");
             memset(job, 0, sizeof *job);
@@ -178,6 +168,21 @@ rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t
             job->seq = (int)seq;
         }
     }
+}
+
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
+                    const rom_poll_xfer_t *x, rc_job_t *job) {
+    char path[ROM_POLL_PATH_MAX];
+    memset(job, 0, sizeof *job);
+    if (rom_poll_path(path, sizeof path, since, rom_ack, boot, x) < 0) return RC_RETRY;
+    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
+    if (n < 0) return RC_RETRY;
+    if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;
+    if (s_resp.status == 204) return RC_IDLE;
+    if (s_resp.status != 200) return common_status(s_resp.status, s_body.buf);
+    if (s_body.truncated) { wf_logf(WF_WARN, "poll: body over %d bytes: refused", BODY_MAX); return RC_RETRY; }
+    // The job first, blanked out of the body, so the flat lookups below can't see keys inside its args.
+    rc_take_job(s_body.buf, job);
     if (c->on_body) c->on_body(c->on_body_ctx, s_body.buf);   // the update offer out, before the flat lookups
     if (!json_u32(s_body.buf, "version", &c->version)) return RC_RETRY;
     return RC_OK;

@@ -58,6 +58,11 @@ rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *f
 // x: Transfer's poll parameters (rom_report.h rom_poll_path), NULL for none.
 rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
                     const rom_poll_xfer_t *x, rc_job_t *job);
+// The romJob of a 200 poll body (rc_poll's own; another board's poll, rom_host_take_job): lifted out of body and
+// blanked there (the flat lookups after it can't see keys inside its args) into job: seq > 0 a job, -1 one without a
+// readable seq (it comes again at once: don't poll straight back), 0 none; kind "" when kind or args didn't parse (the
+// runner refuses it), args_too_big for a menu whose args didn't fit.
+void rc_take_job(char *body, rc_job_t *job);
 // True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
 // server may already have marked a job in it as sent; a restart comes again only to the same boot id).
 bool rc_answer_started(void);

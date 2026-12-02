@@ -151,7 +151,31 @@ static void t_body(void) {
     CHECK(!rom_xfer_body(none, &xv, &xs, &rv, &rs, &sb) && !xs && !rs && xv == 35 && sb);   // (no xfer: standing unchanged)
 }
 
+// rc_take_job (rom_client.c): the romJob of a poll body, as rc_poll takes it and another board's poll (rom_host_take_job)
+// does: lifted out and blanked, so the flat lookups after it can't see keys inside its args.
+static void t_take_job(void) {
+    static rc_job_t j;
+    char b1[] = "{\"version\":3}";
+    memset(&j, 0x55, sizeof j);
+    rc_take_job(b1, &j);
+    CHECK(j.seq == 0 && !j.kind[0] && !j.args_too_big);
+    char b2[] = "{\"version\":3,\"romJob\":null}";
+    rc_take_job(b2, &j);
+    CHECK(j.seq == 0);
+    char b3[] = "{\"romJob\":{\"seq\":7,\"kind\":\"remove\",\"args\":{\"crc\":\"0badf00d\",\"version\":99}},\"version\":4}";
+    rc_take_job(b3, &j);
+    CHECK(j.seq == 7 && !strcmp(j.kind, "remove") && strstr(j.args, "0badf00d") && !j.args_too_big);
+    CHECK(strstr(b3, "\"version\":4") != NULL && strstr(b3, "99") == NULL && strstr(b3, "0badf00d") == NULL);   // blanked
+    char b4[] = "{\"romJob\":{\"kind\":\"remove\",\"args\":{}},\"version\":4}";
+    rc_take_job(b4, &j);
+    CHECK(j.seq == -1);   // no seq: still a job (comes again at once)
+    char b5[] = "{\"romJob\":{\"seq\":9,\"kind\":\"remove\"},\"version\":4}";
+    rc_take_job(b5, &j);
+    CHECK(j.seq == 9 && !j.kind[0]);   // no args: the runner refuses it, acked like any other
+}
+
 int main(void) {
+    t_take_job();
     t_queue_and_requests();
     t_chunk();
     t_posts();

@@ -1,0 +1,533 @@
+/*
+ * The ROM host (rom_host.h): the adapter watch, jobs, the boot menu's fetch and folder pages, the adapters' own
+ * firmware, the `rom` status object and Transfer over romnet's share of the poll loop. Moved out of net_main.c as it
+ * was (the wifirom main board's behaviour unchanged), so the WiFiFloppy's core1 loop can drive it too.
+ *
+ * The adapter watch: HELLO + LIST on both ports every ROM_HOST_WATCH_MS, also while a poll is held (from the
+ * transport's interrupted() hook, which tls_read asks every millisecond while it waits). A change (a default chosen
+ * on the Amiga's menu, an adapter coming or going) ends the hold and is reported at once. A console on the other core
+ * uses the link too: adapter_link.c's lock keeps the two apart, and the watch skips a round while the console holds it.
+ *
+ * A delivered job (romJob) is run at once, one at a time, with no poll while it runs (rom_jobs.c); its result goes
+ * out in a status report, with the adapters' fresh lists, before the next poll, which then acks it (romAck). The
+ * image an add downloads, or a fetch reads back, sits in the board's image buffer (env->image: PSRAM).
+ *
+ * The boot menu's fetch: when the watch finds an adapter's HELLO naming a want (a ROM: library row chosen on the
+ * Amiga's menu: link proto 4, a 16-bit board), the hold ends and, before the next poll, the ROM is downloaded by crc
+ * and size and uploaded as a once image (rom_fetch_run); the adapter boots it. One at a time, never while a job runs
+ * (both run on the network core, one after the other). A want once tried isn't tried again while it stands
+ * (rom_fetch_due); every step and failure goes to the log.
+ * The menu's ROM: folder (link proto 5) the same way: a HELLO naming a page want ends the hold and, before the next
+ * poll, the page is asked of the server (GET /api/device/rom/library) and handed over as one LIB_PAGE (rom_page_run);
+ * one request at a time, fetches and pages alike. While an adapter shows its boot menu the watch looks every
+ * ROM_HOST_WATCH_MENU_MS instead of ROM_HOST_WATCH_MS, so pages follow the scrolling.
+ *
+ * The adapters' own firmware (adapter_update.h): each watch tells it every adapter's version; an adapter whose version
+ * isn't this board's (adapter_fw.h, the image it carries) gets the new image staged in its idle slot over the link,
+ * before the next poll, whatever the Amiga does (it keeps serving), and takes it by itself at its next power-on; or at
+ * once on the web's fwadapter job ("Update now"). Its state goes out as the `rom` object's adapterFwState, "updating
+ * NN%" during an upload. A failure for good is saved (env->rec_write) and not tried again by itself. At boot every
+ * adapter is asked HELLO first thing (rom_host_boot_hello): one on trial keeps its new firmware.
+ */
+#include "rom_host.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "adapter_fw.h"
+#include "pico/rand.h"
+#include "pico/time.h"
+#include "rom_jobs.h"
+#include "rom_xfer.h"
+#include "wf_log.h"
+
+// transport_tls.c's (no header of its own: main.c declares it the same way)
+bool tls_release_if_unreusable(void);
+
+// A port whose adapter didn't answer in time (HELLO within LINK_WAIT_QUICK, LIST within LINK_WAIT_LIST) (it may just be
+// busy: writing its settings after a default chosen on the Amiga's menu) is asked again at the next watch, its last
+// answer standing meanwhile. Only after PORT_MISSES misses in a row is it reported as it is, and asked only every
+// PORT_RETRY_MS.
+#define PORT_MISSES    3
+#define PORT_RETRY_MS  60000
+
+static rom_host_env_t s_env;
+
+static rom_board_t s_board;
+static bool s_port_wait[LINK_PORTS];
+static uint8_t s_port_miss[LINK_PORTS];   // timeouts in a row
+static uint32_t s_port_retry_at[LINK_PORTS];
+static uint32_t s_watch_at;
+static bool s_scanned;
+static uint32_t s_rom_ack;            // the last job finished (0: none since boot)
+static uint32_t s_boot_id;            // random per boot, sent as romBoot on every poll (rom_poll_path)
+static rc_job_result_t s_job_res;     // its result, reported with every status from then on (settling is idempotent)
+static bool s_have_res;
+// The `rom` object as last built (worst case ~2440 bytes with adapterFw and adapterFwState, test_report.c), and as
+// last sent in a status (rom_host_init empties both).
+static char s_rom_json[2816];
+static char s_rom_sent[sizeof s_rom_json];
+
+// The adapters' own firmware (adapter_update.h): their states, and the failures that stand (env->rec_*).
+static au_t s_au;
+
+static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
+static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
+
+static uint32_t now_ms(void) { return s_env.now_ms(s_env.ctx); }
+static void service(void) { if (s_env.service) s_env.service(s_env.ctx); }
+
+// Sleeps ms in 50 ms steps, serving the board (env->service).
+static void nap(uint32_t ms) {
+    uint32_t end = now_ms() + ms;
+    while ((int32_t)(end - now_ms()) > 0) {
+        service();
+        sleep_ms(50);
+    }
+}
+
+// Writes the record when it changed (a failure for good, or one cleared): rarely, never in a loop.
+static void au_rec_save(void) {
+    if (!s_au.rec_dirty) return;
+    s_au.rec_dirty = false;
+    if (!s_env.rec_write) return;
+    static uint8_t page[AU_REC_BYTES];
+    au_rec_encode(&s_au.rec, page);
+    if (!s_env.rec_write(s_env.ctx, page)) wf_logf(WF_ERR, "adapter fw: record NOT saved");
+}
+
+void rom_host_init(const rom_host_env_t *env) {
+    s_env = *env;
+    s_rom_json[0] = 0;
+    s_rom_sent[0] = 0;
+    static au_rec_t rec;
+    const uint8_t *stored = s_env.rec_read ? s_env.rec_read(s_env.ctx) : NULL;
+    bool have_rec = stored && au_rec_decode(stored, &rec);
+    au_init(&s_au, adapter_fw_version, have_rec ? &rec : NULL);
+    for (int p = 0; p < LINK_PORTS; p++)
+        if (s_au.rec.from[p][0])
+            wf_logf(WF_INFO, "adapter fw: %s failed on adapter %c (from %s): %s; not tried again by itself",
+                    s_au.rec.target, 'A' + p, s_au.rec.from[p], s_au.rec.why[p]);
+}
+
+// HELLO of both ports into s_board, and LIST where the HELLO says the list may have changed (rom_list_needed), or
+// every port when force (after a job). Skipped if the console holds the link (an upload) past lock_ms: next round.
+static void board_scan(uint32_t lock_ms, bool force) {
+    if (!link_lock(lock_ms)) return;
+    for (int p = 0; p < LINK_PORTS; p++) {
+        rom_port_t *q = &s_board.port[p];
+        if (!link_powered(p)) {
+            memset(q, 0, sizeof *q);
+            s_port_wait[p] = false;
+            s_port_miss[p] = 0;
+            continue;
+        }
+        if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) { q->fresh = false; continue; }
+        static rom_port_t n;
+        memset(&n, 0, sizeof n);
+        n.powered = true;
+        n.hello_st = link_hello_ms(p, &n.hello, LINK_WAIT_QUICK);
+        if (n.hello_st) {
+            n.list_st = n.hello_st;
+        } else if (force || rom_list_needed(q, &n.hello)) {
+            n.list_st = link_list_ms(p, &n.list, force ? LINK_WAIT_LONG : LINK_WAIT_LIST);
+        } else {
+            n.list = q->list;   // the same HELLO: the same list
+            n.list_st = LINK_OK;
+        }
+        bool missed = n.hello_st == LINK_E_TIMEOUT || n.list_st == LINK_E_TIMEOUT;
+        s_port_miss[p] = missed ? (uint8_t)(s_port_miss[p] < 255 ? s_port_miss[p] + 1 : 255) : 0;
+        bool had = q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK;
+        s_port_wait[p] = s_port_miss[p] >= PORT_MISSES;
+        if (s_port_wait[p]) s_port_retry_at[p] = now_ms() + PORT_RETRY_MS;
+        if (missed && had && s_port_miss[p] < PORT_MISSES) { q->fresh = false; continue; }   // a busy moment: the last answer stands
+        n.fresh = n.hello_st == LINK_OK;
+        *q = n;
+    }
+    link_unlock();
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        if (q->powered && q->hello_st == LINK_OK && q->list_st == LINK_OK) s_board.last_bus = rom_board_bus(&s_board);
+    }
+    s_scanned = true;
+}
+
+// Rebuilds the `rom` object from the last look and the adapters' update states. True if it differs from the last one
+// sent.
+static bool rom_rebuild(void) {
+    for (int p = 0; p < LINK_PORTS; p++) au_state_text(&s_au, p, s_board.fw_state[p], sizeof s_board.fw_state[p]);
+    if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
+        s_rom_json[0] = 0;
+    return strcmp(s_rom_json, s_rom_sent) != 0;
+}
+
+// Scans the adapters (each look also tells the adapter update each one's version, phase and staged state) and rebuilds
+// the `rom` object. True if it differs from the last one sent.
+static bool watch_ms(uint32_t lock_ms, bool force) {
+    s_watch_at = now_ms();
+    board_scan(lock_ms, force);
+    au_observe(&s_au, &s_board, now_ms());
+    au_rec_save();   // an adapter seen current again clears what failed on it
+    return rom_rebuild();
+}
+
+static bool watch(void) { return watch_ms(0, false); }
+
+// After a job, a fetch or a staging: the adapters as they are now, every port asked (a port waiting out a timeout too).
+static bool watch_all(void) {
+    memset(s_port_wait, 0, sizeof s_port_wait);
+    memset(s_port_miss, 0, sizeof s_port_miss);
+    return watch_ms(5000, true);
+}
+
+// The watch's period: quicker while a boot menu that pages its folder is up (the last look's HELLOs).
+static uint32_t watch_period(void) {
+    for (int p = 0; p < LINK_PORTS; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        if (q->powered && q->hello_st == LINK_OK && q->hello.proto >= LINK_PROTO_PAGE &&
+            q->hello.phase == LINK_PHASE_MENU)
+            return ROM_HOST_WATCH_MENU_MS;
+    }
+    return ROM_HOST_WATCH_MS;
+}
+
+// The boot menu's fetch: is one to start now (from the watch's look)?
+static bool fetch_due(link_ref_t *want) { return rom_fetch_due(&s_fetch_gate, &s_board, now_ms(), want); }
+// The menu's ROM: folder: is a page to ask for now (from the watch's look)?
+static bool page_due(rom_page_want_t *want) { return rom_page_due(&s_page_gate, &s_board, now_ms(), want); }
+
+/*
+ * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
+ * answer has started to arrive: the server marks a job sent as it answers. Two parts narrow that window:
+ *   - once any byte of the answer has been read (rc_answer_started), the caller never asks this hook;
+ *   - a change the watch finds doesn't end the poll in the same call: s_hold_end is set and the NEXT call ends it.
+ *     The transport asks the hook only while nothing is buffered (tls_read hands over what has arrived first), so
+ *     an answer that came in during the watch's own link calls (up to seconds) is read, not dropped.
+ * What remains is an answer still on the wire when the hold ends (network latency, not the watch's time). That one
+ * isn't lost: every poll carries this boot's id (s_boot_id), and the server sends a restart it marked sent again to
+ * the same boot (any other job comes again anyway). The poll loop reports the change after the poll however it
+ * ended (rom_host_hold_end).
+ */
+static bool s_hold_end;
+static bool s_page_end;   // the hold ended for a page want only (the poll loop answers it; nothing to report)
+static bool s_xfer_end;   // ... or for Transfer's reconnect (rom_xfer: the Amiga's driver runs; nothing to report)
+
+void rom_host_hold_begin(void) {
+    s_hold_end = false;
+    s_page_end = false;
+    s_xfer_end = false;
+}
+
+bool rom_host_hold_hook(void) {
+    if (s_hold_end || s_page_end) return true;
+    if (rom_xfer_reconnect_due()) { s_xfer_end = true; return true; }   // Transfer may have started: connect now
+    if (now_ms() - s_watch_at < watch_period()) return false;
+    link_ref_t w;
+    rom_page_want_t pw;
+    s_hold_end = watch();
+    s_hold_end |= fetch_due(&w);   // the boot menu waits for a ROM: end the hold, the poll loop fetches it
+    s_page_end = page_due(&pw);    // ... or for a page of its folder: the same (no status owed for that)
+    return false;
+}
+
+// The watch found a change: reported next, however the poll ended; and a hold this hook ended for anything but a page
+// want or Transfer's reconnect is reported too.
+bool rom_host_hold_end(bool interrupted) { return s_hold_end || (interrupted && !s_page_end && !s_xfer_end); }
+
+bool rom_host_sleep(uint32_t ms) {
+    bool changed = false;
+    uint32_t end = now_ms() + ms;
+    while ((int32_t)(end - now_ms()) > 0) {
+        service();
+        if (now_ms() - s_watch_at >= watch_period()) changed |= watch();
+        sleep_ms(50);
+    }
+    return changed;
+}
+
+const char *rom_host_status_json(void) {
+    if (!s_scanned) watch();
+    return s_rom_json;
+}
+
+void rom_host_status_sent(void) { memcpy(s_rom_sent, s_rom_json, sizeof s_rom_sent); }
+
+const char *rom_host_up_key(void) { return rom_xfer_up_key(); }
+
+// A status now, from inside a run (the progress hook): the rom object rebuilt from the states as they are.
+static bool report_status_now(void) {
+    if (!s_env.status_now) return false;
+    rom_rebuild();
+    return s_env.status_now(s_env.ctx);
+}
+
+// --- jobs ---
+
+static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", msg); }
+
+// The link retries a command the adapter answers BUSY to while its banner or boot menu is up (15 s, 5 min inside an upload: link_retry.h):
+// say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
+static void job_waiting(int port, uint32_t waited_ms) {
+    if (waited_ms % 30000 == 0)
+        wf_logf(WF_INFO, "job: adapter %c is showing the banner or boot menu: waiting for it (%lu s so far)", 'A' + port,
+                (unsigned long)(waited_ms / 1000));
+}
+
+// --- the adapters' own firmware (adapter_update.h) ---
+
+static link_status_t au_hello(void *ctx, int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_QUICK); }
+static link_status_t au_call(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                             uint32_t busy_ms) {
+    return link_fw_call(port, req, n, out, max, got, busy_ms);
+}
+// The upload holds the link a few seconds (110 KB at ~50 KB/s): the console waits. The main board's core1 feeds the
+// watchdog only on the board's own trial, when no adapter update runs (the poll loop, and with it every job, starts
+// after the trial).
+static void au_lock(void *ctx) { link_lock(UINT32_MAX); }
+static void au_unlock(void *ctx) { link_unlock(); }
+static void au_sleep(void *ctx, uint32_t ms) { nap(ms); }   // the restart's wait: the board is served (a reboot asked for)
+static uint32_t au_now(void *ctx) { return now_ms(); }
+// The upload's progress: logged every 10%, and a status every AU_PROGRESS_STEP% ("updating NN%" on the card). The
+// status is network only (the link stays held meanwhile: the console waits a little longer).
+static void au_progress(void *ctx, int port, uint8_t pct) {
+    wf_logf(WF_INFO, "adapter %c: firmware %s: %u%%", 'A' + port, adapter_fw_version, pct);
+    static uint8_t last_step = 255;
+    uint8_t step = pct / AU_PROGRESS_STEP;
+    if (pct == 0) last_step = 0;
+    if (step == last_step || pct == 0 || pct == 100) return;   // (0 and 100 go out with the run's own reports)
+    last_step = step;
+    report_status_now();
+}
+static void au_note(void *ctx, const char *msg) { wf_logf(WF_INFO, "%s", msg); }
+static const au_env_t s_au_env = {au_hello, au_call, au_lock, au_unlock, au_sleep, au_now, au_progress, au_note, NULL,
+                                  adapter_fw, 0, adapter_fw_sha256};
+static au_env_t au_env(void) {
+    au_env_t e = s_au_env;
+    e.len = adapter_fw_len;   // (a const from another unit: not a constant expression for the initializer)
+    return e;
+}
+
+// The fwadapter job ("Update now": the user accepts the Amiga needs a reset).
+static const char *job_fw_adapter(void *ctx, int port) {
+    au_env_t e = au_env();
+    const char *err = au_job(&s_au, &e, port);
+    au_rec_save();
+    return err;
+}
+
+// The adapters by themselves: due ones staged now (au_begin; the adapter takes it at its next power-on), the states
+// reported first ("updating 0%") and on the way, then the adapters as they are now. True when a status is owed.
+static bool run_adapter_update(void) {
+    int ports[LINK_PORTS];
+    int n = au_begin(&s_au, now_ms(), ports);
+    if (!n) return false;
+    wf_logf(WF_INFO, "adapter fw: staging %s on %d adapter%s (taken at the next power-on)", adapter_fw_version, n,
+            n == 1 ? "" : "s");
+    report_status_now();   // "updating 0%" (if it doesn't go, the next one says how it went)
+    au_env_t e = au_env();
+    uint32_t t0 = now_ms();
+    const char *why = au_run(&s_au, &e, ports, n, false);
+    au_rec_save();
+    wf_logf(why && why != AU_MENU_WAIT ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)",
+            !why ? "staged" : why == AU_MENU_WAIT ? "waiting for the boot menu to close" : why,
+            (unsigned long)(now_ms() - t0));
+    watch_all();
+    return true;
+}
+
+// The job env: the board's requests, the image buffer (buf NULL: add and fetch answer "no memory").
+static rom_job_env_t job_env(bool image) {
+    rom_job_env_t env = {s_env.download, s_env.upload, job_note, s_env.req_ctx, NULL, 0, s_env.download_ref,
+                         s_env.library, job_fw_adapter};
+    if (image && s_env.image) {
+        uint32_t cap = 0;
+        env.buf = s_env.image(s_env.ctx, &cap);
+        env.cap = env.buf ? cap : 0;
+    }
+    return env;
+}
+
+static void image_done(const rom_job_env_t *env) {
+    if (env->buf && s_env.image_done) s_env.image_done(s_env.ctx);
+}
+
+void rom_host_run_job(const rc_job_t *job) {
+    wf_logf(WF_INFO, "job %d: %s %.200s", job->seq, job->kind[0] ? job->kind : "(unreadable)", job->args);
+    rom_job_env_t env = job_env(true);
+    env.library = NULL;   // (a job asks for no folder pages)
+    link_set_wait_note(job_waiting);
+    uint32_t t0 = now_ms();
+    s_job_res = rom_job_run(job, &env);
+    link_set_wait_note(NULL);
+    image_done(&env);
+    s_have_res = true;
+    s_rom_ack = (uint32_t)job->seq;
+    wf_logf(s_job_res.ok ? WF_INFO : WF_WARN, "job %d: %s%s (index %d, %lu ms)", job->seq,
+            s_job_res.ok ? "done" : "failed: ", s_job_res.error, s_job_res.index,
+            (unsigned long)(now_ms() - t0));
+    // The adapters as they are now, every port asked (a port waiting out a timeout too): the web settles the job
+    // against this list.
+    watch_all();
+}
+
+// Answers the boot menu's want (rom_fetch_run): download, check, once upload; the adapter boots it. Then the adapters
+// as they are now (a once image in), reported before the next poll.
+static void run_fetch(link_ref_t want) {
+    wf_logf(WF_INFO, "menu fetch: adapter wants %08lx (%lu KB): downloading it from ROM:", (unsigned long)want.crc,
+            (unsigned long)(want.size / 1024));
+    rom_job_env_t env = job_env(true);
+    env.library = NULL;
+    env.fw_adapter = NULL;
+    uint32_t t0 = now_ms();
+    const char *err = rom_fetch_run(want, &env);
+    image_done(&env);
+    rom_fetch_tried(&s_fetch_gate, want, now_ms());
+    if (err) wf_logf(WF_WARN, "menu fetch: %08lx not sent: %s (%lu ms)", (unsigned long)want.crc, err,
+                     (unsigned long)(now_ms() - t0));
+    else wf_logf(WF_INFO, "menu fetch: %08lx sent as a once image, the Amiga boots it (%lu ms)", (unsigned long)want.crc,
+                 (unsigned long)(now_ms() - t0));
+    watch_all();
+}
+
+// Answers a page want (rom_page_run): the page from the server, one LIB_PAGE. Then a quick look (HELLO; LIST only if
+// it changed), so the next page want is seen at once and this one isn't taken for a new one. True if the adapters
+// changed meanwhile (to be reported).
+static bool run_page(rom_page_want_t want) {
+    rom_job_env_t env = job_env(false);
+    env.fw_adapter = NULL;
+    uint32_t t0 = now_ms();
+    const char *err = rom_page_run(want, &env);
+    rom_page_tried(&s_page_gate, want, err == NULL, now_ms());
+    if (err) wf_logf(WF_WARN, "menu folder: page %lu (up to %u) not sent: %s (%lu ms)", (unsigned long)want.offset,
+                     want.limit, err, (unsigned long)(now_ms() - t0));
+    else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)want.offset,
+                 (unsigned long)(now_ms() - t0));
+    return watch();
+}
+
+bool rom_host_between_polls(void) {
+    bool owe = false;
+    service();
+    link_ref_t want;
+    if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
+        run_fetch(want);
+        owe = true;
+    }
+    if (run_adapter_update()) owe = true;   // an adapter behind: staged (taken at its next power-on)
+    rom_page_want_t page;
+    while (page_due(&page)) {   // the folder waits for it (one request at a time)
+        service();
+        owe |= run_page(page);
+    }
+    return owe;
+}
+
+bool rom_host_instead_of_poll(bool *owe_status) {
+    // Transfer over romnet: the cheap work every pass; while a file moves (or a reply, the queue, an outcome is owed),
+    // one request instead of the long poll, as on the floppy. The adapters' watch keeps its pace meanwhile (no poll
+    // hold runs it).
+    rom_xfer_tick();
+    if (!rom_xfer_has_work()) return false;
+    // the watch every 30 s at most while a file moves: its link calls (~0.5 s) hold the link the romnet pump needs
+    // (bench 2026-11-30: the longest tick gap 453 ms)
+    uint32_t wp = watch_period();
+    if (now_ms() - s_watch_at >= (wp > 30000 ? wp : 30000)) *owe_status |= watch();
+    if (!rom_xfer_step()) sleep_ms(20);
+    return true;
+}
+
+void rom_host_poll_params(uint32_t *rom_ack, uint32_t *rom_boot, const rom_poll_xfer_t **xfer) {
+    *rom_ack = s_rom_ack;
+    *rom_boot = s_boot_id;
+    *xfer = rom_xfer_poll();
+}
+
+uint32_t rom_host_ack(void) { return s_rom_ack; }
+
+void rom_host_take_job(char *body, rc_job_t *job) { rc_take_job(body, job); }
+
+void rom_host_take_body(char *body) { rom_xfer_body_take(body); }   // Transfer's cursors (xfer.v, req.v)
+
+void rom_host_boot_hello(void) {
+    bool done[LINK_PORTS] = {false};
+    for (uint32_t t0 = now_ms(); now_ms() - t0 < 5000;) {
+        bool all = true;
+        link_lock(UINT32_MAX);   // (each call takes it too; held over the round so a console waits between)
+        for (int p = 0; p < LINK_PORTS; p++) {
+            if (done[p]) continue;
+            if (!link_powered(p)) { done[p] = true; continue; }
+            link_hello_t h;
+            link_status_t st = link_hello_ms(p, &h, 100);
+            done[p] = st == LINK_OK && !(h.fw_known && h.fw_trial);
+            if (st == LINK_OK && h.fw_trial)
+                wf_logf(WF_INFO, "adapter %c: new firmware on trial: HELLO answered (it keeps itself)", 'A' + p);
+            all &= done[p];
+        }
+        link_unlock();
+        if (all) break;
+        sleep_ms(100);
+    }
+    s_boot_id = get_rand_32();
+}
+
+// The console's (another core's) view of the watch's ports. s_board and s_port_miss are written by board_scan under
+// the link lock: read under it too, so a line never mixes two scans.
+void rom_host_ports_line(char *out, int cap) {
+    if (cap <= 0) return;
+    out[0] = 0;
+    if (!link_lock(1000)) { snprintf(out, (size_t)cap, "(the link is busy: ask again)"); return; }
+    int o = 0;
+    for (int p = 0; p < LINK_PORTS && o < cap; p++) {
+        const rom_port_t *q = &s_board.port[p];
+        o += snprintf(out + o, cap - o, "%s%c: %s hello %d list %d miss %u", p ? "; " : "", 'A' + p,
+                      q->powered ? "powered" : "off", (int)q->hello_st, (int)q->list_st, s_port_miss[p]);
+    }
+    link_unlock();
+}
+
+void rom_host_adapter_fw_state(int port, char *out, size_t cap) { au_state_text(&s_au, port, out, cap); }
+
+// --- the requests through a rom_client ---
+
+static bool rc_download(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len) {
+    rom_host_rc_t *n = ctx;
+    rc_result_t r = rc_get_rom(n->c, *n->token, sha256, buf, cap, len);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "job: download %.12s failed (%d, HTTP %lu)", sha256, (int)r,
+                            (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
+static bool rc_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
+    rom_host_rc_t *n = ctx;
+    rc_result_t r = rc_put_rom(n->c, *n->token, wrom, len);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "job: rom-upload failed (%d, HTTP %lu)", (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
+static bool rc_download_ref(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]) {
+    rom_host_rc_t *n = ctx;
+    rc_result_t r = rc_get_rom_ref(n->c, *n->token, ref.crc, ref.size, buf, cap, len, sha256);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "menu fetch: download %08lx-%lu failed (%d, HTTP %lu)", (unsigned long)ref.crc,
+                            (unsigned long)ref.size, (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK;
+}
+
+static const char *rc_library(void *ctx, uint32_t offset, uint8_t limit) {
+    rom_host_rc_t *n = ctx;
+    const char *body;
+    rc_result_t r = rc_get_library(n->c, *n->token, offset, limit, &body);
+    tls_release_if_unreusable();
+    if (r != RC_OK) wf_logf(WF_WARN, "menu folder: page %lu+%u failed (%d, HTTP %lu)", (unsigned long)offset, limit,
+                            (int)r, (unsigned long)n->c->http_status);
+    return r == RC_OK ? body : NULL;
+}
+
+void rom_host_rc_env(rom_host_env_t *env, rom_host_rc_t *rc) {
+    env->download = rc_download;
+    env->download_ref = rc_download_ref;
+    env->library = rc_library;
+    env->upload = rc_upload;
+    env->req_ctx = rc;
+}
