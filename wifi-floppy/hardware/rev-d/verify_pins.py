@@ -90,9 +90,13 @@ def joins(ref, a, b_, val):
 for port, r0, cap in (('A', 47, 'C35'), ('B', 57, 'C36')):
     joins(f'R{r0}', '+3.3V', f'RUN_{port}', '10k'); joins(f'R{r0+1}', f'+5V_{port}', f'VSENSE_{port}', '10k'); joins(f'R{r0+2}', f'VSENSE_{port}', 'GND', '10k')
     joins(cap, f'+5V_{port}', 'GND', '10uF')
-    # ruling 2026-12-02: no power path across the FFC: +5V_x reaches only its connector, divider and cap
-    check(f'+5V_{port} reaches only J/divider/cap', sorted({p.GetParentFootprint().GetReference() for f in c.Footprints() for p in f.Pads() if p.GetNetname() == f'+5V_{port}'}),
-          sorted({'J10' if port == 'A' else 'J11', f'R{r0+1}', cap}))
+    # operator 2026-12-02, power from either side: +5V_x reaches its connector, divider, cap and its own OR diode into VSYS
+    d = 'D6' if port == 'A' else 'D7'
+    check(f'+5V_{port} reaches J/divider/cap/{d} only', sorted({p.GetParentFootprint().GetReference() for f in c.Footprints() for p in f.Pads() if p.GetNetname() == f'+5V_{port}'}),
+          sorted({'J10' if port == 'A' else 'J11', f'R{r0+1}', cap, d}))
+    check(f'{d} anode +5V_{port}, cathode VSYS', (pad(c, d, 2), pad(c, d, 1)), ([f'+5V_{port}'], ['VSYS']))
+check('D1 floppy +5V into VSYS', (pad(c, 'D1', 2), pad(c, 'D1', 1)), (['+5V'], ['VSYS']))
+check('J8 drive power only from +5V through F2', (pad(c, 'J8', 1), pad(c, 'F2', 1), pad(c, 'F2', 2)), (['+5V_DRV'], ['+5V_DRV'], ['+5V']))
 check('J12 pin 1 /RST, pin 2 GND', (pad(c, 'J12', 1), pad(c, 'J12', 2)), (['AMIGA_nRST'], ['GND']))
 check('Q10 gate/source/drain', (pad(c, 'Q10', 1), pad(c, 'Q10', 2), pad(c, 'Q10', 3)), (['RST_DRV'], ['GND'], ['AMIGA_nRST']))
 joins('R60', 'RST_DRV', 'GND', '10k'); joins('R61', 'AMIGA_nRST', 'RST_SENSE', '10k')

@@ -1033,6 +1033,172 @@
 			)
 			(embedded_fonts no)
 		)
+		(symbol "rev-d-lib:D_Schottky"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 1.016)
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "D"
+				(at 0 2.54 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "D_Schottky"
+				(at 0 -2.54 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Schottky diode"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_keywords" "diode Schottky"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_fp_filters" "TO-???* *_Diode_* *SingleDiode* D_*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "D_Schottky_0_1"
+				(polyline
+					(pts
+						(xy -1.905 0.635) (xy -1.905 1.27) (xy -1.27 1.27) (xy -1.27 -1.27) (xy -0.635 -1.27) (xy -0.635 -0.635)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 1.27 1.27) (xy 1.27 -1.27) (xy -1.27 0) (xy 1.27 1.27)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 1.27 0) (xy -1.27 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+			)
+			(symbol "D_Schottky_1_1"
+				(pin passive line
+					(at -3.81 0 0)
+					(length 2.54)
+					(name "K"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 3.81 0 180)
+					(length 2.54)
+					(name "A"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
 		(symbol "rev-d-lib:Conn_01x14_MountingPin"
 		(pin_names
 			(offset 1.016)
@@ -3907,7 +4073,7 @@
 				)
 			)
 		)
-		(property "Description" "Port 5 V: feeds only the divider and this cap (no power path across the FFC)"
+		(property "Description" "Port 5 V decoupling"
 			(at 86.36 129.54 0)
 			(hide yes)
 			(show_name no)
@@ -4046,6 +4212,146 @@
 		)
 	)
 	(symbol
+		(lib_id "rev-d-lib:D_Schottky")
+		(at 86.36 99.06 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "efaff543-76c0-585f-a4e6-08fb11e4e312")
+		(property "Reference" "D6"
+			(at 88.9 97.79 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "PMEG40T30ER"
+			(at 88.9 100.33 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Diode_SMD:D_SOD-123F"
+			(at 86.36 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 86.36 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "ROM socket A powers the board: diode-OR into VSYS with D1 (floppy power) and D3 (USB); no source back-feeds another"
+			(at 86.36 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "PMEG40T30ER"
+			(at 86.36 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "379bda2b-1a00-59f6-9699-4fb8bf8fcad9")
+		)
+		(pin "2"
+			(uuid "3a83df15-0604-5615-b090-864bdbd0133f")
+		)
+		(instances
+			(project "rev-d"
+				(path "/c9178abf-c4d6-4242-b99e-f9f08c77f33c/a1f0c350-2350-4b00-9000-000000000004"
+					(reference "D6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(global_label "VSYS"
+		(shape passive)
+		(at 82.55 99.06 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "178cd0af-b78b-5cbc-8a49-83e0eefaa9f0")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 82.55 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "+5V_A"
+		(shape passive)
+		(at 90.17 99.06 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "7c6c514c-af76-5a43-b43e-15a599539d41")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 90.17 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(symbol
 		(lib_id "rev-d-lib:Conn_01x14_MountingPin")
 		(at 342.9 68.58 0)
 		(unit 1)
@@ -4134,49 +4440,49 @@
 			)
 		)
 		(pin "1"
-			(uuid "379bda2b-1a00-59f6-9699-4fb8bf8fcad9")
-		)
-		(pin "2"
-			(uuid "3a83df15-0604-5615-b090-864bdbd0133f")
-		)
-		(pin "3"
-			(uuid "178cd0af-b78b-5cbc-8a49-83e0eefaa9f0")
-		)
-		(pin "4"
-			(uuid "7c6c514c-af76-5a43-b43e-15a599539d41")
-		)
-		(pin "5"
-			(uuid "268ae6fa-8081-5caa-9271-517c54e89b23")
-		)
-		(pin "6"
 			(uuid "7beebc6f-183e-57bc-897f-9973ea9b9bc6")
 		)
-		(pin "7"
+		(pin "2"
 			(uuid "72f8f573-7e72-5091-941f-a3d7504b3605")
 		)
-		(pin "8"
+		(pin "3"
 			(uuid "5085e646-1433-58ce-855b-673123c0c898")
 		)
-		(pin "9"
+		(pin "4"
 			(uuid "107c87ec-ff19-5443-8f9c-7fa2b80a1fc7")
 		)
-		(pin "10"
+		(pin "5"
 			(uuid "55095932-3367-58d1-a6b7-1e061a7c1ce6")
 		)
-		(pin "11"
+		(pin "6"
 			(uuid "b336c03c-3e6e-572f-b9a9-913184371b7b")
 		)
-		(pin "12"
+		(pin "7"
 			(uuid "d495bf10-152e-57bb-8b0e-646e5c2e62a3")
 		)
-		(pin "13"
+		(pin "8"
 			(uuid "bebdf4b6-a831-5631-9f81-0ede885d4366")
 		)
-		(pin "14"
+		(pin "9"
 			(uuid "4c8f6e40-6851-518d-af7e-8a704b5e105a")
 		)
-		(pin "MP"
+		(pin "10"
 			(uuid "d7bfc4e0-4d9d-5f9e-b139-4f14a80a692d")
+		)
+		(pin "11"
+			(uuid "b1d04193-4c04-5be8-b920-f739a73b7b5d")
+		)
+		(pin "12"
+			(uuid "a66c9bae-832a-553a-8055-c8f710b98dc4")
+		)
+		(pin "13"
+			(uuid "4a43e4f2-9a19-5555-91f7-358340ab66b3")
+		)
+		(pin "14"
+			(uuid "a2a26c14-3588-5b6a-a186-bc597ea475f2")
+		)
+		(pin "MP"
+			(uuid "474a6411-6dba-5bb5-a955-c9ccb456e910")
 		)
 		(instances
 			(project "rev-d"
@@ -4253,7 +4559,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "a66c9bae-832a-553a-8055-c8f710b98dc4")
+			(uuid "b0d00646-23f8-5dda-9d45-d8eb1574b5de")
 		)
 		(instances
 			(project "rev-d"
@@ -4274,7 +4580,7 @@
 			)
 			(justify right)
 		)
-		(uuid "4a43e4f2-9a19-5555-91f7-358340ab66b3")
+		(uuid "2854d5fe-19d7-5444-bc46-05d18c4fd0fa")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 55.88 0)
 			(hide yes)
@@ -4354,7 +4660,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "474a6411-6dba-5bb5-a955-c9ccb456e910")
+			(uuid "f231aa7d-93b8-5332-8c04-831801fdd7e3")
 		)
 		(instances
 			(project "rev-d"
@@ -4375,7 +4681,7 @@
 			)
 			(justify right)
 		)
-		(uuid "4d8209af-e634-5da7-98bf-f56b338867c2")
+		(uuid "c34553ed-4141-5e6e-b8ae-efbffb069971")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 60.96 0)
 			(hide yes)
@@ -4455,7 +4761,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "2854d5fe-19d7-5444-bc46-05d18c4fd0fa")
+			(uuid "1cd4f810-8410-5993-b07b-7a888e564006")
 		)
 		(instances
 			(project "rev-d"
@@ -4476,7 +4782,7 @@
 			)
 			(justify right)
 		)
-		(uuid "7157a2be-d7a6-5bb2-851d-e6e2824676c4")
+		(uuid "16a8ad1d-416b-5cba-881b-67952481b51d")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 83.82 0)
 			(hide yes)
@@ -4556,7 +4862,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "c34553ed-4141-5e6e-b8ae-efbffb069971")
+			(uuid "a8372970-c14d-584f-a4e3-8b194fa110b9")
 		)
 		(instances
 			(project "rev-d"
@@ -4633,7 +4939,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "1cd4f810-8410-5993-b07b-7a888e564006")
+			(uuid "ca9a9d8f-c3a9-569a-97a7-430033babe35")
 		)
 		(instances
 			(project "rev-d"
@@ -4654,7 +4960,7 @@
 			)
 			(justify right)
 		)
-		(uuid "16a8ad1d-416b-5cba-881b-67952481b51d")
+		(uuid "fa92d249-8df6-5391-8a1c-31097fd563b4")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 63.5 0)
 			(hide yes)
@@ -4678,7 +4984,7 @@
 			)
 			(justify right)
 		)
-		(uuid "aca81c3f-325f-5014-87fe-e12256a04b9d")
+		(uuid "43f67ed1-ac10-5fa4-95f1-2fd3343e92da")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 66.04 0)
 			(hide yes)
@@ -4702,7 +5008,7 @@
 			)
 			(justify right)
 		)
-		(uuid "a8372970-c14d-584f-a4e3-8b194fa110b9")
+		(uuid "cdee931e-cbf9-5ec2-adcf-b63ac19dd9cf")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 68.58 0)
 			(hide yes)
@@ -4726,7 +5032,7 @@
 			)
 			(justify right)
 		)
-		(uuid "26da77cc-259f-58cf-898d-7cb28a3494bd")
+		(uuid "5ef8ae66-2e1a-52da-9ac8-98e6daeba771")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 71.12 0)
 			(hide yes)
@@ -4750,7 +5056,7 @@
 			)
 			(justify right)
 		)
-		(uuid "ca9a9d8f-c3a9-569a-97a7-430033babe35")
+		(uuid "82abf29b-2cea-5f6a-88a3-51a11ee046bc")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 73.66 0)
 			(hide yes)
@@ -4774,7 +5080,7 @@
 			)
 			(justify right)
 		)
-		(uuid "fa92d249-8df6-5391-8a1c-31097fd563b4")
+		(uuid "001dfb87-1744-50ca-b017-51fe9049d2e9")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 76.2 0)
 			(hide yes)
@@ -4798,7 +5104,7 @@
 			)
 			(justify right)
 		)
-		(uuid "43f67ed1-ac10-5fa4-95f1-2fd3343e92da")
+		(uuid "18dcc2dc-541a-5a0d-9000-4537ee6354fe")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 337.82 78.74 0)
 			(hide yes)
@@ -4890,10 +5196,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "5ef8ae66-2e1a-52da-9ac8-98e6daeba771")
+			(uuid "35c85c61-7025-530f-812c-45012204cb56")
 		)
 		(pin "2"
-			(uuid "82abf29b-2cea-5f6a-88a3-51a11ee046bc")
+			(uuid "9edada64-6d2e-565c-b50c-0208aaf3bc53")
 		)
 		(instances
 			(project "rev-d"
@@ -4914,7 +5220,7 @@
 			)
 			(justify left)
 		)
-		(uuid "001dfb87-1744-50ca-b017-51fe9049d2e9")
+		(uuid "453363b6-da05-525e-b948-2b05d11a5ed7")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 35.56 0)
 			(hide yes)
@@ -4938,7 +5244,7 @@
 			)
 			(justify right)
 		)
-		(uuid "18dcc2dc-541a-5a0d-9000-4537ee6354fe")
+		(uuid "6f201d12-db7e-574f-b93c-5e957815dabb")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 40.64 0)
 			(hide yes)
@@ -5030,10 +5336,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "35c85c61-7025-530f-812c-45012204cb56")
+			(uuid "410fe8bd-b621-5be7-8920-37b462381e7f")
 		)
 		(pin "2"
-			(uuid "9edada64-6d2e-565c-b50c-0208aaf3bc53")
+			(uuid "820a0169-e573-5fbd-9aee-5a20108da641")
 		)
 		(instances
 			(project "rev-d"
@@ -5054,7 +5360,7 @@
 			)
 			(justify left)
 		)
-		(uuid "453363b6-da05-525e-b948-2b05d11a5ed7")
+		(uuid "14c11d04-6f12-5393-840a-9104c8cb5e02")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 43.18 0)
 			(hide yes)
@@ -5078,7 +5384,7 @@
 			)
 			(justify right)
 		)
-		(uuid "6f201d12-db7e-574f-b93c-5e957815dabb")
+		(uuid "79208f5d-9210-53f9-931f-0ba85dc7f2ff")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 48.26 0)
 			(hide yes)
@@ -5170,10 +5476,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "410fe8bd-b621-5be7-8920-37b462381e7f")
+			(uuid "aeb5eae4-a4d3-52d9-acfd-bae04521d46a")
 		)
 		(pin "2"
-			(uuid "820a0169-e573-5fbd-9aee-5a20108da641")
+			(uuid "bbfda7ba-dc1d-574b-bee4-1a56ef35b2ad")
 		)
 		(instances
 			(project "rev-d"
@@ -5194,7 +5500,7 @@
 			)
 			(justify left)
 		)
-		(uuid "14c11d04-6f12-5393-840a-9104c8cb5e02")
+		(uuid "9dc53782-94e5-5553-a0af-1d052f915055")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 50.8 0)
 			(hide yes)
@@ -5218,7 +5524,7 @@
 			)
 			(justify right)
 		)
-		(uuid "79208f5d-9210-53f9-931f-0ba85dc7f2ff")
+		(uuid "7b57f8d6-4e08-5727-ba15-24ad9323c5d2")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 55.88 0)
 			(hide yes)
@@ -5310,10 +5616,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "aeb5eae4-a4d3-52d9-acfd-bae04521d46a")
+			(uuid "9d2e9bc8-89d8-5b30-bab5-8bd8212321e8")
 		)
 		(pin "2"
-			(uuid "bbfda7ba-dc1d-574b-bee4-1a56ef35b2ad")
+			(uuid "8a6a051b-0772-56bb-823a-04a500d5a20c")
 		)
 		(instances
 			(project "rev-d"
@@ -5334,7 +5640,7 @@
 			)
 			(justify left)
 		)
-		(uuid "9dc53782-94e5-5553-a0af-1d052f915055")
+		(uuid "60c33a42-c437-58e4-9f3b-041c12865648")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 58.42 0)
 			(hide yes)
@@ -5358,7 +5664,7 @@
 			)
 			(justify right)
 		)
-		(uuid "7b57f8d6-4e08-5727-ba15-24ad9323c5d2")
+		(uuid "cb7a2e85-0c0a-5379-bf60-c3a363262242")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 63.5 0)
 			(hide yes)
@@ -5450,10 +5756,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "9d2e9bc8-89d8-5b30-bab5-8bd8212321e8")
+			(uuid "0633227e-d6c4-5cfa-b3aa-64e4f947eac7")
 		)
 		(pin "2"
-			(uuid "8a6a051b-0772-56bb-823a-04a500d5a20c")
+			(uuid "a737d5f4-d8ee-5b16-877a-e85a87e2d434")
 		)
 		(instances
 			(project "rev-d"
@@ -5474,7 +5780,7 @@
 			)
 			(justify left)
 		)
-		(uuid "60c33a42-c437-58e4-9f3b-041c12865648")
+		(uuid "9b952b90-d8ae-5781-8701-8caba67c83dd")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 66.04 0)
 			(hide yes)
@@ -5498,7 +5804,7 @@
 			)
 			(justify right)
 		)
-		(uuid "cb7a2e85-0c0a-5379-bf60-c3a363262242")
+		(uuid "542ba795-9b78-50a2-b86b-8715db85cf62")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 71.12 0)
 			(hide yes)
@@ -5590,10 +5896,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "0633227e-d6c4-5cfa-b3aa-64e4f947eac7")
+			(uuid "5def0f5a-1e84-5f8b-836f-56fad3bc7cec")
 		)
 		(pin "2"
-			(uuid "a737d5f4-d8ee-5b16-877a-e85a87e2d434")
+			(uuid "c592e9dc-c207-5bec-b3ad-77b99af02dca")
 		)
 		(instances
 			(project "rev-d"
@@ -5614,7 +5920,7 @@
 			)
 			(justify left)
 		)
-		(uuid "9b952b90-d8ae-5781-8701-8caba67c83dd")
+		(uuid "5d3e0828-5e0b-589c-bf64-4673673c6691")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 73.66 0)
 			(hide yes)
@@ -5638,7 +5944,7 @@
 			)
 			(justify right)
 		)
-		(uuid "542ba795-9b78-50a2-b86b-8715db85cf62")
+		(uuid "806df0e9-2a71-5c8c-90f6-f7ea26bfac78")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 78.74 0)
 			(hide yes)
@@ -5730,10 +6036,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "5def0f5a-1e84-5f8b-836f-56fad3bc7cec")
+			(uuid "7fa39de0-b949-5b1d-8af1-95912e7abc63")
 		)
 		(pin "2"
-			(uuid "c592e9dc-c207-5bec-b3ad-77b99af02dca")
+			(uuid "6066b49a-c3c8-5848-ae0e-2189af4bb690")
 		)
 		(instances
 			(project "rev-d"
@@ -5754,7 +6060,7 @@
 			)
 			(justify left)
 		)
-		(uuid "5d3e0828-5e0b-589c-bf64-4673673c6691")
+		(uuid "10d219f9-b117-5794-8b06-273c7e46ca64")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 81.28 0)
 			(hide yes)
@@ -5778,7 +6084,7 @@
 			)
 			(justify right)
 		)
-		(uuid "806df0e9-2a71-5c8c-90f6-f7ea26bfac78")
+		(uuid "0b377c3c-a08b-53b1-96b7-d86be42337f8")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 86.36 0)
 			(hide yes)
@@ -5870,10 +6176,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "7fa39de0-b949-5b1d-8af1-95912e7abc63")
+			(uuid "8fe52f42-4db2-503d-8ae3-9010f7dcbc79")
 		)
 		(pin "2"
-			(uuid "6066b49a-c3c8-5848-ae0e-2189af4bb690")
+			(uuid "fd4cf014-d049-5f49-b058-3480813941c0")
 		)
 		(instances
 			(project "rev-d"
@@ -5950,7 +6256,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "0b377c3c-a08b-53b1-96b7-d86be42337f8")
+			(uuid "322af2c4-ef96-5a35-95a6-c829f4a908d2")
 		)
 		(instances
 			(project "rev-d"
@@ -5971,7 +6277,7 @@
 			)
 			(justify right)
 		)
-		(uuid "cf13d93e-6a91-5062-be69-4d9861ff3f19")
+		(uuid "868c22e0-0a87-5e31-9d47-1eb8e873831c")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 101.6 0)
 			(hide yes)
@@ -6063,10 +6369,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "fd4cf014-d049-5f49-b058-3480813941c0")
+			(uuid "e0f83042-749a-572d-ac1e-2f434c1b9a34")
 		)
 		(pin "2"
-			(uuid "90e8bf1e-5370-56e3-a180-11dd68ce20e9")
+			(uuid "de9fc200-cfab-5591-bad6-2cd485e44494")
 		)
 		(instances
 			(project "rev-d"
@@ -6087,7 +6393,7 @@
 			)
 			(justify left)
 		)
-		(uuid "322af2c4-ef96-5a35-95a6-c829f4a908d2")
+		(uuid "042d77cd-0bac-5388-af67-9fc8312c0ee9")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 111.76 0)
 			(hide yes)
@@ -6111,7 +6417,7 @@
 			)
 			(justify right)
 		)
-		(uuid "868c22e0-0a87-5e31-9d47-1eb8e873831c")
+		(uuid "ead664c4-24d6-52b1-81d9-82bfd01c91a2")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 116.84 0)
 			(hide yes)
@@ -6203,10 +6509,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "e0f83042-749a-572d-ac1e-2f434c1b9a34")
+			(uuid "c73e6ff4-21f7-5d17-a2df-98fb35ba6177")
 		)
 		(pin "2"
-			(uuid "de9fc200-cfab-5591-bad6-2cd485e44494")
+			(uuid "b00fc9da-e36e-597d-ad41-3e7b3a831225")
 		)
 		(instances
 			(project "rev-d"
@@ -6227,7 +6533,7 @@
 			)
 			(justify left)
 		)
-		(uuid "042d77cd-0bac-5388-af67-9fc8312c0ee9")
+		(uuid "613943cd-2c9a-5cd3-b04e-0f65a737481f")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 246.38 127.0 0)
 			(hide yes)
@@ -6307,7 +6613,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "c21afbbe-0cab-5f67-998b-8311c9f56c39")
+			(uuid "61eb6690-6616-51c7-897b-e8b63ed59775")
 		)
 		(instances
 			(project "rev-d"
@@ -6373,7 +6679,7 @@
 				)
 			)
 		)
-		(property "Description" "Port 5 V: feeds only the divider and this cap (no power path across the FFC)"
+		(property "Description" "Port 5 V decoupling"
 			(at 276.86 129.54 0)
 			(hide yes)
 			(show_name no)
@@ -6396,10 +6702,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "b00fc9da-e36e-597d-ad41-3e7b3a831225")
+			(uuid "da29e68e-de91-566a-b0f0-bf300e5bf0bf")
 		)
 		(pin "2"
-			(uuid "613943cd-2c9a-5cd3-b04e-0f65a737481f")
+			(uuid "3e81d5ac-da4b-57f3-a7da-1405191dbe89")
 		)
 		(instances
 			(project "rev-d"
@@ -6420,7 +6726,7 @@
 			)
 			(justify left)
 		)
-		(uuid "8238278c-7a81-5d55-8217-a3bf48f393f5")
+		(uuid "9a4dd34f-4874-5c08-beac-35740ce20e2c")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 276.86 127.0 0)
 			(hide yes)
@@ -6500,7 +6806,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "81874bfd-0901-5fe7-964f-1985d09eeb76")
+			(uuid "ea24a709-56c6-5c3b-9387-812fad5e116c")
 		)
 		(instances
 			(project "rev-d"
@@ -6508,6 +6814,146 @@
 					(reference "#PWR0166")
 					(unit 1)
 				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "rev-d-lib:D_Schottky")
+		(at 276.86 99.06 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "3ac7d646-637d-5dd1-a7b7-28f64ed8eb98")
+		(property "Reference" "D7"
+			(at 279.40000000000003 97.79 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "PMEG40T30ER"
+			(at 279.40000000000003 100.33 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Diode_SMD:D_SOD-123F"
+			(at 276.86 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 276.86 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "ROM socket B powers the board: diode-OR into VSYS with D1 (floppy power) and D3 (USB); no source back-feeds another"
+			(at 276.86 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "PMEG40T30ER"
+			(at 276.86 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e1fdb78e-6509-5e4d-be1f-37e44c7193c8")
+		)
+		(pin "2"
+			(uuid "0d389bef-6afa-5f2d-9390-315539d45b64")
+		)
+		(instances
+			(project "rev-d"
+				(path "/c9178abf-c4d6-4242-b99e-f9f08c77f33c/a1f0c350-2350-4b00-9000-000000000004"
+					(reference "D7")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(global_label "VSYS"
+		(shape passive)
+		(at 273.05 99.06 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "7726976b-43cd-5d08-b316-dd59e911c369")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 273.05 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "+5V_B"
+		(shape passive)
+		(at 280.67 99.06 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "83fc1144-5ee1-5bd9-b50d-dd6974a07436")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 280.67 99.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
 			)
 		)
 	)
@@ -6600,10 +7046,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "3e81d5ac-da4b-57f3-a7da-1405191dbe89")
+			(uuid "c138d6cf-c65d-5e06-a697-7961e572b068")
 		)
 		(pin "2"
-			(uuid "9a4dd34f-4874-5c08-beac-35740ce20e2c")
+			(uuid "6ec7360d-7c8b-58a7-8d2e-49a6b690b96e")
 		)
 		(instances
 			(project "rev-d"
@@ -6624,7 +7070,7 @@
 			)
 			(justify right)
 		)
-		(uuid "81832b90-aab8-571d-a5c5-d5edcadc8632")
+		(uuid "4ed1e0af-1a8e-55bb-848d-d3c24853389d")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 147.32 177.8 0)
 			(hide yes)
@@ -6704,7 +7150,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "1129f3f8-23e8-50d3-a54d-b9d300b612e5")
+			(uuid "ff87ed8e-20f1-54b0-b193-352ba9d28955")
 		)
 		(instances
 			(project "rev-d"
@@ -6793,13 +7239,13 @@
 			)
 		)
 		(pin "1"
-			(uuid "0d389bef-6afa-5f2d-9390-315539d45b64")
+			(uuid "df8852bb-d3bb-5169-a54b-b4dcfd8eae8b")
 		)
 		(pin "2"
-			(uuid "7726976b-43cd-5d08-b316-dd59e911c369")
+			(uuid "87b460f6-44d6-5f6e-abe2-465b1b96d411")
 		)
 		(pin "3"
-			(uuid "83fc1144-5ee1-5bd9-b50d-dd6974a07436")
+			(uuid "dad1fd09-e9d9-557e-bc81-c58312478f2a")
 		)
 		(instances
 			(project "rev-d"
@@ -6820,7 +7266,7 @@
 			)
 			(justify right)
 		)
-		(uuid "2b94d8c3-22c3-573b-8bb8-d15dac5dfd64")
+		(uuid "37ae2c70-7bff-5123-af9f-d85f3ebaefef")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 96.52 177.8 0)
 			(hide yes)
@@ -6900,7 +7346,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "6ec7360d-7c8b-58a7-8d2e-49a6b690b96e")
+			(uuid "e89b81c2-a5e9-5c3a-b99d-d32e25866fac")
 		)
 		(instances
 			(project "rev-d"
@@ -6921,7 +7367,7 @@
 			)
 			(justify left)
 		)
-		(uuid "4ed1e0af-1a8e-55bb-848d-d3c24853389d")
+		(uuid "34e611b2-b6d8-55ef-997a-fe827b125d24")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 104.14 172.72 0)
 			(hide yes)
@@ -7013,10 +7459,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "ff87ed8e-20f1-54b0-b193-352ba9d28955")
+			(uuid "247b0528-1be8-5eb3-a6ca-a31edcd5b089")
 		)
 		(pin "2"
-			(uuid "5dd7a012-5729-591e-b938-bfdfd3ea6024")
+			(uuid "77ddb2ce-d742-5716-9c84-1190df77df31")
 		)
 		(instances
 			(project "rev-d"
@@ -7037,7 +7483,7 @@
 			)
 			(justify left)
 		)
-		(uuid "df8852bb-d3bb-5169-a54b-b4dcfd8eae8b")
+		(uuid "ba5848f3-222e-5e8f-ba47-ea0c4601d3bf")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 76.2 182.88 0)
 			(hide yes)
@@ -7117,7 +7563,7 @@
 			)
 		)
 		(pin "1"
-			(uuid "dad1fd09-e9d9-557e-bc81-c58312478f2a")
+			(uuid "02c4064d-0779-5f55-8f08-1bccb5706001")
 		)
 		(instances
 			(project "rev-d"
@@ -7206,10 +7652,10 @@
 			)
 		)
 		(pin "1"
-			(uuid "f5c94a8a-f7a0-5a96-abc5-a5c2d9b4aca4")
+			(uuid "9b561564-cb86-53c2-a48e-2284e0155bbf")
 		)
 		(pin "2"
-			(uuid "e89b81c2-a5e9-5c3a-b99d-d32e25866fac")
+			(uuid "d25d864d-ff8c-5d31-aa42-d898cefd6674")
 		)
 		(instances
 			(project "rev-d"
@@ -7230,7 +7676,7 @@
 			)
 			(justify left)
 		)
-		(uuid "34e611b2-b6d8-55ef-997a-fe827b125d24")
+		(uuid "195451d1-7ae3-5bc5-9fb2-42c69d054e9c")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 127.0 190.5 0)
 			(hide yes)
@@ -7254,7 +7700,7 @@
 			)
 			(justify right)
 		)
-		(uuid "928fa38c-6f61-5dfe-8b60-a4f53e5fc73f")
+		(uuid "4210dded-de1b-5dba-90c2-d36902680695")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 127.0 195.58 0)
 			(hide yes)
@@ -7268,7 +7714,7 @@
 			)
 		)
 	)
-	(text "ROM-adapter host (rev D, 2026-12-02), copied from the wifirom main board: two FFC ports (J10 ROM A, J11 ROM B,\npinout as the main board J1/J2) and the Amiga reset line (J12). Each link line but RUN has 33R at the MCU end;\nRUN_x is driven open-drain with a 10k pull-up to +3.3V. VSENSE_x = +5V_x halved, on an ADC GPIO.\nNo power path across the FFC (ruling 2026-12-02): +5V_x feeds only its divider and 10uF; each adapter is\npowered by its ROM socket, this board by its floppy power header."
+	(text "ROM-adapter host (rev D, 2026-12-02), copied from the wifirom main board: two FFC ports (J10 ROM A, J11 ROM B,\npinout as the main board J1/J2) and the Amiga reset line (J12). Each link line but RUN has 33R at the MCU end;\nRUN_x is driven open-drain with a 10k pull-up to +3.3V. VSENSE_x = +5V_x halved, on an ADC GPIO.\nPower from either side (operator 2026-12-02): D6/D7 feed VSYS from either ROM socket, diode-ORed with\nD1 (floppy power, +5V) and D3 (USB). +5V (floppy bus pull-ups, buzzer, J8 drive power) stays floppy-only."
 		(exclude_from_sim no)
 		(at 25.4 20.32 0)
 		(effects
@@ -7277,7 +7723,7 @@
 			)
 			(justify left bottom)
 		)
-		(uuid "247b0528-1be8-5eb3-a6ca-a31edcd5b089")
+		(uuid "8f087f55-10de-5d69-811e-7627e4a59635")
 	)
 	(embedded_fonts no)
 )

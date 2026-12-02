@@ -240,8 +240,9 @@ if REV_C:
 
 if REV_D:
     # The ROM-adapter host (rev D, 2026-12-02): both FFC ports pinned as the wifirom main board's J1/J2,
-    # 33R at the MCU end of every link line but RUN, RUN pulled up, VSENSE halved, no power path across the FFC,
-    # and the Amiga reset (Q10 open drain, R60 gate pull-down, R61 sense).
+    # 33R at the MCU end of every link line but RUN, RUN pulled up, VSENSE halved, and the Amiga reset
+    # (Q10 open drain, R60 gate pull-down, R61 sense). Power from either side (operator 2026-12-02): each port's
+    # +5V reaches the logic supply VSYS only through its own diode (D6/D7), as the floppy power does through D1.
     mb = json.load(open(os.path.join(HERE, '../../wifi-rom/hardware/main-board/parts.json')))
     for theirs, ours, port in (('J1', 'J10', 'A'), ('J2', 'J11', 'B')):
         for n, net in mb[theirs]['nets'].items():
@@ -258,10 +259,20 @@ if REV_D:
         if not any(r == 'U1' for r, _ in on_net(f'RUN_{port}')):
             fail(f'RUN_{port} does not reach U1')
         refs = {r for r, _ in on_net(f'+5V_{port}')}
-        if any(r.startswith(('D', 'U', 'F')) for r in refs) or '+5V' in [net_of(r, p) for r in refs for p in (1, 2)]:
-            fail(f'+5V_{port} has a power path ({sorted(refs)}); ruling: it feeds only its divider and cap')
+        diodes = [r for r in refs if r.startswith('D')]
+        if len(diodes) != 1 or net_of(diodes[0], 2) != f'+5V_{port}' or net_of(diodes[0], 1) != 'VSYS':
+            fail(f'+5V_{port}: expected one diode, anode on +5V_{port}, cathode on VSYS; got {sorted(refs)}')
+        if any(r.startswith(('U', 'F', 'Q')) for r in refs) or {'+5V', '+5V_DRV', '+3.3V'} & {net_of(r, p) for r in refs for p in (1, 2)}:
+            fail(f'+5V_{port} touches another rail ({sorted(refs)}): sockets must not feed each other or the floppy side')
         if not any(r == 'U1' for r, _ in on_net(f'VSENSE_{port}')) or not pulled(f'VSENSE_{port}', '10k', 'GND'):
             fail(f'VSENSE_{port}: expected U1 and a 10k to GND')
+    # the floppy side's own diode into VSYS, and the drive's power only from the floppy power input
+    for (ref, pin), net in {('D1', 2): '+5V', ('D1', 1): 'VSYS', ('F2', 1): '+5V_DRV', ('F2', 2): '+5V', ('F1', 1): '+5V_IN', ('F1', 2): '+5V'}.items():
+        if net_of(ref, pin) != net:
+            fail(f'{ref} pin {pin}: net {net_of(ref, pin)!r}, expected {net} (power from either side)')
+    vs = sorted(r for r, p in on_net('VSYS') if r.startswith('D'))
+    if vs != ['D1', 'D3', 'D6', 'D7']:
+        fail(f'VSYS diodes {vs}, expected D1 (floppy), D3 (USB), D6/D7 (ROM A/B)')
     want = {('J12', 1): 'AMIGA_nRST', ('J12', 2): 'GND', ('Q10', 1): 'RST_DRV', ('Q10', 2): 'GND', ('Q10', 3): 'AMIGA_nRST'}
     for (ref, pin), net in want.items():
         if net_of(ref, pin) != net:
