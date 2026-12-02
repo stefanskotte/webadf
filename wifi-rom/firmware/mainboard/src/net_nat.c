@@ -174,6 +174,21 @@ int nat_out(nat_t *n, uint8_t *p, size_t len, uint32_t now) {
     return NAT_SEND;
 }
 
+// The live mapping an answer from rip:rport to outside port x (ICMP: id x, rport 0) belongs to, or NULL.
+static nat_entry_t *find(const nat_t *n, uint8_t pr, uint16_t x, uint32_t rip, uint16_t rport, uint32_t now) {
+    if ((uint16_t)(x - NAT_PORT_LO) >= NAT_PORT_N) return NULL;
+    for (int i = 0; i < NAT_ENTRIES; i++) {
+        const nat_entry_t *c = &n->e[i];
+        if (c->proto == pr && c->xport == x && c->rip == rip && c->rport == rport && live(c, now))
+            return (nat_entry_t *)c;
+    }
+    return NULL;
+}
+
+bool nat_owns(const nat_t *n, uint8_t pr, uint16_t x, uint32_t rip, uint16_t rport, uint32_t now) {
+    return n->wan_ip && (pr == 6 || pr == 17 || pr == 1) && find(n, pr, x, rip, pr == 1 ? 0 : rport, now) != NULL;
+}
+
 int nat_in(nat_t *n, uint8_t *p, size_t len, uint32_t now) {
     size_t hl, tl;
     if (!n->wan_ip || len < 20 || p[0] >> 4 != 4 || rd32(p + 16) != n->wan_ip) return NAT_NOT_OURS;
@@ -186,11 +201,7 @@ int nat_in(nat_t *n, uint8_t *p, size_t len, uint32_t now) {
     if (x - NAT_PORT_LO >= NAT_PORT_N) return NAT_NOT_OURS;
     uint32_t src = rd32(p + 12);
     uint16_t sport = pr == 1 ? 0 : rd16(t);
-    nat_entry_t *e = NULL;
-    for (int i = 0; i < NAT_ENTRIES && !e; i++) {
-        nat_entry_t *c = &n->e[i];
-        if (c->proto == pr && c->xport == x && c->rip == src && c->rport == sport && live(c, now)) e = c;
-    }
+    nat_entry_t *e = find(n, pr, x, src, sport, now);
     if (!e) { n->not_ours++; return NAT_NOT_OURS; }
     bool udp = pr == 17;
     uint8_t *tc = pr == 6 ? t + 16 : udp ? t + 6 : t + 2;

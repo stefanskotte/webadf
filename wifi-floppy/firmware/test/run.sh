@@ -92,6 +92,10 @@ for t in "${tests[@]}"; do
      [ "$t" = test_pnet_shared.c ]; then
     extra="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
   fi
+  # test_pnet_shared_nat.c: shared-IP mode as the combined board (WF_ROM_HOST) builds it, romnet's NAT beside PaulaNET.
+  if [ "$t" = test_pnet_shared_nat.c ]; then
+    extra="-DWF_ROMNET_NAT=1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+  fi
   # -D_DEFAULT_SOURCE: strnlen (config_store.c) is POSIX.1-2008, not C11, and
   # glibc declares it only when a feature-test macro asks. macOS declares it
   # anyway, so this build passed there for months and failed the first time it

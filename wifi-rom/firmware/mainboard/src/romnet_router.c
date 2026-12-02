@@ -182,6 +182,10 @@ int romnet_ip4_input(struct pbuf *p, struct netif *inp) {
     return 1;
 }
 
+bool romnet_router_owns(uint8_t proto, uint16_t port, uint32_t rip, uint16_t rport) {
+    return s_on && nat_owns(&s_nat, proto, port, rip, rport, now_ms());
+}
+
 void romnet_router_stats(romnet_router_stats_t *s) {
     cyw43_arch_lwip_begin();
     nat_ready();
