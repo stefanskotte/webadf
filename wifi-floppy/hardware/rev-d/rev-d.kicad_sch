@@ -13262,6 +13262,51 @@
 			)
 		)
 	)
+	(sheet
+		(at 190.5 101.6)
+		(size 50.8 20.32)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "a1f0c350-2350-4b00-9000-000000000004")
+		(property "Sheetname" "ROM link"
+			(at 190.5 100.9 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "rom-link.kicad_sch"
+			(at 190.5 122.52 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "rev-d"
+				(path "/c9178abf-c4d6-4242-b99e-f9f08c77f33c"
+					(page "4")
+				)
+			)
+		)
+	)
 	(symbol
 		(lib_id "wifi-floppy-lib:Conn_02x17_Odd_Even")
 		(at 325.12 66.04 0)

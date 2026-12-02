@@ -3625,42 +3625,6 @@
 		(uuid "fccbff05-6408-57a3-b562-34c4feaaf057")
 	)
 	(no_connect
-		(at 241.3 193.04)
-		(uuid "17647f5b-6251-54a0-a308-bcbc5df72ea1")
-	)
-	(no_connect
-		(at 190.5 175.26)
-		(uuid "1fb3c6ae-f497-55a6-ac58-a837e66eccc6")
-	)
-	(no_connect
-		(at 241.3 172.72)
-		(uuid "20bd7b22-701b-5897-9dd4-06722f538ca8")
-	)
-	(no_connect
-		(at 241.3 165.1)
-		(uuid "22710809-7a23-5cbf-bda3-19632dabe5cf")
-	)
-	(no_connect
-		(at 241.3 190.5)
-		(uuid "24d1961b-950a-5e64-9721-0b46cee36a8a")
-	)
-	(no_connect
-		(at 190.5 185.42)
-		(uuid "27bc3fbe-15b2-5c31-b81f-ce7806b9334c")
-	)
-	(no_connect
-		(at 241.3 177.8)
-		(uuid "2cdf6c35-bf10-58a8-a5ac-eba0f2f2cdf6")
-	)
-	(no_connect
-		(at 241.3 160.02)
-		(uuid "32454e84-2172-5e36-8a28-518dbfa09b84")
-	)
-	(no_connect
-		(at 190.5 182.88)
-		(uuid "35d208b6-cada-55ba-88af-4f0cf3c3dc70")
-	)
-	(no_connect
 		(at 358.14 134.62)
 		(uuid "3625c0ff-1a7b-5138-8956-74641c968f17")
 	)
@@ -3669,28 +3633,8 @@
 		(uuid "393f5917-2168-5219-aeb9-888ce8fbeec8")
 	)
 	(no_connect
-		(at 241.3 175.26)
-		(uuid "403a0863-5974-56a4-97e4-b32d07779274")
-	)
-	(no_connect
-		(at 190.5 180.34)
-		(uuid "40a4086d-7f4e-58e2-89f1-0bcd89804077")
-	)
-	(no_connect
-		(at 241.3 162.56)
-		(uuid "4632d7b1-4bff-5d29-b1f1-5ca5d4c484c9")
-	)
-	(no_connect
 		(at 241.3 137.16)
 		(uuid "4b1e44e1-ead4-5b69-ad91-38dd2b82069d")
-	)
-	(no_connect
-		(at 190.5 187.96)
-		(uuid "5e3d2da3-2153-5b4e-b536-da77f7b35194")
-	)
-	(no_connect
-		(at 190.5 190.5)
-		(uuid "6e91a709-316f-5d98-8db7-270a53c8516c")
 	)
 	(no_connect
 		(at 358.14 142.24)
@@ -3705,36 +3649,12 @@
 		(uuid "900975b0-82d3-5b14-b665-75ffa1b1b24e")
 	)
 	(no_connect
-		(at 241.3 187.96)
-		(uuid "9474d50c-e06f-53c6-a76b-be2a1666cc51")
-	)
-	(no_connect
 		(at 241.3 134.62)
 		(uuid "9c41c3ee-fd5b-577d-93e2-857a3ae8caca")
 	)
 	(no_connect
 		(at 241.3 129.54)
 		(uuid "a41bdad6-04a8-575e-8fc8-7c76892a8ae4")
-	)
-	(no_connect
-		(at 241.3 185.42)
-		(uuid "aa131163-9b01-5d49-be66-8bd2dfa5f9f7")
-	)
-	(no_connect
-		(at 190.5 177.8)
-		(uuid "c24a53ed-2b51-5e9b-8b02-000e8fd5534a")
-	)
-	(no_connect
-		(at 241.3 170.18)
-		(uuid "c6110ba1-99f9-5b18-b7c2-ee73eb145726")
-	)
-	(no_connect
-		(at 241.3 182.88)
-		(uuid "e6fdad75-846b-55d9-9470-2aa58ade5854")
-	)
-	(no_connect
-		(at 241.3 180.34)
-		(uuid "f1b91508-374a-56b6-a3b5-6133b24c4cd4")
 	)
 	(no_connect
 		(at 241.3 144.78)
@@ -10649,6 +10569,486 @@
 					(reference "#FLG0114")
 					(unit 1)
 				)
+			)
+		)
+	)
+	(global_label "RST_SENSE"
+		(shape bidirectional)
+		(at 241.3 160.02 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "b9bc0333-22e0-56f0-8f68-083525feb9ac")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 160.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "RST_DRV"
+		(shape bidirectional)
+		(at 241.3 162.56 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "9e720f03-76cd-5b6b-b6b7-d940ea69648c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 162.56 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "SWCLK_B_MCU"
+		(shape bidirectional)
+		(at 241.3 165.1 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "391f1fb3-8eb8-5548-bee8-1498199b570d")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "RUN_B"
+		(shape bidirectional)
+		(at 241.3 170.18 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "53408d4f-c91e-5130-b664-d4f04f52309f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 170.18 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "SWDIO_B_MCU"
+		(shape bidirectional)
+		(at 241.3 172.72 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "0783f377-fa8a-537e-9ca6-b5bd84e07595")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 172.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "MISO_A_MCU"
+		(shape bidirectional)
+		(at 241.3 175.26 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "87fdbe94-ccb0-5c7c-a663-9b38050505fc")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 175.26 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "nCS_A_MCU"
+		(shape bidirectional)
+		(at 241.3 177.8 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "e4d440de-71e8-5559-a131-7d77d427e8ba")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "SCK_A_MCU"
+		(shape bidirectional)
+		(at 241.3 180.34 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "ff5aaf94-4f07-5ffc-a4ef-acf6a2fe37f6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 180.34 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "MOSI_A_MCU"
+		(shape bidirectional)
+		(at 241.3 182.88 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "f77d535f-867d-5343-972d-4b55e3a76d42")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "READY_A_MCU"
+		(shape bidirectional)
+		(at 241.3 185.42 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "7cfb6c49-d74f-53ba-8ea0-37b028e54c3f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 185.42 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "RUN_A"
+		(shape bidirectional)
+		(at 241.3 187.96 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "e039d594-eb1a-54e3-8afc-c8975d5277ac")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "SWDIO_A_MCU"
+		(shape bidirectional)
+		(at 241.3 190.5 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "bb3957b8-f958-5c97-86cf-503cbe92ca82")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 190.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "SWCLK_A_MCU"
+		(shape bidirectional)
+		(at 241.3 193.04 0)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "2e296ade-f224-5270-b150-053b79c68a7f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 241.3 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(global_label "MISO_B_MCU"
+		(shape bidirectional)
+		(at 190.5 175.26 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "c354a183-6c5a-534b-8319-88ca8305be0f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 175.26 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "nCS_B_MCU"
+		(shape bidirectional)
+		(at 190.5 177.8 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "8e182a89-ba9b-5c7a-b739-9d344be2e999")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "SCK_B_MCU"
+		(shape bidirectional)
+		(at 190.5 180.34 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "9ee62127-ea38-55b5-8722-14c014ccdf9c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 180.34 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "MOSI_B_MCU"
+		(shape bidirectional)
+		(at 190.5 182.88 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "8981da53-e995-56cf-a184-d1b982a48816")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "READY_B_MCU"
+		(shape bidirectional)
+		(at 190.5 185.42 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "6fef44b2-bb92-515a-b5d9-3b36388a55dc")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 185.42 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "VSENSE_A"
+		(shape bidirectional)
+		(at 190.5 187.96 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "1159b5bc-e07b-569c-a10d-35033dc52828")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "VSENSE_B"
+		(shape bidirectional)
+		(at 190.5 190.5 180)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "c2b1f3d7-d5b7-5cae-a8d0-54620307959f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 190.5 190.5 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
 			)
 		)
 	)
