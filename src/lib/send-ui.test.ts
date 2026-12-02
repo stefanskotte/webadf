@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   adfSendName, canCancel, canRetry, cardSendLine, clearableCount, orderQueue, failureText, formatSize, longOffline, offlineFor, orderTargets,
-  onTheNetwork, pickTarget, receiverLine, targetLabel, receiverRunning, sendErrorText, stateChip, targetState, transferState, isActiveTransferText,
+  onTheNetwork, pickTarget, receiverLine, RX_FRESH_MS, targetLabel, receiverRunning, sendErrorText, stateChip, targetState, transferState, isActiveTransferText,
   type SendTarget, type TransferView,
 } from './send-ui';
 
@@ -93,13 +93,21 @@ describe('the receiver line', () => {
 // Spec 2026-12-02 §5 Ruling 6: romnet serves Transfer whatever DF1 is.
 describe('on the network', () => {
   it('a ROM board always; a floppy only with DF1 in Network mode; a combo with DF1 net or romnet reporting Transfer', () => {
-    expect(onTheNetwork('rom', null, null)).toBe(true);
-    expect(onTheNetwork('floppy', 'net', null)).toBe(true);
-    expect(onTheNetwork('floppy', 'nothing', NOW)).toBe(false);
-    expect(onTheNetwork('combo', 'net', null)).toBe(true);
-    expect(onTheNetwork('combo', 'nothing', NOW)).toBe(true);
-    expect(onTheNetwork('combo', null, NOW)).toBe(true);
-    expect(onTheNetwork('combo', 'nothing', null)).toBe(false);
+    expect(onTheNetwork('rom', null, null, NOW)).toBe(true);
+    expect(onTheNetwork('floppy', 'net', null, NOW)).toBe(true);
+    expect(onTheNetwork('floppy', 'nothing', NOW, NOW)).toBe(false);
+    expect(onTheNetwork('combo', 'net', null, NOW)).toBe(true);
+    expect(onTheNetwork('combo', 'nothing', NOW, NOW)).toBe(true);
+    expect(onTheNetwork('combo', null, NOW, NOW)).toBe(true);
+    expect(onTheNetwork('combo', 'nothing', null, NOW)).toBe(false);
+  });
+  it('a combo counts romnet only while its report is fresh (RX_FRESH_MS); DF1 net needs no report', () => {
+    expect(onTheNetwork('combo', 'nothing', NOW - RX_FRESH_MS, NOW)).toBe(true);
+    expect(onTheNetwork('combo', 'nothing', NOW - RX_FRESH_MS - 1, NOW)).toBe(false);
+    expect(onTheNetwork('combo', 'nothing', NOW - 86_400_000, NOW)).toBe(false);
+    expect(onTheNetwork('combo', 'net', NOW - 86_400_000, NOW)).toBe(true);
+    const stale = t({ kind: 'combo', network: false, rxAt: NOW - RX_FRESH_MS - 1 });
+    expect(receiverLine(stale, { waiting: 0, sending: false }, NOW).text).toBe('The board is not in Network mode. Files wait until it is.');
   });
   it('the receiver line never says "not in Network mode" for a combo whose romnet reports Transfer', () => {
     const q = { waiting: 0, sending: false };

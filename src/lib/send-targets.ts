@@ -48,7 +48,7 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
   return orderTargets(targets.filter((r) => !gone.has(r.id)).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
-    network: onTheNetwork(asDeviceKind(r.kind), r.secondDriveReported, r.sendRxAt?.getTime() ?? null),
+    network: onTheNetwork(asDeviceKind(r.kind), r.secondDriveReported, r.sendRxAt?.getTime() ?? null, now),
     rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
     kind: asDeviceKind(r.kind),
