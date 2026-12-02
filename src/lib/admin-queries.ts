@@ -9,6 +9,7 @@
 // review caught; keeping the unscoped set in a quarantined module is what
 // makes that mistake visible in review rather than invisible in a diff.
 
+import { deviceProductSql } from '@/lib/device-product-sql';
 import { sql, desc, eq, gte, and, isNotNull, or, inArray } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { user, member, organization } from '@/db/schema/auth';
@@ -206,15 +207,15 @@ export async function adminFirmwareDistribution(now: number = Date.now()): Promi
   const seen = new Date(now - SEEN_WINDOW_MS);
   const rows = await getDb()
     .select({
-      product: devices.kind,
+      product: deviceProductSql(),
       version: devices.firmwareVersion,
       count: sql<number>`count(*)::int`,
       sequence: firmwareReleases.sequence,
     })
     .from(devices)
-    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, devices.kind)))
+    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, deviceProductSql())))
     .where(gte(devices.lastSeenAt, seen))
-    .groupBy(devices.kind, devices.firmwareVersion, firmwareReleases.sequence);
+    .groupBy(deviceProductSql(), devices.firmwareVersion, firmwareReleases.sequence);
   return rows.map((r) => ({
     product: r.product as FirmwareProduct, version: r.version, count: Number(r.count), sequence: r.sequence,
   }));
@@ -231,7 +232,7 @@ export async function adminAttentionCandidates(now: number = Date.now()): Promis
   return getDb()
     .select({
       deviceId: devices.id,
-      product: sql<FirmwareProduct>`${devices.kind}`,
+      product: sql<FirmwareProduct>`${deviceProductSql()}`,
       name: devices.name,
       ownerEmail: sql<string | null>`(select u.email from auth.member m join auth."user" u on u.id = m.user_id
         where m.organization_id = ${devices.orgId}
@@ -244,7 +245,7 @@ export async function adminAttentionCandidates(now: number = Date.now()): Promis
     })
     .from(devices)
     // The release row of the board's own line: a ROM board's 0.2.0 is never looked up among the floppy's releases.
-    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, devices.kind)))
+    .leftJoin(firmwareReleases, and(eq(firmwareReleases.version, devices.firmwareVersion), eq(firmwareReleases.product, deviceProductSql())))
     .where(or(
       and(isNotNull(devices.lastError), gte(devices.lastErrorAt, errorSince)),
       gte(devices.lastSeenAt, seen),
@@ -271,9 +272,9 @@ export async function adminBoardsByVersion(
 ): Promise<Map<string, number>> {
   if (releases.length === 0) return new Map();
   const rows = await getDb()
-    .select({ product: devices.kind, version: devices.firmwareVersion, n: sql<number>`count(*)::int` })
+    .select({ product: deviceProductSql(), version: devices.firmwareVersion, n: sql<number>`count(*)::int` })
     .from(devices)
     .where(inArray(devices.firmwareVersion, [...new Set(releases.map((r) => r.version))]))
-    .groupBy(devices.kind, devices.firmwareVersion);
+    .groupBy(deviceProductSql(), devices.firmwareVersion);
   return new Map(rows.map((r) => [boardsKey(r.product as FirmwareProduct, r.version as string), Number(r.n)]));
 }

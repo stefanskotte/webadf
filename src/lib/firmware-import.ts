@@ -16,8 +16,8 @@ export interface FirmwareImportResult { imported: string[]; skipped: { tag: stri
 // fw-X.Y.Z: the WiFiFloppy's line; rom-X.Y.Z: wifirom's (the main board image, rom-firmware-release.ts); combo-X.Y.Z:
 // the combined board's (the floppy firmware built with the ROM host, githubReleasePlan(r, 'combo')). Each is imported
 // into its own line (firmware_releases.product), known versions and sequences counted per line.
-const TAG = /^(fw|rom|combo)-(\d+\.\d+\.\d+)$/;
-const TAG_PRODUCT: Record<string, FirmwareProduct> = { fw: 'floppy', rom: 'rom', combo: 'combo' };
+const TAG = /^(fw|rom|combo|combo-revd)-(\d+\.\d+\.\d+)$/;
+const TAG_PRODUCT: Record<string, FirmwareProduct> = { fw: 'floppy', rom: 'rom', combo: 'combo', 'combo-revd': 'combo-revd' };
 // githubReleasePlan's body: "wifi-floppy firmware <v> (sequence N)." / notes / "First install: ..." / boilerplate;
 // romGithubReleasePlan's: "wifirom firmware <v> (sequence N)." / notes / "First install: ..." / boilerplate.
 const HEADER = /^(wifi-floppy|wifirom) firmware [^\n]*\(sequence \d+\)\.[ \t]*(\r?\n|$)/;

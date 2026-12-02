@@ -120,6 +120,17 @@ describe('the GitHub release for a combined board version', () => {
     expect(p.latest).toBe(false);
   });
 
+  it("rev D's line: combo-revd-<semver>, its own title and install asset, never Latest", () => {
+    const p = githubReleasePlan(base, 'combo-revd');
+    expect(p.publish).toBe(true);
+    if (!p.publish) return;
+    expect(p.tag).toBe('combo-revd-1.8.1');
+    expect(p.title).toBe('WiFiFloppy + ROM (rev D) firmware 1.8.1');
+    expect(p.installAsset).toBe('wifi-floppy-rom-revd-install-1.8.1.uf2');
+    expect(p.manifest).toMatchObject({ file: 'wifi_floppy.bin' });
+    expect(p.latest).toBe(false);
+  });
+
   it('the floppy line is unchanged by default', () => {
     expect(installAssetName('1.8.1')).toBe('wifi-floppy-install-1.8.1.uf2');
     const p = githubReleasePlan(base);

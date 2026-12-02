@@ -2128,7 +2128,9 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
     // a report naming its firmware without a kind is plain floppy firmware), and the ROM host's `rom` object.
     if (c->_rom) {
         if (fw_version) {
-            int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"kind\":\"combo\"");
+            const char *board = c->_rom->board ? c->_rom->board(c->_rom->ctx) : NULL;
+            int k = board ? snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"kind\":\"combo\",\"board\":\"%.8s\"", board)
+                          : snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"kind\":\"combo\"");
             if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) body_len += k;
             else return false;   // (it always fits: the budget counts it)
         }

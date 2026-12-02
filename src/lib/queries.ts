@@ -559,6 +559,8 @@ export interface DeviceListItem {
   /** 'floppy' | 'rom' | 'combo' (src/lib/device-kind.ts): a ROM board's card is the ROM card (rom-board-card.tsx); a
    *  combined board's is the floppy's card with the ROM board's section added. */
   kind: DeviceKind;
+  /** A combined board's hardware as it reported it ('pim726' | 'revd'; null none): its firmware line (productOfDevice). */
+  board: string | null;
   /** One Amiga, two boards (amiga-link.ts): the other board on this board's Amiga, and which link serves the pair. */
   sameAmigaAs: string | null;
   linkPrefer: string;
@@ -706,6 +708,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       quickBootNewer: sql<boolean>`coalesce(${qbDisk.sha256} <> ${devices.quickBootSha256}, false)`,
       quickBootTiming: devices.quickBootTiming,
       kind: devices.kind,
+      board: devices.board,
       sameAmigaAs: devices.sameAmigaAs,
       linkPrefer: devices.linkPrefer,
       romState: devices.romState,

@@ -44,7 +44,7 @@ export async function requestFirmwareUpdate(
   // device -- the same rule setDesired already follows.
   const rows = await db
     .select({
-      id: devices.id, name: devices.name, kind: devices.kind,
+      id: devices.id, name: devices.name, kind: devices.kind, board: devices.board,
       updateProtocol: devices.updateProtocol,
       firmwareVersion: devices.firmwareVersion,
       desiredFirmwareVersion: devices.desiredFirmwareVersion,
@@ -60,7 +60,7 @@ export async function requestFirmwareUpdate(
 
   const refusals: BatchRefusal[] = [];
   for (const d of rows) {
-    const { target, reg } = line[productOfDevice(d.kind)];
+    const { target, reg } = line[productOfDevice(d.kind, d.board)];
     const reason = target ? refuseTarget(d, target, reg) : 'other_product';
     if (reason) refusals.push({ deviceId: d.id, name: d.name, reason });
   }

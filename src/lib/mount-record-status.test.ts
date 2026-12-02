@@ -36,9 +36,10 @@ describe('recordStatus firmware completion', () => {
     expect(patches).toHaveLength(1);
     const p = patches[0];
     // No completion: the desired version is never compared with the reported one. (A report naming its firmware
-    // carries the kind, and with it the floppy <-> combo move's clear, kindFlipPatch: a CASE on the kind alone.)
+    // carries the kind, and with it the floppy <-> combo move's clear, kindFlipPatch: a CASE on the kind and the board
+    // (a combined board's line is its board's: boardPatch, 2026-12-02).)
     for (const k of ['desiredFirmwareVersion', 'desiredFirmwareSetAt', 'desiredFirmwareSetByUserId'] as const) {
-      expect(render(p[k])).toMatch(/^case when \(case when "devices"\."kind" = 'combo' then 'floppy' else "devices"\."kind" end\) is distinct from "devices"\."kind" then null else "devices"\."desired_firmware_\w+" end$/);
+      expect(render(p[k])).toMatch(/^case when \(\(case when "devices"\."kind" = 'combo' then 'floppy' else "devices"\."kind" end\) is distinct from "devices"\."kind" or \(case when "devices"\."kind" in \('floppy', 'combo'\) then null::text else "devices"\."board" end\) is distinct from "devices"\."board"\) then null else "devices"\."desired_firmware_\w+" end$/);
       expect(dialect.sqlToQuery(p[k] as SQL).params).toEqual([]);
     }
     // The trial's own progress still lands, plainly.
@@ -289,8 +290,19 @@ describe('recordStatus kind (combined board)', () => {
   it('a move clears the desired firmware, keeping the completion CASE otherwise', async () => {
     await recordStatus('dev-1', { ...base, kind: 'combo', firmwareUpdateState: null });
     const v = render(patches[0].desiredFirmwareVersion);
-    expect(v).toMatch(/^case when \(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+ else "devices"\."kind" end\) is distinct from "devices"\."kind" then null else case when "devices"\."desired_firmware_version" = \$\d+ then null/);
-    expect(render(patches[0].desiredFirmwareSetAt)).toMatch(/is distinct from "devices"\."kind" then null else case when/);
+    expect(v).toMatch(/^case when \(\(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+ else "devices"\."kind" end\) is distinct from "devices"\."kind" or \(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+::text else "devices"\."board" end\) is distinct from "devices"\."board"\) then null else case when "devices"\."desired_firmware_version" = \$\d+ then null/);
+    expect(render(patches[0].desiredFirmwareSetAt)).toMatch(/is distinct from "devices"\."board"\) then null else case when/);
+  });
+
+  // 2026-12-02: a combined board's board (its firmware line) rides with the kind: kept with combo, cleared without.
+  it('the board: set from a combined report, cleared by a plain one, a rom row keeps its own', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo', board: 'revd' });
+    const q = dialect.sqlToQuery(patches[0].board as SQL);
+    expect(q.sql).toBe(`case when "devices"."kind" in ('floppy', 'combo') then $1::text else "devices"."board" end`);
+    expect(q.params).toEqual(['revd']);
+    patches.length = 0;
+    await recordStatus('dev-1', { ...base, firmwareVersion: '1.0.0+gx' });
+    expect(render(patches[0].board)).toBe(`case when "devices"."kind" in ('floppy', 'combo') then null::text else "devices"."board" end`);
   });
 
   // Review 2026-12-02 MEDIUM 4: a row becoming combo lets go of its wifirom link, its own side in the same UPDATE.

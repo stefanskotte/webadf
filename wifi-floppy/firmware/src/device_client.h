@@ -147,7 +147,7 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // (rom_host.c s_rom_json, 2,816) and ,"kind":"combo" (15) and ,"rom": (7): 1,808 + 2,838 = 4,646, so 4,672; its request
 // by as much: 4,672 + 320 of request line and headers (the 2,048's own margin) = 4,992, so 5,120. Both PSRAM too.
 // The `rom` object's diag (2026-12-02, rom_host.h ROM_HOST_STATUS_JSON_MAX: 2,816 + 640 = 3,456 with its NUL): 1,808 +
-// 3,455 + 22 = 5,285, so 5,376; its request 5,376 + 320 = 5,696, so 5,760.
+// 3,455 + 22 = 5,285, so 5,376; its request 5,376 + 320 = 5,696, so 5,760. ,"board":"pim726" (17, 2026-12-02): 5,302.
 #define DC_POLL_BODY_COMBO_BYTES   10240
 #define DC_STATUS_BODY_COMBO_BYTES 5376
 #define DC_STATUS_REQ_COMBO_BYTES  5760
@@ -1164,6 +1164,9 @@ typedef struct dc_rom_hooks {
     // The web app's romnet switch (wifi-rom mainboard net_setting.h, 2026-12-02): &romNetAck=<ack> after romBoot on every
     // poll (its presence is the capability: the server sends "romNet" only to such a poll). NULL: not sent.
     uint32_t (*net_ack)(void *ctx);
+    // The board under the firmware, for the server's per-board firmware line (2026-12-02: "pim726" the rev B trial,
+    // "revd"), sent as "board":"..." beside "kind":"combo". NULL: not sent (the server takes the trial's line).
+    const char *(*board)(void *ctx);
 } dc_rom_hooks_t;
 // After dc_init (which zeroes it); h must outlive the client. Every status report from then on that names its firmware
 // also says "kind":"combo" (the server moves the row floppy <-> combo by it: spec section 6, Ruling 3).

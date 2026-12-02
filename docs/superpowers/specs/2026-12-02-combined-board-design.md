@@ -123,7 +123,13 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   returns): no re-pairing, disks and settings kept.
 - The poll route is already capability-based (romAck present = can do jobs); unchanged apart from tests.
 - Firmware product `'combo'`: tag `combo-X.Y.Z`, blob `firmware/combo/<v>.bin`, image `wifi_floppy.bin` built with
-  WF_ROM_HOST=ON, label "WiFiFloppy + ROM". A combo board is only offered combo releases. TEST builds only until the
+  WF_ROM_HOST=ON, label "WiFiFloppy + ROM". A combo board is only offered combo releases.
+- One combined line per board (2026-12-02 follow-up, migration 0071): `combo` is the rev B trial's (PIM726,
+  WF_BOARD=pim726), `combo-revd` rev D's (tag `combo-revd-X.Y.Z`, blob `firmware/combo-revd/<v>.bin`, label "WiFiFloppy
+  + ROM (rev D)"), both in the floppy's sequence space. The combined firmware reports `"board":"pim726"|"revd"` beside
+  `"kind":"combo"` (the hardware: rev D's strap, whichever image runs), kept in `devices.board`; the board's line is
+  `productOfDevice(kind, board)` / `deviceProductSql()`. Publish: `pnpm firmware:publish --product combo --board revd`
+  from `pnpm combo:build:revd` (build-combo-revd); the build's WF_BOARD must match. TEST builds only until the
   bench passes; never promoted without the operator.
 
 ## Rulings (mine, 2026-12-02; reversible)

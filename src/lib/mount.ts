@@ -1,3 +1,4 @@
+import { deviceProductSql } from '@/lib/device-product-sql';
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
@@ -408,6 +409,8 @@ export async function recordStatus(
     /** What the running build is (combined board spec 2026-12-02 §6, Ruling 3): 'combo' from the floppy firmware built
      *  with the ROM host. Plain floppy firmware sends nothing. See kindPatch. */
     kind?: 'floppy' | 'combo';
+    /** A combined board's hardware ("board", 2026-12-02): its firmware line. See boardPatch. */
+    board?: 'pim726' | 'revd';
   },
 ): Promise<{ kind: string } | null> {
   const db = getDb();
@@ -684,7 +687,9 @@ export async function recordStatus(
     }
   }
 
-  if (kind) Object.assign(patch, kindFlipPatch(kind, patch));
+  const board = boardPatch(s);
+  if (board) patch.board = board;
+  if (kind) Object.assign(patch, kindFlipPatch(kind, patch, board ?? undefined));
 
   // The device's kind comes back with the write (no second query): the status route sends a ROM board's report on
   // to its ROM follow-ups and a floppy's nowhere. Null when the row is gone.
@@ -710,8 +715,11 @@ export async function recordStatus(
  *    stand the combined board back, and the wifirom's card would no longer list it. Its link preference goes back to
  *    'auto' and its send cursor moves (its poll's standing changes), as linkBoards does on an unlink.
  */
-export function kindFlipPatch(kind: SQL, patch: PgUpdateSetSource<typeof devices>): PgUpdateSetSource<typeof devices> {
-  const flips = sql`(${kind}) is distinct from ${devices.kind}`;
+export function kindFlipPatch(kind: SQL, patch: PgUpdateSetSource<typeof devices>, board?: SQL): PgUpdateSetSource<typeof devices> {
+  // (a combined board moving between boards' lines is a line change too: board, boardPatch)
+  const flips = board
+    ? sql`((${kind}) is distinct from ${devices.kind} or (${board}) is distinct from ${devices.board})`
+    : sql`(${kind}) is distinct from ${devices.kind}`;
   const keep = (cur: unknown, col: SQLWrapper) => sql`case when ${flips} then null else ${cur !== undefined ? cur : col} end`;
   const linked = sql`((${kind}) = 'combo' and ${devices.sameAmigaAs} is not null)`;
   return {
@@ -735,6 +743,21 @@ export function kindFlipPatch(kind: SQL, patch: PgUpdateSetSource<typeof devices
 export function kindPatch(s: { kind?: 'floppy' | 'combo'; firmwareVersion?: string | null }): SQL | null {
   if (s.kind !== undefined) return sql`case when ${devices.kind} in ('floppy', 'combo') then ${s.kind} else ${devices.kind} end`;
   if (s.firmwareVersion !== undefined) return sql`case when ${devices.kind} = 'combo' then 'floppy' else ${devices.kind} end`;
+  return null;
+}
+
+/**
+ * A combined board's board (devices.board, its firmware line: firmware-product.ts productOfDevice), build-bound as the
+ * kind is: a report with "kind":"combo" sets it to what it says ('pim726' | 'revd'; none: null, taken as the trial's
+ * line); one that names its firmware without a kind (plain floppy firmware) clears it. A 'rom' row keeps its own (none).
+ * Exported for the tests.
+ */
+export function boardPatch(s: { kind?: 'floppy' | 'combo'; board?: 'pim726' | 'revd'; firmwareVersion?: string | null }): SQL | null {
+  if (s.kind !== undefined) {
+    const v = s.kind === 'combo' ? s.board ?? null : null;
+    return sql`case when ${devices.kind} in ('floppy', 'combo') then ${v}::text else ${devices.board} end`;
+  }
+  if (s.firmwareVersion !== undefined) return sql`case when ${devices.kind} in ('floppy', 'combo') then null::text else ${devices.board} end`;
   return null;
 }
 
@@ -809,7 +832,7 @@ export async function readFirmwareInstruction(
     // offered one, even if a desired version somehow named it. And only a release of the board's own line
     // (firmware_releases.product = devices.kind): a floppy is never offered wifirom firmware, nor the reverse.
     .leftJoin(firmwareReleases, and(
-      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, devices.kind),
+      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, deviceProductSql()),
       releaseVisibleToSql(devices.orgId)))
     .where(eq(devices.id, deviceId))
     .limit(1);

@@ -318,6 +318,12 @@ export const devices = pgTable('devices', {
    *  'combo' and back from its status reports (mount.ts kindPatch, migration 0068), a 'rom' row never moves. */
   kind: text('kind').notNull().default('floppy'),
   /**
+   * A combined board's hardware, as its status reports it ("board":"pim726"|"revd", 2026-12-02): picks its firmware line
+   * (firmware-product.ts productOfDevice: revd -> combo-revd, else combo). Null: never said (a board before it, or not
+   * combined); cleared when the row goes back to floppy (mount.ts kindPatch).
+   */
+  board: text('board'),
+  /**
    * One Amiga, two boards (romnet spec phase 5): the other board on the same Amiga (a WiFiFloppy and a wifirom), set
    * by the person on both rows at once (src/lib/amiga-link.ts); null: this board's Amiga has no other. The pair is one
    * row under NET:, served by one board at a time.

@@ -59,7 +59,8 @@ export default async function AdminFirmwarePage({
     ? 'No releases published · nothing to compare devices against'
     : `${total} published · ${current ? `current ${current.version}` : 'no current release yet'}`
       + (currents.rom ? ` · ${productLabel('rom')} current ${currents.rom.version}` : '')
-      + (currents.combo ? ` · ${productLabel('combo')} current ${currents.combo.version}` : '');
+      + (currents.combo ? ` · ${productLabel('combo')} current ${currents.combo.version}` : '')
+      + (currents['combo-revd'] ? ` · ${productLabel('combo-revd')} current ${currents['combo-revd'].version}` : '');
 
   return (
     <>

@@ -1,12 +1,31 @@
 import { describe, it, expect } from 'vitest';
 import {
-  FIRMWARE_PRODUCTS, buildHasRomHost, parseProduct, productLabel, productOfDevice, refuseBuildFlavour,
-  releaseBlobPath, releaseImageName, releaseTagPrefix, sequenceSpace,
+  FIRMWARE_PRODUCTS, buildBoard, buildHasRomHost, comboProduct, parseProduct, productLabel, productOfDevice,
+  refuseBuildFlavour, releaseBlobPath, releaseImageName, releaseTagPrefix, sequenceSpace,
 } from './firmware-product';
 
 describe('firmware lines', () => {
-  it('has three lines, each a device kind', () => {
-    expect([...FIRMWARE_PRODUCTS]).toEqual(['floppy', 'rom', 'combo']);
+  it('has four lines: the three kinds, the combined board one per board', () => {
+    expect([...FIRMWARE_PRODUCTS]).toEqual(['floppy', 'rom', 'combo', 'combo-revd']);
+  });
+
+  it("a combined board's line is its board's: revd combo-revd; the trial, or a board that hasn't said, combo", () => {
+    expect(productOfDevice('combo', 'revd')).toBe('combo-revd');
+    expect(productOfDevice('combo', 'pim726')).toBe('combo');
+    expect(productOfDevice('combo', null)).toBe('combo');
+    expect(productOfDevice('combo')).toBe('combo');
+    expect(productOfDevice('floppy', 'revd')).toBe('floppy');   // (a board column left over: the kind decides)
+    expect(productOfDevice('rom', 'revd')).toBe('rom');
+    expect(comboProduct('revd')).toBe('combo-revd');
+    expect(comboProduct('pim726')).toBe('combo');
+  });
+
+  it("rev D's line: combo-revd- tag, firmware/combo-revd/ blob, wifi_floppy.bin, its own label", () => {
+    expect(releaseTagPrefix('combo-revd')).toBe('combo-revd-');
+    expect(releaseBlobPath('combo-revd', '1.0.0+gabc')).toBe('firmware/combo-revd/1.0.0+gabc.bin');
+    expect(releaseImageName('combo-revd')).toBe('wifi_floppy.bin');
+    expect(productLabel('combo-revd')).toBe('WiFiFloppy + ROM (rev D)');
+    expect(parseProduct('combo-revd')).toBe('combo-revd');
   });
 
   it("a device's line is its kind; anything else is a floppy", () => {
@@ -36,8 +55,9 @@ describe('firmware lines', () => {
   // Review 2026-12-02 HIGH 2: the board keeps ONE installed sequence and refuses any offer at or below it, and a
   // WiFiFloppy becomes a combined board (and back) by its reports: the two lines must count one sequence.
   it('the floppy and the combined board count one sequence; wifirom its own', () => {
-    expect([...sequenceSpace('floppy')]).toEqual(['floppy', 'combo']);
-    expect([...sequenceSpace('combo')]).toEqual(['floppy', 'combo']);
+    expect([...sequenceSpace('floppy')]).toEqual(['floppy', 'combo', 'combo-revd']);
+    expect([...sequenceSpace('combo')]).toEqual(['floppy', 'combo', 'combo-revd']);
+    expect([...sequenceSpace('combo-revd')]).toEqual(['floppy', 'combo', 'combo-revd']);
     expect([...sequenceSpace('rom')]).toEqual(['rom']);
   });
 
@@ -71,6 +91,21 @@ describe('which flavour a floppy-firmware build is (CMakeCache.txt WF_ROM_HOST)'
     expect(refuseBuildFlavour('combo', cache('WF_ROM_HOST:BOOL=OFF'))).toMatch(/not combined/);
     expect(refuseBuildFlavour('combo', cache(''))).toMatch(/not combined/);
     expect(refuseBuildFlavour('combo', null)).toMatch(/no CMakeCache/);
+  });
+
+  it("a combined publish needs its board's build (WF_BOARD; unset is pim726)", () => {
+    const both = (b: string) => cache(`WF_ROM_HOST:BOOL=ON\n${b}`);
+    expect(buildBoard(both('WF_BOARD:STRING=revd'))).toBe('revd');
+    expect(buildBoard(both(''))).toBe('pim726');
+    expect(buildBoard(both('WF_BOARD:STRING=revz'))).toBeNull();
+    expect(refuseBuildFlavour('combo-revd', both('WF_BOARD:STRING=revd'))).toBeNull();
+    expect(refuseBuildFlavour('combo', both('WF_BOARD:STRING=pim726'))).toBeNull();
+    expect(refuseBuildFlavour('combo', both(''))).toBeNull();
+    expect(refuseBuildFlavour('combo', both('WF_BOARD:STRING=revd'))).toMatch(/--board revd/);
+    expect(refuseBuildFlavour('combo-revd', both('WF_BOARD:STRING=pim726'))).toMatch(/--board pim726/);
+    expect(refuseBuildFlavour('combo-revd', both(''))).toMatch(/--board pim726/);
+    expect(refuseBuildFlavour('combo-revd', cache('WF_ROM_HOST:BOOL=OFF'))).toMatch(/not combined/);
+    expect(refuseBuildFlavour('combo-revd', null)).toMatch(/no CMakeCache/);
   });
 
   it('a floppy publish refuses a combined build, and allows a plain or unknown one', () => {

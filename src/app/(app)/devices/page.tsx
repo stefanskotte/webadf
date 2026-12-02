@@ -36,11 +36,11 @@ export default async function DevicesPage() {
   // The user's own skip-password preference decides whether Update asks for
   // the password; the route checks the same preference again, so this only
   // shapes the dialog.
-  // Three firmware lines (firmware-product.ts): a floppy is measured against the WiFiFloppy's releases, a ROM board
-  // against wifirom's, a combined board against its own (combo), never another's.
-  const [devices, releases, romReleases, comboReleases, writers, prefs] = await Promise.all([
+  // Four firmware lines (firmware-product.ts): a floppy is measured against the WiFiFloppy's releases, a ROM board
+  // against wifirom's, a combined board against its own board's (combo, combo-revd), never another's.
+  const [devices, releases, romReleases, comboReleases, comboRevdReleases, writers, prefs] = await Promise.all([
     listDevices(orgId, { withRomBoards: true }), listReleases(orgId, 'floppy'), listReleases(orgId, 'rom'),
-    listReleases(orgId, 'combo'), listNextCardWriters(orgId), getUserPrefs(userId),
+    listReleases(orgId, 'combo'), listReleases(orgId, 'combo-revd'), listNextCardWriters(orgId), getUserPrefs(userId),
   ]);
 
   const online = devices.filter((d) => isOnline(d.lastSeenAt, now)).length;
@@ -76,8 +76,9 @@ export default async function DevicesPage() {
   const registry = buildRegistry(releases);
   const romRegistry = buildRegistry(romReleases);
   const comboRegistry = buildRegistry(comboReleases);
-  const registries = { floppy: registry, rom: romRegistry, combo: comboRegistry };
-  const regOf = (d: { kind: string }) => registries[productOfDevice(d.kind)];
+  const comboRevdRegistry = buildRegistry(comboRevdReleases);
+  const registries = { floppy: registry, rom: romRegistry, combo: comboRegistry, 'combo-revd': comboRevdRegistry };
+  const regOf = (d: { kind: string; board: string | null }) => registries[productOfDevice(d.kind, d.board)];
   const states = devices.map((d) => firmwareState(d.firmwareVersion, regOf(d)));
   // The banner is the floppy line's (it names the WiFiFloppy's newest release): a ROM board behind updates itself
   // (src/lib/rom/fw-offer-rules.ts), and a combined board's card offers its own line's release.
@@ -129,7 +130,7 @@ export default async function DevicesPage() {
       <div className="flex flex-col gap-6 px-4 pb-10 sm:px-7">
         <PairingPanel />
         <DeviceList devices={devices} now={now} states={states}
-                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} comboLatest={comboRegistry.latest} romOfferById={romOfferById} behind={behind} security={securityPending}
+                    selectableIds={selectableIds} latest={registry.latest} romTarget={romTarget} comboLatest={comboRegistry.latest} comboRevdLatest={comboRevdRegistry.latest} romOfferById={romOfferById} behind={behind} security={securityPending}
                     nextById={nextById} sendLineById={sendLineById} transferById={transferById} uploadLineById={uploadLineById}
                     skipPassword={prefs.firmware.skipPassword} />
       </div>

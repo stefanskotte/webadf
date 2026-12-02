@@ -1,21 +1,36 @@
 // Which firmware line a release, a board or a publish belongs to. Client-safe: no @/db.
 //
-// Three lines share the registry (firmware_releases.product, migrations 0065 and 0068): the WiFiFloppy's (`fw-X.Y.Z`),
-// the wifirom main board's (`rom-X.Y.Z`, the main board image that carries the adapter's as data) and the combined
-// board's (`combo-X.Y.Z`: the floppy firmware built with the ROM host, WF_ROM_HOST=ON; spec 2026-12-02 §6, Ruling 4).
-// A board's line is its device kind, and the product's name IS the kind (SQL joins compare
-// firmware_releases.product = devices.kind): a floppy is never offered wifirom or combo firmware, a ROM board never a
-// floppy's, a combo board only combo releases (every reader filters).
+// Four lines share the registry (firmware_releases.product, migrations 0065, 0068 and 0071): the WiFiFloppy's
+// (`fw-X.Y.Z`), the wifirom main board's (`rom-X.Y.Z`, the main board image that carries the adapter's as data) and the
+// combined board's, one per board (spec 2026-12-02 §6, Ruling 4): `combo-X.Y.Z` the rev B trial's (PIM726, WF_BOARD
+// pim726) and `combo-revd-X.Y.Z` rev D's (WF_BOARD revd) -- the floppy firmware built with the ROM host, WF_ROM_HOST=ON,
+// one image per board (a wrong one halts and reverts). A board's line is its device kind, and for a combined board its
+// reported board too (devices.board, "board":"revd" in its status: combo-revd; anything else, or none: combo):
+// productOfDevice here, deviceProductSql for the SQL joins. A floppy is never offered wifirom or combo firmware, a ROM
+// board never a floppy's, a combined board only its own board's releases (every reader filters).
 // The product isn't in the signed manifest; the registry, the download route and the board itself each keep them
 // apart (a floppy image cannot boot on the main board anyway, and the reverse).
 
-export const FIRMWARE_PRODUCTS = ['floppy', 'rom', 'combo'] as const;
+export const FIRMWARE_PRODUCTS = ['floppy', 'rom', 'combo', 'combo-revd'] as const;
 export type FirmwareProduct = (typeof FIRMWARE_PRODUCTS)[number];
+/** The combined board's lines (the floppy firmware with the ROM host), one per board. */
+export type ComboProduct = 'combo' | 'combo-revd';
+export const COMBO_BOARDS = ['pim726', 'revd'] as const;
+export type ComboBoard = (typeof COMBO_BOARDS)[number];
 
-/** A device's firmware line: its kind ('floppy' | 'rom' | 'combo'); anything else is a floppy, the column's default. */
-export function productOfDevice(kind: string | null | undefined): FirmwareProduct {
-  return kind === 'rom' || kind === 'combo' ? kind : 'floppy';
+/**
+ * A device's firmware line: its kind ('floppy' | 'rom' | 'combo'), a combined board's split by its reported board
+ * (devices.board: 'revd' is combo-revd; the trial, or a board that hasn't said, combo); anything else is a floppy, the
+ * column's default.
+ */
+export function productOfDevice(kind: string | null | undefined, board?: string | null): FirmwareProduct {
+  if (kind === 'combo') return board === 'revd' ? 'combo-revd' : 'combo';
+  return kind === 'rom' ? 'rom' : 'floppy';
 }
+
+/** The combined board's line for a board (WF_BOARD). */
+export function comboProduct(board: ComboBoard): ComboProduct { return board === 'revd' ? 'combo-revd' : 'combo'; }
+export function isComboProduct(p: FirmwareProduct): p is ComboProduct { return p === 'combo' || p === 'combo-revd'; }
 
 /**
  * The lines whose releases count ONE sequence (the signed manifest's anti-rollback number). A board keeps one installed
@@ -26,7 +41,7 @@ export function productOfDevice(kind: string | null | undefined): FirmwareProduc
  * line counts on its own.
  */
 export function sequenceSpace(product: FirmwareProduct): readonly FirmwareProduct[] {
-  return product === 'rom' ? ['rom'] : ['floppy', 'combo'];
+  return product === 'rom' ? ['rom'] : ['floppy', 'combo', 'combo-revd'];
 }
 
 /** `--product` / a stored value, or null when it names no line. */
@@ -34,9 +49,10 @@ export function parseProduct(s: string | null | undefined): FirmwareProduct | nu
   return (FIRMWARE_PRODUCTS as readonly string[]).includes(s ?? '') ? (s as FirmwareProduct) : null;
 }
 
-/** A line's GitHub release tag prefix: fw-1.2.3 (WiFiFloppy), rom-0.2.0 (wifirom), combo-1.0.0 (combined board). */
+/** A line's GitHub release tag prefix: fw-1.2.3 (WiFiFloppy), rom-0.2.0 (wifirom), combo-1.0.0 (the combined board's
+ * trial), combo-revd-1.0.0 (rev D's). */
 export function releaseTagPrefix(product: FirmwareProduct): string {
-  return product === 'rom' ? 'rom-' : product === 'combo' ? 'combo-' : 'fw-';
+  return product === 'floppy' ? 'fw-' : `${product}-`;
 }
 
 /** The private blob path a release's image is stored at. The floppy's predates the product and stays where it is. */
@@ -55,7 +71,8 @@ export function releaseImageName(product: FirmwareProduct): string {
 
 /** What a line is called on a page. */
 export function productLabel(product: FirmwareProduct): string {
-  return product === 'rom' ? 'WiFiROM' : product === 'combo' ? 'WiFiFloppy + ROM' : 'WiFiFloppy';
+  return product === 'rom' ? 'WiFiROM' : product === 'combo' ? 'WiFiFloppy + ROM'
+    : product === 'combo-revd' ? 'WiFiFloppy + ROM (rev D)' : 'WiFiFloppy';
 }
 
 /** Whether a floppy-firmware build directory's CMakeCache.txt has the ROM host compiled in (WF_ROM_HOST, spec §1). */
@@ -64,18 +81,33 @@ export function buildHasRomHost(cmakeCache: string): boolean {
   return m !== null && /^(ON|YES|TRUE|Y|[1-9]\d*)$/i.test(m[1].trim());
 }
 
+/** A combined build's board (CMake WF_BOARD, wifi-floppy/firmware/CMakeLists.txt): its default, pim726, when unset. */
+export function buildBoard(cmakeCache: string): ComboBoard | null {
+  const m = /^WF_BOARD(?::[A-Za-z]+)?=(.*)$/m.exec(cmakeCache);
+  const v = m ? m[1].trim() : 'pim726';
+  return (COMBO_BOARDS as readonly string[]).includes(v) ? (v as ComboBoard) : null;
+}
+
 /**
- * The floppy's and the combined board's images are both wifi_floppy.bin, from the same CMake project: only the build's
- * WF_ROM_HOST option tells them apart. A publish reads it from the build directory's CMakeCache.txt (null when there is
- * none) and refuses an image of the other flavour: a combined image published as a floppy release would be offered to
- * every floppy, and a plain one published as combo would take a combined board's ROM host away. Null when it matches.
+ * The floppy's and the combined board's images are all wifi_floppy.bin, from the same CMake project: only the build's
+ * WF_ROM_HOST option (and, combined, its WF_BOARD) tells them apart. A publish reads them from the build directory's
+ * CMakeCache.txt (null when there is none) and refuses an image of another flavour: a combined image published as a
+ * floppy release would be offered to every floppy, a plain one published as combo would take a combined board's ROM host
+ * away, and one board's combined image published on the other board's line halts there and reverts. Null when it matches.
  */
-export function refuseBuildFlavour(product: 'floppy' | 'combo', cmakeCache: string | null): string | null {
+export function refuseBuildFlavour(product: 'floppy' | ComboProduct, cmakeCache: string | null): string | null {
   if (cmakeCache === null) {
-    return product === 'combo' ? 'no CMakeCache.txt in the build directory: cannot tell that it was built with WF_ROM_HOST=ON' : null;
+    return product !== 'floppy' ? 'no CMakeCache.txt in the build directory: cannot tell that it was built with WF_ROM_HOST=ON' : null;
   }
   const on = buildHasRomHost(cmakeCache);
-  if (product === 'combo' && !on) return 'this build is not combined (WF_ROM_HOST is not ON): it is a plain WiFiFloppy image';
+  if (product !== 'floppy' && !on) return 'this build is not combined (WF_ROM_HOST is not ON): it is a plain WiFiFloppy image';
   if (product === 'floppy' && on) return 'this build has the ROM host compiled in (WF_ROM_HOST=ON): publish it with --product combo';
+  if (product !== 'floppy') {
+    const board = buildBoard(cmakeCache);
+    if (board === null) return 'this build names a board this registry does not know (WF_BOARD)';
+    if (comboProduct(board) !== product) {
+      return `this build is for the ${board} board (WF_BOARD=${board}): publish it with --board ${board} (line ${comboProduct(board)})`;
+    }
+  }
   return null;
 }

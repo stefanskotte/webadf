@@ -56,7 +56,7 @@ function before0065(): string {
   return dir;
 }
 
-type Line = 'floppy' | 'rom' | 'combo';
+type Line = 'floppy' | 'rom' | 'combo' | 'combo-revd';
 async function release(product: Line, version: string, sequence: number, opts: { notes?: string | null; bytes?: Buffer } = {}) {
   const id = randomUUID();
   const bytes = opts.bytes ?? Buffer.from(`${product} image ${version}`);
@@ -69,7 +69,7 @@ async function release(product: Line, version: string, sequence: number, opts: {
   });
   return id;
 }
-async function device(id: string, kind: Line, over: Partial<typeof devices.$inferInsert> = {}) {
+async function device(id: string, kind: 'floppy' | 'rom' | 'combo', over: Partial<typeof devices.$inferInsert> = {}) {
   await db().insert(devices).values({
     id, orgId: 'org-a', name: `Board ${id}`, tokenHash: hashDeviceToken(`tok-${id}`), kind, lastSeenAt: new Date(), ...over,
   });
@@ -134,7 +134,7 @@ describe('the readers, both ways', () => {
     expect((await R.listReleases('org-a', 'rom')).map((r) => r.version)).toEqual(['7.7.7+gsame', '0.2.1+gr2', '0.2.0+gr1']);
     expect(await R.latestReleaseSequence('org-a', 'floppy')).toBe(4);
     expect(await R.latestReleaseSequence('org-a', 'rom')).toBe(3);
-    expect(await R.latestReleaseMarker('org-a')).toBe('4/3/0');   // floppy/rom/combo
+    expect(await R.latestReleaseMarker('org-a')).toBe('4/3/0/0');   // floppy/rom/combo/combo-revd
     expect((await R.readExistingReleases('rom')).map((r) => r.sequence).sort()).toEqual([1, 2, 3]);
     expect(await R.readCurrentRelease('rom')).toEqual({ version: '7.7.7+gsame', sequence: 3 });
     expect((await R.readCurrentReleases()).floppy).toEqual({ version: '7.7.7+gsame', sequence: 4 });
@@ -360,5 +360,46 @@ describe('0068: the floppy and the combined board count one sequence', () => {
     const c = await R.publishRelease(input('combo', '1.0.1+gc000002'), 'u-admin', 42);
     expect(c.sequence).toBe(42);
     await expect(R.publishRelease(input('combo', '1.0.2+gc000003'), 'u-admin', 42)).rejects.toThrow(/sequence_moved/);
+  });
+});
+
+// 2026-12-02: one combined line per board (migration 0071). A combined board reports its board; its line follows it
+// (deviceProductSql, productOfDevice): the trial's image is never offered, served or asked for on a rev D, and the reverse.
+describe('0071: a combined line per board', () => {
+  it("combo-revd counts the floppy's one sequence too", async () => {
+    await expect(release('combo-revd', '9.1.0+gcollide', 4)).rejects.toThrow();
+    const space = (await R.readSpaceSequences('combo-revd')).map((r) => r.sequence).sort();
+    expect(space).toEqual((await R.readSpaceSequences('floppy')).map((r) => r.sequence).sort());
+  });
+  it("the status's board moves the line: offer, download and request each the board's own image", async () => {
+    const top = (await db().select({ s: firmwareReleases.sequence }).from(firmwareReleases)).reduce((m, r) => Math.max(m, r.s), 0);
+    await release('combo', '2.0.0+gshared', top + 1, { bytes: Buffer.from('trial image') });
+    await release('combo-revd', '2.0.0+gshared', top + 2, { bytes: Buffer.from('revd image') });
+    await device('cb1', 'floppy', { updateProtocol: 2 });
+    // a trial report: combo, board pim726
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo', board: 'pim726' });
+    expect(await dev('cb1')).toMatchObject({ kind: 'combo', board: 'pim726' });
+    expect(Buffer.from(await (await get('cb1', '2.0.0+gshared')).arrayBuffer()).toString()).toBe('trial image');
+    // rev D says so: its line is combo-revd; the person's earlier ask (the trial's) is dropped by the move
+    await db().update(devices).set({ desiredFirmwareVersion: '2.0.0+gshared' }).where(eq(devices.id, 'cb1'));
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo', board: 'revd' });
+    expect(await dev('cb1')).toMatchObject({ kind: 'combo', board: 'revd', desiredFirmwareVersion: null });
+    expect(Buffer.from(await (await get('cb1', '2.0.0+gshared')).arrayBuffer()).toString()).toBe('revd image');
+    expect(await requestFirmwareUpdate('org-a', 'u', ['cb1'], '2.0.0+gshared')).toMatchObject({ ok: true });
+    expect(await readFirmwareInstruction('cb1')).toMatchObject({ sha256: createHash('sha256').update('revd image').digest('hex') });
+    // the same report again: no move, the ask stands
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo', board: 'revd' });
+    expect((await dev('cb1')).desiredFirmwareVersion).toBe('2.0.0+gshared');
+    // a combined report without a board (firmware before it): the trial's line; plain floppy firmware: no board
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold', kind: 'combo' });
+    expect(await dev('cb1')).toMatchObject({ kind: 'combo', board: null });
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '1.0.0+gold' });
+    expect(await dev('cb1')).toMatchObject({ kind: 'floppy', board: null });
+    expect((await get('cb1', '2.0.0+gshared')).status).toBe(404);
+  });
+  it('the admin distribution names the board line', async () => {
+    await recordStatus('cb1', { mountedSha256: null, firmwareVersion: '2.0.0+gshared', kind: 'combo', board: 'revd' });
+    const dist = await Q.adminFirmwareDistribution();
+    expect(dist.find((r) => r.version === '2.0.0+gshared')).toMatchObject({ product: 'combo-revd' });
   });
 });

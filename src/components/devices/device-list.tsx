@@ -25,7 +25,7 @@ import { PairAnotherButton } from './pairing';
  * the server would refuse.
  */
 export function DeviceList({
-  devices, now, states, selectableIds, latest, romTarget = null, comboLatest = null, romOfferById = {}, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
+  devices, now, states, selectableIds, latest, romTarget = null, comboLatest = null, comboRevdLatest = null, romOfferById = {}, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
 }: {
   devices: DeviceListItem[];
   now: number;
@@ -43,6 +43,8 @@ export function DeviceList({
    * ROM board, never in the multi-select (the update bar names the floppy line's release).
    */
   comboLatest?: ReleaseRef | null;
+  /** ... and rev D's (combo-revd): a combined board is offered its own board's image. */
+  comboRevdLatest?: ReleaseRef | null;
   /** Each ROM board's automatic offer decision (fw-offer-rules.ts), for its firmware words. */
   romOfferById?: Record<string, RomOffer>;
   /** How many boards are behind `latest`, and whether a security release is pending (the banner's words). */
@@ -84,8 +86,8 @@ export function DeviceList({
   const selectable = new Set(selectableIds);
   /** The release a board's own "Update to" asks for: its line's (firmware-product.ts). */
   const targetOf = (d: DeviceListItem): ReleaseRef | null => {
-    const p = productOfDevice(d.kind);
-    return p === 'rom' ? romTarget : p === 'combo' ? comboLatest : latest;
+    const p = productOfDevice(d.kind, d.board);
+    return p === 'rom' ? romTarget : p === 'combo' ? comboLatest : p === 'combo-revd' ? comboRevdLatest : latest;
   };
   // Intersected with `selectable`, not just with `devices`. LiveRefresh calls
   // router.refresh() while an update is in flight -- that is the point of

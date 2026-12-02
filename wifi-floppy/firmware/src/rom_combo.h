@@ -34,6 +34,9 @@ typedef struct {
 // the ROM link stays off (no port, no pin driven) and why says so; the floppy runs.
 bool combo_board_check(char *why, size_t n);
 const char *combo_board_name(void);   // "rev D", "rev B trial (PIM726)": the build's board
+// The board as found (rev D's strap read, or not): "revd" or "pim726", sent as the status's "board" (the server offers
+// each board its own image: firmware lines combo and combo-revd).
+const char *combo_board_hw(void);
 
 // core1, first thing (before the radio): the trial's link table (port A on the PIM726's spare pins), the link, the ROM
 // host (its adapter-update record read back), and HELLO to every adapter (rom_host_boot_hello: at most 5 s).

@@ -5,7 +5,7 @@
 //
 // Pure decisions here (tested); scripts/firmware-release.ts does the I/O.
 
-import { productLabel, releaseTagPrefix } from '@/lib/firmware-product';
+import { productLabel, releaseTagPrefix, type ComboProduct } from '@/lib/firmware-product';
 
 export interface GithubReleaseInput {
   version: string;        // the full build string, e.g. 1.8.1+g1f343d5
@@ -39,8 +39,9 @@ export type GithubReleasePlan =
  * It is a USB-only file -- never the OTA image (refuseRegistryArtifact).
  */
 export const INSTALL_UF2_BUILD_NAME = 'wifi-floppy-install.uf2';
-export function installAssetName(semver: string, product: 'floppy' | 'combo' = 'floppy'): string {
-  return product === 'combo' ? `wifi-floppy-rom-install-${semver}.uf2` : `wifi-floppy-install-${semver}.uf2`;
+export function installAssetName(semver: string, product: 'floppy' | ComboProduct = 'floppy'): string {
+  return product === 'combo' ? `wifi-floppy-rom-install-${semver}.uf2`
+    : product === 'combo-revd' ? `wifi-floppy-rom-revd-install-${semver}.uf2` : `wifi-floppy-install-${semver}.uf2`;
 }
 
 /** A TEST build is bench-only and never a public download. */
@@ -54,7 +55,7 @@ export function isTestBuild(notes: string | null): boolean {
  * and the install asset's name tell them apart. The body's first line is the same shape for both, so a self-hoster's
  * import (firmware-import.ts) reads either.
  */
-export function githubReleasePlan(r: GithubReleaseInput, product: 'floppy' | 'combo' = 'floppy'): GithubReleasePlan {
+export function githubReleasePlan(r: GithubReleaseInput, product: 'floppy' | ComboProduct = 'floppy'): GithubReleasePlan {
   if (isTestBuild(r.notes)) return { publish: false, reason: 'TEST build: never published to GitHub' };
   if (!/^\d+\.\d+\.\d+$/.test(r.semver)) return { publish: false, reason: `not a release semver: ${r.semver}` };
   const tag = `${releaseTagPrefix(product)}${r.semver}`;
@@ -76,10 +77,10 @@ export function githubReleasePlan(r: GithubReleaseInput, product: 'floppy' | 'co
   return {
     publish: true,
     tag,
-    title: product === 'combo' ? `${productLabel('combo')} firmware ${r.semver}` : `Firmware ${r.semver}`,
+    title: product !== 'floppy' ? `${productLabel(product)} firmware ${r.semver}` : `Firmware ${r.semver}`,
     body,
     installAsset,
-    latest: product !== 'combo',
+    latest: product === 'floppy',
     manifest: {
       version: r.version,
       semver: r.semver,

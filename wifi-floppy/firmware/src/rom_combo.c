@@ -119,6 +119,7 @@ static bool revd_strap(void) {
 }
 
 static bool s_board_ok;   // combo_board_check said this build's table is the board's
+static bool s_board_revd; // ... and rev D's strap read (the hardware, whichever image runs)
 
 bool combo_board_check(char *why, size_t n) {
     if (n) why[0] = 0;
@@ -135,10 +136,11 @@ bool combo_board_check(char *why, size_t n) {
         s_board_ok = false;
         return false;
     }
-    s_board_ok = revd_strap();
+    s_board_ok = s_board_revd = revd_strap();
     if (!s_board_ok) snprintf(why, n, "no rev D strap (RUN_B GP37 reads low): rev C? the ROM link stays off");
 #else
-    s_board_ok = !revd_strap();
+    s_board_revd = revd_strap();
+    s_board_ok = !s_board_revd;
     if (!s_board_ok)
         snprintf(why, n, "this is a rev D board (RUN_B GP37 pulled up): the trial pins would drive its Amiga reset "
                          "(GP27): the ROM link stays off; install the rev D combined firmware");
@@ -147,6 +149,9 @@ bool combo_board_check(char *why, size_t n) {
 }
 
 const char *combo_board_name(void) { return COMBO_BOARD_NAME; }
+// The hardware for the server's firmware line: a rev D is offered the rev D image even while the trial image runs on it
+// (its ROM link off: combo_board_check), so an OTA brings the right one.
+const char *combo_board_hw(void) { return s_board_revd ? "revd" : "pim726"; }
 
 // ---------------------------------------------------------------- the flash map
 // The floppy's settings sectors, each one 4 KB sector counted down from the top of the 16 MB part: -1 token, -2 config,
@@ -541,12 +546,13 @@ static void hook_take_body(void *ctx, char *body) {
 static const char *hook_status_json(void *ctx) { (void)ctx; return rom_host_status_json(); }
 static void hook_status_sent(void *ctx) { (void)ctx; rom_host_status_sent(); }
 static uint32_t hook_net_ack(void *ctx) { (void)ctx; return rom_host_net_ack(); }
+static const char *hook_board(void *ctx) { (void)ctx; return combo_board_hw(); }
 static const dc_rom_hooks_t s_hooks = {
     hook_poll_params, hook_take_body, hook_status_json, hook_status_sent, NULL,
     s_poll_body, (int)sizeof s_poll_body, s_status_body, (int)sizeof s_status_body, s_status_req, (int)sizeof s_status_req,
-    hook_net_ack,
+    hook_net_ack, hook_board,
 };
-_Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 22 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
+_Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 22 + 17 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
 
 void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
                const char *key_hex, uint8_t *tcp_ring) {

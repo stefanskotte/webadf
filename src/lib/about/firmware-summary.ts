@@ -10,11 +10,13 @@ import { productOfDevice } from '@/lib/firmware-product';
  * its own (combo), never the floppy's.
  */
 export async function firmwareSummary(orgId: string): Promise<{ latest: ReleaseRef | null; boards: number; behind: number }> {
-  const [floppy, rom, combo, devices] = await Promise.all([
+  const [floppy, rom, combo, comboRevd, devices] = await Promise.all([
     listReleases(orgId, 'floppy'), listReleases(orgId, 'rom'), listReleases(orgId, 'combo'),
-    listDevices(orgId, { withRomBoards: true }),
+    listReleases(orgId, 'combo-revd'), listDevices(orgId, { withRomBoards: true }),
   ]);
-  const registry = { floppy: buildRegistry(floppy), rom: buildRegistry(rom), combo: buildRegistry(combo) };
-  const states = devices.map((d) => firmwareState(d.firmwareVersion, registry[productOfDevice(d.kind)]));
+  const registry = {
+    floppy: buildRegistry(floppy), rom: buildRegistry(rom), combo: buildRegistry(combo), 'combo-revd': buildRegistry(comboRevd),
+  };
+  const states = devices.map((d) => firmwareState(d.firmwareVersion, registry[productOfDevice(d.kind, d.board)]));
   return { latest: registry.floppy.latest, boards: devices.length, behind: countBehind(states) };
 }
