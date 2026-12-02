@@ -188,3 +188,14 @@ static const layout_t BUILTIN_64_ICON = { PANEL_128x64, 8, BUILTIN_ELEMENTS(STAT
 
 const layout_t *layout_builtin(panel_t p) { return p == PANEL_128x64 ? &BUILTIN_64 : &DEFAULT_32; }
 const layout_t *layout_builtin_icon(panel_t p) { return p == PANEL_128x64 ? &BUILTIN_64_ICON : &BUILTIN_32_ICON; }
+
+#if WF_ROM_HOST || WFMF_HOST_TEST
+uint8_t layout_pages(const uint8_t *b, size_t len) {
+    if (len < 4 || len != 4u + 8u * b[2]) return DISP_PAGES_FLOPPY;
+    for (int i = 0; i < b[2]; i++) {
+        const uint8_t *r = b + 4 + 8 * i;
+        if (r[0] == REC_PAGES) return r[5] <= DISP_PAGES_ROM ? r[5] : DISP_PAGES_FLOPPY;
+    }
+    return DISP_PAGES_FLOPPY;
+}
+#endif

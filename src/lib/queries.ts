@@ -566,6 +566,10 @@ export interface DeviceListItem {
   romState: RomState | null;
   romMenu: RomMenuConfig | null;
   romStateAt: Date | null;
+  /** romnet from the web app (2026-12-02, src/lib/rom/net.ts): the switch as saved here, and its cursor (0: never saved). */
+  romNet: boolean;
+  romNetVersion: number;
+  romNetPort: string;
   /** A ROM board's recent jobs, newest first (expired read-side); [] for a floppy board. */
   romJobs: RomJobView[];
   /** The org's ROM: library, for a ROM board's names and its "+ Add from ROM:" picker; [] for a floppy board. */
@@ -707,6 +711,9 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       romState: devices.romState,
       romMenu: devices.romMenu,
       romStateAt: devices.romStateAt,
+      romNet: devices.romNet,
+      romNetVersion: devices.romNetVersion,
+      romNetPort: devices.romNetPort,
     })
     .from(devices)
     // Every join here is org-scoped in the ON clause itself, not just

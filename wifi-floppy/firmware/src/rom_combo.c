@@ -16,6 +16,8 @@
 #include "rom_jobs.h"    // ROM_WROM_MAX
 #include "rom_psram.h"
 #include "rom_xfer.h"
+#include "link_clock.h"   // LINK_SCK_FAST
+#include "rom_report.h"   // rom_kick_short
 #include "romnet_router.h"
 #include "transport.h"
 #include "wf_log.h"
@@ -132,12 +134,23 @@ static bool net_enable(int port) {
     return true;
 }
 
+static void disp_publish(void);
+
 void combo_pump(bool may_enable) {
+    disp_publish();   // (the OLED's ROM page: the last look, at most every COMBO_DISP_MS; no link calls)
     if (!s_pump_ok || s_in_pump) return;
     const uint32_t t = now_ms();
     if ((int32_t)(t - s_pump_rest_until) < 0) return;
     s_in_pump = true;
-    if (!s_echo.on) {
+    int net_port;
+    if (s_echo.on && s_echo.down_fn == romnet_router_down && (!net_setting_on(&net_port) || net_port != s_echo.port)) {
+        // The web app's switch off (net_setting.h): the router stops, as the main board's `rom net off` stops it; or
+        // another port: stopped here, and on again on that port at the next enable.
+        s_enable_at = t;
+        s_echo.on = false;
+        romnet_router_set(false);
+        wf_logf(WF_INFO, "romnet: off (the web app's setting)");
+    } else if (!s_echo.on) {
         int port;
         if (may_enable && (int32_t)(t - s_enable_at) >= 0 && net_setting_on(&port)) {
             s_enable_at = t + ENABLE_RETRY_MS;
@@ -179,6 +192,18 @@ static bool env_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
     s_au_gen++;   // flash: from core0, once the drive is idle (combo_flash_service)
     return true;
 }
+// romnet's figures for the status's diag object (rom_host.h env->net_diag): this pump's, and the router's NAT.
+static void env_net_diag(void *ctx, rom_diag_net_t *out) {
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    out->known = true;
+    out->on = s_echo.on && s_echo.down_fn == romnet_router_down;
+    out->open = s_echo.open;
+    out->port = s_echo.port;
+    out->polls = s_echo.polls; out->ups = s_echo.ups; out->downs = s_echo.downs; out->dropped = s_echo.dropped;
+    out->refused = s_echo.refused; out->errors = s_echo.errors;
+    romnet_router_counts(&out->nat_out, &out->nat_in, &out->nat_drops, &out->live);
+}
 
 void combo_init(const combo_board_t *b) {
     s_b = *b;
@@ -196,6 +221,7 @@ void combo_init(const combo_board_t *b) {
     env.image_done = env_image_done;
     env.rec_read = env_rec_read;
     env.rec_write = env_rec_write;
+    env.net_diag = env_net_diag;
     rom_host_init(&env);
     // Right at boot, before the radio: an adapter that took a staged update at this power-on keeps it on its first
     // HELLO answered (rom_host.h). At most 5 s, on core1: core0 has long been serving the floppy by now.
@@ -219,10 +245,13 @@ static void hook_take_body(void *ctx, char *body) {
 }
 static const char *hook_status_json(void *ctx) { (void)ctx; return rom_host_status_json(); }
 static void hook_status_sent(void *ctx) { (void)ctx; rom_host_status_sent(); }
+static uint32_t hook_net_ack(void *ctx) { (void)ctx; return rom_host_net_ack(); }
 static const dc_rom_hooks_t s_hooks = {
     hook_poll_params, hook_take_body, hook_status_json, hook_status_sent, NULL,
     s_poll_body, (int)sizeof s_poll_body, s_status_body, (int)sizeof s_status_body, s_status_req, (int)sizeof s_status_req,
+    hook_net_ack,
 };
+_Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 22 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
 
 void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
                const char *key_hex, uint8_t *tcp_ring) {
@@ -337,6 +366,70 @@ void combo_poll_xfer(device_client_t *c) {
     if (x->req_on) dc_set_req(c, x->req_ack, (int)x->proto, x->browse, x->write);
 }
 
+// ---------------------------------------------------------------- the OLED's ROM page (display.h)
+// Two slots and a sequence, the display layout handoff's pattern (main.c): core1 fills the slot the sequence does not
+// name, then moves it behind a barrier; core0 copies the named one and re-reads the sequence.
+static disp_rom_t s_disp[2];
+static volatile uint32_t s_disp_seq;   // 0: none yet
+static uint32_t s_disp_at;
+
+static uint8_t disp_port_state(const rom_board_t *b, int p, int fitted) {
+    if (p >= fitted) return DISP_ROM_NOT_FITTED;
+    const rom_port_t *q = &b->port[p];
+    if (!q->powered) {
+        const bool other = fitted > 1 && b->port[1 - p].powered;
+        return other && rom_board_bus(b) == 32 ? DISP_ROM_ABSENT : DISP_ROM_OFF;
+    }
+    return q->hello_st == LINK_OK && q->list_st == LINK_OK ? DISP_ROM_OK : DISP_ROM_ERROR;
+}
+
+static void disp_build(disp_rom_t *d) {
+    memset(d, 0, sizeof *d);
+    const rom_board_t *b = rom_host_board();
+    const int fitted = link_get_board()->ports;
+    d->ports = (uint8_t)(fitted < 1 ? 1 : fitted > 2 ? 2 : fitted);
+    d->link = DISP_LINK_DOWN;
+    bool def_done = false;
+    for (int p = 0; p < LINK_PORTS && p < 2; p++) {
+        d->state[p] = disp_port_state(b, p, fitted);
+        if (d->state[p] != DISP_ROM_OK) continue;
+        const link_list_t *l = &b->port[p].list;
+        if (l->current >= 0 && l->current < l->count)
+            rom_kick_short(&l->img[l->current], d->serving[p], sizeof d->serving[p]);
+        if (!def_done && l->selected >= 0 && l->selected < l->count) {
+            rom_kick_short(&l->img[l->selected], d->def, sizeof d->def);
+            def_done = true;
+        }
+        if (d->link == DISP_LINK_DOWN) {
+            uint32_t hz;
+            bool fb;
+            link_clock_info(p, &hz, &fb);
+            d->link = fb ? DISP_LINK_FALLBACK : hz >= LINK_SCK_FAST ? DISP_LINK_FAST : DISP_LINK_SLOW;
+        }
+    }
+    int port;
+    d->net = !net_setting_on(&port) ? DISP_RN_OFF : romnet_router_on() ? DISP_RN_UP : DISP_RN_ON;
+}
+
+static void disp_publish(void) {
+    const uint32_t t = now_ms();
+    if (s_disp_seq && (int32_t)(t - s_disp_at) < COMBO_DISP_MS) return;
+    s_disp_at = t;
+    const uint32_t s = s_disp_seq;
+    disp_build(&s_disp[(s + 1u) & 1u]);
+    __dmb();
+    s_disp_seq = s + 1u;
+}
+
+bool combo_disp_rom(disp_rom_t *out) {
+    const uint32_t s = s_disp_seq;
+    if (!s) return false;
+    __dmb();
+    *out = s_disp[s & 1u];
+    __dmb();
+    return s_disp_seq == s;
+}
+
 // ---------------------------------------------------------------- flash
 
 static void au_program(void *page) {
@@ -354,6 +447,6 @@ bool combo_flash_service(bool *ok) {
         if (*ok) s_au_done = gen;
         return true;   // one write per pass: romnet's setting waits for the next
     }
-    // (`net on|off` to flash, if asked: nothing asks on this board yet -- no rom console)
+    // romnet's switch to flash, when the web app changed it (net_setting.h: the poll's romNet; no rom console here)
     return net_setting_service();
 }

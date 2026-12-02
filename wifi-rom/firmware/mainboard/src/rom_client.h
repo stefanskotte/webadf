@@ -43,6 +43,10 @@ typedef struct {
     // firmware update's `update` and `instructionVersion` (rom_fw_take), which must come out of the body first.
     void (*on_body)(void *ctx, char *body);
     void *on_body_ctx;
+    // poll: &romNetAck=<net_ack> after the rest when net_param (the web app's romnet switch, net_setting.h; the main
+    // board sets both before each poll). Left false, the path is as before.
+    bool net_param;
+    uint32_t net_ack;
 } rom_client_t;
 
 void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, const char *host_header);
@@ -100,7 +104,7 @@ int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
                     void (*sink)(void *ctx, const uint8_t *b, int n), void (*restart)(void *ctx), void *ctx);
 
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
-#define RC_STATUS_MAX 3584   // the rom object (s_rom_json, net_main.c) + the update tail (512) + the rest, with room
+#define RC_STATUS_MAX 4096   // the rom object with its diag (rom_host.h ROM_HOST_STATUS_JSON_MAX, 3,456) + the update tail (512) + the rest (test_report.c)
 rc_result_t rc_status(rom_client_t *c, const char *token, const char *json);
 
 // --- Transfer over romnet (romnet spec phase 5): the HTTPS half of amiga_send.c's ops (rom_xfer.c), the floppy's

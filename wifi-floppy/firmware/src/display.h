@@ -175,4 +175,43 @@ void display_rotate180(uint8_t fb[DISP_FB_MAX], panel_t p);
 /** True when the panel matches the framebuffer. Test/diagnostic use. */
 bool display_in_sync(const display_t *d);
 
+#if WF_ROM_HOST || WFMF_HOST_TEST
+// ---------------------------------------------------------------- the ROM page (the combined board, WF_ROM_HOST)
+// webadf#19's idea, 2026-12-02: what the Amiga is being served, on the floppy's own panel. The combined board's network
+// core fills a disp_rom_t from the ROM host's last look (rom_combo.c) and core0 draws it, in a running state, by the
+// layout's page setting (display_layout.h REC_PAGES: the floppy page only, the two taking turns, or the ROM page only).
+// Built only into the combined firmware (and the host tests): the floppy's image is unchanged by it.
+#define DISP_ROM_NAME_MAX 16   // "3.2.3 (47.115)", rom_report.c rom_kick_short
+typedef enum {
+    DISP_ROM_NOT_FITTED = 0,   // no port there (the trial's port B)
+    DISP_ROM_OFF,              // no 5 V / no answer yet: the Amiga is off
+    DISP_ROM_OK,               // answered: serving[] names what it serves
+    DISP_ROM_ERROR,            // powered, no usable answer
+    DISP_ROM_ABSENT,           // the other half of a pair is there, this one isn't
+} disp_rom_port_t;
+typedef enum { DISP_LINK_DOWN = 0, DISP_LINK_SLOW, DISP_LINK_FAST, DISP_LINK_FALLBACK } disp_rom_link_t;
+typedef enum { DISP_RN_OFF = 0, DISP_RN_ON, DISP_RN_UP } disp_rom_net_t;   // romnet: off, on (no router yet), running
+typedef struct {
+    uint8_t ports;                                  // 1 or 2 fitted
+    uint8_t state[2];                               // disp_rom_port_t
+    char serving[2][DISP_ROM_NAME_MAX + 1];         // "" not known
+    char def[DISP_ROM_NAME_MAX + 1];                // the boot menu's default; "" none
+    uint8_t link;                                   // disp_rom_link_t
+    uint8_t net;                                    // disp_rom_net_t
+} disp_rom_t;
+
+/** The ROM page into fb, for panel p (128x32: four text rows; 128x64: "ROM" at 2x, then a row each). The lemming
+ *  walks in its corner as on the floppy page: core0 still turning. Pure. */
+void display_render_rom(const disp_rom_t *r, panel_t p, int tick, uint8_t fb[DISP_FB_MAX]);
+/** display_render_rom into d->fb, for d's panel. Sends nothing (display_pump does). */
+void display_set_rom(display_t *d, const disp_rom_t *r, int tick);
+
+/** Which page a running state shows now: the ROM page (true) or the floppy's. pages: display_layout.h DISP_PAGES_*;
+ *  ms: a free-running clock. Taking turns: DISP_PAGE_FLOPPY_MS of the floppy, then DISP_PAGE_ROM_MS of ROM. Boot,
+ *  setup, connecting and error screens are always the floppy's. */
+#define DISP_PAGE_FLOPPY_MS 8000u
+#define DISP_PAGE_ROM_MS    4000u
+bool display_rom_page_now(uint8_t pages, disp_status_t st, uint32_t ms);
+#endif
+
 #endif

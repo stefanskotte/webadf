@@ -233,6 +233,11 @@ static uint32_t           g_display_boot_ack;
 // core1 launches, and from then on only core1 writes it (each publish). It is
 // the hardware's, not a device row's, so a re-pair keeps it (Ruling J).
 static uint8_t            g_display_panel = PANEL_128x32;
+#if WF_ROM_HOST
+// The combined board: which pages a running state shows (display_layout.h REC_PAGES, from the applied layout's blob).
+// core0 only (display_apply sets it, the render reads it).
+static uint8_t            g_display_pages = DISP_PAGES_FLOPPY;
+#endif
 
 /** core1: publish a validated display for core0. `l` NULL = the panel's
  *  default. `blob`/`bl` are the encoded layout as fetched, for the store. */
@@ -312,6 +317,9 @@ static void display_apply(const display_slot_t *in) {
     }
     g_display_rec = in->rec;
     g_display_store_pending = true;
+#if WF_ROM_HOST
+    g_display_pages = in->rec.has_layout ? layout_pages(in->rec.blob, in->rec.blob_len) : DISP_PAGES_FLOPPY;
+#endif
     wf_logf(WF_INFO, "display: version %lu applied (%s, %s%s)%s",
             (unsigned long)in->rec.version, p == PANEL_128x64 ? "128x64" : "128x32",
             in->rec.has_layout ? "custom layout" : "default layout",
@@ -6738,11 +6746,35 @@ int main(void) {
             // it is not free, and this loop runs a thousand times a second
             // while nothing at all is happening.
             // A new layout (or panel) re-renders even an unchanged state.
+#if WF_ROM_HOST
+            // The combined board's ROM page (display.h): by the layout's page setting, in a running state, once core1
+            // has built one. Drawn on a change of it or of the lemming's frame; leaving it re-renders the floppy page.
+            static bool rom_shown;
+            static disp_rom_t rom_last;
+            disp_rom_t rom_now;
+            const bool rom_want = display_rom_page_now(g_display_pages, ui.status, clock_ms());
+            bool rom_have = rom_want && combo_disp_rom(&rom_now);
+            if (rom_want && !rom_have && rom_shown) { rom_now = rom_last; rom_have = true; }   // (torn: the last one)
+            if (rom_have) {
+                if (display_rerender || !rom_shown || ui.tick != last_ui.tick ||
+                    memcmp(&rom_now, &rom_last, sizeof rom_now) != 0) {
+                    display_set_rom(&g_disp, &rom_now, ui.tick);
+                    rom_last = rom_now;
+                    last_ui = ui;
+                    rom_shown = true;
+                    display_rerender = false;
+                }
+            } else {
+                if (rom_shown) { rom_shown = false; display_rerender = true; }
+#endif
             if (display_rerender || memcmp(&ui, &last_ui, sizeof ui) != 0) {
                 display_set(&g_disp, &ui);
                 last_ui = ui;
                 display_rerender = false;
             }
+#if WF_ROM_HOST
+            }
+#endif
         }
         // One bus user per pass (spec §4.1): the panel when it has bytes
         // queued, otherwise the tag reader, whose nfc_step caps itself at

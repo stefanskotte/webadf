@@ -34,11 +34,56 @@ typedef struct {
 // "staged <version>", "failed: <why>", "needs SWD install"), "" when there is nothing to say.
 #define ROM_FW_STATE_MAX 56
 
+// romnet's switch (net_setting.h) as the `rom` object's "net": {"on":true|false,"port":"A"|"B","ack":N,"live":true|false}
+// -- on: the setting; ack: the web app's seq it holds (romNet.seq, 2026-12-02); live: the router runs now (on, and an
+// adapter with NET took it). Left out while !known (a test, or a board that never filled it).
+typedef struct {
+    bool known, on, live;
+    int port;
+    uint32_t ack;
+} rom_net_state_t;
+
 typedef struct {
     rom_port_t port[LINK_PORTS];
     int last_bus;   // 16 or 32 as last seen from the adapters' roles, 0 unknown: the bus while none answers
     char fw_state[LINK_PORTS][ROM_FW_STATE_MAX];   // reported as adapterFwState (rom_report_json), per slot
+    rom_net_state_t net;   // (added last: every positional use above keeps its place)
 } rom_board_t;
+
+/*
+ * The `rom` object's "diag" (Board settings' "ROM link details", 2026-12-02): what the main board's console showed with
+ * `rom status`, the ports line and `rom net stats`, for the combined board that has no console. Counters move all the
+ * time, so it is appended to the object as a status goes (rom_host_status_json), never part of the change the watch
+ * compares (a status every 5 s otherwise). Per port: fitted, powered, the watch's last HELLO and LIST status
+ * (link_status.h codes), its timeouts in a row, the link clock (Hz) and whether it fell back, and the adapter's bus
+ * counters from its HELLO (reads, late, switches). romnet: the pump's link counters and the router's NAT.
+ */
+typedef struct {
+    bool fitted, powered, have_hello, fell_back;
+    int hello_st, list_st;
+    uint8_t miss;
+    uint32_t sck_hz;
+    uint32_t reads, late, switches;
+} rom_diag_port_t;
+typedef struct {
+    bool known, on, open;
+    int port;
+    uint32_t polls, ups, downs, dropped, refused, errors;
+    uint32_t nat_out, nat_in, nat_drops;
+    int live;
+} rom_diag_net_t;
+typedef struct {
+    rom_diag_port_t port[LINK_PORTS];
+    rom_diag_net_t net;
+} rom_diag_t;
+// The diag object ({"ports":[...],"rn":{...}}, NUL-terminated) into out: its length, -1 if it doesn't fit in cap.
+int rom_diag_json(char *out, int cap, const rom_diag_t *d);
+#define ROM_DIAG_JSON_MAX 640   // the worst case is 503 (test_report.c test_diag)
+
+// A Kickstart's short name for a small screen (the combined board's OLED ROM page): "3.1 (40.068)", "1.3 (34.005)";
+// a version this table doesn't name "KS 41.012"; a ROM that is no Kickstart "ROM 512K". The names are the adapter's
+// (adapter rom_store.c rom_kickstart_name), without "Kickstart ". Returns out.
+const char *rom_kick_short(const link_image_t *m, char *out, int cap);
 
 // A finished job's result (the status's `job`). index < 0 reports null.
 typedef struct {

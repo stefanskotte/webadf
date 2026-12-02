@@ -178,7 +178,13 @@ rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t
                     const rom_poll_xfer_t *x, rc_job_t *job) {
     char path[ROM_POLL_PATH_MAX];
     memset(job, 0, sizeof *job);
-    if (rom_poll_path(path, sizeof path, since, rom_ack, boot, x) < 0) return RC_RETRY;
+    int plen = rom_poll_path(path, sizeof path, since, rom_ack, boot, x);
+    if (plen < 0) return RC_RETRY;
+    // &romNetAck=4294967295 (21) after the worst path (150): 171, inside ROM_POLL_PATH_MAX.
+    if (c->net_param) {
+        int k = snprintf(path + plen, sizeof path - (size_t)plen, "&romNetAck=%lu", (unsigned long)c->net_ack);
+        if (k < 0 || k >= (int)sizeof path - plen) return RC_RETRY;
+    }
     int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
     if (n < 0) return RC_RETRY;
     if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;

@@ -332,6 +332,17 @@ export const devices = pgTable('devices', {
   romJobVersion: integer('rom_job_version').notNull().default(0),
   /** The boot menu's settings (migration 0063, src/lib/rom/menu-config.ts); null = defaults. */
   romMenu: jsonb('rom_menu').$type<RomMenuConfig>(),
+  // --- romnet from the web app (2026-12-02, migration 0069; src/lib/rom/net.ts) ---
+  /** romnet on or off, as the person chose in Board settings. Meaningful only once romNetVersion > 0. */
+  romNet: boolean('rom_net').notNull().default(false),
+  /**
+   * Cursor, bumped on every save; the board echoes ?romNetAck= and takes "romNet":{seq,on} from every body. 0 = never
+   * chosen here: the board keeps its own (on on a combined board, the console's word on the main board). The board's
+   * ack and what it does now come back in rom_state.net.
+   */
+  romNetVersion: integer('rom_net_version').notNull().default(0),
+  /** The adapter port romnet runs on ('A' | 'B'), saved with romNet; a one-port board only ever has 'A'. */
+  romNetPort: text('rom_net_port').notNull().default('A'),
 
   // --- Wi-Fi networks from the web app (2026-11-15, migration 0060; src/lib/wifi-networks.ts) ---
   /**

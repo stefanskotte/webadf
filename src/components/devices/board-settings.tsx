@@ -17,6 +17,9 @@ import { DeleteDeviceConfirm } from './delete-device-dialog';
 import { DisplayEditor } from './display-editor';
 import { WifiNetworksSetting } from './wifi-networks-setting';
 import { RomMenuSetting, type MenuDraft } from './rom-menu-setting';
+import { RomNetSetting } from './rom-net-setting';
+import { RomLinkDetails } from './rom-link-details';
+import { romNetCapable, romNetPortValue, romNetTwoPorts, romNetValue, type RomNetChoice } from '@/lib/rom/net';
 import { saveRomMenu } from './rom-board-actions';
 import { DEFAULT_MENU, MENU_RESET_HOLD_DEFAULT, lookOf } from '@/lib/rom/menu-config';
 import { hasFloppy, hasRom } from '@/lib/device-kind';
@@ -67,6 +70,9 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   const menuNow: MenuDraft = pickMenu(device);
   const [menu, setMenu] = useState<MenuDraft>(menuNow);
   const [origFailed, setOrigFailed] = useState<string | null>(null);
+  const romNetNow = (): RomNetChoice => ({ on: romNetValue(device), port: romNetPortValue(device) });
+  const [romNet, setRomNet] = useState<RomNetChoice>(romNetNow);
+  const [romNetFailed, setRomNetFailed] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const deleting = useRef(false);
@@ -87,16 +93,20 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
   const origDirty = device.origDriveCapable && orig !== device.origDrive;
   const menuDirty = rom && (menu.title !== menuNow.title || menu.countdown !== menuNow.countdown || menu.startup !== menuNow.startup ||
     menu.resetHold !== menuNow.resetHold || JSON.stringify(menu.look) !== JSON.stringify(menuNow.look));
-  const dirty = bootDirty || baseDirty || origDirty || menuDirty;
+  const romNetDirty = rom && romNetCapable(device) &&
+    (romNet.on !== romNetValue(device) || (romNetTwoPorts(device) && romNet.port !== romNetPortValue(device)));
+  const dirty = bootDirty || baseDirty || origDirty || menuDirty || romNetDirty;
 
   function show() {
     setDraft(device.bootDisk);
     setBase(device.driveBase);
     setOrig(device.origDrive);
     setMenu(pickMenu(device));
+    setRomNet(romNetNow());
     setFailed(null);
     setBaseFailed(null);
     setOrigFailed(null);
+    setRomNetFailed(null);
     setOpen(true);
   }
 
@@ -143,15 +153,24 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
     setFailed(null);
     setBaseFailed(null);
     setOrigFailed(null);
+    setRomNetFailed(null);
     try {
       const baseOk = !baseDirty || await patch('drive-base', { base }, setBaseFailed);
       const origOk = !origDirty || await patch('orig-drive', { mode: orig }, setOrigFailed);
       const bootOk = !bootDirty || await patch('boot-disk', { mode: draft }, setFailed);
       // A ROM board's boot menu: stored and sent to the adapter as one `menu` job (a refusal is toasted, nothing saved).
       const menuOk = !menuDirty || await saveMenu();
+      // romnet: the board takes it from its next poll and switches at once.
+      // (the port only from a board with two: a one-port board keeps the saved one)
+      const romNetOk = !romNetDirty || await patch('rom-net',
+        romNetTwoPorts(device) ? { on: romNet.on, port: romNet.port } : { on: romNet.on }, setRomNetFailed);
       startRefresh(() => router.refresh());
-      if (!baseOk || !origOk || !bootOk || !menuOk) return;
+      if (!baseOk || !origOk || !bootOk || !menuOk || !romNetOk) return;
       setOpen(false);
+      if (romNetDirty && !menuDirty && !bootDirty && !baseDirty && !origDirty) {
+        toast.success(romNet.on ? 'romnet on: the board switches it on now.' : 'romnet off: the board switches it off now.');
+        return;
+      }
       if (menuDirty && !bootDirty && !baseDirty && !origDirty) { toast.success('Saving the boot menu to the adapter'); return; }
       toast.success(bootDirty && !baseDirty && !origDirty ? 'Disk at startup saved. The board uses it at its next start.'
         : bootDirty ? 'Board settings saved. Disk at startup applies at the board\'s next start.'
@@ -272,6 +291,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
           <BootDiskSetting device={device} value={draft} onChange={setDraft} error={failed} busy={busy} />
           </>)}
           {rom && <RomMenuSetting device={device} value={menu} onChange={setMenu} busy={busy} />}
+          {rom && <RomNetSetting device={device} value={romNet} onChange={setRomNet} error={romNetFailed} busy={busy} />}
           <WifiNetworksSetting device={device} serverNow={now} busy={busy} />
           {drive && (
           <div className="flex flex-col gap-2">
@@ -324,6 +344,7 @@ export function BoardSettings({ device, openOnArrival = false, now = 0 }: {
               </dd>
             </dl>
           </div>
+          {rom && <RomLinkDetails device={device} />}
         </div>
       </Modal>
 

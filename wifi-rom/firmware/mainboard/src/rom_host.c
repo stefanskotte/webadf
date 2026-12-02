@@ -42,8 +42,11 @@
 #include "adapter_fw.h"
 #include "pico/rand.h"
 #include "pico/time.h"
+#include "json_scan.h"
+#include "net_setting.h"
 #include "rom_jobs.h"
 #include "rom_xfer.h"
+#include "romnet_router.h"
 #include "wf_log.h"
 
 // transport_tls.c's (no header of its own: main.c declares it the same way)
@@ -70,8 +73,10 @@ static rc_job_result_t s_job_res;     // its result, reported with every status 
 static bool s_have_res;
 // The `rom` object as last built (worst case ~2440 bytes with adapterFw and adapterFwState, test_report.c), and as
 // last sent in a status. PSRAM on the combined board (ROM_PSRAM_COMBO: not zeroed there; rom_host_init empties both).
-static ROM_PSRAM_COMBO("romjson") char s_rom_json[2816];
+static ROM_PSRAM_COMBO("romjson") char s_rom_json[ROM_HOST_ROM_JSON_MAX];
 static ROM_PSRAM_COMBO("romsent") char s_rom_sent[sizeof s_rom_json];
+// ... and as a status takes it: with the diag object added (rom_host_status_json).
+static ROM_PSRAM_COMBO("romout") char s_rom_out[ROM_HOST_STATUS_JSON_MAX];
 
 // The adapters' own firmware (adapter_update.h): their states, and the failures that stand (env->rec_*).
 static ROM_PSRAM_COMBO("rhau") au_t s_au;   // (au_init, from rom_host_init, clears it)
@@ -121,6 +126,7 @@ void rom_host_init(const rom_host_env_t *env) {
     memset(&s_board, 0, sizeof s_board);   // (ROM_PSRAM_COMBO: not zeroed on the combined board)
     s_rom_json[0] = 0;
     s_rom_sent[0] = 0;
+    s_rom_out[0] = 0;
     static ROM_PSRAM_COMBO("rhrec") au_rec_t rec;   // (au_rec_decode clears it)
     const uint8_t *stored = s_env.rec_read ? s_env.rec_read(s_env.ctx) : NULL;
     bool have_rec = stored && au_rec_decode(stored, &rec);
@@ -177,6 +183,11 @@ static void board_scan(uint32_t lock_ms, bool force) {
 // sent.
 static bool rom_rebuild(void) {
     for (int p = 0; p < LINK_PORTS; p++) au_state_text(&s_au, p, s_board.fw_state[p], sizeof s_board.fw_state[p]);
+    // romnet's switch (net_setting.h) and whether its router runs: a change is news (the web app's save is answered).
+    s_board.net.known = true;
+    s_board.net.on = net_setting_on(&s_board.net.port);
+    s_board.net.ack = net_setting_ack();
+    s_board.net.live = romnet_router_on();
     if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
         s_rom_json[0] = 0;
     return strcmp(s_rom_json, s_rom_sent) != 0;
@@ -298,11 +309,73 @@ bool rom_host_sleep(uint32_t ms) {
     return changed;
 }
 
+// The diag object as things are now (rom_report.h rom_diag_t): the watch's last look per port, the link's clocks, and
+// romnet's figures from the board (env->net_diag).
+static void diag_fill(rom_diag_t *d) {
+    memset(d, 0, sizeof *d);
+    const int fitted = link_get_board()->ports;
+    for (int p = 0; p < LINK_PORTS; p++) {
+        rom_diag_port_t *o = &d->port[p];
+        const rom_port_t *q = &s_board.port[p];
+        o->fitted = p < fitted;
+        if (!o->fitted) continue;
+        o->powered = q->powered;
+        o->hello_st = (int)q->hello_st;
+        o->list_st = (int)q->list_st;
+        o->miss = s_port_miss[p];
+        link_clock_info(p, &o->sck_hz, &o->fell_back);
+        o->have_hello = q->powered && q->hello_st == LINK_OK;
+        if (o->have_hello) { o->reads = q->hello.reads; o->late = q->hello.late; o->switches = q->hello.switches; }
+    }
+    if (s_env.net_diag) s_env.net_diag(s_env.ctx, &d->net);
+}
+
 const char *rom_host_status_json(void) {
     if (!s_scanned) watch();
-    rom_rebuild();   // (the adapters' update states as they are: a run's progress)
-    return s_rom_json;
+    rom_rebuild();   // (no link calls: the states as they are now, a run's progress and romnet's switch among them)
+    if (!s_rom_json[0]) return s_rom_json;
+    // s_rom_json's closing brace, then ,"diag":{...}} (left out if it would not fit: the object as before).
+    static ROM_PSRAM_COMBO("romdiag") rom_diag_t d;
+    static ROM_PSRAM_COMBO("romdiagj") char dj[ROM_DIAG_JSON_MAX];
+    diag_fill(&d);
+    const size_t n = strlen(s_rom_json);
+    const int k = rom_diag_json(dj, sizeof dj, &d);
+    if (k < 0 || n + 9 + (size_t)k + 1 >= sizeof s_rom_out) {
+        memcpy(s_rom_out, s_rom_json, n + 1);
+        return s_rom_out;
+    }
+    memcpy(s_rom_out, s_rom_json, n - 1);   // (all but its closing brace)
+    memcpy(s_rom_out + n - 1, ",\"diag\":", 8);
+    memcpy(s_rom_out + n + 7, dj, (size_t)k);
+    s_rom_out[n + 7 + k] = '}';
+    s_rom_out[n + 8 + k] = 0;
+    return s_rom_out;
 }
+
+uint32_t rom_host_net_ack(void) { return net_setting_ack(); }
+
+bool rom_host_take_net(char *body) {
+    char obj[64];
+    if (!json_object(body, "romNet", obj, sizeof obj, true)) return false;
+    uint32_t seq;
+    bool on;
+    if (!json_u32_strict(obj, "seq", &seq) || !json_bool(obj, "on", &on)) return false;
+    // The port, when named and fitted on this board (a port past the board's ports keeps the record's: the combined
+    // board's trial has port A only).
+    char p[4];
+    int want = -1;
+    if (json_str(obj, "port", p, sizeof p) && (p[0] == 'A' || p[0] == 'B') && !p[1] && p[0] - 'A' < link_get_board()->ports)
+        want = p[0] - 'A';
+    if (!net_setting_web(seq, on, want)) return false;
+    s_hold_end = true;   // reported after this poll (rom_host_hold_end), the switch in its "net"
+    int port;
+    const bool now_on = net_setting_on(&port);
+    wf_logf(WF_INFO, "romnet: the web app's setting %lu: %s (port %c)", (unsigned long)seq, now_on ? "on" : "off",
+            'A' + port);
+    return true;
+}
+
+const rom_board_t *rom_host_board(void) { return &s_board; }
 
 void rom_host_status_sent(void) { memcpy(s_rom_sent, s_rom_json, sizeof s_rom_sent); }
 
@@ -664,7 +737,12 @@ uint32_t rom_host_ack(void) { return s_rom_ack; }
 
 void rom_host_take_job(char *body, rc_job_t *job) { rc_take_job(body, job); }
 
-void rom_host_take_body(char *body) { rom_xfer_body_take(body); }   // Transfer's cursors (xfer.v, req.v)
+// Transfer's cursors (xfer.v, req.v); the web app's romnet switch (romNet, lifted out and blanked first). A changed
+// switch is reported with the next status: the watch's next look sees it differ from the last one sent.
+void rom_host_take_body(char *body) {
+    (void)rom_host_take_net(body);
+    rom_xfer_body_take(body);
+}
 
 // The boot HELLO's window for a port with no 5 V sense (the combined board's trial pins). The adapter and this board
 // are powered together and an adapter is serving ~5 ms after its boot, so 1 s is ample; the whole 5 s window would

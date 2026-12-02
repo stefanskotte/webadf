@@ -2493,7 +2493,8 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     // &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 (quick boot, 2026-12-01) adds 118: 377, so 384.
     // test_poll_url_carries_display_ack / _drive_ack / poll_url_carries_df1_ack / send_poll_params_only_once_set send them.
 #if WF_ROM_HOST
-    // &romAck=4294967295&romBoot=ffffffff (the combined board, dc_set_rom) adds 36: 413, so 448.
+    // &romAck=4294967295&romBoot=ffffffff (the combined board, dc_set_rom) adds 36: 413, and &romNetAck=4294967295
+    // (the web app's romnet switch, 2026-12-02) 21: 434, so 448.
     static char path[448];
 #else
     static char path[384];
@@ -2543,6 +2544,11 @@ static dc_state_t dc_step_inner(device_client_t *c) {
         if (rom_ack != 0xFFFFFFFFu)
             snprintf(path + plen, sizeof path - (size_t)plen, "&romAck=%lu&romBoot=%08lx", (unsigned long)rom_ack,
                      (unsigned long)rom_boot);
+        // The web app's romnet switch: its ack (net_setting.h), the capability for the body's romNet.
+        plen = (int)strnlen(path, sizeof path);
+        if (c->_rom->net_ack && plen < (int)sizeof path)
+            snprintf(path + plen, sizeof path - (size_t)plen, "&romNetAck=%lu",
+                     (unsigned long)c->_rom->net_ack(c->_rom->ctx));
     }
 #endif
     // Disk at startup (dc_set_boot): last, so every older parameter keeps its place.

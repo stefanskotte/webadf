@@ -13,6 +13,43 @@ export const romImageSchema = z.object({
   once: z.literal(true).optional(),
 }).transform(({ o, once, ...im }) => ({ ...im, ...(o === 1 || once ? { once: true as const } : {}) }));
 
+// romnet's switch as the board has it (the main board's net_setting.h; 2026-12-02): on, its port, the web app's seq it
+// holds (romNet.seq), and whether the router runs now. Absent from boards before the web app's switch.
+export const romNetReportSchema = z.object({
+  on: z.boolean(),
+  port: z.enum(['A', 'B']),
+  ack: z.number().int().nonnegative(),
+  live: z.boolean(),
+});
+
+// The board's link details (wifi-rom mainboard rom_report.h rom_diag_t; Board settings' "ROM link details"): per port
+// whether it is fitted, powered, the watch's last HELLO and LIST status (link_status.h codes), its timeouts in a row,
+// the link clock (Hz) and whether it fell back, the adapter's bus counters; romnet's pump and NAT counters.
+const diagPortSchema = z.object({
+  fit: z.boolean(),
+  pw: z.boolean().optional(),
+  hello: z.number().int().optional(),
+  list: z.number().int().optional(),
+  miss: z.number().int().nonnegative().optional(),
+  sck: z.number().int().nonnegative().optional(),
+  fb: z.boolean().optional(),
+  reads: z.number().int().nonnegative().optional(),
+  late: z.number().int().nonnegative().optional(),
+  sw: z.number().int().nonnegative().optional(),
+});
+export const romDiagSchema = z.object({
+  ports: z.array(diagPortSchema).max(2),
+  rn: z.object({
+    on: z.boolean(), open: z.boolean(), port: z.enum(['A', 'B']),
+    polls: z.number().int().nonnegative(), up: z.number().int().nonnegative(), down: z.number().int().nonnegative(),
+    drop: z.number().int().nonnegative(), refused: z.number().int().nonnegative(), err: z.number().int().nonnegative(),
+    natOut: z.number().int().nonnegative(), natIn: z.number().int().nonnegative(),
+    natDrop: z.number().int().nonnegative(), live: z.number().int().nonnegative(),
+  }).optional(),
+});
+export type RomDiag = z.infer<typeof romDiagSchema>;
+export type RomNetReport = z.infer<typeof romNetReportSchema>;
+
 export const romStateSchema = z.object({
   bus: z.union([z.literal(16), z.literal(32)]),
   adapters: z.array(z.enum(['ok', 'absent', 'unpowered', 'error'])),
@@ -30,6 +67,9 @@ export const romStateSchema = z.object({
   running: z.number().int().min(-1),
   default: z.number().int().min(-1),
   images: z.array(romImageSchema).max(32),
+  // Each is left out by an older board; a malformed one is dropped, never the whole report.
+  net: romNetReportSchema.optional().catch(undefined),
+  diag: romDiagSchema.optional().catch(undefined),
   jobAck: z.number().int().nonnegative(),
   job: z.object({
     seq: z.number().int().nonnegative(),

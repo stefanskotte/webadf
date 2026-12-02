@@ -10,10 +10,11 @@ import { loadDisplayWasm } from '@/lib/display-wasm';
 vi.mock('@/lib/session', () => ({
   requireOrg: () => Promise.resolve({ orgId: 'org-1', userId: 'user-1', email: 'a@b.test' }),
 }));
-type Saved = { version: number } | 'not_found' | 'firmware_too_old';
-const saveDisplay = vi.fn<(orgId: string, id: string, panel: string, blob: Uint8Array | null, minFirmware?: string) => Promise<Saved>>();
+type Saved = { version: number } | 'not_found' | 'firmware_too_old' | 'not_combo';
+type Opts = { comboOnly?: boolean };
+const saveDisplay = vi.fn<(orgId: string, id: string, panel: string, blob: Uint8Array | null, minFirmware?: string, opts?: Opts) => Promise<Saved>>();
 vi.mock('@/lib/display-store', () => ({
-  saveDisplay: (...a: [string, string, string, Uint8Array | null, string?]) => saveDisplay(...a),
+  saveDisplay: (...a: [string, string, string, Uint8Array | null, string?, Opts?]) => saveDisplay(...a),
 }));
 
 const FIX = 'wifi-floppy/firmware/test/fixtures/layouts';
@@ -204,5 +205,45 @@ describe('PATCH /api/devices/[id]/display', () => {
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('invalid_body');
     expect(saveDisplay).not.toHaveBeenCalled();
+  });
+
+  // ---- the combined board's ROM page (2026-12-02): a pages record, stored only for a combined board.
+  it('stores a layout with pages as a pages record, asking the store for a combined board', async () => {
+    const { PATCH } = await import('./route');
+    const l = await fixture('default32');
+    const res = await PATCH(patch({ ...l, pages: 'both' }), ctx());
+    expect(res.status).toBe(200);
+    const [, , , blob, minFw, opts] = saveDisplay.mock.calls[0];
+    expect(blob![2]).toBe(l.elements.length + 1);
+    expect(Array.from(blob!.subarray(blob!.length - 8))).toEqual([0x81, 0, 0, 0, 0, 1, 0, 0]);
+    expect(minFw).toBeUndefined();
+    expect(opts).toEqual({ comboOnly: true });
+  });
+  it('pages floppy is the plain layout (no record, any board)', async () => {
+    const { PATCH } = await import('./route');
+    const l = await fixture('default32');
+    await PATCH(patch({ ...l, pages: 'floppy' }), ctx());
+    expect(saveDisplay.mock.calls[0]).toHaveLength(4);
+    expect(saveDisplay.mock.calls[0][3]).toEqual(encodeLayout(l));
+  });
+  it('says why a board that is not combined refuses the ROM page: 409', async () => {
+    saveDisplay.mockResolvedValue('not_combo');
+    const { PATCH } = await import('./route');
+    const res = await PATCH(patch({ ...(await fixture('default32')), pages: 'rom' }), ctx());
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe('not_combo');
+  });
+  it('{ reset: true, pages: rom } keeps the ROM page: the default elements plus the pages record', async () => {
+    const { PATCH } = await import('./route');
+    const res = await PATCH(patch({ reset: true, panel: '128x64', pages: 'rom' }), ctx());
+    expect(res.status).toBe(200);
+    const want = encodeLayout({ ...(await fixture('default64')), pages: 'rom' });
+    expect(saveDisplay.mock.calls[0][3]).toEqual(want);
+    expect(saveDisplay.mock.calls[0][5]).toEqual({ comboOnly: true });
+  });
+  it('refuses an unknown pages value as invalid_body', async () => {
+    const { PATCH } = await import('./route');
+    const res = await PATCH(patch({ ...(await fixture('default32')), pages: 'net' }), ctx());
+    expect(res.status).toBe(400);
   });
 });

@@ -138,6 +138,10 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
 #define LINK_SCK_FAST_MAX 16000000u
 uint32_t link_set_sck(int port, uint32_t hz);
 
+// The port's clock as the policy has it now (Board settings' ROM link details): the SCK in Hz (0: not fitted), and
+// whether the fast clock fell back to the slow one for good (link_clock.h). A read of two words: no lock.
+void link_clock_info(int port, uint32_t *sck_hz, bool *fell_back);
+
 link_status_t link_hello(int port, link_hello_t *h);
 link_status_t link_list(int port, link_list_t *l);
 // The same with each wait for READY bounded by ready_ms (link_hello/link_list: LINK_WAIT_LONG). The watch asks

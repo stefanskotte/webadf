@@ -5,7 +5,7 @@ import type { SQL } from 'drizzle-orm';
 // saveDisplay is ONE conditional UPDATE ... RETURNING; only when it returns no
 // row does a second, org-scoped read tell not_found from firmware_too_old.
 let updated: { version: number }[] = [];
-let found: { id: string }[] = [];
+let found: { id: string; kind?: string }[] = [];
 let sets: Record<string, unknown>[] = [];
 let wheres: SQL[] = [];
 let selects = 0;
@@ -73,5 +73,17 @@ describe('saveDisplay', () => {
 
   it('no row updated and none for this org: not_found', async () => {
     expect(await saveDisplay('org-1', 'dev-x', '128x32', null)).toBe('not_found');
+  });
+
+  it('a layout with the ROM page: the same UPDATE also requires a combined board; a floppy board is not_combo', async () => {
+    updated = [{ version: 6 }];
+    await saveDisplay('org-1', 'dev-1', '128x32', new Uint8Array([1, 0, 0, 0]), undefined, { comboOnly: true });
+    const w = render(wheres[0]);
+    expect(w.sql).toMatch(/"display_layouts" = \$3 and "devices"."kind" = \$4/);
+    expect(w.params).toEqual(['dev-1', 'org-1', true, 'combo']);
+    updated = []; found = [{ id: 'dev-1', kind: 'floppy' }];
+    expect(await saveDisplay('org-1', 'dev-1', '128x32', null, undefined, { comboOnly: true })).toBe('not_combo');
+    found = [{ id: 'dev-1', kind: 'combo' }];
+    expect(await saveDisplay('org-1', 'dev-1', '128x32', null, '1.17.0', { comboOnly: true })).toBe('firmware_too_old');
   });
 });

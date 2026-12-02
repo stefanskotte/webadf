@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "amiga_send.h"
 #include "device_client.h"
+#include "display.h"
 
 // What the floppy lends the ROM host (main.c).
 typedef struct {
@@ -84,3 +85,9 @@ void combo_pump(bool may_enable);
 bool combo_flash_service(bool *ok);
 
 #endif
+
+// The OLED's ROM page (display.h disp_rom_t, 2026-12-02): core1 builds it from the ROM host's last look at most every
+// COMBO_DISP_MS (from combo_pump's calls); core0 copies the newest whole one. False: none built yet, or torn (ask again
+// next pass: a display skips a frame).
+#define COMBO_DISP_MS 500
+bool combo_disp_rom(disp_rom_t *out);
