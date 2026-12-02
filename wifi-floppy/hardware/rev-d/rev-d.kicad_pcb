@@ -3057,16 +3057,65 @@
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
 		(duplicate_pad_numbers_are_jumpers no)
-		(fp_rect
-			(start -7.25 -8.25)
+		(fp_line
+			(start 7.25 8.25)
+			(end 5.16 8.25)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "83fcd431-307c-4486-b4f6-8a591582b60e")
+		)
+		(fp_line
+			(start 7.25 7.11)
 			(end 7.25 8.25)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
-			(fill no)
 			(layer "F.SilkS")
-			(uuid "10185a82-d043-4815-a182-1af0b6b8477d")
+			(uuid "c1a0b6fd-2204-485a-9707-0efeef2f6064")
+		)
+		(fp_line
+			(start 7.25 -7.99)
+			(end 7.25 -3.21)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "3256d50a-8b80-400d-a864-e9e9058d0c67")
+		)
+		(fp_line
+			(start -5.16 8.25)
+			(end -7.25 8.25)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "163f9d49-ded5-4a47-85dc-013df0c20fc9")
+		)
+		(fp_line
+			(start -7.25 8.25)
+			(end -7.25 7.11)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "cef5c15b-838e-4d89-9d57-9504a766211c")
+		)
+		(fp_line
+			(start -7.25 -3.21)
+			(end -7.25 -7.99)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "ec62659c-61ba-48b0-94d3-064804f3c08a")
 		)
 		(fp_rect
 			(start -7.75 -8.25)
@@ -3343,43 +3392,43 @@
 		)
 		(fp_line
 			(start -1.44 -2.01)
-			(end 1.44 -2.01)
+			(end 0.56 -2.01)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "bc6fb300-e156-4be6-b300-f54d50c66d9f")
+			(uuid "fd175c41-d235-4219-aba9-d03d6dc66e84")
 		)
 		(fp_line
 			(start -1.56 1.11)
-			(end -1.56 2.1)
+			(end -1.56 1.822)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "45aa0f11-de43-4be9-a8a9-f2a70693e9be")
+			(uuid "f1afece8-99c2-47a6-ab11-bd3f24a3082a")
 		)
 		(fp_line
-			(start -2.61 1.11)
+			(start -2.272 1.11)
 			(end -1.56 1.11)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "27f98064-1b56-41c7-9e43-7c71885dabed")
+			(uuid "28da2adc-7a3b-4704-9d59-9077930809cf")
 		)
 		(fp_line
 			(start -2.61 -0.04)
-			(end -2.61 1.11)
+			(end -2.61 0.772)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "f4eaf27d-aca7-4367-b5b7-31cff4f5caf6")
+			(uuid "2c82608b-4b37-4600-b0a8-745ba6868d34")
 		)
 		(fp_line
 			(start 3.4 0.2)
@@ -6626,36 +6675,6 @@
 		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
-			(start -1.61 1.61)
-			(end -1.61 1.435)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "f18ca1d1-da25-421b-a037-d8acc09440f8")
-		)
-		(fp_line
-			(start 1.61 1.61)
-			(end -1.61 1.61)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "2c3653fa-f252-46e7-82ed-1fa5d2b23c7b")
-		)
-		(fp_line
-			(start 1.61 1.435)
-			(end 1.61 1.61)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "5a4856a4-7327-486d-9cf8-dc627f574de1")
-		)
-		(fp_line
 			(start -1.61 -1.435)
 			(end -1.61 -1.61)
 			(stroke
@@ -8276,13 +8295,13 @@
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start 4.7 2)
-			(end 4.7 3.9)
+			(end 4.7 2.74)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "94f9bd30-86dc-4b08-a5a8-af0eeb32b7d8")
+			(uuid "e47b759b-6688-4a18-874c-639662300fa1")
 		)
 		(fp_line
 			(start 4.7 -1.9)
@@ -8295,24 +8314,14 @@
 			(uuid "7a26ae88-621a-4efe-8a74-3f09da7ffcb6")
 		)
 		(fp_line
-			(start -4.7 3.9)
-			(end 4.7 3.9)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "de784b63-1d33-4de2-ab38-b453249eeb98")
-		)
-		(fp_line
 			(start -4.7 2)
-			(end -4.7 3.9)
+			(end -4.7 2.74)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "7b1f9206-549e-454d-8aeb-8fc1590144f2")
+			(uuid "e5dbf063-d17f-4fb7-814d-e503b5d7f68a")
 		)
 		(fp_line
 			(start -4.7 -1.9)
@@ -9788,16 +9797,27 @@
 		(sheetfile "support.kicad_sch")
 		(attr exclude_from_pos_files exclude_from_bom)
 		(duplicate_pad_numbers_are_jumpers no)
-		(fp_circle
-			(center 0 0)
-			(end 0 0.7)
+		(fp_arc
+			(start -0.557 0.424)
+			(mid -0.698 -0.047)
+			(end -0.495 -0.495)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
-			(fill no)
 			(layer "F.SilkS")
-			(uuid "9dab4371-6ee0-476c-b74e-ea754e18f310")
+			(uuid "e7ee537e-df83-4af4-9d1e-8bcb105bb994")
+		)
+		(fp_arc
+			(start 0.495 -0.495)
+			(mid 0.697 0.068)
+			(end 0.391 0.580999)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(layer "F.SilkS")
+			(uuid "a39ed9f7-31f9-4127-9466-01acb44754c9")
 		)
 		(fp_circle
 			(center 0 0)
@@ -11383,36 +11403,6 @@
 		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
-			(start 0.91 -1.56)
-			(end 0.91 -1.51)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "381e965c-3b01-4093-b82c-782dc1054544")
-		)
-		(fp_line
-			(start -0.91 -1.56)
-			(end 0.91 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "a9579505-700b-4b85-8cb1-78f0e77d4dd0")
-		)
-		(fp_line
-			(start -0.91 -1.51)
-			(end -0.91 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "b7d39d96-b164-4217-83fb-0b01a58a3520")
-		)
-		(fp_line
 			(start 0.91 1.51)
 			(end 0.91 1.56)
 			(stroke
@@ -11444,7 +11434,7 @@
 		)
 		(fp_poly
 			(pts
-				(xy -1.45 -1.51) (xy -1.69 -1.84) (xy -1.21 -1.84)
+				(xy -2.05 -0.95) (xy -2.38 -1.19) (xy -2.38 -0.71)
 			)
 			(stroke
 				(width 0.12)
@@ -26664,34 +26654,14 @@
 		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
-			(start 0.76 -1.56)
+			(start 0.76 -1.3)
 			(end 0.76 -0.56)
 			(stroke
 				(width 0.12)
-				(type solid)
+				(type default)
 			)
 			(layer "F.SilkS")
-			(uuid "2f58d27e-70ba-44d0-a8a0-b65d03dbac93")
-		)
-		(fp_line
-			(start -0.76 -1.56)
-			(end 0.76 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "4994e5ff-8765-4ee7-a03d-21083aa8e323")
-		)
-		(fp_line
-			(start -0.76 -1.51)
-			(end -0.76 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "981f0374-df95-41ab-bcf8-e9247c4b3772")
+			(uuid "71f262ff-362d-41f9-857a-cdb98c1165f3")
 		)
 		(fp_line
 			(start -0.76 0.39)
@@ -27336,36 +27306,6 @@
 		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
-			(start 0.91 -1.56)
-			(end 0.91 -1.51)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "5d317118-4f29-49d5-949e-b77b54dac8ce")
-		)
-		(fp_line
-			(start -0.91 -1.56)
-			(end 0.91 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "015821a9-89f6-400f-af6a-049278a97272")
-		)
-		(fp_line
-			(start -0.91 -1.51)
-			(end -0.91 -1.56)
-			(stroke
-				(width 0.12)
-				(type solid)
-			)
-			(layer "F.SilkS")
-			(uuid "c008fde8-db04-42c4-b6a3-198ef1dadd15")
-		)
-		(fp_line
 			(start 0.91 -0.39)
 			(end 0.91 0.39)
 			(stroke
@@ -27407,7 +27347,7 @@
 		)
 		(fp_poly
 			(pts
-				(xy -1.45 -1.51) (xy -1.69 -1.84) (xy -1.21 -1.84)
+				(xy -2.05 -0.95) (xy -2.38 -1.19) (xy -2.38 -0.71)
 			)
 			(stroke
 				(width 0.12)
@@ -30003,7 +29943,7 @@
 		)
 	)
 	(gr_text "SEL2"
-		(at 91.48 117.27 90)
+		(at 91.198 115.6 90)
 		(layer "F.SilkS")
 		(uuid "b32e3a10-7add-4804-97ca-ea0fb9413c60")
 		(effects
