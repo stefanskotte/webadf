@@ -55,7 +55,7 @@ beforeAll(async () => {
     dev('berror', { romState: state({ adapters: ['error'] }) }),
     dev('bfull', { romState: state({ free: 1000 }) }),
     dev('bseq'), dev('bq'), dev('bexp'), dev('bexp2'), dev('brs'), dev('bboot'), dev('bnob'), dev('bkind'),
-    dev('bonce'), dev('bonce2'), dev('bonceboot'), dev('bwait'), dev('bwaitgo'),
+    dev('bonce'), dev('bonce2'), dev('bonceboot'), dev('bwait'), dev('bwaitgo'), dev('bwaitexp'),
     // Adapter firmware (wifirom OTA): one staged, one up to date, a 32-bit pair with only B due.
     dev('bfwst', { romState: state({ adapterFw: ['0.2.0+ga'], adapterFwState: ['staged 0.2.1+gb'] }) }),
     dev('bfwcur', { romState: state({ adapterFw: ['0.2.1+gb'], adapterFwState: ['current'] }) }),
@@ -208,6 +208,21 @@ describe('createRomJob boot (Boot once)', () => {
     expect(await nextRomJob('bwait', 0, NOW, 'ffffffff')).toMatchObject({ seq: 1, kind: 'boot' });   // same-boot rule
     expect(await nextRomJob('bwait', 0, NOW, '12345678')).toMatchObject({ seq: 2, kind: 'arrange' });   // never a third
     expect(await nextRomJob('bwait', 0, NOW)).toMatchObject({ seq: 2, kind: 'arrange' });
+  });
+  it('a boot still marked waiting past the 5-minute expiry is expired, never sent again', async () => {
+    const { recordRomState } = await import('./board');
+    expect((await create('bwaitexp', 'boot', boot16)).ok).toBe(true);
+    expect(await nextRomJob('bwaitexp', 0, NOW, '0a1b2c3d')).toMatchObject({ seq: 1, kind: 'boot' });
+    await recordRomState('bwaitexp', state({ jobWait: { seq: 1, why: 'memory' } }) as never, NOW);
+    let [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bwaitexp'));
+    expect(row).toMatchObject({ state: 'sent', result: { waiting: true } });
+    // The board rebooted and polls again past the expiry: the waiting row goes no further.
+    const later = new Date(NOW.getTime() + ROM_JOB_EXPIRY_MS + 1000);
+    expect(await nextRomJob('bwaitexp', 0, later, 'ffffffff')).toBeNull();
+    [row] = await getDb().select().from(romJobs).where(eq(romJobs.deviceId, 'bwaitexp'));
+    expect(row.state).toBe('expired');
+    expect(row.result).toEqual({ sentBoot: '0a1b2c3d', waiting: true });   // never moved to the new boot
+    expect(await nextRomJob('bwaitexp', 0, later, '0a1b2c3d')).toBeNull();
   });
   it('a boot the board said it takes (jobGo) never goes out again to another boot', async () => {
     const { recordRomState } = await import('./board');
