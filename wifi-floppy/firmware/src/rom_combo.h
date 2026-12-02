@@ -68,7 +68,9 @@ void combo_pump(bool may_enable);
 // The ROM side's flash records: the adapter-update record (rom_host's, deferred to here) and romnet's on/off setting
 // (net_setting_service). CORE0 ONLY, from its loop, under core0's own store rule (drive_store_idle, as the DF1 record
 // and the board key; review 2026-12-02 LOW 5: core1 cannot know the drive stays idle between its check and the
-// lockout). Nothing to write: returns at once. False when a write failed (the caller waits before the next try).
-bool combo_flash_service(void);
+// lockout). At most ONE flash write per call (core0's one lockout per pass): the update record first, romnet's setting
+// on a later call. Returns true when it wrote (a lockout ran, so the pass's other writers wait); *ok false when that
+// write failed (the caller waits before the next try).
+bool combo_flash_service(bool *ok);
 
 #endif

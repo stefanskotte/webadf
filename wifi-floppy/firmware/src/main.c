@@ -6605,10 +6605,13 @@ int main(void) {
                                                  // motor_on=true only folds the third time in
                                                  swap_gate_last_activity(g_write_last_ms, g_wgate_last_ms, true, drive_motor_seen_ms),
                                                  g_up_holds);
-        bool drive_record_this_pass = false;   // one flash write per pass: the board key waits for the next
+        // One flash write (one lockout) per pass: every core0 writer below -- the DF1 record, the board key, the combined
+        // board's ROM-side records, quick boot's op -- is gated on flash_this_pass and sets it when it writes, so the
+        // ones after it wait for the next pass (review 2026-12-02 follow-up).
+        bool flash_this_pass = false;
         if (drive_store_should_write(drive_store_pending, store_empty, store_idle) &&
             (int32_t)(clock_ms() - drive_save_retry_at) >= 0) {
-            drive_record_this_pass = true;
+            flash_this_pass = true;
             if (drive_store_save(&drive_store_rec)) {
                 drive_store_pending = false;
                 wf_logf(WF_INFO, "df1: setting %lu stored", (unsigned long)drive_store_rec.version);
@@ -6622,8 +6625,13 @@ int main(void) {
 #if WF_PNET_L2
         // The board key made at this boot (plan ruling PF10): stored by the same rule whatever the DF1 setting, never
         // in the same pass as the DF1 record (key_store_should_write, host-tested). A failed save retries in 5 s.
-        if (board_key_backed && key_store_should_write(g_board_key.unsaved, drive_record_this_pass, store_empty, store_idle) &&
+        if (board_key_backed && key_store_should_write(g_board_key.unsaved, flash_this_pass, store_empty, store_idle) &&
             (int32_t)(clock_ms() - key_save_retry_at) >= 0) {
+#if WF_ROM_HOST
+            // (Only the combined board has a writer after this one besides quick boot. The floppy keeps its rule
+            // exactly -- its image unchanged -- see the note at qb_core0_step below.)
+            flash_this_pass = true;
+#endif
             if (key_store_save(g_board_key.raw)) { g_board_key.unsaved = false; wf_logf(WF_INFO, "up: board key stored"); }
             else { key_save_retry_at = clock_ms() + 5000u; wf_logf(WF_WARN, "up: storing the board key failed -- retry in 5 s"); }
         }
@@ -6636,9 +6644,12 @@ int main(void) {
         // of those writes pending (one flash write per pass), nor beside a quick boot store. A failed write waits 5 s.
         {
             static uint32_t combo_flash_retry_at;
-            if (store_idle && !drive_record_this_pass && !drive_store_pending && !(board_key_backed && g_board_key.unsaved) &&
-                !g_qbx.active && (int32_t)(clock_ms() - combo_flash_retry_at) >= 0 && !combo_flash_service())
-                combo_flash_retry_at = clock_ms() + 5000u;
+            bool ok = true;
+            if (store_idle && !flash_this_pass && !drive_store_pending && !(board_key_backed && g_board_key.unsaved) &&
+                !g_qbx.active && (int32_t)(clock_ms() - combo_flash_retry_at) >= 0 && combo_flash_service(&ok)) {
+                flash_this_pass = true;   // (core1 may start a quick boot job after the g_qbx.active read: it waits)
+                if (!ok) combo_flash_retry_at = clock_ms() + 5000u;
+            }
         }
 #endif
 
@@ -6647,7 +6658,9 @@ int main(void) {
         // read -- one op per pass, and not in a pass the DF1 record took. A slot core1 publishes after this is not
         // served until the pass is over (track_cache_check_swap), as for the stores above.
 #if DF1_CAPABLE
-        qb_core0_step(drive_record_this_pass);
+        // (The floppy-only build: the board key above does not set flash_this_pass, so a quick boot op may still follow
+        // a board key save in the same pass -- the rule as it was, kept so the image does not change.)
+        qb_core0_step(flash_this_pass);
 #else
         qb_core0_step(false);
 #endif

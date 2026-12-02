@@ -333,15 +333,16 @@ static void au_program(void *page) {
     flash_range_program(RC_AU_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
 }
 
-bool combo_flash_service(void) {
-    bool ok = true;
+bool combo_flash_service(bool *ok) {
+    *ok = true;
     const uint32_t gen = s_au_gen;
     if (gen != s_au_done) {
         __dmb();   // (the page as core1 filled it before moving gen)
-        ok = flash_safe_execute(au_program, s_au_page, 1000) == PICO_OK;
-        wf_logf(ok ? WF_INFO : WF_ERR, "adapter fw: record %s", ok ? "saved" : "NOT saved");
-        if (ok) s_au_done = gen;
+        *ok = flash_safe_execute(au_program, s_au_page, 1000) == PICO_OK;
+        wf_logf(*ok ? WF_INFO : WF_ERR, "adapter fw: record %s", *ok ? "saved" : "NOT saved");
+        if (*ok) s_au_done = gen;
+        return true;   // one write per pass: romnet's setting waits for the next
     }
-    net_setting_service();   // (`net on|off` to flash, if asked: nothing asks on this board yet -- no rom console)
-    return ok;
+    // (`net on|off` to flash, if asked: nothing asks on this board yet -- no rom console)
+    return net_setting_service();
 }

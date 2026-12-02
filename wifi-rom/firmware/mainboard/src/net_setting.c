@@ -22,7 +22,7 @@ bool net_setting_decode(const uint8_t in[NET_SETTING_BYTES], bool *on, int *port
 static uint8_t s_rec[NET_SETTING_BYTES];
 bool net_setting_on(int *port) { bool on = false; *port = 0; return net_setting_decode(s_rec, &on, port) && on; }
 void net_setting_want(bool on, int port) { net_setting_encode(on, port, s_rec); }
-void net_setting_service(void) {}
+bool net_setting_service(void) { return false; }
 #else
 #include "hardware/flash.h"
 #include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
@@ -66,15 +66,16 @@ static void program(void *page) {
     flash_range_program(NS_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
 }
 
-void net_setting_service(void) {
-    if (!s_owed) return;
+bool net_setting_service(void) {
+    if (!s_owed) return false;
     s_owed = false;
     int port;
     bool on = net_setting_on(&port);
-    if (on == s_want_on && (!on || port == s_want_port)) return;   // (already so: no write)
+    if (on == s_want_on && (!on || port == s_want_port)) return false;   // (already so: no write)
     static uint8_t page[FLASH_PAGE_SIZE];
     memset(page, 0xFF, sizeof page);
     net_setting_encode(s_want_on, s_want_port, page);
     if (flash_safe_execute(program, page, 1000) == PICO_OK) { s_on = s_want_on; s_port = s_want_port; }
+    return true;
 }
 #endif

@@ -19,4 +19,4 @@ bool net_setting_decode(const uint8_t in[NET_SETTING_BYTES], bool *on, int *port
 
 bool net_setting_on(int *port);          // the saved setting (off when none)
 void net_setting_want(bool on, int port);   // to be saved (core0's next service)
-void net_setting_service(void);          // core0: writes it if asked and different
+bool net_setting_service(void);          // core0: writes it if asked and different; true when it wrote (a lockout ran)
