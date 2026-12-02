@@ -827,7 +827,7 @@ static void start_fetch(link_ref_t want) {
 }
 
 // The automatic rescue (env->rescue_due): a powered adapter silent since its 5 V came, looked at over SWD (installed
-// only if its flash is blank), stepped as a job is. Then the adapters as they are now.
+// only if its flash holds no bootable install: adapter_rescue_needed), stepped as a job is. Then the adapters as they are now.
 static void start_rescue(int port) {
     wf_logf(WF_WARN, "adapter %c: powered and silent: a blank check over SWD (stepped)", 'A' + port);
     watch_abort();

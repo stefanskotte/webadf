@@ -116,8 +116,9 @@ static int erase_ranges(const rescue_run_t *s, range_t r[3]) {
     r[2] = (range_t){ADAPTER_SLOT_B, RP_FLASH_SECTOR, NULL, UINT32_MAX};          // slot B's first
     return 3;
 }
-// Slot A first, the table last: a cut before the table leaves no table (the boot ROM then boots flash 0 as
-// unpartitioned, which holds nothing: still blank, and the rescue runs again at the next power-on).
+// Slot A first, the table last: a cut before the table leaves the table's sector blank (erased first: erase_ranges),
+// which the blank check reads as needing the install (adapter_rescue_needed), so the rescue runs again at the next
+// power-on; a cut inside the table's own write leaves a table cut short, read the same way.
 static int program_ranges(const rescue_run_t *s, range_t r[2]) {
     r[0] = (range_t){ADAPTER_SLOT_A, s->img_len, s->img, s->tbyb_word};
     r[1] = (range_t){ADAPTER_PT_OFF, s->pt_len, s->pt, UINT32_MAX};
@@ -153,6 +154,13 @@ static void prepared(rescue_run_t *s) {
     enter(s, P_ERASE);
 }
 
+bool adapter_rescue_needed(bool t_any, bool t_start0, bool t_whole, bool a_image, bool b_image) {
+    if (!t_any) return true;                  // no table: never installed, or an install cut before its table
+    if (t_start0 && !t_whole) return true;    // a table cut short (its write cut)
+    if (t_start0) return !a_image && !b_image;   // a whole table: an image in a slot is a working install
+    return false;   // something else at flash 0 (an unpartitioned image, or unknown): never overwritten by itself
+}
+
 static void step_blank(rescue_run_t *s) {
     range_t r[3];
     const int n = blank_ranges(r);
@@ -161,17 +169,23 @@ static void step_blank(rescue_run_t *s) {
         if (rp_read(s->rp, RP_XIP_RAW + r[s->range].off + s->pos, w, 64)) { fail_why(s, "the flash read failed"); return; }
         for (int k = 0; k < 64; k++) {
             if (w[k] == 0xFFFFFFFFu) continue;
-            // something there: not blank
-            if (s->mode == RESCUE_BLANK) { s->blank = false; over(s, NULL); }
-            else over(s, RESCUE_ERR_NOT_BLANK);
-            return;
+            s->look[s->range].any = true;
+            if (w[k] == ADAPTER_BLOCK_START) {
+                if (s->pos == 0 && k == 0) s->look[s->range].start0 = true;
+                s->look[s->range].start = true;
+            } else if (w[k] == ADAPTER_BLOCK_END && s->look[s->range].start) {
+                s->look[s->range].end = true;
+            }
         }
         done += sizeof w;
         s->pos += sizeof w;
         if (s->pos >= r[s->range].len) { s->range++; s->pos = 0; }
     }
     if (s->range < n) return;
-    if (s->mode == RESCUE_BLANK) { s->blank = true; over(s, NULL); return; }
+    const bool needed = adapter_rescue_needed(s->look[0].any, s->look[0].start0, s->look[0].end,
+                                              s->look[1].start && s->look[1].end, s->look[2].start && s->look[2].end);
+    if (s->mode == RESCUE_BLANK) { s->blank = needed; over(s, NULL); return; }
+    if (!needed) { over(s, RESCUE_ERR_NOT_BLANK); return; }
     // AUTO: blank. The install, from the flash's setup again (as a rescue job does).
     s->installing = true;
     s->phase = P_REGS;

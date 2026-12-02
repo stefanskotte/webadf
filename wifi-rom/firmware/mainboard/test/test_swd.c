@@ -681,11 +681,110 @@ static void blank_check(void) {
     CHECK(adapter_rescue_blank(&r, &blank) == NULL && blank);
     free(c);
     c = chip_new();
-    c->flash[ADAPTER_SLOT_A + 4095] = 0x00;   // one byte of slot A's first sector: not blank
+    c->flash[ADAPTER_SLOT_A + 4095] = 0x00;   // slot A written, no table: an install cut before its table
     tgt_init(false, false);
     CHECK(rp_attach(&r, &IO, tick, now_ms, NULL) == SWD_OK);
-    CHECK(adapter_rescue_blank(&r, &blank) == NULL && !blank);
+    CHECK(adapter_rescue_blank(&r, &blank) == NULL && blank);
     CHECK(c->calls[2] == 0 && c->calls[3] == 0);   // a look erases and writes nothing
+    free(c);
+}
+
+// The verdict (review 2026-12-02 item 3): an install cut short reads as needing the install; a working one, or
+// anything at flash 0 that is not a table, never does.
+static bool step_all(rescue_run_t *s, uint32_t max_steps);
+static void table(chip_t *c, bool whole) {
+    wr32(c->flash, 0, ADAPTER_BLOCK_START);
+    wr32(c->flash, 4, 0x0000020Au);
+    if (whole) wr32(c->flash, 40, ADAPTER_BLOCK_END);
+}
+static void slot_image(chip_t *c, uint32_t slot) {
+    uint32_t tw;
+    uint8_t *img = make_image(4096, 0x1021, &tw);
+    memcpy(c->flash + slot, img, 4096);
+    free(img);
+}
+static bool looks_blank(chip_t *c) {
+    rp_t r;
+    bool blank = false;
+    tgt_init(false, false);
+    CHECK(rp_attach(&r, &IO, tick, now_ms, NULL) == SWD_OK);
+    CHECK(adapter_rescue_blank(&r, &blank) == NULL);
+    CHECK(c->calls[2] == 0 && c->calls[3] == 0);
+    return blank;
+}
+static void blank_check_reads_the_install(void) {
+    CHECK(adapter_rescue_needed(false, false, false, false, false));   // never installed
+    CHECK(adapter_rescue_needed(false, false, false, true, false));    // slot A in, no table: cut before the table
+    CHECK(adapter_rescue_needed(true, true, false, true, false));      // a table cut short
+    CHECK(adapter_rescue_needed(true, true, true, false, false));      // a table, no image in either slot
+    CHECK(!adapter_rescue_needed(true, true, true, true, false));      // a working install (slot A)
+    CHECK(!adapter_rescue_needed(true, true, true, false, true));      // ... or running from slot B
+    CHECK(!adapter_rescue_needed(true, false, false, false, false));   // an unpartitioned image, something unknown
+    chip_t *c = chip_new();
+    slot_image(c, ADAPTER_SLOT_A);
+    CHECK(looks_blank(c));                       // the install's first chunks in, cut before the table
+    free(c);
+    c = chip_new();
+    slot_image(c, ADAPTER_SLOT_A);
+    table(c, false);
+    CHECK(looks_blank(c));                       // cut inside the table's write
+    free(c);
+    c = chip_new();
+    table(c, true);
+    CHECK(looks_blank(c));                       // a table, both slots empty
+    free(c);
+    c = chip_new();
+    table(c, true);
+    slot_image(c, ADAPTER_SLOT_A);
+    CHECK(!looks_blank(c));                      // working
+    free(c);
+    c = chip_new();
+    table(c, true);
+    slot_image(c, ADAPTER_SLOT_B);
+    c->flash[ADAPTER_SLOT_A] = 0x00;             // slot A's update cut (the link's), B running
+    CHECK(!looks_blank(c));
+    free(c);
+    c = chip_new();
+    slot_image(c, 0);                            // an old unpartitioned install: its image at flash 0
+    CHECK(!looks_blank(c));
+    free(c);
+}
+
+// An install cut after its first slot-A chunk (a power cut mid-rescue), then the automatic rescue at the next power-on:
+// it finds the install cut short and installs it whole; once whole, the next look leaves it alone.
+static void auto_finishes_a_cut_install(void) {
+    uint32_t tw;
+    uint8_t *img = make_image(20000, 0x9021, &tw);
+    uint8_t pt[64];
+    memset(pt, 0x11, sizeof pt);
+    wr32(pt, 0, ADAPTER_BLOCK_START);
+    wr32(pt, 60, ADAPTER_BLOCK_END);
+    rp_t r;
+    rescue_run_t s;
+    chip_t *c = chip_new();
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, 20000, tw, pt, sizeof pt, NULL, NULL);
+    uint32_t wait;
+    for (int i = 0; i < 100000 && c->calls[3] < 1; i++) CHECK(!adapter_rescue_step(&s, &wait));
+    CHECK(c->calls[3] == 1);   // one program call made: slot A's first chunk
+    for (int i = 0; i < 4; i++) (void)adapter_rescue_step(&s, &wait);   // (and its call under way) -- then the power goes
+    CHECK(c->flash[0] == 0xFF);                  // no table yet
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_AUTO, img, 20000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000) && adapter_rescue_err(&s) == NULL);
+    CHECK(!memcmp(c->flash, pt, sizeof pt));
+    uint8_t *want = malloc(20000);
+    memcpy(want, img, 20000);
+    wr32(want, tw, rd32m(want, tw) & ~ADAPTER_TYPE_TBYB);
+    CHECK(!memcmp(c->flash + ADAPTER_SLOT_A, want, 20000));
+    const int programs = c->calls[3];
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_AUTO, img, 20000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000));
+    CHECK(adapter_rescue_err(&s) != NULL && !strcmp(adapter_rescue_err(&s), RESCUE_ERR_NOT_BLANK));
+    CHECK(c->calls[3] == programs);              // a working install: nothing written
+    free(want);
+    free(img);
     free(c);
 }
 
@@ -896,6 +995,8 @@ int main(void) {
     stepped_install_is_sliced_and_whole();
     a_stepped_rescue_cut_mid_erase_leaves_the_store();
     auto_installs_only_a_blank_adapter();
+    blank_check_reads_the_install();
+    auto_finishes_a_cut_install();
     a_bad_image_ends_before_the_wire();
     gate_only_for_a_silent_adapter_once_per_power_on();
     gate_never_for_an_adapter_that_answered();

@@ -11,10 +11,14 @@
  * When (the safety gates):
  *   - on demand only: the web's "Rescue adapter" (the ROM job `rescue {port}`), which the person asks for knowing the
  *     Amiga needs a reset after it; any adapter that is powered, blank or not;
- *   - by itself only for a BLANK adapter: its port's 5 V seen (VSENSE) and the adapter has not answered one HELLO since
- *     then for ADAPTER_RESCUE_SILENT_MS, once per power-on of that port; then over SWD, every byte of the flash's
- *     first sector, slot A's and slot B's first sectors reads 0xFF. Anything else written there: not touched (the
- *     adapter is reset, as it was silent anyway, and the look is not repeated until its power goes and comes back).
+ *   - by itself only for an adapter with no bootable install ("blank"): its port's 5 V seen (VSENSE) and the adapter
+ *     has not answered one HELLO since then for ADAPTER_RESCUE_SILENT_MS, once per power-on of that port; then over
+ *     SWD the flash's first sector (the table's), slot A's and slot B's first sectors are read (adapter_rescue_needed):
+ *     the table's sector all 0xFF (never installed, or an install cut short: the table is written last), or a table cut
+ *     short (its block's start marker at 0, no end marker), or a whole table with neither slot holding an image block:
+ *     installed. A whole table and a slot with an image (a working install), or anything else at flash 0 (an
+ *     unpartitioned image, something unknown): not touched (the adapter is reset, as it was silent anyway, and the look
+ *     is not repeated until its power goes and comes back).
  *   - never without the port's 5 V (an unpowered adapter must not be fed through its pins), never on a board without
  *     SWD wires to that port (the PIM726 trial has none).
  *
@@ -91,7 +95,12 @@ typedef struct {
     uint8_t range;                   // erase, program, verify, blank: which range
     uint32_t pos, loaded;            // the range's progress; program: how much of the chunk is in the page buffer
     bool installing;                 // INSTALL, or AUTO once the blank check passed: the writes are next
-    bool blank;                      // RESCUE_BLANK's answer
+    bool blank;                      // RESCUE_BLANK's answer: no bootable install (adapter_rescue_needed)
+    struct {                         // the blank check's look at each of its three sectors
+        bool any;                    // a byte other than 0xFF
+        bool start0;                 // the block start marker as the sector's first word
+        bool start, end;             // a block start marker anywhere; an end marker after it
+    } look[3];
     bool was_halted;
     bool over;
     const char *err;
@@ -119,9 +128,17 @@ const char *adapter_rescue_install(rp_t *r, const uint8_t *img, uint32_t img_len
                                    const uint8_t *pt, uint32_t pt_len, void (*progress)(void *ctx, int pct),
                                    void *ctx);
 
+// The RP2350's block markers (PICOBIN_BLOCK_MARKER_START/END): a partition table and an IMAGE_DEF are such blocks.
+#define ADAPTER_BLOCK_START 0xffffded3u
+#define ADAPTER_BLOCK_END   0xab123579u
+// The blank check's verdict from its look at the three sectors (pure; [0] the table's, [1] slot A's, [2] slot B's): true
+// when the adapter has no bootable install and may be installed by itself. The install writes slot A first and the
+// table last (adapter_rescue.c program_ranges), so a cut install leaves the table's sector blank or a table cut short.
+bool adapter_rescue_needed(bool t_any, bool t_start0, bool t_whole, bool a_image, bool b_image);
+
 // The blank check on an attached chip, stepped to its end: halts it, readies the flash, and reads the three first
-// sectors (the table's, slot A's, slot B's). *blank true when every byte is 0xFF. NULL when it could tell, else the
-// error.
+// sectors (the table's, slot A's, slot B's). *blank true when it holds no bootable install (adapter_rescue_needed).
+// NULL when it could tell, else the error.
 const char *adapter_rescue_blank(rp_t *r, bool *blank);
 
 // The automatic rescue's gate, per port (pure): fed every look at the port. True once: check this adapter now.
