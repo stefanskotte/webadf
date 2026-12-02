@@ -96,6 +96,11 @@ typedef struct {
     bool (*rescue_step)(void *ctx, const char **err, uint32_t *wait_ms);
     void (*rescue_cancel)(void *ctx);
     bool (*rescue_due)(void *ctx, int *port);
+    // The first whole look at the adapters (after rom_host_boot_hello, which only says HELLO): false (the main board, as
+    // on master) -- the first status takes it at once, waiting for it; true (the combined board, whose core1 carries the
+    // floppy's network side) -- taken in steps like every later look, and no status carries the `rom` object until it
+    // is whole (the web keeps the last one meanwhile; the look's end owes a status).
+    bool first_look_in_steps;
     void *ctx;
     // romnet's pump as the board runs it (the main board's console, the combined board's rom_combo.c): its link
     // counters, the router's NAT, whether a session is open, for the status's diag object (rom_report.h rom_diag_net_t:
@@ -118,7 +123,8 @@ void rom_host_init(const rom_host_env_t *env);
 // Right at boot, before the radio: HELLO every powered adapter until each has answered and is no longer on trial (at
 // most 5 s). An adapter that took a staged update at this power-on keeps it on its first HELLO answered (adapter
 // fw_slot.h). A port with no 5 V sense (link_power_unsensed) is asked for the whole 5 s unless it answers: it can't
-// tell "off" from "still booting". Also draws this boot's id (romBoot).
+// tell "off" from "still booting". Also draws this boot's id (romBoot). Only HELLOs: the first whole look (HELLO and
+// LIST of every port) comes after the radio (env->first_look_in_steps), so a slow adapter never holds the Wi-Fi up.
 void rom_host_boot_hello(void);
 
 // Between polls, before the status: a run's steps on the link (for ~10 ms: at least one; a page between a job's tries

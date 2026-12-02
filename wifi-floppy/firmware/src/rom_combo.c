@@ -505,6 +505,7 @@ void combo_init(const combo_board_t *b) {
     link_init();
     rom_host_env_t env;   // (copied by rom_host_init)
     memset(&env, 0, sizeof env);
+    env.first_look_in_steps = true;   // core1 is the floppy's network side: the first look never waits (item 18)
     s_rc.c = &s_client;
     s_rc.token = NULL;   // (combo_attach: no request is made before it)
     rom_host_rc_env(&env, &s_rc);

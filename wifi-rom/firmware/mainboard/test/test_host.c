@@ -92,9 +92,11 @@ link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) {
     return LINK_OK;
 }
 link_status_t link_hello(int port, link_hello_t *h) { return link_hello_ms(port, h, LINK_WAIT_LONG); }
+static int s_lists;   // LISTs asked
 link_status_t link_list_ms(int port, link_list_t *l, uint32_t ms) {
     (void)ms;
     if (port) return LINK_E_UNPOWERED;
+    s_lists++;
     s_exchanges++;
     s_clock += 1;
     memset(l, 0, sizeof *l);
@@ -298,7 +300,7 @@ static void loop_until_result(int max_passes, bool *result) {
     }
 }
 
-static void init_host(void) {
+static void init_host_steps(bool first_look_in_steps) {
     rom_host_env_t env;
     memset(&env, 0, sizeof env);
     env.part = part;
@@ -311,8 +313,29 @@ static void init_host(void) {
     env.rescue_step = rsc_step;
     env.rescue_cancel = rsc_cancel;
     env.rescue_due = rsc_due;
+    env.first_look_in_steps = first_look_in_steps;
     rom_host_init(&env);
     rom_host_boot_hello();
+}
+// Review 2026-12-02 item 18: the boot hello only says HELLO (no LIST: a slow adapter's look must not hold the Wi-Fi
+// up); the first whole look comes with the first status -- waited for on the main board, as on master.
+static void init_host(void) {
+    const int lists = s_lists;
+    init_host_steps(false);
+    CHECK(s_lists == lists);                       // no look at boot
+    CHECK(rom_host_status_json()[0] == '{');       // the first status takes it
+    CHECK(s_lists == lists + 1);
+}
+// ... and in steps on the combined board: no `rom` object until the look is whole, which owes a status.
+static void test_first_look_in_steps(void) {
+    const int lists = s_lists;
+    init_host_steps(true);
+    CHECK(s_lists == lists);
+    CHECK(rom_host_status_json()[0] == 0);         // nothing to say yet: left out of the status
+    CHECK(s_lists == lists);                       // and no waiting for it there
+    bool owe = false;
+    for (int i = 0; i < 20 && rom_host_status_json()[0] == 0; i++) owe |= rom_host_sleep(10);
+    CHECK(owe && rom_host_status_json()[0] == '{' && s_lists == lists + 1);
 }
 
 static void test_add_through_the_loop(void) {
@@ -642,6 +665,7 @@ int main(void) {
     test_page_through_the_loop();
     test_pages_while_a_job_waits();
     test_job_skip_quiets_the_ack();
+    test_first_look_in_steps();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }

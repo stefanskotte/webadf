@@ -133,6 +133,7 @@ void rom_host_init(const rom_host_env_t *env) {
     s_rom_json[0] = 0;
     s_rom_sent[0] = 0;
     s_rom_out[0] = 0;
+    s_scanned = false;
     static ROM_PSRAM_COMBO("rhrec") au_rec_t rec;   // (au_rec_decode clears it)
     const uint8_t *stored = s_env.rec_read ? s_env.rec_read(s_env.ctx) : NULL;
     bool have_rec = stored && au_rec_decode(stored, &rec);
@@ -471,7 +472,12 @@ static void diag_fill(rom_diag_t *d) {
 }
 
 const char *rom_host_status_json(void) {
-    if (!s_scanned) watch_sync(false);   // (rom_host_boot_hello looks first: only if it wasn't called)
+    if (!s_scanned) {
+        // The first look (rom_host_boot_hello takes none): waited for here on the main board, as on master; in steps on
+        // the combined board, the `rom` object left out of the status until it is whole (its end owes one).
+        if (!s_env.first_look_in_steps) watch_sync(false);
+        else return "";
+    }
     rom_rebuild();   // (no link calls: the states as they are now, a run's progress and romnet's switch among them)
     if (!s_rom_json[0]) return s_rom_json;
     // s_rom_json's closing brace, then ,"diag":{...}} (left out if it would not fit: the object as before).
@@ -1074,7 +1080,10 @@ void rom_host_boot_hello(void) {
         sleep_ms(100);
     }
     s_boot_id = get_rand_32();
-    watch_sync(false);   // the first look, whole (boot: before the radio; the first status reports it)
+    // The first whole look comes after the radio, as on master (review 2026-12-02 item 18: here, before the Wi-Fi, a
+    // slow adapter's LISTs held the join up 1-7 s): the first status takes it (rom_host_status_json), or, with
+    // first_look_in_steps, the watch takes it in steps, due at once.
+    s_watch_at = now_ms() - ROM_HOST_WATCH_MS;
 }
 
 // The console's (another core's) view of the watch's ports. s_board and s_port_miss are written by board_scan under
