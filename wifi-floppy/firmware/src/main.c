@@ -5653,6 +5653,13 @@ int main(void) {
                             g_layout_applied.panel == boot_panel) {
                             boot_layout = &g_layout_applied;
                             boot_rot = layout_rotation(rec.blob, rec.blob_len);
+#if WF_ROM_HOST
+                            // The pages setting (floppy / both / ROM) rides in the same blob: restored with it, as the
+                            // apply sets it (display_apply) -- the server sends a display version only when it moves,
+                            // so a reboot otherwise showed the floppy page until the next change (review 2026-12-02
+                            // item 10). Before core1 launches.
+                            g_display_pages = layout_pages(rec.blob, rec.blob_len);
+#endif
                         } else {
                             wf_logf(WF_WARN, "display: stored layout refused (%s) -- the panel's default",
                                     why[0] ? why : "panel mismatch");
