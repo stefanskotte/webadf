@@ -31,13 +31,15 @@ static uint64_t done_at;        // a deferred POLL's answer / a busy command's e
 static size_t busy_n;
 static int executed[256];       // commands handled, by command byte
 static int handled_seq;         // every handled command's ordinal (the answer carries it)
+static int held_seq;            // the deferred / busy command's ordinal
+static int last_ord[256];       // the ordinal of the last command handled, by command byte
 // The next command of this byte: deferred (RN_LINK_CMD) or slow, for this long.
 static int slow_cmd = -1;
 static uint64_t slow_us;
 static uint8_t mislabel;        // a faulty adapter: every answer under this command byte (0: off)
 static uint8_t corrupt_next;    // the next answer's command byte XORed with this (a bit error on the wire), once
 
-static void respond_to(uint8_t cmd) {
+static void respond_to(uint8_t cmd, int ord) {
     uint32_t len = 2 + 2;   // cmd, status, payload: [cmd again, ordinal]
     tx[0] = (uint8_t)len;
     tx[1] = 0;
@@ -45,7 +47,7 @@ static void respond_to(uint8_t cmd) {
     corrupt_next = 0;
     tx[3] = 0;
     tx[4] = cmd;
-    tx[5] = (uint8_t)handled_seq;
+    tx[5] = (uint8_t)ord;
     tx_len = 2 + len;
     tx_pos = 0;
     rx_n = 0;                 // arm_rx: a request that came in meanwhile is lost
@@ -57,7 +59,9 @@ static void handle(void) {
     uint8_t cmd = rx[0];
     executed[cmd]++;
     handled_seq++;
+    last_ord[cmd] = handled_seq;
     if (cmd == slow_cmd) {
+        held_seq = handled_seq;
         slow_cmd = -1;
         if (cmd == RN_LINK_CMD) deferred = true;   // ST_DEFER: link_poll stops looking until link_net_answer
         else busy = true;                          // the main loop inside handle()
@@ -65,14 +69,14 @@ static void handle(void) {
         busy_n = rx_n;
         return;
     }
-    respond_to(cmd);
+    respond_to(cmd, handled_seq);
 }
 
 static void adapter_poll(void) {
     if (deferred || busy) {
         if (fk_us < done_at) return;
         deferred = busy = false;
-        respond_to(rx[0]);   // (rx[0]: still the command that was handled; later bytes appended after it)
+        respond_to(rx[0], held_seq);   // (rx[0]: still the command that was handled; later bytes appended after it)
         return;
     }
     if (rx_n == 0 || !ncs) return;
@@ -108,10 +112,13 @@ static void reset_adapter(void) {
 }
 
 // ---- driving link_x_call as a step machine would: one call a pass, 1 ms between passes.
+static uint64_t max_step_us;    // the longest single link_x_call (a step machine's pass must stay short)
 static link_status_t run(link_x_t *x, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
                          uint32_t ready_ms) {
     for (int pass = 0; pass < 20000; pass++) {
+        uint64_t t = fk_us;
         link_status_t s = link_x_call(x, 0, req, n, out, max, got, ready_ms);
+        if (fk_us - t > max_step_us) max_step_us = fk_us - t;
         if (s != LINK_E_PENDING) return s;
         fk_tick(1000);
     }
@@ -151,7 +158,7 @@ static void test_plain(void) {
 static void test_late_answer(uint8_t stale_cmd, uint32_t stale_ready_ms, uint64_t late_us) {
     for (size_t k = 0; k < sizeof KINDS; k++) {
         uint8_t cmd = KINDS[k];
-        if (cmd == stale_cmd) continue;   // (same command byte: not told apart here; see the report)
+        int expect = 1 + (cmd == stale_cmd);   // (the abandoned one ran too, under the same byte)
         // The next request's moment after the timeout: a sweep up to past the late answer, and every microsecond
         // around its arrival.
         uint64_t window = late_us - (uint64_t)stale_ready_ms * 1000u, shifts[64];
@@ -174,12 +181,18 @@ static void test_late_answer(uint8_t stale_cmd, uint32_t stale_ready_ms, uint64_
             // Never the stale answer taken as this one's; the request done once at most. A request sent in the very
             // microsecond the adapter raised the stale answer is taken by the adapter as that answer's read (lost, as on
             // the bench): a timeout, never a success.
-            if (s == LINK_OK)
-                CHECK(got == 2 && out[0] == cmd && executed[cmd] == 1,
-                      "after a late 0x%02x, 0x%02x at +%llu us: answer 0x%02x, executed %d", stale_cmd, cmd,
-                      (unsigned long long)shift, out[0], executed[cmd]);
+            // Its own answer: the ordinal the adapter gave this request, not the abandoned one's (review round 2 item 2:
+            // the same command byte too).
+            if (s == LINK_OK && cmd == 0x01 && stale_cmd == 0x01)
+                // HELLO after HELLO: no resync by design (a HELLO is idempotent and is itself the resync): a late HELLO
+                // answer may stand for the new one.
+                CHECK(got == 2 && out[0] == cmd, "HELLO after a late HELLO: answer 0x%02x", out[0]);
+            else if (s == LINK_OK)
+                CHECK(got == 2 && out[0] == cmd && executed[cmd] == expect && out[1] == (uint8_t)last_ord[cmd],
+                      "after a late 0x%02x, 0x%02x at +%llu us: answer 0x%02x #%u (own #%d), executed %d", stale_cmd,
+                      cmd, (unsigned long long)shift, out[0], out[1], last_ord[cmd], executed[cmd]);
             else
-                CHECK(s == LINK_E_TIMEOUT && executed[cmd] == 0,
+                CHECK(s == LINK_E_TIMEOUT && executed[cmd] == expect - 1,
                       "after a late 0x%02x, 0x%02x at +%llu us: %s, executed %d", stale_cmd, cmd,
                       (unsigned long long)shift, link_status_str(s), executed[cmd]);
             // And the port works after it.
@@ -284,6 +297,68 @@ static void test_stale_net_resent_once(void) {
     }
 }
 
+// Review round 2 item 2 on the blocking calls: a DELETE (and a WRITE_END, and a NET POLL) timed out, then the same
+// command again while the adapter still holds the first: the second's answer is its own (its ordinal), never the
+// first's late one.
+static void test_same_byte_blocking(void) {
+    static const uint8_t CMDS[] = {0x05, 0x12, RN_LINK_CMD, 0x07};
+    for (size_t k = 0; k < sizeof CMDS; k++) {
+        reset_adapter();
+        uint8_t req[8], out[16];
+        size_t n = make_req(CMDS[k], req), got = 0;
+        slow_cmd = CMDS[k];
+        slow_us = 500000;
+        link_status_t s = link_call_ms(0, req, n, out, sizeof out, &got, 100);
+        CHECK(s == LINK_E_TIMEOUT, "blocking 0x%02x: %s, wanted a timeout", CMDS[k], link_status_str(s));
+        memset(out, 0xee, sizeof out);
+        s = link_call_ms(0, req, n, out, sizeof out, &got, 2000);
+        CHECK(s == LINK_OK && out[0] == CMDS[k] && executed[CMDS[k]] == 2 && out[1] == (uint8_t)last_ord[CMDS[k]],
+              "blocking 0x%02x again: %s, answer #%u (own #%d), executed %d", CMDS[k], link_status_str(s), out[1],
+              last_ord[CMDS[k]], executed[CMDS[k]]);
+        // And with no abandoned exchange, no resync: one HELLO-free exchange.
+        int hellos = executed[0x01];
+        s = link_call_ms(0, req, n, out, sizeof out, &got, 200);
+        CHECK(s == LINK_OK && executed[0x01] == hellos, "blocking 0x%02x clean: %s, %d HELLOs", CMDS[k],
+              link_status_str(s), executed[0x01] - hellos);
+    }
+}
+
+// The resync HELLO itself lost (sent in the very microsecond the late answer was raised: taken as its read, the late
+// answer gone with it): another HELLO after LINK_X_RESYNC_MS, then the request, run once, its own answer.
+static void test_resync_hello_lost(void) {
+    reset_adapter();
+    link_x_t xs = {0}, x = {0};
+    uint8_t req[8], out[16];
+    size_t n = make_req(0x05, req), got = 0;
+    slow_cmd = 0x05;
+    slow_us = 500000;
+    assert(run(&xs, req, n, out, sizeof out, &got, 100) == LINK_E_TIMEOUT);
+    // The adapter answers and that answer is lost to a HELLO clocked in over it, as on the bench: READY drops, nothing
+    // owed, but the main board can't know.
+    fk_tick(500000);
+    adapter_poll();
+    rx_n = 1; rx[0] = 0x01; adapter_poll();   // (any bytes while responding: the read; idle)
+    CHECK(!ready && !responding, "fake: the late answer not taken as read");
+    int hellos = executed[0x01];
+    link_status_t s = run(&x, req, n, out, sizeof out, &got, 2000);
+    CHECK(s == LINK_OK && out[0] == 0x05 && executed[0x05] == 2 && out[1] == (uint8_t)last_ord[0x05],
+          "DELETE after a lost late answer: %s, answer #%u (own #%d), executed %d", link_status_str(s), out[1],
+          last_ord[0x05], executed[0x05]);
+    CHECK(executed[0x01] == hellos + 1, "resync HELLOs: %d, wanted 1", executed[0x01] - hellos);
+    // A port never sure (the adapter dead after the abandoned request): the request times out within its own time,
+    // never sent.
+    reset_adapter();
+    link_x_t xa = {0}, xb = {0};
+    slow_cmd = 0x05;
+    slow_us = 100000000;   // never answers in this test
+    assert(run(&xa, req, n, out, sizeof out, &got, 100) == LINK_E_TIMEOUT);
+    uint64_t t = fk_us;
+    s = run(&xb, req, n, out, sizeof out, &got, 1000);
+    CHECK(s == LINK_E_TIMEOUT && executed[0x05] == 1, "never sure: %s, executed %d", link_status_str(s), executed[0x05]);
+    CHECK(fk_us - t <= (uint64_t)LINK_X_SEND_MS * 1000u + 400000u, "never sure: took %llu us",
+          (unsigned long long)(fk_us - t));
+}
+
 int main(void) {
     link_set_board(&LINK_BOARD_MAINBOARD);
     link_init();
@@ -295,6 +370,10 @@ int main(void) {
     test_resends_bounded();
     test_garbled_not_resent();
     test_stale_net_resent_once();
+    test_same_byte_blocking();
+    test_resync_hello_lost();
+    printf("  longest link_x_call step: %llu us\n", (unsigned long long)max_step_us);
+    CHECK(max_step_us < 10000, "a link_x_call step took %llu us", (unsigned long long)max_step_us);
     if (fails) { printf("test_link_x: %d FAILED\n", fails); return 1; }
     printf("test_link_x: all %d checks passed\n", checks);
     return 0;

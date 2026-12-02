@@ -163,11 +163,17 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
 // LINK_E_PROTOCOL), never reported as done. Any other byte is a garbled answer (frames carry no check) to a request that
 // may have run: LINK_E_PROTOCOL at once, as the blocking calls answer it, never sent again.
 #define LINK_X_RESENDS 3u
+// After an exchange given up on (timed out or cancelled once sent), the port is unsure until an answer is read on it:
+// before any request but a HELLO, a HELLO goes first (again every LINK_X_RESYNC_MS while unanswered, within the request's
+// own time) and its answer, whichever request's it is, proves the adapter owes nothing: a late answer to the abandoned
+// request is never taken as the next one's, even under the same command byte (a DELETE after a DELETE that timed out).
+#define LINK_X_RESYNC_MS 300u
 typedef struct {
     uint8_t state;      // 0 idle, 1 not sent yet (tried since t0), 2 sent: its answer due by due
     int8_t port;
     uint8_t cmd;        // the request's command byte (req[0]), checked against the answer's
     uint8_t resends;    // sent again after a stale answer (LINK_X_RESENDS at most)
+    uint8_t resync;     // the frame in flight is the resync HELLO (LINK_X_RESYNC_MS), not the request
     uint32_t t0, due;   // time_us_32
 } link_x_t;
 link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,

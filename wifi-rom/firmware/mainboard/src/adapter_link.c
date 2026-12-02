@@ -239,10 +239,16 @@ static bool wait_ready(const link_port_pins_t *q, bool level, uint32_t ms) {
 // answering late) holds READY high until it is read: read it now, so the adapter starts over (link.c idle()).
 // The blocking calls wait here for READY to drop (200 ms at most); the non-blocking ones note it (s_drop) and look at the
 // port's next request.
-// The command byte of the last request given up on per port (0: none; no command is 0x00): an exchange that timed out
-// or was cancelled after its request went out. The adapter may still answer it (late); any answer read on the port
-// clears it (the adapter holds at most one request: once an answer is read it owes none).
+// The command byte of a request given up on per port (0: none; no command is 0x00): an exchange that timed out or was
+// cancelled after its request went out. The adapter may still answer it (late); any answer read on the port clears it
+// (the adapter holds at most one request: once an answer is read it owes none). Only the first is kept until then: a
+// request sent while the adapter still holds one is dropped by it, so the one it may still answer is the first.
+// While it is set the port is unsure: before any request but a HELLO, a HELLO resync (resync_locked, x_send) whose
+// answer, whichever request it belongs to, proves the adapter owes nothing more, so a late answer to the abandoned
+// request is never taken as the next request's own, even under the same command byte (review 2026-12-02 round 2 item 2).
 static volatile uint8_t s_abandoned[LINK_PORTS];
+static void abandon(int port, uint8_t cmd) { if (!s_abandoned[port]) s_abandoned[port] = cmd; }
+#define HELLO_CMD 0x01
 static bool s_drop[LINK_PORTS];         // an answer was read, READY not yet seen low: no request until it is ...
 static uint32_t s_drop_due[LINK_PORTS]; // ... or until this time (time_us_32), when a READY still high is a stale answer
 #define DROP_US 200000u
@@ -261,6 +267,23 @@ static void drain_stale_port(int port, const link_port_pins_t *q, spi_inst_t *sp
     s_abandoned[port] = 0;
     if (wait) { wait_ready(q, false, 200); s_drop[port] = false; }
     else read_dropped(port, q);
+}
+
+// The blocking calls' resync (s_abandoned): a HELLO, again every LINK_X_RESYNC_MS (one lost to the adapter, which
+// drops a request while it holds the abandoned one, or takes it as the read of an answer it raised that instant), until
+// an answer comes, whichever request's: then the adapter owes nothing. LINK_E_TIMEOUT after ready_ms.
+static link_status_t resync_locked(int port, const link_port_pins_t *q, spi_inst_t *spi, uint32_t ready_ms) {
+    const uint8_t hello = HELLO_CMD;
+    absolute_time_t end = make_timeout_time_ms(ready_ms);
+    for (;;) {
+        gpio_put(q->ncs, 0);
+        spi_write_blocking(spi, &hello, 1);
+        gpio_put(q->ncs, 1);
+        if (wait_ready(q, true, LINK_X_RESYNC_MS)) break;
+        if (time_reached(end)) return LINK_E_TIMEOUT;
+    }
+    drain_stale_port(port, q, spi, true);   // (clears s_abandoned)
+    return LINK_OK;
 }
 
 // ready_ms bounds each wait for READY: LINK_WAIT_LONG for a command that may erase or CRC flash, less for a quick
@@ -282,11 +305,15 @@ static link_status_t exchange_locked(int port, const uint8_t *req, size_t n, uin
     if (gpio_get(q->ready)) drain_stale_port(port, q, spi, true);
     // Still busy with the last one (a restart).
     if (!wait_ready(q, false, ready_ms < 3000 ? ready_ms : 3000)) return LINK_E_TIMEOUT;
+    if (s_abandoned[port] && req[0] != HELLO_CMD) {
+        link_status_t r = resync_locked(port, q, spi, ready_ms);
+        if (r != LINK_OK) return r;
+    }
     gpio_put(q->ncs, 0);
     spi_write_blocking(spi, req, n);
     gpio_put(q->ncs, 1);
     if (!wait_ready(q, true, ready_ms)) {   // erases and CRCs over flash take a while
-        s_abandoned[port] = req[0];
+        abandon(port, req[0]);
         return LINK_E_TIMEOUT;
     }
     gpio_put(q->ncs, 0);
@@ -424,12 +451,20 @@ static link_status_t x_send(link_x_t *x, int port, const uint8_t *req, size_t n,
     uint32_t want = lc_sck(&s_clock[port]);
     if (want != s_sck_now[port]) { spi_set_baudrate(spi, want); s_sck_now[port] = want; }
     if (gpio_get(q->ready)) { drain_stale_port(port, q, spi, false); goto out; }   // an answer nobody read: dropped first
+    // The port unsure (s_abandoned): a HELLO resync goes first, its answer (any) proving the adapter owes nothing; the
+    // request itself at the next call after it. Each HELLO waits LINK_X_RESYNC_MS at most, then another (x_await).
+    static const uint8_t hello = HELLO_CMD;
+    bool resync = s_abandoned[port] && req[0] != HELLO_CMD;
+    if (resync) { req = &hello; n = 1; }
     gpio_put(q->ncs, 0);
     spi_write_blocking(spi, req, n);
     gpio_put(q->ncs, 1);
     x->state = 2;
     x->cmd = req[0];
-    x->due = time_us_32() + (ready_ms > 4000000u ? 4000000u : ready_ms) * 1000u;
+    x->resync = resync;
+    uint32_t ms = ready_ms > 4000000u ? 4000000u : ready_ms;
+    if (resync && ms > LINK_X_RESYNC_MS) ms = LINK_X_RESYNC_MS;
+    x->due = time_us_32() + ms * 1000u;
     s_fly_due[port] = x->due;
     s_fly_core[port] = (int8_t)get_core_num();
     s_fly[port] = x;
@@ -456,14 +491,17 @@ static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got,
     const int port = x->port;
     const link_port_pins_t *q = pins(port);
     if (s_fly[port] != x) {   // (let go as stale: its owner never came back in time)
-        s_abandoned[port] = x->cmd;
+        abandon(port, x->cmd);
         return x_end(x, LINK_E_TIMEOUT);
     }
     uint32_t t0 = time_us_32();
     while (!gpio_get(q->ready)) {
         if (us_passed(x->due)) {
             if (s_fly[port] == x) s_fly[port] = NULL;   // (a late answer is a stale one: the next request drops it)
-            s_abandoned[port] = x->cmd;
+            abandon(port, x->cmd);
+            // A resync HELLO unanswered (the adapter still busy, or it dropped the HELLO): another, within the request's
+            // own time (link_x_call).
+            if (x->resync) { x->resync = 0; x->state = 1; return LINK_E_PENDING; }
             return x_end(x, LINK_E_TIMEOUT);
         }
         if (time_us_32() - t0 >= spin_us) return LINK_E_PENDING;
@@ -481,6 +519,12 @@ static link_status_t x_await(link_x_t *x, uint8_t *out, size_t max, size_t *got,
     read_dropped(port, q);
     uint8_t abandoned = s_abandoned[port];
     s_abandoned[port] = 0;   // (an answer read: the adapter owes none now)
+    if (x->resync) {   // the resync's answer, whichever request's: the port sure again, the request out at the next call
+        x->resync = 0;
+        x->state = 1;
+        link_unlock();
+        return LINK_E_PENDING;
+    }
     link_status_t s = LINK_OK;
     if (fits && resp[2] != x->cmd) {
         // Another command byte. A stale answer (adapter_link.h LINK_X_RESENDS) only under a command the adapter can
@@ -514,13 +558,12 @@ link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, u
     if (x->state == 2) return x_await(x, out, max, got, 0);
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) { x->state = 0; return LINK_E_ARGS; }
-    if (x->state == 0) { x->state = 1; x->port = (int8_t)port; x->t0 = time_us_32(); x->resends = 0; }
+    if (x->state == 0) { x->state = 1; x->port = (int8_t)port; x->t0 = time_us_32(); x->resends = 0; x->resync = 0; }
+    uint32_t wait = ready_ms > LINK_X_SEND_MS ? ready_ms : LINK_X_SEND_MS;
+    // (the port never came free, or never came sure: its resync HELLOs unanswered)
+    if (time_us_32() - x->t0 >= wait * 1000u) return x_end(x, LINK_E_TIMEOUT);
     link_status_t s = x_send(x, port, req, n, ready_ms);
-    if (s == LINK_E_PENDING) {
-        uint32_t wait = ready_ms > LINK_X_SEND_MS ? ready_ms : LINK_X_SEND_MS;
-        if (time_us_32() - x->t0 >= wait * 1000u) return x_end(x, LINK_E_TIMEOUT);   // the port never came free
-        return LINK_E_PENDING;
-    }
+    if (s == LINK_E_PENDING) return LINK_E_PENDING;
     if (s != LINK_OK) return x_end(x, s);
     return x_await(x, out, max, got, LINK_X_SPIN_US);
 }
@@ -530,7 +573,7 @@ void link_x_cancel(link_x_t *x) {
         // (a word store: the other core only ever moves s_fly[port] from another owner, never from this one)
         bool locked = lock_ms(0, false);
         if (s_fly[x->port] == x) s_fly[x->port] = ORPHAN;
-        s_abandoned[x->port] = x->cmd;
+        abandon(x->port, x->cmd);
         if (locked) link_unlock();
     }
     x->state = 0;
