@@ -182,6 +182,9 @@ export interface PollTick {
   romJobVersion: number;
   /** The quick boot cursor (spec 2026-12-01): compared against the board's ?qbAck=. */
   quickBootVersion: number;
+  /** romnet from the web app (2026-12-02, src/lib/rom/net.ts): the cursor, against the board's ?romNetAck=, and the switch. */
+  romNetVersion: number;
+  romNet: boolean;
   /** The Amiga's last address (R17): sent as xfer.ip. */
   netAmigaIpLast: string | null;
   /** The other board on the same Amiga (amiga-link.ts), or null. */
@@ -218,6 +221,8 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
       wifiSeq: devices.wifiSeq,
       romJobVersion: devices.romJobVersion,
       quickBootVersion: devices.quickBootVersion,
+      romNetVersion: devices.romNetVersion,
+      romNet: devices.romNet,
       origDriveVersion: devices.origDriveVersion,
       origDrive: devices.origDrive,
       netAmigaIpLast: devices.netAmigaIpLast,

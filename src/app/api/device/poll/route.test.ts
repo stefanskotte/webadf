@@ -78,7 +78,7 @@ const get = (qs = '') => new Request(`http://test/api/device/poll${qs}`);
 const baseTick = (over: Partial<PollTick> = {}): PollTick => ({
   version: 1, instructionVersion: 0, instructionAck: 0, nfcWriteSeq: 0, displayVersion: 0, secondDriveVersion: 0, secondDrive: 'off',
   secondDriveReported: null, secondDriveAppliedVersion: null, netNextSentVersion: null,
-  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, quickBootVersion: 0, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, sameAmigaAs: null, ...over,
+  df1Version: 0, sendVersion: 0, reqVersion: 0, wifiSeq: 0, romJobVersion: 0, quickBootVersion: 0, romNetVersion: 0, romNet: false, origDriveVersion: 0, origDrive: 'auto', df1Sha256: null, netDriverSeenAt: null, netAmigaIpLast: null, sameAmigaAs: null, ...over,
 });
 
 beforeEach(() => {
@@ -1119,6 +1119,51 @@ describe('GET /api/device/poll -- quick boot', () => {
       const p = GET(get('?since=1&qb=0&qbAck=3'));
       await vi.advanceTimersByTimeAsync(26_000);
       expect((await p).status).toBe(204);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// romnet from the web app (2026-12-02, src/lib/rom/net.ts): ?romNetAck= and the `romNet` body object.
+describe('GET /api/device/poll -- romnet switch', () => {
+  it('wakes when rom_net_version differs from romNetAck and carries romNet', async () => {
+    readPollTick.mockResolvedValue(baseTick({ romNetVersion: 4, romNet: true }));
+    const { GET } = await import('./route');
+    const res = await GET(get('?since=1&romAck=0&romNetAck=3'));
+    expect(res.status).toBe(200);
+    expect((await res.json()).romNet).toEqual({ seq: 4, on: true });
+  });
+  it('wakes a re-paired board whose ack is ABOVE the version, and sends seq 0 (its ack is reset, the switch kept)', async () => {
+    readPollTick.mockResolvedValue(baseTick({ romNetVersion: 0, romNet: false }));
+    const { GET } = await import('./route');
+    const body = await (await GET(get('?since=1&romNetAck=9'))).json();
+    expect(body.romNet).toEqual({ seq: 0, on: false });
+  });
+  it('rides every body to a board that sent romNetAck, even when something else woke it', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2, romNetVersion: 5, romNet: false }));
+    const { GET } = await import('./route');
+    const body = await (await GET(get('?since=1&romNetAck=5'))).json();
+    expect(body.romNet).toEqual({ seq: 5, on: false });
+  });
+  it('never sends romNet to a board without romNetAck', async () => {
+    readPollTick.mockResolvedValue(baseTick({ version: 2, romNetVersion: 5, romNet: true }));
+    const { GET } = await import('./route');
+    const body = await (await GET(get('?since=1&romAck=0'))).json();
+    expect(body.romNet).toBeUndefined();
+  });
+  it('does not wake when romNetAck matches; a malformed one never wakes either', async () => {
+    vi.useFakeTimers();
+    try {
+      readPollTick.mockResolvedValue(baseTick({ romNetVersion: 3, romNet: true }));
+      const { GET } = await import('./route');
+      const p = GET(get('?since=1&romNetAck=3'));
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect((await p).status).toBe(204);
+      readPollTick.mockResolvedValue(baseTick({ romNetVersion: 0 }));
+      const q = GET(get('?since=1&romNetAck=3x'));
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect((await q).status).toBe(204);
     } finally {
       vi.useRealTimers();
     }

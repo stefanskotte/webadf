@@ -209,6 +209,14 @@ export async function GET(request: Request) {
   // first) goes out again to the same boot, never to a rebooted board (nextRomJob). Anything else reads as none.
   const romBootRaw = new URL(request.url).searchParams.get('romBoot');
   const romBoot = romBootRaw !== null && ROM_BOOT_RE.test(romBootRaw) ? romBootRaw : null;
+  // romNetAck (romnet from the web app, 2026-12-02, src/lib/rom/net.ts): the switch's seq the board holds. ABSENT means a
+  // board that cannot take it -- never woken for it, never sent `romNet`. Parsed like romAck.
+  const romNetAckRaw = new URL(request.url).searchParams.get('romNetAck');
+  const romNetAck = romNetAckRaw === null
+    ? null
+    : /^\d+$/.test(romNetAckRaw) && Number.isSafeInteger(Number(romNetAckRaw))
+      ? Number(romNetAckRaw)
+      : 0;
   // The job-queue version this request has already looked at (undefined: not yet). A job is looked for on the first
   // tick and again whenever the version moves, so the hold wakes when one is created and never loops on none.
   let romSeen: number | undefined;
@@ -276,6 +284,8 @@ export async function GET(request: Request) {
     // INEQUALITY, as above: the board fetches GET /api/device/wifi when wifi.v moves past what it handled.
     const wifiMoved = wifiAck !== null && tick.wifiSeq !== wifiAck;
     const qbMoved = qbAck !== null && tick.quickBootVersion !== qbAck;
+    // INEQUALITY, the displayAck rule: a re-paired board's higher ack is reset by the body that carries romNet (seq 0).
+    const romNetMoved = romNetAck !== null && tick.romNetVersion !== romNetAck;
 
     // Network mode (spec 2026-10-12 §2, pre-flight I2): the driver disk goes out as `next` only once the
     // board has REPORTED running Network for the current setting -- never on the choice alone, which would
@@ -304,7 +314,7 @@ export async function GET(request: Request) {
     // device echoes it back as mountedVersion and the server reads that for an
     // upload's not_mounted/behind verdict (HANDOFF 4g), so bumping it could
     // strand an Amiga write that was mid-session. See spec 4.2.
-    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || qbMoved || romJob !== null) {
+    if (version > clampedFrom || clampedFrom !== from || firmwareMoved || nfcMoved || displayMoved || driveMoved || netNextMoved || df1Moved || xferMoved || reqMoved || wifiMoved || origMoved || qbMoved || romNetMoved || romJob !== null) {
       const state = await readDesired(device.deviceId);
       if (!state) return notFound();
       // Multi-disk spec §3.3 / plan R1: the disk the board should preload.
@@ -412,6 +422,9 @@ export async function GET(request: Request) {
           ...(wifiAck !== null ? { wifi: { v: tick.wifiSeq } } : {}),
           // Quick boot (spec 2026-12-01): {version, sha256 | null, diskId, title, label}, title and label bounded.
           ...(quickBoot ? { quickBoot } : {}),
+          // romnet from the web app: inline, on every body to a board that sent romNetAck (the board acts on a seq
+          // other than its ack; seq 0: never chosen here, the board keeps its own and resets its ack).
+          ...(romNetAck !== null ? { romNet: { seq: tick.romNetVersion, on: tick.romNet } } : {}),
           // The job a ROM board should do next (one at a time); the key is absent when none waits.
           ...(romJob ? { romJob: buildRomJob(romJob) } : {}),
           ...(nfc

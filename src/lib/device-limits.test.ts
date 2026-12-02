@@ -184,6 +184,8 @@ describe('the firmware bounds the server respects', () => {
     expect(update.version.length).toBe(64);
     const body = JSON.stringify({
       version: 4294967295, desired: null, instructionVersion: 4294967295,
+      // romnet from the web app (2026-12-02): on every body to a board that sends romNetAck
+      romNet: { seq: 4294967295, on: false },
       romJob: buildRomJob({ seq: 4294967295, kind: 'menu', args }), update,
     });
     const bodyBytes = Buffer.byteLength(body, 'utf8');

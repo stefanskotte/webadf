@@ -281,6 +281,49 @@ export const HELP_TOPICS = {
     ),
   },
 
+  // romnet from the web app and the ROM link details (2026-12-02). Sources: rom-net-setting.tsx + src/lib/rom/net.ts
+  // (On | Off, ROM_NET_HINT, romNetStatus words, shown only when the board reports the switch, applied at once, the
+  // console's `rom net on|off` still works on the main board and stands until the next save here); wifi-rom mainboard
+  // net_setting.h (the seq kept with the switch; a combined board starts on); rom-link-details.tsx + link-details.ts
+  // (per port: power, hello / list, missed in a row, link clock fast / slow / fell back, bus reads / late / switches,
+  // adapter firmware and update; romnet: link, frames, NAT); rom_report.h rom_diag_t (sent with each status, at least
+  // once a minute).
+  romnet: {
+    title: 'romnet, ROM link details and the ROM page',
+    short:
+      'romnet gives the Amiga a network through the ROM adapter and this board\u2019s Wi-Fi. Switch it on or off in Board settings, where ROM link details also shows how the adapters are doing.',
+    body: (
+      <>
+        <p>
+          <strong>romnet.</strong> With romnet <em>On</em>, the Amiga&apos;s romnet.device reaches your network through
+          the ROM adapter: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, and Transfer can use it. Switch it in{' '}
+          <em>Board settings</em> › <em>romnet</em> and <em>Save to board</em>; the board switches at once, no restart.
+          The line under it says what the board does now: <em>On: the Amiga is on the network</em>, <em>On, waiting for
+          adapter A to answer</em>, or <em>Off</em>, with <em>Waiting for the board</em> until it has taken your change.
+        </p>
+        <p>
+          A board that holds a floppy drive and the ROM host starts with romnet on. On a ROM board the USB console&apos;s{' '}
+          <em>rom net on</em> and <em>rom net off</em> still work, and stand until you save here again.
+        </p>
+        <p>
+          <strong>ROM link details</strong>, folded at the foot of <em>Board settings</em>, shows each adapter port as the
+          board last reported it: power, whether it answered, answers missed in a row, the link speed (fast, slow, or fell
+          back after errors), the Amiga&apos;s ROM reads, the adapter&apos;s firmware, then romnet&apos;s frames and
+          connections. It updates at least once a minute while the board is online.
+        </p>
+        <p>
+          <strong>The ROM page.</strong> On a board that is both a floppy and a ROM board, the display editor&apos;s{' '}
+          <em>Pages</em> shows the floppy page, the ROM page, or both taking turns (8 s and 4 s). The ROM page lists the
+          Kickstart each adapter serves, the boot menu&apos;s default, the link speed and romnet.
+        </p>
+        <GoodToKnow items={[
+          'romnet needs adapter firmware with romnet; an older adapter leaves it waiting.',
+          'The switch appears once the board runs firmware that reports it.',
+        ]} />
+      </>
+    ),
+  },
+
   // Sources: rom-board-card.tsx (Show boot menu, Name on the Amiga… dialog, Hide/Show in the Amiga's menu, the
   // default can't be hidden, Start-up key… dialog and the row's F-key tag), rom-menu-setting.tsx + menu-config.ts (Title,
   // countdown choices 0/5/10/15/30/60 s, MENU_STARTUP_CHOICES bit set, start-up keys F1-F10 unique per board, saved only
@@ -679,7 +722,7 @@ export const HELP_TOPICS = {
         <p>
           Pick the <em>Panel</em> (128×32 or 128×64) and drag elements into place, shown or hidden, at 1× or 2×.{' '}
           <em>Preview as</em> shows other situations. <em>Rotation</em> 180° turns every screen for a board mounted
-          upside down; the preview and the card&rsquo;s screen stay upright.
+          upside down; previews stay upright.
         </p>
         <p>
           The <em>Track</em> counter reads cylinder, a side arrow, then the last cylinder, as{' '}
@@ -697,8 +740,8 @@ export const HELP_TOPICS = {
           <em>Reset to default</em> restores the standard layout and keeps the rotation.
         </p>
         <p>
-          Your layout is used while a disk runs; other screens use the standard layout for your panel size, with your
-          status choice.
+          Your layout is used while a disk runs; other screens use the standard layout, with your status choice. A
+          board with ROM adapters adds <em>Pages</em> (<a className="underline" href="/help#romnet">romnet</a>).
         </p>
         <GoodToKnow items={[
           'Display layouts need board firmware 1.7.1 or newer; the NFC icon 1.10.0; the status icon 1.15.0; rotation 1.17.0; the side arrow 1.18.0.',
@@ -1215,7 +1258,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'next-disk', 'nfc', 'write-protect'] },
-  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },
