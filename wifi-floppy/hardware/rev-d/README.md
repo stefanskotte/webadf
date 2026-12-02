@@ -329,9 +329,30 @@ series resistors D+ 16.39 -> 16.74, D- 16.74 -> 16.93 mm, skew 0.35 -> **0.19** 
 
 - **Floppy bus, U1 west to U2 and Q1-Q6** (MTR, DIR, STEP, WDATA, WGATE, SIDE, SEL0, SEL1, RDATA, RDY, WPROT, TRK0, INDEX,
   CHNG and the J1/J5 *_B lines): still rev C's autorouted copper, with the remaining 0.112 mm necks (MTR 10 tracks, MTR_B 11,
-  RDATA 7, RDY 10, WDATA 4, DIR 2, WPROT 2), the U2 jogs and 90s, STEP's 4 vias. Plan: re-order the eight U2 outputs as one
-  bus from U1 pins 1-7/79-80 to U2 pins 11-18 (same order but SEL0/SEL1), with the decap column C10-C12 and J7 (SWD, not a
-  fixed connector) moved off the bus's line; the Q1-Q6 lines as a second bus on the back.
+  RDATA 7, RDY 10, WDATA 4, DIR 2, WPROT 2), the U2 jogs and 90s, STEP's 4 vias. Surveyed 2026-12-02 (after group (a)), the
+  plan as worked out:
+  - **The U2 bus on the top**, eight lines in U2's order (SEL0, SEL1, MTR, DIR, STEP, WDATA, WGATE, SIDE = U2 pins 18..11).
+    SEL0/SEL1 leave the north pads west at y 116.44 / 116.72 (SEL0 no lower: it passes over pin 80's pad; CHNG stays at
+    116.16 above it); MTR..WDATA leave pins 1-4 by parallel north-west legs to y 117.0-117.85 (0.28 mm pitch), all six west
+    above C10 (C10 stays: its pads start at y 118.44); WGATE/SIDE go west at 120.2 / 120.6 between C10 and C11. Both groups
+    turn south-west (C10 sits in the gap between them), run down to a southbound column at x 133.45-136.25 (0.4 mm pitch)
+    and peel into U2 pins 18..11 by one 45-degree leg each (parallel peels 0.9 mm apart).
+  - **J7 must move**: no south-west band from U1 to a column beside U2's pins misses its 4.2 x 5.8 mm footprint (worked
+    through: a band north-west of J7 puts the column through its mounting pads, one south-east of it reaches the column
+    below U2's top pin). Free spots found: the top edge north of U3 (x 135-146, y 98.5-103.5, cable out of the edge; SWCLK/SWDIO
+    then ~35 mm from U1 pins 33/34 round U1's west side on the back), or west of the new band once the old bus copper is gone.
+  - **RDY, RDATA, TRK0 leave the top column beside U2** (they run down x 133.6-134.2 now, where the bus column goes): to the
+    back near U1 and down to their existing back runs south of U2. TRK0 is the one line out of order (pin 12 at U1, but Q3,
+    the top FET): it must stay north-west of the others on the back (as now) or take the long way, like WPROT does now.
+    Their top stubs to vias cannot pass C11 (U1 pin 10, DVDD, 139.5-140.1 x 121.2-122.8): C11 moves too (DVDD is also on the
+    back ring, via at pin 10's inner end), keeping pin to cap at or under 2.53 mm.
+  - **Also in the way, re-routed with it**: BUZZER's top hops and vias at (135.2, 123.1) / (137.7, 124.2), the GND stitching
+    vias at (135.2, 120.7), (136.6, 122.2), (136.2, 124.0). MTR_B's 11 necks are on the J1 side (R6 to U2 pin 4).
+  - **+5V widths (operator ruling 2026-12-02)**: the drive power path (J2 via F1, F2 to J8) and the D1 feed >= 0.5 mm; short
+    low-current branches (floppy-bus pull-ups, buzzer, R62/R63 sense divider, TVS) may be 0.25 mm through a named rule in
+    `rev-d.kicad_dru` scoped by net and pad/footprint so it cannot thin the main path; VBUS_SENSE (the divider's output side)
+    into a signal class in `rules.py`, its VBUS side power width where it fits, else under the same named rule; every branch
+    width listed here. Not implemented yet: it touches the same +5V runs among R1-R8, so it goes with this group.
 - **Radio** (WL_CLK, WL_CS, WL_D, WL_DO, WL_IRQ, WL_ON, LED_WL, VDDBAT, VBUS_SENSE): WL_CS and WL_D keep 4 vias each, three
   90s at RM2's pads 6/10 and C31, a jog and a neck on WL_D. Plan: WL_D on top past R31/R30, WL_DO/WL_D/WL_CLK as three
   lanes west of RM2's right-hand pads, LED_WL on the back under the module; the antenna end untouched.
@@ -340,7 +361,8 @@ series resistors D+ 16.39 -> 16.74, D- 16.74 -> 16.93 mm, skew 0.35 -> **0.19** 
 - **+5V and VBUS widths**: +5V still has 0.15/0.25/0.4/0.6 mm runs (pull-up and strip branches, the bottom-edge run) and the
   VBUS sense branch is 0.2 mm (the ROM link's back "fence"); both need a ruling: 0.5 mm everywhere does not fit the strip
   by J5, so either a branch width per class in `rules.py` or the sense divider R33/R34 moved next to D3. DVDD's ring is
-  0.4 mm (fed from the regulator's 0.6 mm run) and ADC_AVDD has two 0.15 mm tracks between R21 and C24 (C24 turned would
+  0.4 mm (fed from the regulator's 0.6 mm run): **a deliberate exception to the Power class width (operator ruling
+  2026-12-02: wider is right for the core supply, as in Raspberry Pi's design)** and ADC_AVDD has two 0.15 mm tracks between R21 and C24 (C24 turned would
   straighten it).
 
 ## Owed before a fab order
