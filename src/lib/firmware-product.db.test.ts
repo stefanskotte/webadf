@@ -56,11 +56,11 @@ function before0065(): string {
   return dir;
 }
 
-type Line = 'floppy' | 'rom';
+type Line = 'floppy' | 'rom' | 'combo';
 async function release(product: Line, version: string, sequence: number, opts: { notes?: string | null; bytes?: Buffer } = {}) {
   const id = randomUUID();
   const bytes = opts.bytes ?? Buffer.from(`${product} image ${version}`);
-  const blobPath = product === 'rom' ? `firmware/rom/${version}.bin` : `firmware/${version}.bin`;
+  const blobPath = product === 'floppy' ? `firmware/${version}.bin` : `firmware/${product}/${version}.bin`;
   await firmwareStore.put(blobPath, bytes);
   await db().insert(firmwareReleases).values({
     id, product, version, sequence, semver: version.split('+')[0], sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -134,7 +134,7 @@ describe('the readers, both ways', () => {
     expect((await R.listReleases('org-a', 'rom')).map((r) => r.version)).toEqual(['7.7.7+gsame', '0.2.1+gr2', '0.2.0+gr1']);
     expect(await R.latestReleaseSequence('org-a', 'floppy')).toBe(4);
     expect(await R.latestReleaseSequence('org-a', 'rom')).toBe(3);
-    expect(await R.latestReleaseMarker('org-a')).toBe('4/3');
+    expect(await R.latestReleaseMarker('org-a')).toBe('4/3/0');   // floppy/rom/combo
     expect((await R.readExistingReleases('rom')).map((r) => r.sequence).sort()).toEqual([1, 2, 3]);
     expect(await R.readCurrentRelease('rom')).toEqual({ version: '7.7.7+gsame', sequence: 3 });
     expect((await R.readCurrentReleases()).floppy).toEqual({ version: '7.7.7+gsame', sequence: 4 });
@@ -327,5 +327,38 @@ describe('import from GitHub: rom-X.Y.Z into its own line', () => {
     expect(row).toMatchObject({ product: 'rom', sequence: 5, blobPath: `firmware/rom/${version}.bin`, notes: 'Imported.' });
     // A second run knows it (per line) and downloads nothing.
     expect((await runFirmwareImport({ repo: 'test/repo', fetchImpl: impl, keys, log: () => {} })).imported).toEqual([]);
+  });
+});
+
+// Review 2026-12-02 HIGH 2: the board keeps one installed sequence (fw_state.c) and refuses an offer at or below it
+// (fw_verify.c); a WiFiFloppy becomes a combined board and back by its reports, so the two lines count one sequence.
+describe('0068: the floppy and the combined board count one sequence', () => {
+  it("a combo release may not take a floppy release's sequence; a rom release may", async () => {
+    await expect(release('combo', '9.0.0+gcollide', 4)).rejects.toThrow();
+    const top = (await db().select({ s: firmwareReleases.sequence }).from(firmwareReleases)).reduce((m, r) => Math.max(m, r.s), 0);
+    const ok = await release('rom', '9.0.0+grfree', top + 100);
+    await release('combo', '9.0.0+gcfree', top + 100);   // the rom line's number: another board, another space
+    await db().delete(firmwareReleases).where(sql`${firmwareReleases.id} = ${ok} or ${firmwareReleases.version} = '9.0.0+gcfree'`);
+  });
+  it("readSpaceSequences reads the floppy's and combo's lines together, never wifirom's", async () => {
+    await release('combo', '1.0.0+gcombo1', 40);
+    const floppy = (await R.readSpaceSequences('floppy')).map((r) => r.sequence);
+    const combo = (await R.readSpaceSequences('combo')).map((r) => r.sequence);
+    expect(floppy.sort()).toEqual(combo.sort());
+    expect(combo).toContain(40);
+    expect(combo).toContain(4);   // the floppy's 7.7.7+gsame
+    const rom = (await R.readSpaceSequences('rom')).map((r) => r.sequence);
+    expect(rom).not.toContain(40);
+  });
+  it("publishRelease numbers a floppy release above the combo line's, and a combo one above the floppy's", async () => {
+    const input = (product: Line, version: string) => ({
+      product, version, semver: version.split('+')[0], sha256: 'c'.repeat(64), sizeBytes: 1, blobPath: `firmware/x/${version}.bin`,
+      signature: 's', signingKeyId: 'k', notes: null, security: false, signatureFormat: 2,
+    });
+    const f = await R.publishRelease(input('floppy', '7.8.0+gf000001'), 'u-admin', 41);
+    expect(f.sequence).toBe(41);
+    const c = await R.publishRelease(input('combo', '1.0.1+gc000002'), 'u-admin', 42);
+    expect(c.sequence).toBe(42);
+    await expect(R.publishRelease(input('combo', '1.0.2+gc000003'), 'u-admin', 42)).rejects.toThrow(/sequence_moved/);
   });
 });

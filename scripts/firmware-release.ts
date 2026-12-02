@@ -58,7 +58,7 @@ import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { user } from '@/db/schema/auth';
 import { firmwareStore, storageLabel } from '@/lib/storage';
-import { publishRelease, readExistingReleases } from '@/lib/firmware-releases';
+import { publishRelease, readExistingReleases, readSpaceSequences } from '@/lib/firmware-releases';
 import { decidePublish, PublishRefused } from '@/lib/firmware-publish-rules';
 import {
   firmwareManifest, refuseReleaseImage, refuseRegistryArtifact, refuseInstallImage, refuseInstallImageMismatch,
@@ -272,9 +272,12 @@ if (security) console.log('security  YES');
 // to report the refusal the real publish would hit, which is the entire point
 // of a dry run.
 const existing = await readExistingReleases(product);
+// The floppy's and the combined board's lines count one sequence (sequenceSpace: one board moves between them and keeps
+// one installed sequence); wifirom's its own.
+const space = await readSpaceSequences(product);
 let sequence: number;
 try {
-  sequence = decidePublish(existing, { version, semver });
+  sequence = decidePublish(existing, { version, semver }, space);
 } catch (e) {
   if (e instanceof PublishRefused) die(`\nPublish refused: ${e.detail ?? e.reason}`);
   throw e;

@@ -65,10 +65,16 @@ function compareSemver(a: [number, number, number], b: [number, number, number])
  * `existing` is every release already in the registry. It is passed whole
  * rather than pre-aggregated so that every rule reads the same snapshot --
  * a max(sequence) and a separate duplicate check could otherwise disagree.
+ *
+ * `existing` is the candidate's own line (the version and semver rules are per line). `sharedSequences` is every
+ * release of its sequence space (firmware-product.ts sequenceSpace: the floppy's and the combined board's lines
+ * count ONE sequence, since a board moves between them and keeps one installed sequence); the new sequence is above
+ * all of them. Omitted, the line's own rows are the space.
  */
 export function decidePublish(
   existing: readonly ExistingRelease[],
   candidate: PublishCandidate,
+  sharedSequences: readonly { sequence: number }[] = existing,
 ): number {
   // The semver is DERIVED from the version rather than taken as a second
   // field. It used to be passed in alongside, with a rule checking the two
@@ -103,5 +109,6 @@ export function decidePublish(
     }
   }
 
-  return existing.reduce((m, r) => (r.sequence > m ? r.sequence : m), 0) + 1;
+  const top = (rows: readonly { sequence: number }[]) => rows.reduce((m, r) => (r.sequence > m ? r.sequence : m), 0);
+  return Math.max(top(existing), top(sharedSequences)) + 1;
 }

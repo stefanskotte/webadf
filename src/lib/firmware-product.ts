@@ -17,6 +17,18 @@ export function productOfDevice(kind: string | null | undefined): FirmwareProduc
   return kind === 'rom' || kind === 'combo' ? kind : 'floppy';
 }
 
+/**
+ * The lines whose releases count ONE sequence (the signed manifest's anti-rollback number). A board keeps one installed
+ * sequence (wifi-floppy fw_state.c) and refuses any offer at or below it (fw_verify.c); the WiFiFloppy and the combined
+ * board are the same board, which moves between the two lines (its reports' kind: a floppy built with WF_ROM_HOST=ON
+ * becomes combo, and back), so their sequences must never collide or step back across the move -- a board on floppy
+ * sequence 149 would refuse every combo release numbered 149 or below. The wifirom main board is a different board: its
+ * line counts on its own.
+ */
+export function sequenceSpace(product: FirmwareProduct): readonly FirmwareProduct[] {
+  return product === 'rom' ? ['rom'] : ['floppy', 'combo'];
+}
+
 /** `--product` / a stored value, or null when it names no line. */
 export function parseProduct(s: string | null | undefined): FirmwareProduct | null {
   return (FIRMWARE_PRODUCTS as readonly string[]).includes(s ?? '') ? (s as FirmwareProduct) : null;

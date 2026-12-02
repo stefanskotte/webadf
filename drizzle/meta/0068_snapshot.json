@@ -3737,7 +3737,24 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "firmware_releases_board_sequence_key": {
+          "name": "firmware_releases_board_sequence_key",
+          "columns": [
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"firmware_releases\".\"product\" in ('floppy', 'combo')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {

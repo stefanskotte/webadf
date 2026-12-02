@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   FIRMWARE_PRODUCTS, buildHasRomHost, parseProduct, productLabel, productOfDevice, refuseBuildFlavour,
-  releaseBlobPath, releaseImageName, releaseTagPrefix,
+  releaseBlobPath, releaseImageName, releaseTagPrefix, sequenceSpace,
 } from './firmware-product';
 
 describe('firmware lines', () => {
@@ -31,6 +31,14 @@ describe('firmware lines', () => {
     expect(releaseBlobPath('combo', '1.0.0+gabc')).toBe('firmware/combo/1.0.0+gabc.bin');
     expect(releaseImageName('combo')).toBe('wifi_floppy.bin');
     expect(productLabel('combo')).toBe('WiFiFloppy + ROM');
+  });
+
+  // Review 2026-12-02 HIGH 2: the board keeps ONE installed sequence and refuses any offer at or below it, and a
+  // WiFiFloppy becomes a combined board (and back) by its reports: the two lines must count one sequence.
+  it('the floppy and the combined board count one sequence; wifirom its own', () => {
+    expect([...sequenceSpace('floppy')]).toEqual(['floppy', 'combo']);
+    expect([...sequenceSpace('combo')]).toEqual(['floppy', 'combo']);
+    expect([...sequenceSpace('rom')]).toEqual(['rom']);
   });
 
   it('the older lines are unchanged', () => {
