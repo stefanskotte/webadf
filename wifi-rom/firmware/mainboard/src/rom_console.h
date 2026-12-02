@@ -5,6 +5,7 @@
  * adapter answers.
  */
 #include <stdbool.h>
+#include "rom_report.h"   // rom_diag_net_t
 
 // Handles one whole line. False if it isn't a "rom" line (left for the other grammars).
 bool rom_console_line(const char *line);
@@ -15,3 +16,6 @@ void rom_console_idle(void);
 // `rom xfer stats`: Transfer's side of it (rom_xfer.c sets it; NULL: none).
 extern void (*rom_console_xfer_print)(void);
 bool rom_console_busy(void);
+// romnet's figures for the status's diag object (rom_host.h env->net_diag): the pump's link counters and the router's
+// NAT. Read from the poll's core while the console's core pumps: counters, a torn one costs nothing.
+void rom_console_net_diag(void *ctx, rom_diag_net_t *out);

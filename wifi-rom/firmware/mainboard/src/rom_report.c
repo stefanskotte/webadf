@@ -174,7 +174,11 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
             first = false;
         }
     }
-    put(&o, "],\"jobAck\":%lu,\"job\":", (unsigned long)job_ack);
+    put(&o, "]");
+    if (b->net.known)
+        put(&o, ",\"net\":{\"on\":%s,\"port\":\"%c\",\"ack\":%lu,\"live\":%s}", b->net.on ? "true" : "false",
+            b->net.port == 1 ? 'B' : 'A', (unsigned long)b->net.ack, b->net.live ? "true" : "false");
+    put(&o, ",\"jobAck\":%lu,\"job\":", (unsigned long)job_ack);
     if (!res) {
         put(&o, "null");
     } else {
@@ -205,4 +209,60 @@ int rom_poll_path(char *out, int cap, uint32_t since, uint32_t rom_ack, uint32_t
         if (n >= cap) return -1;
     }
     return n;
+}
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+int rom_diag_json(char *out, int cap, const rom_diag_t *d) {
+    if (cap <= 0) return -1;
+    out_t o = {out, cap, false};
+    put(&o, "{\"ports\":[");
+    for (int i = 0; i < LINK_PORTS; i++) {
+        const rom_diag_port_t *p = &d->port[i];
+        if (i) put(&o, ",");
+        if (!p->fitted) { put(&o, "{\"fit\":false}"); continue; }
+        put(&o, "{\"fit\":true,\"pw\":%s,\"hello\":%d,\"list\":%d,\"miss\":%u,\"sck\":%lu,\"fb\":%s",
+            p->powered ? "true" : "false", clampi(p->hello_st, -99, 999), clampi(p->list_st, -99, 999), (unsigned)p->miss, (unsigned long)p->sck_hz,
+            p->fell_back ? "true" : "false");
+        if (p->have_hello)
+            put(&o, ",\"reads\":%lu,\"late\":%lu,\"sw\":%lu", (unsigned long)p->reads, (unsigned long)p->late,
+                (unsigned long)p->switches);
+        put(&o, "}");
+    }
+    put(&o, "]");
+    const rom_diag_net_t *n = &d->net;
+    if (n->known)
+        put(&o, ",\"rn\":{\"on\":%s,\"open\":%s,\"port\":\"%c\",\"polls\":%lu,\"up\":%lu,\"down\":%lu,\"drop\":%lu,"
+                "\"refused\":%lu,\"err\":%lu,\"natOut\":%lu,\"natIn\":%lu,\"natDrop\":%lu,\"live\":%d}",
+            n->on ? "true" : "false", n->open ? "true" : "false", n->port == 1 ? 'B' : 'A', (unsigned long)n->polls,
+            (unsigned long)n->ups, (unsigned long)n->downs, (unsigned long)n->dropped, (unsigned long)n->refused,
+            (unsigned long)n->errors, (unsigned long)n->nat_out, (unsigned long)n->nat_in, (unsigned long)n->nat_drops,
+            clampi(n->live, 0, 99999));
+    put(&o, "}");
+    return o.over ? -1 : cap - o.left;
+}
+
+const char *rom_kick_short(const link_image_t *m, char *out, int cap) {
+    if (cap <= 0) return out;
+    if (!m->kick) {
+        snprintf(out, (size_t)cap, "ROM %luK", (unsigned long)(m->size / 1024u));
+        return out;
+    }
+    const char *k = NULL;
+    switch (m->ver) {   // adapter rom_store.c rom_kickstart_name, the same table
+    case 30: k = "1.0"; break;
+    case 31: k = "1.1"; break;
+    case 33: k = "1.2"; break;
+    case 34: case 35: k = "1.3"; break;
+    case 36: k = "2.0"; break;
+    case 37: k = m->rev < 200 ? "2.04" : "2.05"; break;
+    case 39: k = "3.0"; break;
+    case 40: k = "3.1"; break;
+    case 45: k = "3.9"; break;
+    case 46: k = "3.1.4"; break;
+    case 47: k = m->rev >= 115 ? "3.2.3" : m->rev >= 111 ? "3.2.2" : m->rev >= 102 ? "3.2.1" : "3.2"; break;
+    }
+    if (k) snprintf(out, (size_t)cap, "%s (%u.%03u)", k, (unsigned)m->ver, (unsigned)m->rev);
+    else snprintf(out, (size_t)cap, "KS %u.%03u", (unsigned)m->ver, (unsigned)m->rev);
+    return out;
 }

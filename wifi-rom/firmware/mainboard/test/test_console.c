@@ -82,6 +82,7 @@ bool romnet_router_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)
 size_t romnet_router_down(void *ctx, uint8_t *d) { (void)ctx; (void)d; return 0; }
 void romnet_router_driver_seen(void) {}
 void romnet_router_stats(romnet_router_stats_t *st) { memset(st, 0, sizeof *st); st->live = 3; }
+void romnet_router_counts(uint32_t *o, uint32_t *i, uint32_t *d, int *live) { *o = 1; *i = 2; *d = 0; *live = 3; }
 uint32_t link_set_sck(int port, uint32_t hz) { (void)port; if (sck_n < 8) sck_set[sck_n++] = hz; return hz; }
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }
 link_status_t link_list(int port, link_list_t *l) { *l = L[port]; return LINK_OK; }
@@ -431,6 +432,54 @@ static void test_net_saved(void) {
     run("rom net off");
 }
 
+// The web app's romnet switch (net_setting.h, 2026-12-02): a seq other than the ack applies; the console's word keeps the
+// seq; seq 0 resets the ack only; the record reads the first format as seq 0; and the console's pump follows it.
+static void test_net_web(void) {
+    setup();
+    net_setting_host_reset();
+    int port = -1;
+    CHECK(!net_setting_on(&port) && net_setting_ack() == 0);
+    CHECK(!net_setting_web(0, true));                       // never chosen, nothing held: nothing to do
+    CHECK(net_setting_web(3, true));                        // saved as on
+    CHECK(net_setting_on(&port) && port == 0 && net_setting_ack() == 3);
+    CHECK(!net_setting_web(3, false));                      // the same seq again: handled (the console's word stands)
+    net_setting_want(false, 0);                             // `rom net off`
+    CHECK(!net_setting_on(&port) && net_setting_ack() == 3);
+    CHECK(!net_setting_web(3, true));                       // ... and is not overridden by the same body
+    CHECK(net_setting_web(4, true) && net_setting_on(&port));   // the web app saves again
+    net_setting_want(true, 1);                              // `rom b net on`: the port is the console's
+    CHECK(net_setting_web(5, false) && !net_setting_on(&port) && port == 1);
+    CHECK(net_setting_web(6, true) && net_setting_on(&port) && port == 1);   // on again keeps port B
+    CHECK(net_setting_web(0, false) && net_setting_on(&port) && net_setting_ack() == 0);   // re-paired: ack reset only
+    // the record: the first format ("RNET", no seq) reads as seq 0; a torn seq refuses the record
+    uint8_t r[NET_SETTING_BYTES];
+    memset(r, 0xFF, sizeof r);
+    r[0] = 'R'; r[1] = 'N'; r[2] = 'E'; r[3] = 'T'; r[4] = 1; r[5] = 1; r[6] = (uint8_t)~1; r[7] = (uint8_t)~1;
+    bool on = false; uint32_t seq = 9; port = -1;
+    CHECK(net_setting_decode(r, &on, &port, &seq) && on && port == 1 && seq == 0);
+    net_setting_encode(true, 0, 0x12345678u, r);
+    CHECK(net_setting_decode(r, &on, &port, &seq) && on && port == 0 && seq == 0x12345678u);
+    r[11] ^= 1;
+    CHECK(!net_setting_decode(r, &on, &port, &seq));
+    // the console's pump: on by the web app's word, off by it (not netecho, which is the bench's)
+    net_setting_host_reset();
+    hello_proto = 9;
+    CHECK(net_setting_web(7, true));
+    rom_console_idle();
+    CHECK(router_on && rom_console_busy());
+    CHECK(net_setting_web(8, false));
+    rom_console_idle();   // ("rom A: net off (the web app's setting)" on the console)
+    CHECK(!router_on && !rom_console_busy());
+    run("rom netecho on");
+    rom_console_idle();
+    CHECK(rom_console_busy());   // netecho is left alone
+    run("rom netecho off");
+    // the status's diag: the pump's counters and the router's NAT
+    rom_diag_net_t d;
+    rom_console_net_diag(NULL, &d);
+    CHECK(d.known && !d.on && d.live == 3);
+}
+
 int main(void) {
     test_arrange();
     test_read();
@@ -440,6 +489,7 @@ int main(void) {
     test_netecho();
     test_net();
     test_net_saved();
+    test_net_web();
     printf("%s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

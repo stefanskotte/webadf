@@ -186,6 +186,16 @@ bool romnet_router_owns(uint8_t proto, uint16_t port, uint32_t rip, uint16_t rpo
     return s_on && nat_owns(&s_nat, proto, port, rip, rport, now_ms());
 }
 
+void romnet_router_counts(uint32_t *out, uint32_t *in, uint32_t *drops, int *live) {
+    cyw43_arch_lwip_begin();
+    nat_ready();
+    *out = s_nat.out;
+    *in = s_nat.in;
+    *drops = s_nat.drops;
+    *live = nat_live(&s_nat, now_ms());
+    cyw43_arch_lwip_end();
+}
+
 void romnet_router_stats(romnet_router_stats_t *s) {
     cyw43_arch_lwip_begin();
     nat_ready();

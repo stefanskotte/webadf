@@ -34,6 +34,7 @@
 #include "adapter_link.h"
 #include "config_store.h"
 #include "net_setting.h"
+#include "rom_console.h"
 #include "hardware/watchdog.h"
 #include "join_patience.h"
 #include "rom_xfer.h"
@@ -504,6 +505,7 @@ void net_fw_boot(void) {
     env.image = image_buffer;
     env.rec_read = au_rec_read;
     env.rec_write = au_rec_write;
+    env.net_diag = rom_console_net_diag;   // romnet's pump is the console's (rom_console.c)
     rom_host_init(&env);
     fw_state_load(&s_fst);   // zeroed if no record
     // A trial with an update record has an image of ours to go back to: core1's fw_rom_service enforces the 5-minute
@@ -590,6 +592,8 @@ static void poll_loop(rom_client_t *c, const char *token) {
         const rom_poll_xfer_t *xfer;
         rom_host_poll_params(&rom_ack, &rom_boot, &xfer);
         rom_host_hold_begin();
+        c->net_param = true;   // the web app's romnet switch (net_setting.h): its ack on every poll
+        c->net_ack = rom_host_net_ack();
         rc_result_t r = rc_poll(c, token, since, rom_ack, rom_boot, xfer, &job);
         t->interrupted = reboot_hook;
         // the watch found a change: reported next, however the poll ended; and a hold ended for it (not only for a page

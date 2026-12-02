@@ -302,6 +302,14 @@ uint32_t link_set_sck(int port, uint32_t hz) {
     return real;
 }
 
+void link_clock_info(int port, uint32_t *sck_hz, bool *fell_back) {
+    *sck_hz = 0;
+    *fell_back = false;
+    if (port < 0 || port >= s_b->ports) return;
+    *sck_hz = lc_sck(&s_clock[port]);   // (the policy's clock: the rate the port runs at from its next exchange)
+    *fell_back = s_clock[port].fell_back;
+}
+
 // The BUSY retry (link_retry.h) around one exchange: the commands that change the store, the table or the settings
 // answer BUSY while the banner, the start-up check or the boot menu is up (adapter link.c), and WRITE_BEGIN while it
 // compacts. HELLO tells which (its phase); the wait for a menu is bounded (LINK_BUSY_WAIT_MS, LINK_BUSY_UPLOAD_MS).

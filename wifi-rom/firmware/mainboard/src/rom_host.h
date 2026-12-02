@@ -78,6 +78,10 @@ typedef struct {
     const uint8_t *(*rec_read)(void *ctx);
     bool (*rec_write)(void *ctx, const uint8_t page[AU_REC_BYTES]);
     void *ctx;
+    // romnet's pump as the board runs it (the main board's console, the combined board's rom_combo.c): its link
+    // counters, the router's NAT, whether a session is open, for the status's diag object (rom_report.h rom_diag_net_t:
+    // known false or NULL: no "rn"). Added last: a board that leaves it NULL reports no romnet figures.
+    void (*net_diag)(void *ctx, rom_diag_net_t *out);
 } rom_host_env_t;
 
 // The requests through a rom_client (rom_client.h): the client and the token as they are at each request (*token).
@@ -134,7 +138,10 @@ bool rom_host_sleep(uint32_t ms);
 
 // The status report's "rom" object as the last look built it ("" none; the first call looks first): a status about to
 // go. rom_host_status_sent once it is built into the report (counted as sent even if it fails: the retry comes after
-// the next poll, not from the watch ending each hold).
+// the next poll, not from the watch ending each hold). Its "diag" (rom_report.h rom_diag_t) is added here, as it is
+// now: never part of what the watch compares. ROM_HOST_STATUS_JSON_MAX bytes at most, NUL included.
+#define ROM_HOST_ROM_JSON_MAX    2816   // the object without diag (rom_report_json's worst case: test_report.c)
+#define ROM_HOST_STATUS_JSON_MAX (ROM_HOST_ROM_JSON_MAX + ROM_DIAG_JSON_MAX)
 const char *rom_host_status_json(void);
 void rom_host_status_sent(void);
 // The status report's upKey: the board key's first four hex digits (Transfer over romnet); NULL while off.
@@ -144,3 +151,13 @@ const char *rom_host_up_key(void);
 // under the link lock; and an adapter's update state ("" nothing to say).
 void rom_host_ports_line(char *out, int cap);
 void rom_host_adapter_fw_state(int port, char *out, size_t cap);
+
+// The web app's romnet switch (net_setting.h, 2026-12-02): the poll's &romNetAck= (net_setting_ack), and a 200 body's
+// "romNet":{"seq":N,"on":B} lifted out and blanked by rom_host_take_body, applied when its seq is not the ack (the
+// router follows at once: the main board's console pump, the combined board's combo_pump). The `rom` object's "net"
+// reports the switch, the ack and whether the router runs.
+uint32_t rom_host_net_ack(void);
+// A 200 body's romNet alone (rom_host_take_body calls it): true when it changed the switch (a status is owed).
+bool rom_host_take_net(char *body);
+// The last look (the combined board's OLED ROM page, built on the same core as the watch: no lock).
+const rom_board_t *rom_host_board(void);

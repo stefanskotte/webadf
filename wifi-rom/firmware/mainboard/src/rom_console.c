@@ -404,6 +404,15 @@ static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t 
 }
 
 void rom_console_idle(void) {
+    // Off from elsewhere (the web app's romnet switch, net_setting.h): the router stops here, as `rom net off` stops it.
+    // Only the router's pump: `rom netecho` (no down_fn) is the bench's and stays.
+    int net_port;
+    if (s_echo.on && s_echo.down_fn == romnet_router_down && !net_setting_on(&net_port)) {
+        s_echo.on = false;
+        romnet_router_set(false);
+        printf("rom %c: net off (the web app's setting)\n", 'A' + s_echo.port);
+        return;
+    }
     if (!s_echo.on) {   // the saved `rom net on`: on again as soon as the adapter answers (every 2 s until then)
         static uint32_t tried;
         int port;
@@ -419,6 +428,18 @@ void rom_console_idle(void) {
 }
 
 bool rom_console_busy(void) { return s_echo.on; }
+
+void rom_console_net_diag(void *ctx, rom_diag_net_t *out) {
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    out->known = true;
+    out->on = s_echo.on && s_echo.down_fn == romnet_router_down;
+    out->open = s_echo.open;
+    out->port = s_echo.port;
+    out->polls = s_echo.polls; out->ups = s_echo.ups; out->downs = s_echo.downs; out->dropped = s_echo.dropped;
+    out->refused = s_echo.refused; out->errors = s_echo.errors;
+    romnet_router_counts(&out->nat_out, &out->nat_in, &out->nat_drops, &out->live);
+}
 
 static const char ARRANGE_USAGE[] = "rom [a|b] arrange <i> <j> ... [--default <i>]";
 
