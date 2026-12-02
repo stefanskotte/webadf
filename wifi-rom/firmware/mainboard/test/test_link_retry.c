@@ -149,7 +149,30 @@ static void test_drained(void) {
     CHECK(link_call_drained(old_attempt, old_drain, &n, true) == LINK_E_BUSY && n.drains == 0);
 }
 
+// The same policy one answer at a time (link_busy_next: the step machines' timers): the menu a second a try up to its
+// wait; a romnet session (HELLO itself BUSY) LINK_BUSY_SESSION_MS a try, uncounted, up to LINK_BUSY_SESSION_MAX_MS; a
+// plain BUSY at once, LINK_BUSY_TRIES in all.
+static void test_busy_next(void) {
+    link_busy_t b = {0, 0, 0};
+    uint32_t w = 99;
+    for (int i = 0; i < 15; i++) CHECK(link_busy_next(&b, LINK_HELD_MENU, LINK_BUSY_WAIT_MS, &w) == LINK_OK && w == LINK_BUSY_POLL_MS);
+    CHECK(link_busy_next(&b, LINK_HELD_MENU, LINK_BUSY_WAIT_MS, &w) == LINK_E_BUSY_MENU);
+    memset(&b, 0, sizeof b);
+    CHECK(link_busy_next(&b, LINK_HELD_MENU, 0, &w) == LINK_E_BUSY_MENU);   // no wait at all (the staging's)
+    memset(&b, 0, sizeof b);
+    int n = 0;
+    while (link_busy_next(&b, LINK_HELD_SESSION, 0, &w) == LINK_OK && w == LINK_BUSY_SESSION_MS) n++;
+    CHECK(n == (int)(LINK_BUSY_SESSION_MAX_MS / LINK_BUSY_SESSION_MS) && b.plain == 1);   // then counted as plain
+    memset(&b, 0, sizeof b);
+    for (int i = 0; i < LINK_BUSY_TRIES - 1; i++) CHECK(link_busy_next(&b, LINK_HELD_NO, 0, &w) == LINK_OK && w == 0);
+    CHECK(link_busy_next(&b, LINK_HELD_NO, 0, &w) == LINK_E_BUSY);
+    // a session's waits don't eat the menu's
+    memset(&b, 0, sizeof b);
+    CHECK(link_busy_next(&b, LINK_HELD_SESSION, LINK_BUSY_WAIT_MS, &w) == LINK_OK && b.waited == 0 && b.plain == 0);
+}
+
 int main(void) {
+    test_busy_next();
     test_drained();
     test_upload_waits_busy();
     fake_t f;

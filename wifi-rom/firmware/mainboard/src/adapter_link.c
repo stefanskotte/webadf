@@ -129,21 +129,50 @@ void link_init(void) {
     }
 }
 
-bool link_lock(uint32_t ms) {
-    if (ms == UINT32_MAX) { recursive_mutex_enter_blocking(&s_lock); return true; }
-    return recursive_mutex_enter_timeout_ms(&s_lock, ms);
+// A sequence held across calls (link_seq_begin): its core (-1 none) and depth. Read and written under s_lock.
+static int8_t s_seq_core = -1;
+static uint32_t s_seq_depth;
+
+// The lock; with seq_too, also no other core's sequence in force (else let go and wait for its end, up to ms).
+static bool lock_ms(uint32_t ms, bool seq_too) {
+    absolute_time_t end = ms == UINT32_MAX ? at_the_end_of_time : make_timeout_time_ms(ms);
+    for (;;) {
+        if (ms == UINT32_MAX) recursive_mutex_enter_blocking(&s_lock);
+        else if (!recursive_mutex_enter_block_until(&s_lock, end)) return false;
+        if (!seq_too || s_seq_core < 0 || s_seq_core == (int8_t)get_core_num()) return true;
+        recursive_mutex_exit(&s_lock);
+        if (time_reached(end)) return false;
+        sleep_ms(1);
+    }
 }
+
+bool link_lock(uint32_t ms) { return lock_ms(ms, true); }
 
 void link_unlock(void) { recursive_mutex_exit(&s_lock); }
 
+bool link_seq_begin(uint32_t ms) {
+    if (!lock_ms(ms, true)) return false;
+    s_seq_core = (int8_t)get_core_num();
+    s_seq_depth++;
+    recursive_mutex_exit(&s_lock);
+    return true;
+}
+
+void link_seq_end(void) {
+    recursive_mutex_enter_blocking(&s_lock);
+    if (s_seq_depth && --s_seq_depth == 0) s_seq_core = -1;
+    recursive_mutex_exit(&s_lock);
+}
+
 // The console's core waits for the link at most this long (the other core may hold it for a whole upload): it answers
-// "link in use" rather than going silent (bench 6af5bcd8).
+// "link in use" rather than going silent (bench 6af5bcd8). A NET frame (romnet's pump) goes between a sequence's
+// exchanges (link_seq_begin); anything else waits for its end.
 #define CONSOLE_LOCK_MS 1000u
-static bool lock_call(void) { return link_lock(get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX); }
+static bool lock_call_for(bool net) { return lock_ms(get_core_num() == 1 ? CONSOLE_LOCK_MS : UINT32_MAX, !net); }
 
 // The port's 5 V, from its sense (vsense >= 0 only).
 static bool vsense_on(int port) {
-    if (!lock_call()) return true;   // (the other core has it: say powered, the call itself then waits or says busy)
+    if (!lock_call_for(true)) return true;   // (the ADC only: never waits for another core's sequence)   // (the other core has it: say powered, the call itself then waits or says busy)
     adc_select_input(pins(port)->vsense - ADC_BASE_PIN);
     bool on = adc_read() > 2482;   // 12 bit, 3.3 V full scale, the port's 5 V halved: above 4.0 V
     link_unlock();
@@ -273,7 +302,7 @@ static link_status_t call_ms(int port, const uint8_t *req, size_t n, uint8_t *ou
                              uint32_t ready_ms) {
     if (got) *got = 0;
     if (port < 0 || port >= LINK_PORTS || n == 0 || n > FRAME_MAX) return LINK_E_ARGS;
-    if (!lock_call()) return LINK_E_BUSY_LOCAL;
+    if (!lock_call_for(req[0] == RN_LINK_CMD)) return LINK_E_BUSY_LOCAL;
     one_call_t c = {port, req, n, out, max, got, ready_ms};
     link_status_t s = link_call_drained(one_attempt, one_drain, &c, req[0] == RN_LINK_CMD);
     if (lc_result(&s_clock[port], s))
