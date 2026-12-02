@@ -272,16 +272,21 @@ static void drain_stale_port(int port, const link_port_pins_t *q, spi_inst_t *sp
 
 // The blocking calls' resync (s_abandoned): a HELLO, again every LINK_X_RESYNC_MS (one lost to the adapter, which
 // drops a request while it holds the abandoned one, or takes it as the read of an answer it raised that instant), until
-// an answer comes, whichever request's: then the adapter owes nothing. LINK_E_TIMEOUT after ready_ms.
+// an answer comes, whichever request's: then the adapter owes nothing. LINK_E_TIMEOUT after ready_ms: each HELLO's wait
+// bounded by the time left of it, so the call never overshoots its own ready_ms (romnet's pump POLL at 200 ms; review
+// 2026-12-02 round 3 item 3).
 static link_status_t resync_locked(int port, const link_port_pins_t *q, spi_inst_t *spi, uint32_t ready_ms) {
     const uint8_t hello = HELLO_CMD;
-    absolute_time_t end = make_timeout_time_ms(ready_ms);
+    const uint32_t t0 = time_us_32();
     for (;;) {
+        uint32_t used_ms = (time_us_32() - t0) / 1000u;
+        if (used_ms >= ready_ms) return LINK_E_TIMEOUT;
+        uint32_t wait = ready_ms - used_ms;
+        if (wait > LINK_X_RESYNC_MS) wait = LINK_X_RESYNC_MS;
         gpio_put(q->ncs, 0);
         spi_write_blocking(spi, &hello, 1);
         gpio_put(q->ncs, 1);
-        if (wait_ready(q, true, LINK_X_RESYNC_MS)) break;
-        if (time_reached(end)) return LINK_E_TIMEOUT;
+        if (wait_ready(q, true, wait)) break;
     }
     drain_stale_port(port, q, spi, true);   // (clears s_abandoned)
     return LINK_OK;

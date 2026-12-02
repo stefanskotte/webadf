@@ -446,6 +446,29 @@ static void test_cross_core_release(void) {
     }
 }
 
+// Review round 3 item 3: a blocking call's resync on an unsure port stays within the call's own ready_ms (romnet's
+// pump POLL at 200 ms, not LINK_X_RESYNC_MS's 300): each HELLO's wait bounded by the time left.
+static void test_resync_within_ready_ms(void) {
+    static const uint32_t READY[] = {50, 200, 450, 1000};
+    for (size_t k = 0; k < sizeof READY / sizeof READY[0]; k++) {
+        reset_adapter();
+        uint8_t req[8], out[16];
+        size_t n = make_req(RN_LINK_CMD, req), got = 0;
+        slow_cmd = 0x05;   // a DELETE given up on, the adapter busy with it for long
+        slow_us = 100000000;
+        uint8_t del[8];
+        size_t dn = make_req(0x05, del);
+        link_status_t s = link_call_ms(0, del, dn, out, sizeof out, &got, 100);
+        CHECK(s == LINK_E_TIMEOUT, "resync bound: the DELETE: %s", link_status_str(s));
+        uint64_t t = fk_us;
+        s = link_call_ms(0, req, n, out, sizeof out, &got, READY[k]);
+        uint64_t took = fk_us - t;
+        CHECK(s == LINK_E_TIMEOUT && took <= (uint64_t)READY[k] * 1000u + 5000u,
+              "a POLL at %u ms on an unsure port: %s after %llu us", READY[k], link_status_str(s),
+              (unsigned long long)took);
+    }
+}
+
 int main(void) {
     link_set_board(&LINK_BOARD_MAINBOARD);
     link_init();
@@ -462,6 +485,7 @@ int main(void) {
     const uint64_t longest = max_step_us;   // (its other core's blocking calls run inside a step)
     test_cross_core_release();
     max_step_us = longest;
+    test_resync_within_ready_ms();
     printf("  longest link_x_call step: %llu us\n", (unsigned long long)max_step_us);
     CHECK(max_step_us < 10000, "a link_x_call step took %llu us", (unsigned long long)max_step_us);
     if (fails) { printf("test_link_x: %d FAILED\n", fails); return 1; }
