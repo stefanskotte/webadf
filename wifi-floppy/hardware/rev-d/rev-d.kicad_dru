@@ -4,3 +4,30 @@
 (rule "TP1 bare probe pad below U1 pin 35"
 	(condition "A.Reference == 'TP1' || B.Reference == 'TP1'")
 	(constraint courtyard_clearance (min -1.5mm)))
+
+# J7 (SWD, JST BM03B vertical) at the top edge north of U3 (operator 2026-12-02): between J3 and the board's 45-degree
+# corner cut there is no spot where its courtyard clears J3's. Its courtyard overlaps J3's by 0.43 mm; the bodies (F.Fab)
+# are 0.96 mm apart and every pad clears by DRC. Allowed for this pair only.
+(rule "J7 SWD header beside J3 at the top edge"
+	(condition "(A.Reference == 'J7' && B.Reference == 'J3') || (A.Reference == 'J3' && B.Reference == 'J7')")
+	(constraint courtyard_clearance (min -0.5mm)))
+
+# Track widths of the Reg class (VSYS, +5V, VBUS, +5V_IN, +5V_DRV: rules.py), operator ruling 2026-12-02: 0.5 mm, the drive's
+# power path (J2 - F1 - F2 - J8) and D1's feed included. Low-current branches may be 0.25 mm, each by a named rule below
+# scoped by its net AND a rule area of the same name drawn round that branch's own copper (route_floppy.py), so no main-path
+# track can be thinned under it. Later rules win.
+(rule "Reg class: 0.5 mm tracks"
+	(condition "A.Type == 'Track' && A.NetClass == 'Reg'")
+	(constraint track_width (min 0.5mm)))
+(rule "+5V branch to the strip's pull-ups R35, R39: 0.25 mm"
+	(condition "A.Type == 'Track' && A.NetName == '+5V' && A.enclosedByArea('+5V branch: strip pull-ups R35, R39')")
+	(constraint track_width (min 0.25mm)))
+(rule "+5V branch to the floppy-5V sense divider R62/R63: 0.25 mm"
+	(condition "A.Type == 'Track' && A.NetName == '+5V' && A.enclosedByArea('+5V branch: floppy-5V sense divider R62/R63')")
+	(constraint track_width (min 0.25mm)))
+(rule "VBUS branch to the VBUS sense divider R33/R34: 0.25 mm"
+	(condition "A.Type == 'Track' && A.NetName == 'VBUS' && A.enclosedByArea('VBUS branch: VBUS sense divider R33/R34')")
+	(constraint track_width (min 0.25mm)))
+(rule "VBUS link between USB-C's pin pairs A4/B9 and A9/B4: 0.25 mm (the most that fits between the mounting holes)"
+	(condition "A.Type == 'Track' && A.NetName == 'VBUS' && A.enclosedByArea('VBUS branch: USB-C A9/B4 pin link')")
+	(constraint track_width (min 0.25mm)))

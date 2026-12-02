@@ -612,6 +612,14 @@
       {
         "netclass": "Reg",
         "pattern": "+5V_DRV"
+      },
+      {
+        "netclass": "Default",
+        "pattern": "VBUS_SENSE"
+      },
+      {
+        "netclass": "Default",
+        "pattern": "FLOPPY_5V_SENSE"
       }
     ]
   },
