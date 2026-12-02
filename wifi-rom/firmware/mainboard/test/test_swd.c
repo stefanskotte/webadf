@@ -37,6 +37,8 @@ typedef struct {
     int calls[8];                       // per function: IF EX RE RP FC SR RA
     int protect_violations, misaligned;
     bool hang;                          // a let-go core never halts again (a lockup)
+    int delay_polls;                    // a let-go core halts at its BKPT only after this many DHCSR reads
+    int busy;                           // ... the reads still to come for the run under way
     char log[512];
 } chip_t;
 static chip_t *C;
@@ -126,7 +128,8 @@ static void chip_run(void) {
         c->hang = true;
         return;
     }
-    c->halted = true;
+    if (c->delay_polls) c->busy = c->delay_polls;   // (its effects are in; the core shows as running a while)
+    else c->halted = true;
 }
 
 static bool mem_read(uint32_t a, uint32_t *v) {
@@ -137,7 +140,9 @@ static bool mem_read(uint32_t a, uint32_t *v) {
     switch (a) {
     case 0x40000000u: *v = 0x20004927u; return true;
     case 0x40060000u: *v = c->accessctrl_lock; return true;
-    case 0xE000EDF0u: *v = (c->halted ? 1u << 17 : 0) | 1u << 16 | (c->debugen ? 1u : 0); return true;
+    case 0xE000EDF0u:
+        if (c->busy && --c->busy == 0) c->halted = true;
+        *v = (c->halted ? 1u << 17 : 0) | 1u << 16 | (c->debugen ? 1u : 0); return true;
     case 0xE000EDF8u: *v = c->regs[31]; return true;
     case 0xE000EE08u: *v = c->dscsr; return true;
     case 0xE000EDD0u: *v = c->sau; return true;
@@ -695,6 +700,151 @@ static void not_an_rp2350(void) {
     free(c);
 }
 
+
+// ================================================================= the step machine (the board's poll loop steps it)
+
+static void none_out(void *ctx, uint32_t v, int n) { (void)ctx; (void)v; cycles += (uint64_t)n; }
+static uint32_t none_in(void *ctx, int n) { (void)ctx; cycles += (uint64_t)n; return n >= 32 ? 0xFFFFFFFFu : (1u << n) - 1u; }
+static void none_turn(void *ctx, bool host_after) { (void)ctx; (void)host_after; cycles++; }
+static const swd_io_t IO_NONE = {none_out, none_in, none_turn, NULL};
+
+static uint64_t s_max_step_cycles;
+static uint32_t s_steps, s_waits;
+
+// Steps s to its end, measuring each step's SWD clock cycles; stops early (false) after max_steps.
+static bool step_all(rescue_run_t *s, uint32_t max_steps) {
+    s_max_step_cycles = 0;
+    s_steps = s_waits = 0;
+    for (;;) {
+        const uint64_t c0 = cycles;
+        uint32_t wait = 0;
+        const bool over = adapter_rescue_step(s, &wait);
+        const uint64_t d = cycles - c0;
+        if (d > s_max_step_cycles) s_max_step_cycles = d;
+        s_steps++;
+        if (wait) s_waits++;
+        if (over) return true;
+        if (s_steps >= max_steps) return false;
+    }
+}
+
+static void stepped_install_is_sliced_and_whole(void) {
+    chip_t *c = chip_new();
+    for (uint32_t i = 0; i < FLASH_BYTES; i++) c->flash[i] = (uint8_t)(i * 7u + 3u);
+    uint8_t store_before[FLASH_BYTES - ADAPTER_PROTECT];
+    memcpy(store_before, c->flash + ADAPTER_PROTECT, sizeof store_before);
+    c->delay_polls = 3;   // every ROM call (and the RCP stub) runs for a few looks
+    tgt_init(true, true);
+    uint32_t tw;
+    const uint32_t n = 143013;
+    uint8_t *img = make_image(n, 0x9021, &tw);
+    uint8_t pt[300];
+    for (int i = 0; i < 300; i++) pt[i] = (uint8_t)(0x40 + i);
+    rp_t r;
+    rescue_run_t s;
+    last_pct = 0;
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, n, tw, pt, sizeof pt, progress, NULL);
+    CHECK(c->calls[2] == 0 && T.selected == false);   // nothing on the wire before the first step
+    CHECK(step_all(&s, 100000));
+    CHECK(adapter_rescue_err(&s) == NULL);
+    if (s.err) printf("  (%s) log: %s\n", s.err, c->log);
+    CHECK(last_pct == 100);
+    CHECK(adapter_rescue_halted(&s));
+    uint8_t *want = malloc(n);
+    memcpy(want, img, n);
+    wr32(want, tw, rd32m(want, tw) & ~ADAPTER_TYPE_TBYB);
+    CHECK(!memcmp(c->flash + ADAPTER_SLOT_A, want, n));
+    CHECK(!memcmp(c->flash, pt, sizeof pt));
+    CHECK(!memcmp(c->flash + ADAPTER_PROTECT, store_before, sizeof store_before));
+    CHECK(c->protect_violations == 0 && c->misaligned == 0);
+    CHECK(strstr(c->log, "RCP SR IF EX RE") == c->log);
+    // Every step bounded: at most RESCUE_STEP_MAX_CYCLES of SWD clock (~40 ms at swd_pico's ~1 MHz).
+    CHECK(s_max_step_cycles <= RESCUE_STEP_MAX_CYCLES);
+    CHECK(s_waits > 0);   // the ROM calls polled, never waited for inside a step
+    printf("  (stepped install: %u steps, %u polls, the longest step %llu SWD clock cycles)\n", s_steps, s_waits,
+           (unsigned long long)s_max_step_cycles);
+    rp_detach(&r);
+    free(want);
+    free(img);
+    free(c);
+}
+
+static void a_stepped_rescue_cut_mid_erase_leaves_the_store(void) {
+    chip_t *c = chip_new();
+    for (uint32_t i = 0; i < FLASH_BYTES; i++) c->flash[i] = (uint8_t)(i * 5u + 1u);
+    uint8_t store_before[FLASH_BYTES - ADAPTER_PROTECT];
+    memcpy(store_before, c->flash + ADAPTER_PROTECT, sizeof store_before);
+    c->delay_polls = 50;
+    tgt_init(false, false);
+    uint32_t tw;
+    uint8_t *img = make_image(200000, 0x9021, &tw);
+    uint8_t pt[64] = {1};
+    rp_t r;
+    rescue_run_t s;
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, 200000, tw, pt, sizeof pt, NULL, NULL);
+    // step until the first erase is under way, then stop stepping (the board's cancel: rp_detach, then the reset)
+    uint32_t wait;
+    for (int i = 0; i < 10000 && c->calls[2] == 0; i++) CHECK(!adapter_rescue_step(&s, &wait));
+    CHECK(c->calls[2] == 1 && c->calls[3] == 0);   // erasing, nothing written yet
+    CHECK(adapter_rescue_halted(&s));              // halted: the board resets it (its RUN), which boots what is there
+    rp_detach(&r);
+    CHECK(!c->debugen);
+    CHECK(!memcmp(c->flash + ADAPTER_PROTECT, store_before, sizeof store_before));
+    CHECK(c->protect_violations == 0);
+    free(img);
+    free(c);
+}
+
+static void auto_installs_only_a_blank_adapter(void) {
+    uint32_t tw;
+    uint8_t *img = make_image(5000, 0x9021, &tw);
+    uint8_t pt[64];
+    for (int i = 0; i < 64; i++) pt[i] = (uint8_t)i;
+    rp_t r;
+    rescue_run_t s;
+    // blank: checked, then installed
+    chip_t *c = chip_new();
+    c->delay_polls = 2;
+    tgt_init(true, true);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_AUTO, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000) && adapter_rescue_err(&s) == NULL);
+    CHECK(!memcmp(c->flash, pt, sizeof pt) && c->calls[3] > 0);
+    CHECK(s_max_step_cycles <= RESCUE_STEP_MAX_CYCLES);
+    free(c);
+    // firmware there (one byte in the table's sector): looked at, left alone
+    c = chip_new();
+    c->flash[100] = 0x12;
+    tgt_init(false, false);
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_AUTO, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    CHECK(step_all(&s, 100000));
+    CHECK(adapter_rescue_err(&s) != NULL && !strcmp(adapter_rescue_err(&s), RESCUE_ERR_NOT_BLANK));
+    CHECK(c->calls[2] == 0 && c->calls[3] == 0);   // nothing erased, nothing written
+    CHECK(adapter_rescue_halted(&s));              // (halted for the look: reset after it)
+    free(c);
+    // no SWD answer at all (nothing on the wire: SWDIO reads its pull-up): over at the first step, nothing halted
+    c = chip_new();
+    adapter_rescue_begin(&s, &r, &IO_NONE, tick, now_ms, NULL, RESCUE_AUTO, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    bool ended = step_all(&s, 10);
+    if (!ended || !s.err) printf("  (no target: ended %d err %s halted %d)\n", ended, s.err ? s.err : "-", adapter_rescue_halted(&s));
+    CHECK(ended && adapter_rescue_err(&s) != NULL && !adapter_rescue_halted(&s));
+    free(c);
+    free(img);
+}
+
+static void a_bad_image_ends_before_the_wire(void) {
+    uint32_t tw;
+    uint8_t *img = make_image(5000, 0x1021, &tw);   // no TBYB
+    uint8_t pt[16] = {1};
+    rp_t r;
+    memset(&r, 0, sizeof r);
+    rescue_run_t s;
+    const uint64_t c0 = cycles;
+    adapter_rescue_begin(&s, &r, &IO, tick, now_ms, NULL, RESCUE_INSTALL, img, 5000, tw, pt, sizeof pt, NULL, NULL);
+    uint32_t wait;
+    CHECK(adapter_rescue_step(&s, &wait) && adapter_rescue_err(&s) != NULL && cycles == c0);
+    free(img);
+}
+
 // ================================================================= the automatic rescue's gate
 
 static void gate_only_for_a_silent_adapter_once_per_power_on(void) {
@@ -743,6 +893,10 @@ int main(void) {
     a_hung_core_times_out();
     blank_check();
     not_an_rp2350();
+    stepped_install_is_sliced_and_whole();
+    a_stepped_rescue_cut_mid_erase_leaves_the_store();
+    auto_installs_only_a_blank_adapter();
+    a_bad_image_ends_before_the_wire();
     gate_only_for_a_silent_adapter_once_per_power_on();
     gate_never_for_an_adapter_that_answered();
     gate_wraps();

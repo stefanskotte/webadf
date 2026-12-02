@@ -37,7 +37,7 @@
 #define ROM_MAGIC_ADDR 0x10u
 #define ROM_MAGIC_2350 0x02754Du
 #define RT_FLAG_FUNC_ARM_SEC 0x04u
-#define STATE_RESET_CURRENT_CORE 0x01u
+#define STATE_RESET_CURRENT_CORE RP_STATE_RESET_CURRENT_CORE
 
 // openocd rp2xxx.c rcp_init_code: CP7 on in CPACR, the canary seeds set unless they already are, then BKPT (at +24).
 static const uint8_t RCP_INIT[] = {
@@ -130,18 +130,41 @@ static swd_status_t reg_read(rp_t *r, uint32_t reg, uint32_t *v) {
     return swd_mem_read(&r->swd, DCRDR, v);
 }
 
-swd_status_t rp_halt(rp_t *r) {
+swd_status_t rp_halt_begin(rp_t *r) {
     swd_status_t st = swd_mem_write(&r->swd, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT);
-    if (!st) st = wait_dhcsr(r, DHCSR_S_HALT, 500);
     if (st) return fail(r, st, "the adapter's core did not halt");
+    r->halting = true;
+    r->run_t0 = now(r);
+    return SWD_OK;
+}
+
+swd_status_t rp_halt_poll(rp_t *r, bool *done) {
+    *done = false;
+    uint32_t v = 0;
+    swd_status_t st = swd_mem_read(&r->swd, DHCSR, &v);
+    if (!st && !(v & DHCSR_S_HALT) && now(r) - r->run_t0 >= RP_HALT_MS) st = SWD_E_TIMEOUT;
+    if (st) { r->halting = false; return fail(r, st, "the adapter's core did not halt"); }
+    if (!(v & DHCSR_S_HALT)) return SWD_OK;
+    r->halting = false;
     r->halted = true;
+    *done = true;
     if ((st = swd_mem_write(&r->swd, WATCHDOG_CTRL_CLR, WATCHDOG_ENABLE)))
         return fail(r, st, "the adapter's watchdog could not be stopped");
     return SWD_OK;
 }
 
-// Runs the halted core from pc (Thumb, privileged, MSP, interrupts masked) to the BKPT at bkpt; true once halted there.
-static swd_status_t run_to(rp_t *r, uint32_t pc, uint32_t bkpt, uint32_t ms) {
+swd_status_t rp_halt(rp_t *r) {
+    swd_status_t st = rp_halt_begin(r);
+    uint32_t last_tick = now(r);
+    for (bool done = false; !st && !done;) {
+        st = rp_halt_poll(r, &done);
+        if (now(r) - last_tick >= 50u) { tick(r); last_tick = now(r); }
+    }
+    return st;
+}
+
+// Lets the halted core run from pc (Thumb, privileged, MSP, interrupts masked) to the BKPT at bkpt (rp_run_poll).
+static swd_status_t run_begin(rp_t *r, uint32_t pc, uint32_t bkpt, uint32_t ms) {
     swd_status_t st;
     if ((st = reg_write(r, REG_PC, pc)) || (st = reg_write(r, REG_XPSR, 0x01000000u)) ||
         (st = reg_write(r, REG_CFBP, 0x00000001u)) || (st = reg_write(r, REG_SP, RP_STACK_TOP)))
@@ -151,15 +174,42 @@ static swd_status_t run_to(rp_t *r, uint32_t pc, uint32_t bkpt, uint32_t ms) {
     if ((st = swd_mem_write(&r->swd, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_MASKINTS)) ||
         (st = swd_mem_write(&r->swd, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_MASKINTS)))
         return st;
-    st = wait_dhcsr(r, DHCSR_S_HALT, ms);
-    if (st == SWD_E_TIMEOUT) {   // stop it where it is, for the next attempt
+    r->running = true;
+    r->run_bkpt = bkpt;
+    r->run_ms = ms;
+    r->run_t0 = now(r);
+    return SWD_OK;
+}
+
+swd_status_t rp_run_poll(rp_t *r, bool *done) {
+    *done = false;
+    if (!r->running) { *done = true; return SWD_E_TARGET; }   // (nothing let go)
+    uint32_t v = 0;
+    swd_status_t st = swd_mem_read(&r->swd, DHCSR, &v);
+    if (st) { r->running = false; return st; }
+    if (!(v & DHCSR_S_HALT)) {
+        if (now(r) - r->run_t0 < r->run_ms) return SWD_OK;
+        // stop it where it is, for the next attempt
         (void)swd_mem_write(&r->swd, DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | DHCSR_C_MASKINTS);
-        return st;
+        r->running = false;
+        return SWD_E_TIMEOUT;
     }
-    if (st) return st;
+    r->running = false;
+    *done = true;
     uint32_t at = 0;
     if ((st = reg_read(r, REG_PC, &at))) return st;
-    return at == bkpt ? SWD_OK : SWD_E_TARGET;   // somewhere else: a fault (the ROM's own BKPT, a lockup)
+    return at == r->run_bkpt ? SWD_OK : SWD_E_TARGET;   // somewhere else: a fault (the ROM's own BKPT, a lockup)
+}
+
+// The run begun, waited for (the blocking half), tick every 50 ms.
+static swd_status_t run_wait(rp_t *r) {
+    uint32_t last_tick = now(r);
+    for (;;) {
+        bool done = false;
+        swd_status_t st = rp_run_poll(r, &done);
+        if (st || done) return st;
+        if (now(r) - last_tick >= 50u) { tick(r); last_tick = now(r); }
+    }
 }
 
 static swd_status_t write_code(rp_t *r, uint32_t addr, const uint8_t *code, uint32_t n) {
@@ -169,13 +219,18 @@ static swd_status_t write_code(rp_t *r, uint32_t addr, const uint8_t *code, uint
     return swd_mem_write_bytes(&r->swd, addr, buf, (n + 3u) & ~3u, UINT32_MAX, 0);
 }
 
-// One ROM function, fn(a0..a3), through the batch stub.
-static swd_status_t call(rp_t *r, uint16_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+swd_status_t rp_call_begin(rp_t *r, uint16_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     const uint32_t rec[7] = {(uint32_t)fn, RP_STACK_TOP, a0, a1, a2, a3, 0};
     swd_status_t st = write_code(r, RP_ALGO, BATCH, sizeof BATCH);
     if (!st) st = swd_mem_write_block(&r->swd, RP_ALGO + sizeof BATCH, rec, 7);
-    if (!st) st = run_to(r, RP_ALGO, RP_ALGO + BATCH_BKPT, RP_CALL_MS);
+    if (!st) st = run_begin(r, RP_ALGO, RP_ALGO + BATCH_BKPT, RP_CALL_MS);
     return st;
+}
+
+// One ROM function through the batch stub, waited for (the blocking half).
+static swd_status_t call(rp_t *r, uint16_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+    swd_status_t st = rp_call_begin(r, fn, a0, a1, a2, a3);
+    return st ? st : run_wait(r);
 }
 
 typedef struct { rp_t *r; } rd_ctx_t;
@@ -212,8 +267,9 @@ uint16_t rp_rom_lookup(bool (*rd16)(void *ctx, uint32_t addr, uint16_t *v), void
     return 0;
 }
 
-swd_status_t rp_flash_prepare(rp_t *r) {
+swd_status_t rp_prepare_regs(rp_t *r) {
     if (!r->halted) return fail(r, SWD_E_TARGET, "not halted");
+    r->prepared = false;
     swd_status_t st;
     uint32_t v = 0;
     // 1. ACCESSCTRL to its reset permissions (SRAM, ROM and QMI for the Secure core), unless it is locked.
@@ -228,75 +284,53 @@ swd_status_t rp_flash_prepare(rp_t *r) {
         return fail(r, st, "SAU refused");
     if ((st = swd_mem_read(&r->swd, MPU_CTRL, &v)) || ((v & 1u) && (st = swd_mem_write(&r->swd, MPU_CTRL, v & ~1u))))
         return fail(r, st, "MPU refused");
-    // 2. The RCP.
+    // 2. The RCP: its stub, let go (rp_run_poll).
     if ((st = write_code(r, RP_ALGO, RCP_INIT, sizeof RCP_INIT)) ||
-        (st = run_to(r, RP_ALGO, RP_ALGO + RCP_INIT_BKPT, 1000)))
+        (st = run_begin(r, RP_ALGO, RP_ALGO + RCP_INIT_BKPT, RP_RCP_MS)))
         return fail(r, st, "the RCP init stub did not run");
-    // 3. The ROM's functions.
-    if ((st = swd_mem_read(&r->swd, ROM_MAGIC_ADDR, &v))) return fail(r, st, "the boot ROM is unreadable");
-    if ((v & 0xFFFFFFu) != ROM_MAGIC_2350) return fail(r, SWD_E_TARGET, "not an RP2350 boot ROM");
-    uint16_t table = 0;
+    r->lookup_i = 0;
+    return SWD_OK;
+}
+
+swd_status_t rp_lookup_next(rp_t *r, bool *done) {
+    *done = false;
     rd_ctx_t rc = {r};
-    if (!rd16_swd(&rc, ROM_MAGIC_ADDR + 4u, &table)) return fail(r, SWD_E_PROTOCOL, "the ROM table is unreadable");
-    if (table < 0x7C00u) return fail(r, SWD_E_TARGET, "an RP2350 A0 boot ROM (its table is not supported)");
-    r->f_if = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('I', 'F'));
-    r->f_ex = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('E', 'X'));
-    r->f_re = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('R', 'E'));
-    r->f_rp = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('R', 'P'));
-    r->f_fc = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('F', 'C'));
-    r->f_sr = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('S', 'R'));
-    r->f_ra = rp_rom_lookup(rd16_swd, &rc, table, RP_TAG('R', 'A'));
+    if (r->lookup_i == 0) {   // 3. The ROM's functions: its magic and its table first
+        uint32_t v = 0;
+        swd_status_t st;
+        if ((st = swd_mem_read(&r->swd, ROM_MAGIC_ADDR, &v))) return fail(r, st, "the boot ROM is unreadable");
+        if ((v & 0xFFFFFFu) != ROM_MAGIC_2350) return fail(r, SWD_E_TARGET, "not an RP2350 boot ROM");
+        if (!rd16_swd(&rc, ROM_MAGIC_ADDR + 4u, &r->rom_table))
+            return fail(r, SWD_E_PROTOCOL, "the ROM table is unreadable");
+        if (r->rom_table < 0x7C00u) return fail(r, SWD_E_TARGET, "an RP2350 A0 boot ROM (its table is not supported)");
+        r->lookup_i = 1;
+        return SWD_OK;
+    }
+    // ... then one function a call (each a walk of the table)
+    static const uint16_t TAGS[7] = {RP_TAG('I', 'F'), RP_TAG('E', 'X'), RP_TAG('R', 'E'), RP_TAG('R', 'P'),
+                                     RP_TAG('F', 'C'), RP_TAG('S', 'R'), RP_TAG('R', 'A')};
+    uint16_t *const fn[7] = {&r->f_if, &r->f_ex, &r->f_re, &r->f_rp, &r->f_fc, &r->f_sr, &r->f_ra};
+    const int i = r->lookup_i - 1;
+    *fn[i] = rp_rom_lookup(rd16_swd, &rc, r->rom_table, TAGS[i]);
+    if (++r->lookup_i <= 7) return SWD_OK;
     if (!r->f_if || !r->f_ex || !r->f_re || !r->f_rp || !r->f_fc)
         return fail(r, SWD_E_TARGET, "a flash function is missing from the boot ROM");
+    *done = true;
+    return SWD_OK;
+}
+
+swd_status_t rp_flash_prepare(rp_t *r) {
+    swd_status_t st = rp_prepare_regs(r);
+    if (st) return st;
+    if ((st = run_wait(r))) return fail(r, st, "the RCP init stub did not run");
+    for (bool done = false; !done;)
+        if ((st = rp_lookup_next(r, &done))) return st;
     if (r->f_sr && (st = call(r, r->f_sr, STATE_RESET_CURRENT_CORE, 0, 0, 0)))
         return fail(r, st, "bootrom_state_reset failed");
     if ((st = call(r, r->f_if, 0, 0, 0, 0)) || (st = call(r, r->f_ex, 0, 0, 0, 0)))
         return fail(r, st, "connect_internal_flash / flash_exit_xip failed");
     r->prepared = true;
     return SWD_OK;
-}
-
-swd_status_t rp_flash_erase(rp_t *r, uint32_t off, uint32_t len) {
-    if (!r->prepared || off % RP_FLASH_SECTOR || len % RP_FLASH_SECTOR) return fail(r, SWD_E_TARGET, "bad erase");
-    while (len) {
-        uint32_t n = RP_ERASE_CHUNK - off % RP_ERASE_CHUNK;   // aligned chunks after the first
-        if (n > len) n = len;
-        swd_status_t st = call(r, r->f_re, off, n, 65536u, 0xD8u);   // the ROM mixes 4 KB 20h and 64 KB D8h erases
-        if (st) return fail(r, st, "flash_range_erase failed");
-        tick(r);
-        off += n;
-        len -= n;
-    }
-    return SWD_OK;
-}
-
-swd_status_t rp_flash_program(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
-                              uint32_t patch_clear) {
-    if (!r->prepared || off % RP_FLASH_PAGE) return fail(r, SWD_E_TARGET, "bad program");
-    for (uint32_t done = 0; done < n;) {
-        uint32_t k = n - done < RP_BOUNCE_BYTES ? n - done : RP_BOUNCE_BYTES;
-        const uint32_t whole = k & ~3u;
-        const uint32_t pat = patch_at >= done && patch_at < done + whole ? patch_at - done : UINT32_MAX;
-        swd_status_t st = swd_mem_write_bytes(&r->swd, RP_BOUNCE, src + done, whole, pat, patch_clear);
-        uint32_t padded = (k + RP_FLASH_PAGE - 1u) & ~(RP_FLASH_PAGE - 1u);
-        if (!st && padded > whole) {   // the tail: its last bytes, then 0xFF to the page's end
-            uint8_t tail[RP_FLASH_PAGE];
-            memset(tail, 0xFF, sizeof tail);
-            memcpy(tail, src + done + whole, k - whole);
-            st = swd_mem_write_bytes(&r->swd, RP_BOUNCE + whole, tail, padded - whole, UINT32_MAX, 0);
-        }
-        if (!st) st = call(r, r->f_rp, off + done, RP_BOUNCE, padded, 0);
-        if (st) return fail(r, st, "flash_range_program failed");
-        tick(r);
-        done += k;
-    }
-    return SWD_OK;
-}
-
-swd_status_t rp_flash_done(rp_t *r) {
-    swd_status_t st = call(r, r->f_fc, 0, 0, 0, 0);
-    if (!st && r->f_ra) st = call(r, r->f_ra, 0, 0, 0, 0);
-    return fail(r, st, "flash_flush_cache failed");
 }
 
 swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
@@ -326,5 +360,5 @@ swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t
 
 void rp_detach(rp_t *r) {
     (void)swd_mem_write(&r->swd, DHCSR, DHCSR_KEY);
-    r->halted = r->prepared = false;
+    r->halted = r->prepared = r->running = r->halting = false;
 }

@@ -17,8 +17,11 @@
  * the adapter's firmware uses for its own variables only: main SRAM (the Amiga's ROM table) is never written. After a
  * write the caller resets the chip (the adapter's RUN), which boots the new flash: nothing here resumes the old code.
  *
- * Every wait (a halt, a ROM call: an erase of 128 KB takes a second or two) is bounded and calls tick (the caller's
- * watchdog heartbeat) at least every 50 ms.
+ * Two halves. The stepped one (rp_halt_begin/_poll, rp_prepare_regs, rp_lookup_next, rp_call_begin, rp_run_poll) never
+ * waits: a call starts a halt or a ROM call and returns, and a later call looks once (one DHCSR read) whether it is
+ * over -- adapter_rescue.c's step machine is built on it, so the board's poll loop is never held for a ROM call (an
+ * erase of 128 KB takes a second or two). The blocking one (rp_halt, rp_flash_prepare) loops over the same calls; every
+ * wait in it is bounded and calls tick (the caller's watchdog heartbeat) at least every 50 ms.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,6 +47,7 @@
 
 #define RP_CALL_MS       5000u   // one ROM call (an erase of up to 128 KB) before SWD_E_TIMEOUT
 #define RP_ERASE_CHUNK   (128u * 1024u)
+#define RP_STATE_RESET_CURRENT_CORE 0x01u   // bootrom_state_reset's argument ('SR')
 
 typedef struct {
     swd_t swd;
@@ -54,6 +58,11 @@ typedef struct {
     bool halted, prepared;
     uint16_t f_sr, f_if, f_ex, f_re, f_rp, f_fc, f_ra;   // ROM function addresses (0: not in this ROM, SR/RA only)
     const char *why;                   // after a failure: what failed, for the log and the job's word
+    // the stepped half's state: a halt or a run under way (rp_run_poll), the ROM table's walk (rp_lookup_next)
+    bool running, halting;
+    uint32_t run_bkpt, run_t0, run_ms;
+    uint16_t rom_table;
+    uint8_t lookup_i;
 } rp_t;
 
 // Wakes the SWD port, selects the chip (TARGETSEL, then a plain line reset if that gets no answer), powers the debug
@@ -67,20 +76,32 @@ swd_status_t rp_read(rp_t *r, uint32_t addr, uint32_t *out, uint32_t words);
 // the middle of a write).
 swd_status_t rp_halt(rp_t *r);
 
-// Steps 1-3 above and connect_internal_flash + flash_exit_xip: the flash is the debugger's until rp_flash_done.
+// Steps 1-3 above and connect_internal_flash + flash_exit_xip: the flash is the debugger's from then on (blocking:
+// the stepped calls below, looped).
 swd_status_t rp_flash_prepare(rp_t *r);
-// flash_range_erase over [off, off+len): both multiples of RP_FLASH_SECTOR; in chunks of RP_ERASE_CHUNK.
-swd_status_t rp_flash_erase(rp_t *r, uint32_t off, uint32_t len);
-// flash_range_program of n bytes of src at off (off a page multiple, the range erased); the tail padded with 0xFF to
-// a page. patch_at/patch_clear: the word at byte offset patch_at of src has those bits cleared (UINT32_MAX: none).
-swd_status_t rp_flash_program(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
-                              uint32_t patch_clear);
-// flash_flush_cache, then flash_reset_address_trans: reads at RP_XIP_RAW see the new contents.
-swd_status_t rp_flash_done(rp_t *r);
-// Compares n bytes at flash off (through RP_XIP_RAW) with src (patched as for rp_flash_program); src NULL: all 0xFF.
-// SWD_E_TARGET on a difference (why says where).
+// Compares n bytes at flash off (through RP_XIP_RAW) with src; src NULL: all 0xFF. patch_at/patch_clear: the word at
+// byte offset patch_at of src is compared with those bits cleared (UINT32_MAX: none). SWD_E_TARGET on a difference
+// (why says where). n bytes of SWD reads: the caller slices it.
 swd_status_t rp_flash_verify(rp_t *r, uint32_t off, const uint8_t *src, uint32_t n, uint32_t patch_at,
                              uint32_t patch_clear);
+
+// --- the stepped half: none of these waits (each is a handful of SWD transactions, or one block write) ---
+#define RP_HALT_MS 500u   // a halt (rp_halt_poll) before SWD_E_TIMEOUT
+#define RP_RCP_MS  1000u  // the RCP init stub
+// C_HALT written; rp_halt_poll until done (the watchdog then stopped: r->halted).
+swd_status_t rp_halt_begin(rp_t *r);
+swd_status_t rp_halt_poll(rp_t *r, bool *done);
+// Step 1 (ACCESSCTRL, Secure, SAU, MPU) and step 2's stub written and let go: rp_run_poll until done.
+swd_status_t rp_prepare_regs(rp_t *r);
+// Step 3: the ROM's magic and table, then one function's entry a call (a walk of the table: a few hundred SWD reads);
+// *done once all are looked up and the five the flash needs are there.
+swd_status_t rp_lookup_next(rp_t *r, bool *done);
+// One ROM function, fn(a0..a3), through the batch stub, let go: rp_run_poll until done.
+swd_status_t rp_call_begin(rp_t *r, uint16_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
+// The run under way, looked at once (one DHCSR read; the PC when halted): *done when it halted -- SWD_OK at its BKPT,
+// SWD_E_TARGET elsewhere (a fault) -- else not yet, or SWD_E_TIMEOUT once its time ran out (the core halted again
+// where it was).
+swd_status_t rp_run_poll(rp_t *r, bool *done);
 // Debug off (DHCSR.C_DEBUGEN 0): the caller resets the chip next (its RUN), which boots what is in flash.
 void rp_detach(rp_t *r);
 

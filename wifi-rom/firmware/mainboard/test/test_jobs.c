@@ -1952,15 +1952,28 @@ static void test_fwadapter_job(void) {
     env = saved;
 }
 
-// The rescue job ("Rescue adapter"): {port: "a"|"b"}, required, handed to the board's SWD rescue (env->rescue); a board
-// without one (the main board, the PIM726 trial) answers that it has no SWD.
-static int s_rsc_calls, s_rsc_port;
-static const char *s_rsc_answer;
-static const char *fake_rescue(void *ctx, int port) {
-    s_rsc_calls++;
+// The rescue job ("Rescue adapter"): {port: "a"|"b"}, required, handed to the board's SWD rescue -- a step machine of
+// the board's (env->rescue_begin/_step/_cancel), stepped by the run like fwadapter's; a board without one (the main
+// board, the PIM726 trial) answers that it has no SWD.
+static int s_rsc_begins, s_rsc_port, s_rsc_steps, s_rsc_cancels, s_rsc_slices;
+static const char *s_rsc_answer, *s_rsc_begin_err;
+static bool s_rsc_begin_ok;
+static bool fake_rescue_begin(void *ctx, int port, const char **err) {
+    s_rsc_begins++;
     s_rsc_port = port;
-    return s_rsc_answer;
+    s_rsc_steps = 0;
+    *err = s_rsc_begin_err;
+    return s_rsc_begin_ok;
 }
+// s_rsc_slices steps, every other one a wait (a ROM call under way), then over with s_rsc_answer.
+static bool fake_rescue_step(void *ctx, const char **err, rom_need_t *need, uint32_t *at) {
+    s_rsc_steps++;
+    if (s_rsc_steps >= s_rsc_slices) { *err = s_rsc_answer; return true; }
+    *need = s_rsc_steps % 2 ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
+    *at = fake_now(NULL) + 2;
+    return false;
+}
+static void fake_rescue_cancel(void *ctx) { s_rsc_cancels++; }
 static void test_rescue_job(void) {
     rom_job_args_t a;
     CHECK(rom_job_parse("rescue", "{\"port\":\"a\"}", &a) && a.kind == RJ_RESCUE && a.port == LINK_PORT_A);
@@ -1970,22 +1983,54 @@ static void test_rescue_job(void) {
     CHECK(!rom_job_parse("rescue", "{\"port\":0}", &a));
     reset_all();
     rom_job_env_t saved = env;
-    env.rescue = NULL;
+    env.rescue_begin = NULL;
+    env.rescue_step = NULL;
     rc_job_result_t r = run(80, "rescue", "{\"port\":\"a\"}");
     CHECK(!r.ok);
     CHECK_STR(r.error, ROM_JOB_ERR_NO_SWD);
-    env.rescue = fake_rescue;
-    s_rsc_calls = 0;
+    env.rescue_begin = fake_rescue_begin;
+    env.rescue_step = fake_rescue_step;
+    env.rescue_cancel = fake_rescue_cancel;
+    // done, in slices: the run steps the board's machine to its end (its waits as timers)
+    s_rsc_begins = s_rsc_cancels = 0;
+    s_rsc_begin_ok = true;
+    s_rsc_begin_err = NULL;
     s_rsc_answer = NULL;
+    s_rsc_slices = 9;
     r = run(81, "rescue", "{\"port\":\"b\"}");
-    CHECK(r.ok && r.seq == 81 && r.index == -1 && s_rsc_calls == 1 && s_rsc_port == LINK_PORT_B);
-    s_rsc_answer = "adapter not powered";
+    CHECK(r.ok && r.seq == 81 && r.index == -1 && s_rsc_begins == 1 && s_rsc_port == LINK_PORT_B);
+    CHECK(s_rsc_steps == 9 && s_rsc_cancels == 0);
+    // failed on the way: its word
+    s_rsc_answer = "the read-back failed";
+    s_rsc_slices = 3;
     r = run(82, "rescue", "{\"port\":\"a\"}");
-    CHECK(!r.ok && s_rsc_calls == 2 && s_rsc_port == LINK_PORT_A);
+    CHECK(!r.ok && s_rsc_begins == 2 && s_rsc_port == LINK_PORT_A);
+    CHECK_STR(r.error, "the read-back failed");
+    // refused at its start (no 5 V): over at once, nothing stepped
+    s_rsc_begin_ok = false;
+    s_rsc_begin_err = "adapter not powered";
+    r = run(83, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok && s_rsc_begins == 3 && s_rsc_steps == 0);
     CHECK_STR(r.error, "adapter not powered");
-    r = run(83, "rescue", "{}");
-    CHECK(!r.ok && s_rsc_calls == 2);
+    r = run(84, "rescue", "{}");
+    CHECK(!r.ok && s_rsc_begins == 3);
     CHECK_STR(r.error, "bad job");
+    // given up mid-rescue (a re-pairing): the board's machine cancelled, the result "cancelled"
+    s_rsc_begin_ok = true;
+    s_rsc_slices = 100;
+    static rc_job_t j;
+    memset(&j, 0, sizeof j);
+    j.seq = 85;
+    snprintf(j.kind, sizeof j.kind, "rescue");
+    snprintf(j.args, sizeof j.args, "{\"port\":\"a\"}");
+    rom_job_start(&j, &env);
+    for (int i = 0; i < 5; i++) { s_clock += 5; rom_run_step(&env); }
+    CHECK(rom_run_active() && s_rsc_steps > 0 && s_rsc_steps < 100);
+    rom_run_cancel(&env);
+    CHECK(!rom_run_active() && s_rsc_cancels == 1);
+    r = rom_run_job_result();
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "cancelled");
     CHECK(F[0].uploads == 0 && F[0].deletes == 0);
     CHECK(sizeof ((rc_job_t *)0)->kind > strlen("rescue"));
     env = saved;

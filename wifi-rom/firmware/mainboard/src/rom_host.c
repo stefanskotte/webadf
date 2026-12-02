@@ -84,7 +84,7 @@ static ROM_PSRAM_COMBO("rhau") au_t s_au;   // (au_init, from rom_host_init, cle
 // The one run at a time (rom_jobs.c's job or fetch, or adapter_update.c's staging / fwadapter job), stepped from the
 // poll loop. RUN_LOOK: it is over and the adapters are looked at whole (the status reports them as they are now) before
 // its end counts. The image buffer is lent for the run's length (s_img).
-typedef enum { RUN_NONE, RUN_JOB, RUN_FETCH, RUN_STAGE } run_kind_t;
+typedef enum { RUN_NONE, RUN_JOB, RUN_FETCH, RUN_STAGE, RUN_RESCUE } run_kind_t;
 static run_kind_t s_run;
 static bool s_run_look;           // the run is over: the look at the adapters is the next step
 static bool s_fw_job;             // the job is fwadapter: s_aur is its run
@@ -95,6 +95,11 @@ static uint32_t s_img_cap;
 static uint32_t s_run_t0;
 static link_ref_t s_want;         // the fetch's
 static ROM_PSRAM_COMBO("rhaur") au_run_t s_aur;   // the staging's, or the fwadapter job's (au_run_begin clears it)
+// A rescue over SWD under way (the rescue job's, or RUN_RESCUE: the automatic blank check's): the port it holds (-1
+// none: the watch and the folder's pages leave it alone), and RUN_RESCUE's next step (a ROM call under way: a timer).
+static int s_rescue_port = -1;
+static bool s_rescue_wait;
+static uint32_t s_rescue_at;
 
 static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
 static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
@@ -143,6 +148,7 @@ static void board_scan(uint32_t lock_ms, bool force) {
     if (!link_lock(lock_ms)) return;
     for (int p = 0; p < LINK_PORTS; p++) {
         rom_port_t *q = &s_board.port[p];
+        if (p == s_rescue_port) { q->fresh = false; continue; }   // a rescue holds it: its last look stands
         if (!link_powered(p)) {
             memset(q, 0, sizeof *q);
             s_port_wait[p] = false;
@@ -454,8 +460,34 @@ static void job_fw_cancel(void *ctx) {
 
 static uint32_t job_now(void *ctx) { return now_ms(); }
 
-// The rescue job: the board's own (env->rescue: the SWD pins and the reset are the board's).
-static const char *job_rescue(void *ctx, int port) { return s_env.rescue(s_env.ctx, port); }
+// The rescue (adapter_rescue.h), the board's step machine (env->rescue_*): the port held while it runs.
+static bool rescue_begin(int port, bool automatic, const char **err) {
+    if (!s_env.rescue_begin(s_env.ctx, port, automatic, err)) return false;
+    s_rescue_port = port;
+    s_rescue_wait = false;
+    return true;
+}
+static bool rescue_step(const char **err, bool *wait, uint32_t *at) {
+    uint32_t w = 0;
+    if (s_env.rescue_step(s_env.ctx, err, &w)) { s_rescue_port = -1; return true; }
+    *wait = w != 0;
+    *at = now_ms() + w;
+    return false;
+}
+static void rescue_cancel(void) {
+    if (s_rescue_port < 0) return;
+    s_env.rescue_cancel(s_env.ctx);
+    s_rescue_port = -1;
+}
+// ... as the rescue job's (rom_jobs.h env->rescue_*)
+static bool job_rescue_begin(void *ctx, int port, const char **err) { return rescue_begin(port, false, err); }
+static bool job_rescue_step(void *ctx, const char **err, rom_need_t *need, uint32_t *at) {
+    bool wait = false;
+    if (rescue_step(err, &wait, at)) return true;
+    *need = wait ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
+    return false;
+}
+static void job_rescue_cancel(void *ctx) { rescue_cancel(); }
 
 // The run's env: the board's requests, the image buffer as lent (NULL: add and fetch answer "no memory").
 static rom_job_env_t job_env(void) {
@@ -472,7 +504,11 @@ static rom_job_env_t job_env(void) {
     env.fw_step = job_fw_step;
     env.fw_cancel = job_fw_cancel;
     env.now = job_now;
-    env.rescue = s_env.rescue ? job_rescue : NULL;
+    if (s_env.rescue_begin && s_env.rescue_step && s_env.rescue_cancel) {
+        env.rescue_begin = job_rescue_begin;
+        env.rescue_step = job_rescue_step;
+        env.rescue_cancel = job_rescue_cancel;
+    }
     return env;
 }
 
@@ -503,6 +539,9 @@ static bool run_due(rom_need_t *need) {
     if (s_run_look) { *need = ROM_NEED_LOCAL; return true; }
     if (s_run == RUN_STAGE) {
         *need = au_run_wait(&s_aur, &at) ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
+    } else if (s_run == RUN_RESCUE) {
+        *need = s_rescue_wait ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
+        at = s_rescue_at;
     } else {
         *need = rom_run_need(&at);
         if (*need == ROM_NEED_DONE) { *need = ROM_NEED_LOCAL; return true; }
@@ -550,6 +589,14 @@ static bool run_step(void) {
         if (!over) return false;
         wf_logf(why && why != AU_MENU_WAIT ? WF_WARN : WF_INFO, "adapter fw: %s (%lu ms)",
                 !why ? "staged" : why == AU_MENU_WAIT ? "waiting for the boot menu to close" : why,
+                (unsigned long)(now_ms() - s_run_t0));
+        run_over();
+        return false;
+    }
+    if (s_run == RUN_RESCUE) {
+        const char *why = NULL;
+        if (!rescue_step(&why, &s_rescue_wait, &s_rescue_at)) return false;
+        wf_logf(why ? WF_WARN : WF_INFO, "adapter rescue (automatic): %s (%lu ms)", why ? why : "done",
                 (unsigned long)(now_ms() - s_run_t0));
         run_over();
         return false;
@@ -612,9 +659,10 @@ void rom_host_cancel(void) {
         au_rec_save();
         s_fw_job = false;
     }
-    if (s_run != RUN_STAGE) {
+    if (s_run == RUN_RESCUE) rescue_cancel();
+    if (s_run != RUN_STAGE && s_run != RUN_RESCUE) {
         rom_job_env_t env = job_env();
-        rom_run_cancel(&env);
+        rom_run_cancel(&env);   // (a rescue job's: env->rescue_cancel)
     }
     image_give_back();
     s_run = RUN_NONE;
@@ -638,6 +686,20 @@ static void start_fetch(link_ref_t want) {
     env.fw_step = NULL;
     rom_fetch_start(want, &env);
     if (!rom_run_active()) { rom_fetch_tried(&s_fetch_gate, want, now_ms()); run_over(); }
+}
+
+// The automatic rescue (env->rescue_due): a powered adapter silent since its 5 V came, looked at over SWD (installed
+// only if its flash is blank), stepped as a job is. Then the adapters as they are now.
+static void start_rescue(int port) {
+    wf_logf(WF_WARN, "adapter %c: powered and silent: a blank check over SWD (stepped)", 'A' + port);
+    s_run = RUN_RESCUE;
+    s_run_look = false;
+    s_run_t0 = now_ms();
+    const char *err = NULL;
+    if (!rescue_begin(port, true, &err)) {
+        wf_logf(WF_WARN, "adapter %c rescue (automatic): %s", 'A' + port, err ? err : "not started");
+        run_over();
+    }
 }
 
 // The adapters by themselves: due ones staged now (au_begin; the adapter takes it at its next power-on), the states
@@ -682,12 +744,18 @@ bool rom_host_between_polls(void) {
         // The menu's folder may want a page while a job waits for that very menu to close (it answers BUSY: a timer):
         // one page between its tries (one request, a HELLO and a LIB_PAGE: the job's frames don't mind it, link.c).
         rom_page_want_t page;
-        if (s_run != RUN_NONE && run_due(&need) == false && need == ROM_NEED_WAIT && page_due(&page)) owe |= run_page(page);
+        // (none while a rescue holds a port: its adapter is halted, a page to it would only wait out its timeouts)
+        if (s_run != RUN_NONE && s_rescue_port < 0 && run_due(&need) == false && need == ROM_NEED_WAIT &&
+            page_due(&page))
+            owe |= run_page(page);
     } else {
         link_ref_t want;
+        int port;
         if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
             start_fetch(want);
             owe = true;
+        } else if (s_env.rescue_due && s_env.rescue_begin && s_env.rescue_due(s_env.ctx, &port)) {
+            start_rescue(port);   // a blank adapter: its firmware over SWD (the run's steps from the next call)
         } else if (start_staging()) {   // an adapter behind: staged (taken at its next power-on)
             owe = true;
         } else {

@@ -67,8 +67,10 @@ bool link_power_unsensed(int port) { (void)port; return false; }
 static const link_board_t s_link_board = {.ports = 2, .reset_out = -1, .reset_in = -1, .hiz = {-1, -1, -1, -1, -1, -1}};
 const link_board_t *link_get_board(void) { return &s_link_board; }
 void link_clock_info(int port, uint32_t *sck_hz, bool *fell_back) { (void)port; *sck_hz = 0; *fell_back = false; }
+static int s_hellos[LINK_PORTS];   // HELLOs asked per port
 link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) {
     (void)ms;
+    if (port >= 0 && port < LINK_PORTS) s_hellos[port]++;
     if (port) return LINK_E_UNPOWERED;
     s_exchanges++;
     s_clock += 1;   // (an exchange takes about a millisecond)
@@ -187,6 +189,43 @@ static void serve(void) {
     sha256_hex(d, s_sha);
 }
 
+// --- the board's rescue over SWD (rom_host.h env->rescue_*): a step machine of RSC_SLICES steps, every other one a
+// 3 ms wait (a ROM call under way), each 12 ms of the clock (a slice of SWD); what was asked and when ---
+#define RSC_SLICES 40
+static int s_rsc_begins, s_rsc_steps, s_rsc_cancels, s_rsc_port = -1, s_rsc_hello0, s_rsc_hello_during;
+static int s_rsc_steps_this_hook, s_rsc_max_steps_a_hook, s_rsc_steps_in_hook;
+static bool s_rsc_on, s_rsc_auto, s_rsc_due;
+static const char *s_rsc_answer;
+static bool rsc_begin(void *ctx, int port, bool automatic, const char **err) {
+    s_rsc_begins++;
+    if (port != 0) { *err = "adapter not powered"; return false; }
+    s_rsc_on = true;
+    s_rsc_port = port;
+    s_rsc_auto = automatic;
+    s_rsc_steps = 0;
+    s_rsc_hello0 = s_hellos[port];
+    return true;
+}
+static bool rsc_step(void *ctx, const char **err, uint32_t *wait_ms) {
+    CHECK(s_rsc_on);
+    s_rsc_steps++;
+    s_rsc_steps_this_hook++;
+    if (s_in_hook) s_rsc_steps_in_hook++;
+    s_clock += 12;
+    s_rsc_hello_during += s_hellos[s_rsc_port] - s_rsc_hello0;   // nobody asked the held port meanwhile
+    s_rsc_hello0 = s_hellos[s_rsc_port];
+    if (s_rsc_steps >= RSC_SLICES) { s_rsc_on = false; *err = s_rsc_answer; return true; }
+    *wait_ms = s_rsc_steps % 2 ? 3 : 0;
+    return false;
+}
+static void rsc_cancel(void *ctx) { s_rsc_cancels++; s_rsc_on = false; }
+static bool rsc_due(void *ctx, int *port) {
+    if (!s_rsc_due) return false;
+    s_rsc_due = false;   // (once: the gate's rule)
+    *port = 0;
+    return true;
+}
+
 static rc_job_t s_job;
 static void job(int seq, const char *kind, const char *args) {
     memset(&s_job, 0, sizeof s_job);
@@ -204,7 +243,10 @@ static bool held_poll(void) {
     bool ended = false;
     for (int ms = 0; ms < 25000; ms++) {
         int x0 = s_exchanges;
-        if (rom_host_hold_hook()) { ended = true; break; }
+        s_rsc_steps_this_hook = 0;
+        const bool end = rom_host_hold_hook();
+        if (s_rsc_steps_this_hook > s_rsc_max_steps_a_hook) s_rsc_max_steps_a_hook = s_rsc_steps_this_hook;
+        if (end) { ended = true; break; }
         if (s_exchanges - x0 > s_in_hook_exchanges) s_in_hook_exchanges = s_exchanges - x0;
         s_clock += 1;
     }
@@ -241,6 +283,10 @@ static void init_host(void) {
     env.now_ms = now;
     env.image = image;
     env.image_done = image_done;
+    env.rescue_begin = rsc_begin;
+    env.rescue_step = rsc_step;
+    env.rescue_cancel = rsc_cancel;
+    env.rescue_due = rsc_due;
     rom_host_init(&env);
     rom_host_boot_hello();
 }
@@ -335,11 +381,92 @@ static void test_menu_wait_in_polls(void) {
     CHECK(s_polls > polls0 && s_seq == 0);
 }
 
+
+// The rescue job ("Rescue adapter") through the loop: a run in the one slot, the board's SWD machine stepped a bounded
+// step at a time (one a hook call inside a held poll; between polls for ~10 ms), its waits as timers; the polls go on
+// without romAck; the held port asked nothing meanwhile (the watch leaves it alone); then the adapters looked at and the
+// result owed.
+static void test_rescue_job_in_slices(void) {
+    s_rsc_answer = NULL;
+    s_rsc_begins = s_rsc_cancels = s_rsc_hello_during = s_rsc_max_steps_a_hook = s_rsc_steps_in_hook = 0;
+    int polls0 = s_polls, without0 = s_polls_without_ack, taken = s_taken;
+    job(20, "rescue", "{\"port\":\"a\"}");
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_busy() && s_rsc_begins == 1 && !s_rsc_auto && s_rsc_port == 0);
+    CHECK(s_taken == taken);   // a rescue borrows no image buffer
+    bool result;
+    loop_until_result(200, &result);
+    CHECK(result && !rom_host_job_busy() && s_rsc_steps == RSC_SLICES && s_rsc_cancels == 0);
+    CHECK(s_rsc_hello_during == 0);          // the held port: no HELLO while the rescue ran
+    CHECK(s_rsc_max_steps_a_hook <= 1);      // inside a held poll: one step a hook call
+    CHECK(s_rsc_steps_in_hook > 0);          // ... and it did step there (the poll went on meanwhile)
+    CHECK(s_polls > polls0 && s_polls - polls0 == s_polls_without_ack - without0);
+    CHECK(strstr(rom_host_status_json(), "\"ok\":true") != NULL);
+    CHECK(s_hellos[0] > s_rsc_hello0);       // looked at again once it was over
+    uint32_t ack, boot;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == 20);
+    // refused at its start (port B: no 5 V): over at once, its word
+    job(21, "rescue", "{\"port\":\"b\"}");
+    CHECK(rom_host_run_job(&s_job));
+    loop_until_result(10, &result);
+    CHECK(result && strstr(rom_host_status_json(), "adapter not powered") != NULL && s_rsc_steps == RSC_SLICES);
+}
+
+// Given up mid-rescue (a re-pairing): the board's machine cancelled (the core let go, the adapter reset), no result, the
+// port the watch's again.
+static void test_rescue_cancel(void) {
+    s_rsc_cancels = 0;
+    job(22, "rescue", "{\"port\":\"a\"}");
+    CHECK(rom_host_run_job(&s_job));
+    for (int i = 0; i < 3; i++) { rom_host_between_polls(); s_clock += 5; }
+    CHECK(s_rsc_on && s_rsc_steps > 0 && s_rsc_steps < RSC_SLICES);
+    rom_host_cancel();
+    CHECK(!s_rsc_on && s_rsc_cancels == 1 && !rom_host_job_busy() && !rom_host_take_result());
+    rom_host_cancel();
+    CHECK(s_rsc_cancels == 1);
+    const int h = s_hellos[0];
+    s_clock += ROM_HOST_WATCH_MS;
+    rom_host_sleep(0);   // the watch, due: port A asked again
+    CHECK(s_hellos[0] > h);
+}
+
+// The automatic rescue (a blank adapter: env->rescue_due) is a run too: started between polls when the slot is free,
+// stepped to its end, no job result (nothing to ack), a status owed at its end.
+static void test_rescue_automatic(void) {
+    s_rsc_begins = s_rsc_hello_during = 0;
+    s_rsc_answer = "not blank";
+    s_rsc_due = true;
+    rom_host_between_polls();
+    CHECK(s_rsc_begins == 1 && s_rsc_auto && rom_host_job_busy());
+    uint32_t ack, boot;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == ROM_ACK_NONE);   // no job comes while it runs
+    bool owed = false;
+    for (int i = 0; i < 400 && rom_host_job_busy(); i++) {
+        owed |= rom_host_between_polls();
+        bool o = false;
+        if (!rom_host_instead_of_poll(&o)) { bool ended = held_poll(); owed |= rom_host_hold_end(ended); }
+        owed |= o;
+    }
+    owed |= rom_host_between_polls();
+    CHECK(!rom_host_job_busy() && s_rsc_steps == RSC_SLICES && s_rsc_hello_during == 0 && owed);
+    CHECK(!rom_host_take_result());   // (no job: nothing to ack)
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == 22 || ack == 21);    // the last job's ack stands
+    rom_host_between_polls();
+    CHECK(s_rsc_begins == 1);         // once (the gate's)
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
     test_cancel_mid_job();
     test_menu_wait_in_polls();
+    test_rescue_job_in_slices();
+    test_rescue_cancel();
+    test_rescue_automatic();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }

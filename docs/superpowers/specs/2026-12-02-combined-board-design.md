@@ -72,6 +72,12 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   RP2350's pull-down); a trial image refuses to drive its pins on a rev D (its GP27 is rev D's RST_DRV). On a mismatch
   the ROM link stays off; an OTA trial halts so it reverts. Rev D sets the flash's QE bit before PSRAM (W25Q128JV-IQ
   ships QE=0), reads U8 IO2 (floppy +5V) at power-on, and rescues adapters over SWD (`mainboard/src/adapter_rescue.h`).
+  A rescue (the web's `rescue` job, or the automatic blank check) is a run in the ROM host's one slot like any job: a
+  step machine whose every step is bounded (at most 1 KB of SWD writes or reads, one ROM-table lookup, or one look at a
+  boot ROM flash call under way; the longest step in the host test is 14,310 SWD clock cycles, ~15 ms), so the
+  floppy's network side runs between steps. While it holds a port, the watch and romnet's pump leave that port alone;
+  the safety gates are unchanged (5 V present, checked before every step; blank check for the automatic one; nothing at
+  or above 0xFC000; read back; RUN pulse; once per power-on).
 
 ### 3. Memory
 
@@ -86,7 +92,8 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   it takes it back within the existing cap). A ROM job that finds it busy waits and says so in its job row. romnet's
   rings (187 KB) and the moved SRAM buffers (~90 KB) are their own PSRAM. Total on the PIM726: ~280 KB of the 426 KB
   free. Rev D (16 MB): the ROM image gets its own buffer, no borrowing (`s_rom_image`, 1 MB + the WROM header, for
-  webadf#17; rom_jobs takes ROM_WROM_MAX of it until then).
+  webadf#17; rom_jobs takes ROM_WROM_MAX of it until then); the run lends it for its length and the update stage is
+  never touched (the floppy's `image`/`image_done` are not called).
 
 ### 4. Never stall the floppy
 

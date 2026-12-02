@@ -23,7 +23,8 @@
  *                                then A); one current already is left alone. Error words: adapter_update.h AU_ERR_*.
  *   rescue  {port: "a"|"b"}      the web's "Rescue adapter" (a board with SWD wires to its adapters: the combined
  *                                board's rev D): the adapter's firmware written over SWD as tools/swd.sh install writes
- *                                it (adapter_rescue.h), the adapter reset; the Amiga needs a reset after it. Error words:
+ *                                it (adapter_rescue.h), the adapter reset; the Amiga needs a reset after it. A run like
+ *                                the others, its SWD sliced into bounded steps (env->rescue_step). Error words:
  *                                ROM_JOB_ERR_NO_SWD, adapter_rescue.h RESCUE_ERR_*, or what failed on the way.
  *   menu    {t, c, k, i:[{c,s,n,o,h,l?}]}  the boot menu's settings (title, countdown, start-up trigger, per image
  *                                crc, size, name, note, hidden, and l: 1 for a ROM: library item, not on the board,
@@ -92,9 +93,15 @@ typedef struct {
     uint32_t (*now)(void *ctx);
     // The blocking wrappers' wait (rom_job_run, rom_fetch_run) between steps of ROM_NEED_WAIT. NULL: none.
     void (*sleep)(void *ctx, uint32_t ms);
-    // The rescue job (may be NULL: a board without SWD to its adapters answers ROM_JOB_ERR_NO_SWD): the adapter's
-    // firmware written over SWD (adapter_rescue.h) on port 0 (A) or 1 (B). NULL when done, else the error word.
-    const char *(*rescue)(void *ctx, int port);
+    // The rescue job, a step machine of the board's (adapter_rescue.h; NULL: a board without SWD to its adapters
+    // answers ROM_JOB_ERR_NO_SWD), in the run as fwadapter's is: rescue_begin for port 0 (A) or 1 (B): true when it runs
+    // (rescue_step from then on), false when it ended at once (*err NULL done, else the error word). rescue_step: one
+    // bounded step (a few KB of SWD at most, or one look at a ROM call under way); true when over (*err as
+    // rescue_begin's), else *need and *at (ROM_NEED_WAIT: when) for the next. rescue_cancel: given up (the adapter's
+    // core let go, the pins released, the adapter reset).
+    bool (*rescue_begin)(void *ctx, int port, const char **err);
+    bool (*rescue_step)(void *ctx, const char **err, rom_need_t *need, uint32_t *at);
+    void (*rescue_cancel)(void *ctx);
 } rom_job_env_t;
 #define ROM_JOB_ERR_NO_SWD "this board has no SWD to the adapters"
 

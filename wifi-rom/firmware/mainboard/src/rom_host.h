@@ -76,9 +76,20 @@ typedef struct {
     // go straight to flash_safe_execute). Both may be NULL: nothing kept over a reboot.
     const uint8_t *(*rec_read)(void *ctx);
     bool (*rec_write)(void *ctx, const uint8_t page[AU_REC_BYTES]);
-    // The rescue job (rom_jobs.h `rescue`): the adapter on port rewritten over SWD (adapter_rescue.h). NULL: a board
-    // without SWD to its adapters (the job answers so). NULL when done, else the error word.
-    const char *(*rescue)(void *ctx, int port);
+    // The adapter rescue over SWD (adapter_rescue.h), the board's step machine; all NULL on a board without SWD to its
+    // adapters (the rescue job then answers so). A rescue is a run as a job is (the one slot): the job's (rom_jobs.h
+    // `rescue`), or the automatic blank check's. rescue_begin for port (automatic: the blank check first, installed only
+    // if blank): true when it runs (rescue_step from then on), false when it ended at once (*err). rescue_step: one
+    // bounded step (adapter_rescue.h: a few KB of SWD at most, or one look at a ROM call under way); true when over (*err
+    // NULL done, else why), else *wait_ms: when to step again (0: at once). rescue_cancel: given up (the core let go, the
+    // pins released, the adapter reset). rescue_due: asked only while no run is under way -- true with *port when the
+    // automatic blank check is due (adapter_rescue.h rescue_gate_step, on the watch's last look, rom_host_port_look).
+    // While a rescue holds a port, the watch leaves it alone (its last look stands) and no folder page goes to it; the
+    // board keeps its own users off it (romnet's pump).
+    bool (*rescue_begin)(void *ctx, int port, bool automatic, const char **err);
+    bool (*rescue_step)(void *ctx, const char **err, uint32_t *wait_ms);
+    void (*rescue_cancel)(void *ctx);
+    bool (*rescue_due)(void *ctx, int *port);
     void *ctx;
     // romnet's pump as the board runs it (the main board's console, the combined board's rom_combo.c): its link
     // counters, the router's NAT, whether a session is open, for the status's diag object (rom_report.h rom_diag_net_t:

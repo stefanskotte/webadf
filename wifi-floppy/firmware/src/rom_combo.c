@@ -229,10 +229,11 @@ static bool net_enable(int port) {
 }
 
 static void disp_publish(void);
+static bool pump_port_held(void);   // (rev D: a rescue over SWD holds romnet's port)
 
 void combo_pump(bool may_enable) {
     disp_publish();   // (the OLED's ROM page: the last look, at most every COMBO_DISP_MS; no link calls)
-    if (!s_pump_ok || s_in_pump) return;
+    if (!s_pump_ok || s_in_pump || pump_port_held()) return;
     const uint32_t t = now_ms();
     if ((int32_t)(t - s_pump_rest_until) < 0) return;
     s_in_pump = true;
@@ -314,10 +315,25 @@ static void env_net_diag(void *ctx, rom_diag_net_t *out) {
 
 #if WF_BOARD_REVD
 // ---------------------------------------------------------------- the adapter rescue over SWD (rev D)
-// adapter_rescue.h has the rules; this is the board's half: the port's SWD and RUN pins, its 5 V, the link held for
-// the whole of it, the SWD bit-banged on core1 (swd_pico.h; every PIO state machine stays the floppy's and the radio's),
-// and the reset afterwards. The Amiga loses its ROM while the adapter is halted and reset: the web asks the person
-// first (the rescue job), and the automatic rescue acts only on a blank adapter, which serves the Amiga nothing.
+// adapter_rescue.h has the rules; this is the board's half: the port's SWD and RUN pins, its 5 V (looked at before
+// every step: never feed an unpowered adapter), the SWD bit-banged on core1 (swd_pico.h; every PIO state machine stays
+// the floppy's and the radio's), and the reset afterwards. It is a run in the ROM host's one slot (rom_host.h
+// env->rescue_*), stepped from the poll loop like a job: each step a bounded slice of SWD (adapter_rescue.h), so the
+// floppy's network side runs between them. While it holds a port, the watch leaves the port alone (rom_host.c) and so
+// does romnet's pump (combo_pump: the other port's romnet runs on). The Amiga loses its ROM while the adapter is
+// halted and reset: the web asks the person first (the rescue job), and the automatic rescue acts only on a blank
+// adapter, which serves the Amiga nothing.
+static struct {
+    bool on;
+    int port;
+    bool automatic;
+    uint32_t t0;
+    swd_pico_t pins;   // (core1's only)
+    swd_io_t io;
+    rp_t rp;
+    rescue_run_t run;
+} s_rs;
+
 static void rescue_tick(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); }
 static uint32_t rescue_now(void *ctx) { (void)ctx; return now_ms(); }
 static void rescue_progress(void *ctx, int pct) {
@@ -336,66 +352,87 @@ static void adapter_reset(int port) {
     gpio_disable_pulls((uint)run);
 }
 
-static const char *rescue(int port, bool automatic) {
-    const link_board_t *b = link_get_board();
-    if (port < 0 || port >= b->ports) return RESCUE_ERR_NO_SWD;
-    const link_port_pins_t *q = &b->port[port];
-    if (q->swdio < 0 || q->swclk < 0 || q->run < 0 || q->vsense < 0) return RESCUE_ERR_NO_SWD;
-    if (!link_powered(port)) return RESCUE_ERR_UNPOWERED;   // (the 5 V sense: never feed an unpowered adapter)
-    link_lock(UINT32_MAX);   // nothing else on this port meanwhile (the watch, a job, romnet's pump)
-    const bool pump = s_pump_ok;
-    s_pump_ok = false;
-    static swd_pico_t pins;   // (outlives the session; core1's only)
-    static rp_t rp;
-    swd_io_t io;
-    const uint32_t t0 = now_ms();
-    swd_pico_begin(&pins, &io, (unsigned)q->swdio, (unsigned)q->swclk);
-    const char *err = NULL;
-    bool halted = false;
-    if (rp_attach(&rp, &io, rescue_tick, rescue_now, NULL)) {
-        err = rp.why ? rp.why : "no SWD answer from the adapter";
-    } else {
-        if (automatic) {
-            bool blank = false;
-            err = adapter_rescue_blank(&rp, &blank);
-            if (!err && !blank) err = RESCUE_ERR_NOT_BLANK;
-        }
-        halted = rp.halted;
-        if (!err)
-            err = adapter_rescue_install(&rp, adapter_fw, adapter_fw_len, adapter_rescue_tbyb_word, adapter_rescue_pt,
-                                         adapter_rescue_pt_len, rescue_progress, &port);
-        halted = halted || rp.halted;
-        rp_detach(&rp);
-    }
-    swd_pico_end(&pins);
-    if (halted) adapter_reset(port);   // the halted core never resumes: a reset boots what is in flash
-    s_pump_ok = pump;
-    link_unlock();
-    wf_logf(err ? WF_WARN : WF_INFO, "adapter %c rescue%s: %s (%lu ms, %lu SWD WAITs)", 'A' + port,
-            automatic ? " (blank check)" : "", err ? err : "romserve installed over SWD, the adapter reset",
-            (unsigned long)(now_ms() - t0), (unsigned long)rp.swd.waits);
-    return err;
+// The rescue's end, whichever way: debug off and the pins let go; a halted core never resumes, so the adapter is reset
+// (it boots what is in flash) -- unless its 5 V went, when nothing is driven into it at all.
+static void rescue_finish(const char *err, bool powered) {
+    const bool halted = adapter_rescue_halted(&s_rs.run);
+    if (halted && powered) rp_detach(&s_rs.rp);
+    swd_pico_end(&s_rs.pins);
+    if (halted && powered) adapter_reset(s_rs.port);
+    s_rs.on = false;
+    wf_logf(err ? WF_WARN : WF_INFO, "adapter %c rescue%s: %s (%lu ms, %lu steps, %lu SWD WAITs)", 'A' + s_rs.port,
+            s_rs.automatic ? " (blank check)" : "",
+            err ? err : "romserve installed over SWD, the adapter reset", (unsigned long)(now_ms() - s_rs.t0),
+            (unsigned long)s_rs.run.steps, (unsigned long)s_rs.rp.swd.waits);
 }
 
-static const char *env_rescue(void *ctx, int port) { (void)ctx; return rescue(port, false); }
+static bool env_rescue_begin(void *ctx, int port, bool automatic, const char **err) {
+    (void)ctx;
+    const link_board_t *b = link_get_board();
+    *err = RESCUE_ERR_NO_SWD;
+    if (s_rs.on || port < 0 || port >= b->ports) return false;
+    const link_port_pins_t *q = &b->port[port];
+    if (q->swdio < 0 || q->swclk < 0 || q->run < 0 || q->vsense < 0) return false;
+    *err = RESCUE_ERR_UNPOWERED;
+    if (!link_powered(port)) return false;   // (the 5 V sense: never feed an unpowered adapter)
+    *err = NULL;
+    s_rs.on = true;
+    s_rs.port = port;
+    s_rs.automatic = automatic;
+    s_rs.t0 = now_ms();
+    swd_pico_begin(&s_rs.pins, &s_rs.io, (unsigned)q->swdio, (unsigned)q->swclk);
+    adapter_rescue_begin(&s_rs.run, &s_rs.rp, &s_rs.io, rescue_tick, rescue_now, NULL,
+                         automatic ? RESCUE_AUTO : RESCUE_INSTALL, adapter_fw, adapter_fw_len, adapter_rescue_tbyb_word,
+                         adapter_rescue_pt, adapter_rescue_pt_len, rescue_progress, &s_rs.port);
+    wf_logf(WF_INFO, "adapter %c rescue%s: started over SWD", 'A' + port, automatic ? " (blank check)" : "");
+    return true;
+}
 
-// The automatic rescue (adapter_rescue.h): a port whose 5 V is there and whose adapter has not answered one HELLO
-// since, for ADAPTER_RESCUE_SILENT_MS, once per power-on; installed only if its flash reads blank. True when it ran
-// (a status is owed: the adapter comes back).
+static bool env_rescue_step(void *ctx, const char **err, uint32_t *wait_ms) {
+    (void)ctx;
+    *wait_ms = 0;
+    if (!s_rs.on) { *err = "the rescue lost its place"; return true; }
+    if (!link_powered(s_rs.port)) {   // the 5 V gone meanwhile: stop, drive nothing more into it
+        *err = RESCUE_ERR_UNPOWERED;
+        rescue_finish(*err, false);
+        return true;
+    }
+    if (!adapter_rescue_step(&s_rs.run, wait_ms)) return false;
+    *err = adapter_rescue_err(&s_rs.run);
+    rescue_finish(*err, true);
+    return true;
+}
+
+static void env_rescue_cancel(void *ctx) {
+    (void)ctx;
+    if (s_rs.on) rescue_finish("cancelled", link_powered(s_rs.port));
+}
+
+// The automatic rescue's gate (adapter_rescue.h): a port whose 5 V is there and whose adapter has not answered one
+// HELLO since, for ADAPTER_RESCUE_SILENT_MS, once per power-on. Asked by the ROM host while no run is under way.
 static rescue_gate_t s_rescue_gate[LINK_PORTS];
-static bool rescue_service(void) {
-    bool ran = false;
+static bool env_rescue_due(void *ctx, int *port) {
+    (void)ctx;
     for (int p = 0; p < (int)link_get_board()->ports; p++) {
         const rom_port_t *look = rom_host_port_look(p);
         if (!look || link_get_board()->port[p].vsense < 0 || link_get_board()->port[p].swdio < 0) continue;
         if (!rescue_gate_step(&s_rescue_gate[p], look->powered, look->hello_st == LINK_OK, now_ms())) continue;
-        wf_logf(WF_WARN, "adapter %c: powered and silent for %u s: a blank check over SWD", 'A' + p,
-                (unsigned)(ADAPTER_RESCUE_SILENT_MS / 1000u));
-        (void)rescue(p, true);
-        ran = true;
+        wf_logf(WF_WARN, "adapter %c: powered and silent for %u s", 'A' + p, (unsigned)(ADAPTER_RESCUE_SILENT_MS / 1000u));
+        *port = p;
+        return true;
     }
-    return ran;
+    return false;
 }
+
+// romnet's pump stays off the port a rescue holds (its adapter is halted: a NET POLL would only wait out its timeout).
+static bool pump_port_held(void) {
+    if (!s_rs.on) return false;
+    int port = s_echo.port;
+    if (!s_echo.on && !net_setting_on(&port)) return false;
+    return port == s_rs.port;
+}
+#else
+static bool pump_port_held(void) { return false; }
 #endif
 
 void combo_init(const combo_board_t *b) {
@@ -418,7 +455,11 @@ void combo_init(const combo_board_t *b) {
     env.rec_write = env_rec_write;
     env.net_diag = env_net_diag;
 #if WF_BOARD_REVD
-    env.rescue = env_rescue;   // (rev D: SWD to both adapters; the trial has no SWD wires)
+    // (rev D: SWD to both adapters; the trial has no SWD wires)
+    env.rescue_begin = env_rescue_begin;
+    env.rescue_step = env_rescue_step;
+    env.rescue_cancel = env_rescue_cancel;
+    env.rescue_due = env_rescue_due;
     for (int p = 0; p < LINK_PORTS; p++) rescue_gate_init(&s_rescue_gate[p]);
     // The carried image's TBYB word, found again here: the build's generated offset must be the image's (it is the
     // one word the rescue changes).
@@ -490,9 +531,6 @@ bool combo_between_polls(void) {
     s_pump_ok = false;
     bool owe = rom_host_between_polls();
     s_pump_ok = true;
-#if WF_BOARD_REVD
-    owe |= rescue_service();
-#endif
     return owe;
 }
 

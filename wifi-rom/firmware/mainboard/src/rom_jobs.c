@@ -512,7 +512,7 @@ typedef enum {
     P_READ,        // fetch (copy back): READ 512 bytes a step, the CRC-32 as they come
     P_POST,        // NET: ... and the POST to rom-upload
     P_FW,          // fwadapter: env->fw_step
-    P_RESCUE,      // rescue: env->rescue
+    P_RESCUE,      // rescue: env->rescue_step
     P_DONE,
 } phase_t;
 
@@ -971,7 +971,14 @@ static void fw_step(const rom_job_env_t *env) {
     R.at = at;
 }
 
-static void rescue_step(const rom_job_env_t *env) { finish(env->rescue(env->ctx, A.port)); }
+static void rescue_step(const rom_job_env_t *env) {
+    const char *err = NULL;
+    rom_need_t need = ROM_NEED_LOCAL;
+    uint32_t at = 0;
+    if (env->rescue_step(env->ctx, &err, &need, &at)) { finish(err); return; }
+    R.need = need;
+    R.at = at;
+}
 
 static void start(void) {
     memset(&R, 0, sizeof R);
@@ -999,11 +1006,14 @@ void rom_job_start(const rc_job_t *j, const rom_job_env_t *env) {
         else finish(err);
         break;
     }
-    case RJ_RESCUE:
-        // the board's own (its SWD pins, its locking, the adapter's reset); a board without SWD says so
-        if (env->rescue) enter(P_RESCUE);
-        else finish(ROM_JOB_ERR_NO_SWD);
+    case RJ_RESCUE: {
+        // the board's own step machine (its SWD pins, the port kept from the watch and romnet's pump, the adapter's
+        // reset); a board without SWD says so
+        const char *err = ROM_JOB_ERR_NO_SWD;
+        if (env->rescue_begin && env->rescue_step && env->rescue_begin(env->ctx, A.port, &err)) enter(P_RESCUE);
+        else finish(err);
         break;
+    }
     default:
         // A job holds the link while it works on the adapters (the console waits; the watch doesn't run while a job
         // does), from its look on.
@@ -1075,6 +1085,7 @@ bool rom_run_is_fetch(void) { return s_active && R.fetch; }
 void rom_run_cancel(const rom_job_env_t *env) {
     if (!s_active) return;
     if (R.phase == P_FW && env && env->fw_cancel) env->fw_cancel(env->ctx);
+    if (R.phase == P_RESCUE && env && env->rescue_cancel) env->rescue_cancel(env->ctx);
     finish("cancelled");
 }
 

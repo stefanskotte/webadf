@@ -56,15 +56,72 @@ const char *adapter_rescue_plan_check(uint32_t img_len, uint32_t pt_len);
 #define RESCUE_ERR_UNPOWERED  "adapter not powered"
 #define RESCUE_ERR_NOT_BLANK  "not blank"   // (the automatic rescue only: an adapter with firmware is left alone)
 
-// The whole install on an attached chip: halt, the ROM's flash functions, the writes, the read-back. img (TBYB, as
-// carried) is written with its TBYB word (tbyb_word) cleared. progress (may be NULL) after each step, 0-100.
-// NULL when done (the caller resets the chip next), else the error.
+// --- the rescue as a step machine (the board's poll loop steps it: it never holds the loop for long) ---
+// Every step is bounded: a few SWD transactions, a block of at most RESCUE_SLICE bytes written or read, one function of
+// the boot ROM's table looked up, or one look (one DHCSR read) at a halt or a ROM call under way -- a call starts the
+// ROM function and returns, and the next steps poll it (an erase of 128 KB runs for a second or two meanwhile, on the
+// adapter). About 1 MHz of SWD (swd_pico.h): a full slice is ~12 ms, the longest step (test_swd.c measures it in
+// clock cycles: RESCUE_STEP_MAX_CYCLES).
+#define RESCUE_SLICE 1024u              // bytes of SWD writes or reads a step
+#define RESCUE_POLL_MS 2u               // a ROM call under way: looked at again this much later
+#define RESCUE_STEP_MAX_CYCLES 40000u   // the bound the host test holds every step to (~40 ms at swd_pico's ~1 MHz)
+
+typedef enum {
+    RESCUE_INSTALL,   // the web's rescue job: install, whatever is there
+    RESCUE_BLANK,     // the blank check alone (adapter_rescue_blank)
+    RESCUE_AUTO,      // the automatic rescue: the blank check, then the install only if blank (else RESCUE_ERR_NOT_BLANK)
+} rescue_mode_t;
+
+typedef struct {
+    rp_t *rp;
+    const swd_io_t *io;              // NULL: rp is attached already
+    void (*tick)(void *);            // (rp_attach's)
+    uint32_t (*now_ms)(void *);
+    void *tctx;
+    rescue_mode_t mode;
+    const uint8_t *img, *pt;
+    uint32_t img_len, pt_len, tbyb_word;
+    void (*progress)(void *ctx, int pct);
+    void *ctx;
+    // where it is
+    uint8_t phase, after, then;      // the phase; what follows a halt or a run; what follows a list of calls
+    uint8_t ncalls, call_i;
+    struct { uint16_t fn; uint32_t a[4]; const char *why; } calls[3];
+    const char *run_why;             // the run under way: what failed, if it fails
+    uint8_t range;                   // erase, program, verify, blank: which range
+    uint32_t pos, loaded;            // the range's progress; program: how much of the chunk is in the page buffer
+    bool installing;                 // INSTALL, or AUTO once the blank check passed: the writes are next
+    bool blank;                      // RESCUE_BLANK's answer
+    bool was_halted;
+    bool over;
+    const char *err;
+    uint32_t steps;
+} rescue_run_t;
+
+// Begins a rescue (nothing on the wire yet). io: attach first (the step machine's first step); NULL: rp is attached.
+// img (TBYB, as carried) is written with its TBYB word (tbyb_word) cleared; progress (may be NULL) at 5, 20, 70, 75,
+// 100. The checks that need no SWD (the image's TBYB word, the layout: adapter_rescue_plan_check) are made here: the
+// run is then over at once (adapter_rescue_step answers true).
+void adapter_rescue_begin(rescue_run_t *s, rp_t *rp, const swd_io_t *io, void (*tick)(void *), uint32_t (*now_ms)(void *),
+                          void *tctx, rescue_mode_t mode, const uint8_t *img, uint32_t img_len, uint32_t tbyb_word,
+                          const uint8_t *pt, uint32_t pt_len, void (*progress)(void *ctx, int pct), void *ctx);
+// One bounded step. True when over (adapter_rescue_err; the caller detaches and, if s->rp->halted was ever true
+// (adapter_rescue_halted), resets the adapter). False: step again, at once, or *wait_ms later (a ROM call or a halt
+// under way).
+bool adapter_rescue_step(rescue_run_t *s, uint32_t *wait_ms);
+static inline const char *adapter_rescue_err(const rescue_run_t *s) { return s->err; }
+// Whether the adapter's core was halted at any point (it never resumes: a reset boots what is in flash).
+bool adapter_rescue_halted(const rescue_run_t *s);
+
+// The whole install on an attached chip, stepped to its end: halt, the ROM's flash functions, the writes, the
+// read-back. NULL when done (the caller resets the chip next), else the error.
 const char *adapter_rescue_install(rp_t *r, const uint8_t *img, uint32_t img_len, uint32_t tbyb_word,
                                    const uint8_t *pt, uint32_t pt_len, void (*progress)(void *ctx, int pct),
                                    void *ctx);
 
-// The blank check on an attached chip: halts it, readies the flash, and reads the three first sectors (the table's,
-// slot A's, slot B's). *blank true when every byte is 0xFF. NULL when it could tell, else the error.
+// The blank check on an attached chip, stepped to its end: halts it, readies the flash, and reads the three first
+// sectors (the table's, slot A's, slot B's). *blank true when every byte is 0xFF. NULL when it could tell, else the
+// error.
 const char *adapter_rescue_blank(rp_t *r, bool *blank);
 
 // The automatic rescue's gate, per port (pure): fed every look at the port. True once: check this adapter now.
