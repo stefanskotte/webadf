@@ -364,6 +364,20 @@ describe('POST /api/device/rom-upload in parts: bounded per board', () => {
     expect((await again.json()).existed).toBe(false);
     expect((await getDb().select().from(await P()).where(eq((await P()).sha256, sha(w)))).length).toBe(0);
   });
+  it('the same container started over with other part sizes: the new tiling replaces the old, and commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 77, size: 262144 }));
+    for (let o = 0; o < 196608; o += 65536) expect((await part('t-bu', w, o, 65536)).status).toBe(200);   // 64 KB parts, abandoned
+    let last: Response | undefined;
+    for (let o = 0; o < w.length; o += 32768) last = await part('t-bu', w, o, Math.min(32768, w.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+    // and back the other way (32 KB staged, then 64 KB parts), the same sha copied back again
+    const v = encodeWrom(makeTestRom({ ver: 40, rev: 78, size: 262144 }));
+    for (let o = 0; o < 131072; o += 32768) await part('t-bu', v, o, 32768);
+    for (let o = 0; o < v.length; o += 65536) last = await part('t-bu', v, o, Math.min(65536, v.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+  });
   it('the sweep drops sessions past their 24 h and their parts', async () => {
     const { expireRomUploads } = await U();
     const before = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bx'));

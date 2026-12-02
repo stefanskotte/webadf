@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, not, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, ne, not, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
@@ -106,6 +106,12 @@ async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSea
     }
     await db.insert(romUploadSessions).values({ deviceId: device.deviceId, sha256, total }).onConflictDoNothing();
   }
+  // A staged part this one overlaps at another offset goes: an upload of the same container started over with other part
+  // sizes (offset 0 again, say 32 KB where 64 KB parts were staged) replaces the old tiling as it goes, instead of
+  // failing the commit's check until the session expires. A retry (the same offset and size) overlaps nothing else.
+  await db.delete(romUploadParts).where(and(partsKey, ne(romUploadParts.offset, offset),
+    lt(romUploadParts.offset, offset + data.length),
+    sql`${romUploadParts.offset} + octet_length(${romUploadParts.data}) > ${offset}`));
   // What this board has staged, but for the part this one replaces: never past ROM_UPLOAD_STAGED_MAX.
   const [staged] = await db.select({ n: sql<number>`coalesce(sum(octet_length(${romUploadParts.data})), 0)::int` })
     .from(romUploadParts)
