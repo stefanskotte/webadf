@@ -133,6 +133,8 @@ async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSea
     return Response.json({ error: 'sha_mismatch' }, { status: 400 });
   }
   const r = await registerContainer(device, dev, body);
+  // A failure of ours (5xx: blob storage down) keeps the parts and the session: the board's retry of the last part commits.
+  if (!r.ok && r.res.status >= 500) return r.res;
   await db.delete(romUploadParts).where(partsKey);
   if (!r.ok) { await db.delete(romUploadSessions).where(key); return r.res; }
   await db.update(romUploadSessions).set({ romId: r.romId, existed: r.existed }).where(key);

@@ -349,6 +349,21 @@ describe('POST /api/device/rom-upload in parts: bounded per board', () => {
     expect(await over.json()).toEqual({ error: 'staged_too_large' });
     expect((await part('t-bx', wa, 32768, 32768)).status).toBe(200);
   });
+  it('the last part failing on our side (503 blob_unavailable) keeps the parts: its retry commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 76, size: 262144 }));
+    for (let o = 0; o < 262144; o += 32768) expect((await part('t-bu', w, o, 32768)).status).toBe(200);
+    const put = vi.spyOn(diskStore, 'put').mockRejectedValueOnce(new Error('blob store down'));
+    const down = await part('t-bu', w, 262144, 16);
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: 'blob_unavailable' });
+    put.mockRestore();
+    const kept = await getDb().select().from(await P()).where(eq((await P()).sha256, sha(w)));
+    expect(kept.length).toBe(9);
+    const again = await part('t-bu', w, 262144, 16);
+    expect(again.status).toBe(200);
+    expect((await again.json()).existed).toBe(false);
+    expect((await getDb().select().from(await P()).where(eq((await P()).sha256, sha(w)))).length).toBe(0);
+  });
   it('the sweep drops sessions past their 24 h and their parts', async () => {
     const { expireRomUploads } = await U();
     const before = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bx'));
