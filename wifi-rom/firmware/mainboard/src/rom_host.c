@@ -53,7 +53,7 @@ bool tls_release_if_unreusable(void);
 
 static rom_host_env_t s_env;
 
-static rom_board_t s_board;
+static ROM_PSRAM_COMBO("rhboard") rom_board_t s_board;   // (rom_host_init clears it)
 static bool s_port_wait[LINK_PORTS];
 static uint8_t s_port_miss[LINK_PORTS];   // timeouts in a row
 static uint32_t s_port_retry_at[LINK_PORTS];
@@ -69,7 +69,7 @@ static ROM_PSRAM("romjson") char s_rom_json[2816];
 static ROM_PSRAM("romsent") char s_rom_sent[sizeof s_rom_json];
 
 // The adapters' own firmware (adapter_update.h): their states, and the failures that stand (env->rec_*).
-static au_t s_au;
+static ROM_PSRAM_COMBO("rhau") au_t s_au;   // (au_init, from rom_host_init, clears it)
 
 static rom_fetch_gate_t s_fetch_gate;   // the boot menu's fetch: which want was tried last (rom_jobs.h)
 static rom_fetch_gate_t s_page_gate;    // the menu's ROM: folder: which page want was tried last
@@ -98,9 +98,10 @@ static void au_rec_save(void) {
 
 void rom_host_init(const rom_host_env_t *env) {
     s_env = *env;
+    memset(&s_board, 0, sizeof s_board);   // (ROM_PSRAM_COMBO: not zeroed on the combined board)
     s_rom_json[0] = 0;
     s_rom_sent[0] = 0;
-    static au_rec_t rec;
+    static ROM_PSRAM_COMBO("rhrec") au_rec_t rec;   // (au_rec_decode clears it)
     const uint8_t *stored = s_env.rec_read ? s_env.rec_read(s_env.ctx) : NULL;
     bool have_rec = stored && au_rec_decode(stored, &rec);
     au_init(&s_au, adapter_fw_version, have_rec ? &rec : NULL);
@@ -123,7 +124,7 @@ static void board_scan(uint32_t lock_ms, bool force) {
             continue;
         }
         if (q->powered && s_port_wait[p] && (int32_t)(now_ms() - s_port_retry_at[p]) < 0) { q->fresh = false; continue; }
-        static rom_port_t n;
+        static ROM_PSRAM_COMBO("rhport") rom_port_t n;
         memset(&n, 0, sizeof n);
         n.powered = true;
         n.hello_st = link_hello_ms(p, &n.hello, LINK_WAIT_QUICK);
@@ -268,6 +269,7 @@ static void job_note(void *ctx, const char *msg) { wf_logf(WF_WARN, "job: %s", m
 // The link retries a command the adapter answers BUSY to while its banner or boot menu is up (15 s, 5 min inside an upload: link_retry.h):
 // say so at the start and every 30 s, so the log shows a job that is waiting for the menu to close, not hung.
 static void job_waiting(int port, uint32_t waited_ms) {
+    if (s_env.tick) s_env.tick(s_env.ctx);
     if (waited_ms % 30000 == 0)
         wf_logf(WF_INFO, "job: adapter %c is showing the banner or boot menu: waiting for it (%lu s so far)", 'A' + port,
                 (unsigned long)(waited_ms / 1000));

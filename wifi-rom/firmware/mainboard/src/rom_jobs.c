@@ -271,7 +271,7 @@ static bool parse_menu(const char *args, menu_config_t *m) {
         }
     }
     if (!(p = find_top(args, "i")) || *p != '[') return false;
-    static char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
+    static ROM_PSRAM_COMBO("rjobj1") char obj[768];   // (static: core0's stack is 16 KB) an item at its longest, every character escaped as \u00XX: ~ 6 x (32 + 24) + the rest
     p = skip_ws(p + 1);
     m->n = 0;
     if (*p == ']') return true;
@@ -394,7 +394,7 @@ int rom_list_find(const link_list_t *l, link_ref_t r) {
     return -1;
 }
 
-static rom_board_t s_scan;
+static ROM_PSRAM_COMBO("rjscan") rom_board_t s_scan;   // (scan clears it)
 
 // HELLO + LIST of both ports, now (the watch's view may be seconds old).
 static void scan(void) {
@@ -418,7 +418,7 @@ static void put_le32(uint8_t *p, uint32_t v) {
 
 // The index of r in the next reported list (port's list, read now).
 static int reported(int port, link_ref_t r) {
-    static link_list_t l;
+    static ROM_PSRAM_COMBO("rjl1") link_list_t l;   // (link_list fills it)
     if (link_list(port, &l)) return -1;
     return rom_reported_index(&l, rom_list_find(&l, r));
 }
@@ -480,7 +480,7 @@ static const char *add_write(const rom_job_args_t *a, const rom_job_env_t *env, 
             // fresh LIST, else where its upload said it landed.
             for (int j = 0; j < k; j++) {
                 if (!need[j]) continue;
-                static link_list_t l;
+                static ROM_PSRAM_COMBO("rjl2") link_list_t l;
                 int i = link_list(ports[j], &l) ? at[j] : rom_list_find(&l, ref);
                 link_status_t ds = i >= 0 ? link_delete(ports[j], i) : LINK_E_PROTOCOL;
                 if (ds && env->note) {
@@ -530,7 +530,7 @@ static const char *boot_restart(link_ref_t ref, int *index) {
     int bus, ports[LINK_PORTS];
     const char *why;
     if (!rom_job_targets(&s_scan, &bus, ports, &why)) return why;   // add_write's look
-    static link_list_t l;
+    static ROM_PSRAM_COMBO("rjl3") link_list_t l;
     link_status_t st = link_list(ports[0], &l);
     if (st) return rom_job_link_word(st);
     int i = rom_list_find(&l, ref);
@@ -951,8 +951,8 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page) {
     if (!(p = find_top(json, "total")) || !read_u32(p, &page->total)) return false;
     if (!(p = find_top(json, "items")) || *p != '[') return false;
     int max = limit < LINK_LIB_PAGE_MAX ? limit : LINK_LIB_PAGE_MAX;
-    static char obj[768];   // (static: core0's stack) an item at its longest: a long name, every character \u-escaped
-    static link_lib_entry_t e;
+    static ROM_PSRAM_COMBO("rjobj2") char obj[768];   // (static: core0's stack) an item at its longest: a long name, every character \u-escaped
+    static ROM_PSRAM_COMBO("rjent") link_lib_entry_t e;
     p = skip_ws(p + 1);
     if (*p == ']') return true;
     for (;;) {
@@ -967,7 +967,7 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page) {
 
 const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env) {
     if (!env->library) return ERR_DOWNLOAD;
-    static link_hello_t h;
+    static ROM_PSRAM_COMBO("rjhello") link_hello_t h;
     link_status_t st = link_hello(want.port, &h);   // a fresh look (HELLO only: no LIST, ~1 ms)
     if (st) return rom_job_link_word(st);
     if (h.proto < LINK_PROTO_PAGE || !h.want_page || h.want_offset != want.offset || h.want_limit != want.limit)
@@ -975,7 +975,7 @@ const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env) {
     uint8_t ask = want.limit < LINK_LIB_PAGE_MAX ? want.limit : LINK_LIB_PAGE_MAX;
     const char *body = env->library(env->ctx, want.offset, ask);   // parsed where it lies (the client's buffer)
     if (!body) return ERR_DOWNLOAD;
-    static rom_lib_page_t page;
+    static ROM_PSRAM_COMBO("rjpage") rom_lib_page_t page;   // (rom_lib_parse clears it)
     if (!rom_lib_parse(body, ask, &page)) return ERR_PAGE_BAD;
     st = link_lib_page(want.port, page.total, want.offset, page.e, page.n);
     if (st == LINK_E_BUSY) return ERR_WANT_GONE;   // the menu waits for another offset now, or has left the folder

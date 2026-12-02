@@ -63,6 +63,10 @@ typedef struct {
     // Called wherever the host waits, every 50 ms at most (the main board serves an asked-for reboot from it: it may
     // never return). May be NULL.
     void (*service)(void *ctx);
+    // Called while a job waits for an adapter's banner or boot menu to close (each second of the wait: up to 5 minutes
+    // inside an upload, link_retry.h), where service is not (the link is held): a supervisor's heartbeat (the combined
+    // board's core1 watchdog, core1_wd.h). May be NULL.
+    void (*tick)(void *ctx);
     uint32_t (*now_ms)(void *ctx);
     // The image buffer of an add, a Boot once or a fetch (ROM_WROM_MAX at least, PSRAM): *cap its size; NULL when there
     // is none now (add and fetch then answer "no memory"). image_done (may be NULL) when the job or fetch is over.

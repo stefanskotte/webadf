@@ -1,5 +1,6 @@
 // Transfer over romnet's file channel, the board's side: see rom_stream.h.
 #include "rom_stream.h"
+#include "rom_psram.h"
 
 #include <string.h>
 
@@ -26,7 +27,7 @@ bool rs_listener(rom_stream_t *r) {
 // What came from the Amiga, out of the stream's buffer into the line ring (or an upload's raw section), as far as the
 // ring has room: the stream's window opens by what is taken (its backpressure, as lwIP's window for amiga_tcp.c).
 static void drain(rom_stream_t *r) {
-    static uint8_t b[512];
+    static ROM_PSRAM_COMBO("rsb") uint8_t b[512];
     while (rns_readable(&r->s)) {
         uint32_t k = rns_readable(&r->s), free = (uint32_t)(r->ring.size - 1 - rr_used(&r->ring));
         if (k > sizeof b) k = sizeof b;

@@ -27,7 +27,17 @@ void net_setting_service(void) {}
 #include "hardware/flash.h"
 #include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
 #include "pico/flash.h"
-#define NS_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - 7 * FLASH_SECTOR_SIZE)
+// The sector, counted from the top (net_setting.h): the seventh on the main board; the combined board (WF_ROM_HOST)
+// names its own, clear of the floppy's stores (its CMakeLists.txt passes NET_SETTING_SECTOR_FROM_TOP).
+#ifndef NET_SETTING_SECTOR_FROM_TOP
+#define NET_SETTING_SECTOR_FROM_TOP 7
+#endif
+#define NS_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - NET_SETTING_SECTOR_FROM_TOP * FLASH_SECTOR_SIZE)
+// With no record stored: off on the main board (`rom net on` turns it on); the combined board, which has no rom console
+// to say so, may start on port A instead (NET_SETTING_DEFAULT_ON).
+#ifndef NET_SETTING_DEFAULT_ON
+#define NET_SETTING_DEFAULT_ON 0
+#endif
 
 static volatile bool s_owed, s_want_on;
 static volatile int s_want_port;
@@ -42,6 +52,7 @@ bool net_setting_on(int *port) {
         bool on = false;
         int p = 0;
         if (net_setting_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + NS_FLASH_OFFSET), &on, &p)) { s_on = on; s_port = p; }
+        else if (NET_SETTING_DEFAULT_ON) { s_on = true; s_port = 0; }
         s_read = true;
     }
     *port = s_port;

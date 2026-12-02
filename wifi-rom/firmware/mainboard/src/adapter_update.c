@@ -1,5 +1,6 @@
 // The adapters' own firmware over the link: see adapter_update.h.
 #include "adapter_update.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -240,7 +241,7 @@ static int staged_ours(const au_env_t *env, int p, uint32_t busy_ms) {
 // banner or menu. LINK_OK, or the status that ended it.
 static link_status_t upload(au_t *u, const au_env_t *env, int p, uint32_t busy_ms) {
     au_port_t *q = &u->port[p];
-    static uint8_t req[LINK_UPLOAD_FRAME];
+    static ROM_PSRAM_COMBO("aureq") uint8_t req[LINK_UPLOAD_FRAME];   // (built before each send)
     uint8_t ans[8];
     size_t got;
     q->kind = AU_UPDATING;

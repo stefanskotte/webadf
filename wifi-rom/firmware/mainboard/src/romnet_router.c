@@ -17,7 +17,7 @@
 // The datagrams for the Amiga: the lwIP input hook (core0's network context) and the gateway's own echo replies
 // (core1) put them in, core1's pump takes them out. A spin lock, as two put.
 #define RING 16
-static uint8_t s_ring[RING][RN_MTU];
+static ROM_PSRAM_COMBO("rnring") uint8_t s_ring[RING][RN_MTU];   // (each slot written before s_n counts it)
 static uint16_t s_len[RING];
 static uint8_t s_head, s_n;
 static critical_section_t s_cs;
@@ -28,7 +28,7 @@ static ROM_PSRAM("rnnat") nat_t s_nat;
 static bool s_nat_ready;
 static void nat_ready(void) { if (!s_nat_ready) { nat_init(&s_nat); s_nat_ready = true; } }
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;
-static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
+static ROM_PSRAM_COMBO("rnbuf") uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
 static tcp_watch_t s_tw;
 static rom_stream_t *volatile s_stream;   // romnet's file channel (rom_xfer.c), its frames beside the datagrams
 void romnet_router_set_stream(rom_stream_t *r) { s_stream = r; }        // the board's own TCP to the Amiga, as the link sees it (tcp_watch.h; the lwIP lock held)
@@ -43,7 +43,7 @@ static bool put(const uint8_t *d, size_t n);
 static uint32_t now_ms(void);
 static err_t rn0_output(struct netif *nif, struct pbuf *p, const ip4_addr_t *dst) {
     (void)nif; (void)dst;
-    static uint8_t b[RN_MTU];
+    static ROM_PSRAM_COMBO("rnb") uint8_t b[RN_MTU];   // (filled before each use)
     if (p->tot_len > RN_MTU) { s_too_big++; return ERR_OK; }
     u16_t n = pbuf_copy_partial(p, b, p->tot_len, 0);
     bool ok = put(b, n);
@@ -162,7 +162,7 @@ size_t romnet_router_down(void *ctx, uint8_t *d) {
 // lwIP's input hook (romnet_lwip_hooks.h): 1 takes the datagram (freed here), 0 leaves it to lwIP.
 int romnet_ip4_input(struct pbuf *p, struct netif *inp) {
     if (!s_on || inp != sta() || p->tot_len < 20) return 0;
-    static uint8_t b[RN_MTU];
+    static ROM_PSRAM_COMBO("rnb") uint8_t b[RN_MTU];   // (filled before each use)
     if (p->tot_len > RN_MTU) {
         // Too big for the link: if it is the Amiga's (a NAT port), dropped here; lwIP's own pass.
         uint8_t h[28];

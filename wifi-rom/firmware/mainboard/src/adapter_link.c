@@ -1,5 +1,6 @@
 // The main board's end of the adapter link: see adapter_link.h, and firmware/adapter/src/link.c for the frames.
 #include "adapter_link.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -62,7 +63,7 @@ static uint8_t s_quiet[LINK_PORTS];
 // Both cores use the link (core1's console, core0's adapter watch): one exchange, or one whole upload, at a time.
 // Recursive, so a sequence (link_upload, or a caller's link_lock) can hold it across its exchanges.
 static recursive_mutex_t s_lock;
-static uint8_t resp[RESP_MAX + 2];
+static ROM_PSRAM_COMBO("lkresp") uint8_t resp[RESP_MAX + 2];   // (read into before each use)
 
 const char *link_status_str(link_status_t s) {
     switch (s) {
@@ -251,7 +252,7 @@ static link_status_t one_attempt(void *ctx) {
 static void one_drain(void *ctx) {
     one_call_t *c = ctx;
     uint8_t q[6] = {RN_LINK_CMD, RN_LINK_POLL, 0, 0, 0, 0};
-    static uint8_t a[8 + RN_MTU];
+    static ROM_PSRAM_COMBO("lka") uint8_t a[8 + RN_MTU];
     size_t got = 0;
     if (call_locked(c->port, q, sizeof q, a, sizeof a, &got, 200) != LINK_OK || got < 4 || !(a[0] & RN_NF_UP)) return;
     q[2] = (uint8_t)(a[1] + 1);
@@ -409,7 +410,7 @@ link_status_t link_read(int port, link_ref_t img, uint32_t pos, uint8_t *buf, ui
 }
 
 link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const link_lib_entry_t *e, int n) {
-    static uint8_t r[LINK_LIB_PAGE_FRAME];   // (static: core0's stack; the lock keeps the console's core out of it)
+    static ROM_PSRAM_COMBO("lkpage") uint8_t r[LINK_LIB_PAGE_FRAME];   // (static: core0's stack; the lock keeps the console's core out of it)
     link_lock(UINT32_MAX);
     size_t k = link_frame_lib_page(r, total, offset, e, n);
     link_status_t s = k ? call_ms(port, r, k, NULL, 0, NULL, LINK_WAIT_LONG) : LINK_E_ARGS;   // once: BUSY is the want gone
@@ -436,7 +437,7 @@ static link_status_t send_once(void *ctx, const uint8_t *req, size_t n, uint8_t 
     return call_ms(port, req, n, out, max, got, req[0] == 0x10 ? LINK_WAIT_WRITE_BEGIN : LINK_WAIT_LONG);
 }
 
-static uint8_t s_upload_req[LINK_UPLOAD_FRAME];
+static ROM_PSRAM_COMBO("lkup") uint8_t s_upload_req[LINK_UPLOAD_FRAME];   // (built before each send)
 
 link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
                            uint32_t busy_ms) {
@@ -447,7 +448,7 @@ link_status_t link_fw_call(int port, const uint8_t *req, size_t n, uint8_t *out,
 }
 
 link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
-    static uint8_t req[LINK_MENU_SET_FRAME];
+    static ROM_PSRAM_COMBO("lkmenu") uint8_t req[LINK_MENU_SET_FRAME];
     if (len == 0 || len > LINK_MENU_BLOB_MAX) return LINK_E_ARGS;
     link_lock(UINT32_MAX);
     link_status_t s = LINK_OK;

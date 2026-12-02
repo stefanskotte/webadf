@@ -29,7 +29,7 @@ static void (*s_on_header)(void *ctx, const char *name, const char *val, int vle
 static void *s_on_header_ctx;
 static ROM_PSRAM("rcreq") char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body (PSRAM: built before each use)
 static bool s_no_retry;   // the request in progress is not sent again on a fresh connection (the server acts on it)
-static http_resp_t s_resp;
+static ROM_PSRAM_COMBO("rcresp") http_resp_t s_resp;   // (http_resp_init before each exchange)
 
 static void body_sink(void *ctx, const uint8_t *b, int n) {
     body_t *o = ctx;
@@ -80,7 +80,7 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         if (t->connect(t, c->host, c->port) < 0) return false;
         bool reused = t->reused && t->reused(t);
         bool ok = write_all(t, (const uint8_t *)s_req, (uint32_t)req_len) && (!body || write_all(t, body, body_len));
-        static uint8_t chunk[512];
+        static ROM_PSRAM_COMBO("rcchunk") uint8_t chunk[512];
         while (ok && !s_resp.body_complete) {
             int n = t->read(t, chunk, sizeof chunk, timeout_ms);
             if (n <= 0) { ok = false; s_body.interrupted = n == TRANSPORT_INTERRUPTED; break; }

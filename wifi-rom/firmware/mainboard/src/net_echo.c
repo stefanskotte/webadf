@@ -1,5 +1,6 @@
 // romnet's echo endpoint on the main board: see net_echo.h.
 #include "net_echo.h"
+#include "rom_psram.h"
 
 #include <string.h>
 #include "crc32.h"
@@ -79,7 +80,8 @@ void net_echo_answer(net_echo_t *e, link_status_t s, const uint8_t *ans, size_t 
 }
 
 link_status_t net_echo_step(net_echo_t *e, ls_xfer_t x, void *ctx) {
-    static uint8_t req[NET_ECHO_REQ_MAX], ans[NET_ECHO_ANS_MAX];
+    static ROM_PSRAM_COMBO("nereq") uint8_t req[NET_ECHO_REQ_MAX];   // (built, and read into, before each use)
+    static ROM_PSRAM_COMBO("neans") uint8_t ans[NET_ECHO_ANS_MAX];
     size_t n = net_echo_request(e, req), got = 0;
     link_status_t s = x(ctx, req, n, ans, sizeof ans, &got);
     net_echo_answer(e, s, ans, got);

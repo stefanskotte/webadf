@@ -5,6 +5,9 @@
  * itself after an update or a power blip). A sector of its own, the seventh from the top (the floppy's boot trail there,
  * unused on this board; inside the top sectors the install UF2 never writes, outside both partitions). Written by core0
  * only (net_setting_service in its loop: flash_safe_execute parks core1, set up for it), asked for from anywhere.
+ * The combined board (WiFiFloppy + ROM, WF_ROM_HOST) keeps it in a sector of its own past the floppy's eight
+ * (NET_SETTING_SECTOR_FROM_TOP, wifi-floppy/firmware/src/rom_combo.c's flash map) and calls net_setting_service from its
+ * network core only while the drive is idle (the floppy's flash-write rule).
  */
 #include <stdbool.h>
 #include <stdint.h>
