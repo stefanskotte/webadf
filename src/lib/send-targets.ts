@@ -7,7 +7,7 @@ import { isOnline } from '@/lib/device-state';
 import { asLinkPrefer, servingBoard } from '@/lib/amiga-link';
 import { isDefaultDeviceName } from '@/lib/device-name';
 import { XFER_FW } from '@/lib/send-limits';
-import { orderTargets, type Rx, type SendTarget } from '@/lib/send-ui';
+import { onTheNetwork, orderTargets, type Rx, type SendTarget } from '@/lib/send-ui';
 import { isLocal } from '@/lib/remote-hidden';
 import { asDeviceKind, isRomOnly, DEVICE_KINDS } from '@/lib/device-kind';
 
@@ -18,7 +18,8 @@ const asRx = (v: string | null): Rx | null => (v === 'c' || v === 'r' || v === '
  * main board (kind 'rom', romnet spec phase 5) once it has reported Transfer's state (sendRxAt: only firmware that
  * serves Transfer over romnet sends rx). Its network is always on: romnet is its one way to the Amiga. A combined board
  * (kind 'combo', spec 2026-12-02) is the floppy firmware and reports the floppy's own semver, so it follows the floppy's
- * rules (review 2026-12-02 LOW 9b, 9c): XFER_FW or newer, and on the network when its DF1 says so.
+ * rules (review 2026-12-02 LOW 9b, 9c): XFER_FW or newer. It is on the network when its DF1 says so OR when romnet has
+ * reported Transfer's state (sendRxAt, the wifirom board's signal): romnet serves Transfer whatever DF1 is (§5 Ruling 6).
  */
 export async function listSendTargets(db: Db, orgId: string, now = Date.now()): Promise<SendTarget[]> {
   const rows = await db.select({
@@ -47,7 +48,8 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
   return orderTargets(targets.filter((r) => !gone.has(r.id)).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
-    network: isRomOnly(r.kind) || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
+    network: onTheNetwork(asDeviceKind(r.kind), r.secondDriveReported, r.sendRxAt?.getTime() ?? null),
+    rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
     kind: asDeviceKind(r.kind),
     linkNote: note.get(r.id) ?? null,

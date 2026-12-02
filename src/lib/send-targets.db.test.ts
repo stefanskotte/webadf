@@ -66,16 +66,21 @@ describe('send targets', () => {
   });
 
   // Review 2026-12-02 LOW 9b, 9c: a combined board reports the floppy's own semver and follows the floppy's rules.
-  it('a combined board: XFER_FW or newer like a floppy, on the network only when its DF1 says so', async () => {
+  // Spec §5 Ruling 6: romnet serves Transfer whatever DF1 is, so a combo is on the network when DF1 is 'net' OR romnet
+  // has reported Transfer's state (sendRxAt).
+  it('a combined board: XFER_FW or newer like a floppy, on the network when its DF1 says so or romnet reports Transfer', async () => {
     await board('t-08', 'org-c', { name: 'Combo', kind: 'combo', firmwareVersion: '1.26.0+gc1', lastSeenAt: new Date(NOW),
       sendRx: 'c', sendRxAt: new Date(NOW) });
     await board('t-09', 'org-c', { name: 'Old combo', kind: 'combo', firmwareVersion: '1.14.0+gc0', lastSeenAt: new Date(NOW),
       sendRx: 'c', sendRxAt: new Date(NOW) });
     await board('t-10', 'org-c', { name: 'Combo net', kind: 'combo', firmwareVersion: '1.26.0+gc1', lastSeenAt: new Date(NOW),
       secondDriveReported: 'net' });
+    await board('t-11', 'org-c', { name: 'Combo quiet', kind: 'combo', firmwareVersion: '1.26.0+gc1', lastSeenAt: new Date(NOW),
+      secondDriveReported: 'nothing' });
     const ts = await S.listSendTargets(getDb(), 'org-c', NOW);
-    expect(ts.map((t) => t.id).sort()).toEqual(['t-08', 't-10']);
-    expect(ts.find((t) => t.id === 't-08')).toMatchObject({ kind: 'combo', network: false });
+    expect(ts.map((t) => t.id).sort()).toEqual(['t-08', 't-10', 't-11']);
+    expect(ts.find((t) => t.id === 't-08')).toMatchObject({ kind: 'combo', network: true });
+    expect(ts.find((t) => t.id === 't-11')).toMatchObject({ kind: 'combo', network: false });
     expect(ts.find((t) => t.id === 't-10')).toMatchObject({ kind: 'combo', network: true });
   });
 

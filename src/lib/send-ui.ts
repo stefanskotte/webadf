@@ -114,9 +114,22 @@ export function receiverRunning(t: Pick<SendTarget, 'rx' | 'rxAt'>, sending: boo
   return t.rx === 'c' && (sending || (t.rxAt !== null && now - t.rxAt <= RX_FRESH_MS));
 }
 
+/**
+ * Whether a board reaches its Amiga's network for Transfer. A wifirom main board always does (romnet is its one way to
+ * the Amiga). A floppy does when its DF1 is in Network mode (PaulaNET). A combined board does either way: DF1 in Network
+ * mode, OR romnet has reported Transfer's state (rxAt set, the wifirom board's own signal) -- romnet serves Transfer
+ * whatever DF1 is (spec 2026-12-02 §5, Ruling 6).
+ */
+export function onTheNetwork(kind: DeviceKind, secondDrive: string | null, rxAt: number | null): boolean {
+  if (kind === 'rom') return true;
+  if (secondDrive === 'net') return true;
+  return kind === 'combo' && rxAt !== null;
+}
+
 export function receiverLine(t: SendTarget, q: { waiting: number; sending: boolean }, now: number): { ok: boolean; text: string } {
   if (!t.online) return { ok: false, text: 'The board is offline. Files wait until it is back.' };
-  if (!t.network) return { ok: false, text: 'The board is not in Network mode. Files wait until it is.' };
+  // A combined board whose romnet reports Transfer is on the network whatever DF1 is (Ruling 6).
+  if (!t.network && !(t.kind === 'combo' && t.rxAt !== null)) return { ok: false, text: 'The board is not in Network mode. Files wait until it is.' };
   if (receiverRunning(t, q.sending, now)) return { ok: true, text: 'Transfer is running on the Amiga' };
   if (t.rx === null || t.rx === '-') return { ok: false, text: 'The board has not seen the Amiga on the network yet' };
   if (q.waiting > 0) return { ok: false, text: 'Start Transfer on the Amiga' };
