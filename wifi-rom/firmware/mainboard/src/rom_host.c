@@ -337,10 +337,17 @@ static bool run_adapter_update(void) {
     return true;
 }
 
+// The rescue job: the board's own (env->rescue: the SWD pins and the reset are the board's), then a fresh look.
+static const char *job_rescue(void *ctx, int port) {
+    (void)ctx;
+    return s_env.rescue(s_env.ctx, port);
+}
+
 // The job env: the board's requests, the image buffer (buf NULL: add and fetch answer "no memory").
 static rom_job_env_t job_env(bool image) {
     rom_job_env_t env = {s_env.download, s_env.upload, job_note, s_env.req_ctx, NULL, 0, s_env.download_ref,
-                         s_env.library, job_fw_adapter};
+                         s_env.library, job_fw_adapter, NULL};
+    env.rescue = s_env.rescue ? job_rescue : NULL;
     if (image && s_env.image) {
         uint32_t cap = 0;
         env.buf = s_env.image(s_env.ctx, &cap);
@@ -499,6 +506,10 @@ void rom_host_ports_line(char *out, int cap) {
                       q->powered ? "powered" : "off", (int)q->hello_st, (int)q->list_st, s_port_miss[p]);
     }
     link_unlock();
+}
+
+const rom_port_t *rom_host_port_look(int port) {
+    return port >= 0 && port < (int)link_get_board()->ports ? &s_board.port[port] : NULL;
 }
 
 void rom_host_adapter_fw_state(int port, char *out, size_t cap) { au_state_text(&s_au, port, out, cap); }

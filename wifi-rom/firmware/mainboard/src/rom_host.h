@@ -77,6 +77,9 @@ typedef struct {
     // go straight to flash_safe_execute). Both may be NULL: nothing kept over a reboot.
     const uint8_t *(*rec_read)(void *ctx);
     bool (*rec_write)(void *ctx, const uint8_t page[AU_REC_BYTES]);
+    // The rescue job (rom_jobs.h `rescue`): the adapter on port rewritten over SWD (adapter_rescue.h). NULL: a board
+    // without SWD to its adapters (the job answers so). NULL when done, else the error word.
+    const char *(*rescue)(void *ctx, int port);
     void *ctx;
 } rom_host_env_t;
 
@@ -139,6 +142,10 @@ const char *rom_host_status_json(void);
 void rom_host_status_sent(void);
 // The status report's upKey: the board key's first four hex digits (Transfer over romnet); NULL while off.
 const char *rom_host_up_key(void);
+
+// The watch's last look at a port (powered, HELLO's status and answer; the same core as the host's calls), or NULL
+// for a port this board does not have. The combined board's automatic rescue reads it (adapter_rescue.h).
+const rom_port_t *rom_host_port_look(int port);
 
 // A console's (another core's) lines: the last look per port (powered, HELLO and LIST status, misses in a row), read
 // under the link lock; and an adapter's update state ("" nothing to say).

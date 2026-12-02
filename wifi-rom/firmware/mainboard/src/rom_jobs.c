@@ -328,6 +328,15 @@ bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
         return parse_menu(args, &a->cfg) && menu_config_build(&a->cfg, scratch, sizeof scratch) > 0;
     }
     if (!strcmp(kind, "arrange")) { a->kind = RJ_ARRANGE; return parse_arrange(args, a); }
+    if (!strcmp(kind, "rescue")) {   // {"port": "a" | "b"}: one adapter, named
+        a->kind = RJ_RESCUE;
+        char port[4];
+        if (!json_str(args, "port", port, sizeof port)) return false;
+        if (!strcmp(port, "a")) a->port = LINK_PORT_A;
+        else if (!strcmp(port, "b")) a->port = LINK_PORT_B;
+        else return false;
+        return true;
+    }
     if (!strcmp(kind, "fwadapter")) {   // {} or {"port": "a" | "b"}
         a->kind = RJ_FWADAPTER;
         a->port = -1;
@@ -758,6 +767,9 @@ rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
             err = job_add(&a, env, &index);
         } else if (a.kind == RJ_BOOT) {
             err = job_boot(&a, env, &index);
+        } else if (a.kind == RJ_RESCUE) {
+            // its own locking (the link held for the whole rescue: the adapter is halted, then reset)
+            err = env->rescue ? env->rescue(env->ctx, a.port) : ROM_JOB_ERR_NO_SWD;
         } else if (a.kind == RJ_FWADAPTER) {
             // its own look at the adapters and its own locking (the link held for each upload, not the restarts' wait)
             err = env->fw_adapter ? env->fw_adapter(env->ctx, a.port) : ERR_BAD_JOB;

@@ -95,3 +95,9 @@ RN := ../../romnet
 RXC := ../../../../tools/receive/core
 test_stream_e2e: test_stream_e2e.c $(SRC)/rom_stream.c $(SRC)/rom_stream.h $(RN)/rn_stream.c $(RN)/rn_stream.h $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c
 	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -I$(RN) -I$(RXC) -I$(RXC)/../test -Wno-unused-function -Wno-deprecated-declarations -o $@ $< $(SRC)/rom_stream.c $(RN)/rn_stream.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c $(RXC)/rx_crc.c $(RXC)/rx_names.c
+
+# test_swd: the adapter rescue over SWD -- the wire against a clock-level fake SWD target, the RP2350 layer and the
+# install against a model of the chip (its debug registers, boot ROM table and flash functions), the automatic gate.
+SWD := $(SRC)/swd_wire.c $(SRC)/swd_rp2350.c $(SRC)/adapter_rescue.c
+test_swd: test_swd.c $(SWD) $(SRC)/swd_wire.h $(SRC)/swd_rp2350.h $(SRC)/adapter_rescue.h
+	$(CC) $(CFLAGS) -o $@ $< $(SWD)
