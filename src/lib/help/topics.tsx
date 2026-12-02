@@ -164,14 +164,14 @@ export const HELP_TOPICS = {
       <>
         <p>
           <strong>Pairing.</strong> On Devices press <em>Pair a device</em>, give the board a name and
-          press <em>Get a code</em>. Join the board&apos;s network <em>wifi-floppy-…</em> from a phone
-          (password <em>wififloppy</em>) and enter your 2.4 GHz Wi-Fi
-          details and the code; <em>How pairing works</em> has every step.
+          press <em>Get a code</em>. Join the board&apos;s network <em>wifi-floppy-…</em> by phone
+          (password <em>wififloppy</em>; setup page at <em>http://192.168.4.1</em>) and enter your 2.4 GHz Wi-Fi
+          and the code; <em>How pairing works</em> has every step.
         </p>
         <p>
-          <strong>The card.</strong> Online means heard from within a
+          <strong>The card.</strong> A new board shows <em>Get started</em>. Online means heard within a
           minute. <em>Signal</em> reads Good, Fair or Weak. <em>Board settings</em> shows the full firmware version and MAC.
-          <em>Power</em> (rev D): <em>Floppy power off</em> means it runs from the ROM socket.
+          Also a ROM board: <a className="underline" href="/help#combo-board">combined boards</a>.
         </p>
         <p>
           <strong>Firmware updates.</strong> Press <em>Update to &lt;version&gt;</em> on the card (several boards:
@@ -190,7 +190,10 @@ export const HELP_TOPICS = {
           <em>Previous start stopped at: I2C scan</em>, firmware 1.18.2) share one amber strip: press <em>Details</em>.
         </p>
         <p>
-          <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes a board; your disks stay.
+          <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes it; your disks stay.
+        </p>
+        <p>
+          Running <a className="underline" href="/help#own-server">your own server</a>?
         </p>
         <GoodToKnow items={[
           'An update waits until no disk is mounted, the Amiga is on and the drive is idle.',
@@ -213,17 +216,17 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Pairing.</strong> Each board belongs to one Amiga, with its own card. As for a floppy board:{' '}
+          <strong>Pairing.</strong> Each board belongs to one Amiga, with its own card.{' '}
           <em>Pair a device</em> gives a code, then join the board&apos;s network <em>wifirom-…</em> (password{' '}
           <em>wifirom-setup</em>) and enter your Wi-Fi and the code.
         </p>
         <p>
-          <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is the one
+          <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is
           in use, ★ the default it boots at power-on; <em>not in ROM:</em> means the board holds the only copy. Each
           ⋯ menu has <em>Restart into it now</em>, <em>★ Make default</em>, <em>Move to top</em>, <em>Download</em> (or{' '}
-          <em>Copy to ROM:</em>) and <em>Remove from board</em>. Order and default
-          changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> puts
-          one of your ROMs on it.
+          <em>Copy to ROM:</em>), <em>Remove from board</em> and the boot menu&apos;s name and hiding. Order and default
+          changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> adds
+          one of your ROMs without affecting the Amiga.
         </p>
         <p>
           <strong>Boot once</strong> (16-bit boards for now; in <em>Add from ROM:</em> or a ROM: row in Files)
@@ -231,12 +234,12 @@ export const HELP_TOPICS = {
           the default. A ROM already on the board stays; Boot once only restarts into it.
         </p>
         <p>
-          <strong>Adapter firmware</strong> shows each adapter&apos;s version, its update and an SWD rescue
-          (<em>rescuing over SWD… NN%</em>).
+          <strong>Adapter firmware:</strong> each adapter&apos;s version and update.
         </p>
         <p>
           <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
-          <em>Amiga is off</em>, or <em>An adapter isn&apos;t answering properly</em>.
+          <em>The board hasn&apos;t reported its ROMs yet</em>, <em>Amiga is off</em>, or <em>An adapter isn&apos;t
+          answering properly</em>.
         </p>
         <p>
           <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM. Resets or
@@ -321,6 +324,40 @@ export const HELP_TOPICS = {
           'romnet needs adapter firmware with romnet; an older adapter leaves it waiting.',
           'The switch appears once the board runs firmware that reports it.',
         ]} />
+      </>
+    ),
+  },
+
+  // The combined board (spec 2026-12-02): kind 'combo' (device-kind.ts hasFloppy/hasRom: the floppy's card and drives
+  // plus the ROM section), its own firmware line (firmware-product.ts; none offered until it reports its board);
+  // rev D's Power fact (floppy-power.ts, status "floppy":{"power":...}); the SWD rescue (wifi-rom mainboard
+  // adapter_rescue.h: automatic only for an adapter whose flash holds no working firmware, with 5 V present, once per
+  // power-on; fw-look.ts "rescuing over SWD… NN%"; the board is never stalled: a rescue runs in short steps).
+  'combo-board': {
+    title: 'Floppy and ROM in one board',
+    short:
+      'One board can be your WiFi floppy and your ROM board at once. Its card shows both together.',
+    body: (
+      <>
+        <p>
+          <strong>One card.</strong> A board running the combined firmware (<em>WiFiFloppy + ROM</em>) shows its drives
+          and its <em>ROMs on the board</em> on one card. A floppy board that gets the combined firmware keeps its
+          pairing, disks and settings. Its updates come from its own line, offered once the board has said which board
+          it is. See <a className="underline" href="/help#boards">Boards</a> and{' '}
+          <a className="underline" href="/help#rom-boards">ROM boards</a>.
+        </p>
+        <p>
+          <strong>Power</strong> (rev D boards) says where the board takes its power from: <em>From the floppy power
+          connector</em>, or, in amber, <em>Floppy power off: running from the ROM socket</em>. Then the board and its
+          Wi-Fi still run from the Amiga&apos;s Kickstart socket; check the floppy power cable.
+        </p>
+        <p>
+          <strong>Adapter rescue.</strong> A rev D board is wired to its ROM adapters and can put firmware back on one
+          that has none working (an adapter update cut off half-way, say). It does that by itself, once per power-on,
+          only while the adapter has power, and never over an adapter with working firmware. The card&apos;s{' '}
+          <em>Adapter firmware</em> line reads <em>rescuing over SWD… NN%</em> while it runs; reset the Amiga when it
+          is done. The floppy keeps working meanwhile.
+        </p>
       </>
     ),
   },
@@ -1259,7 +1296,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'next-disk', 'nfc', 'write-protect'] },
-  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet', 'combo-board'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },

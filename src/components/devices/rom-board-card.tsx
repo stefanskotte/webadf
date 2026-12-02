@@ -25,6 +25,7 @@ import {
   type AdapterFwTone,
 } from '@/lib/rom/fw-look';
 import { hasFloppy } from '@/lib/device-kind';
+import { HelpTip } from '@/components/help/help-tip';
 import {
   DEFAULT_MENU, MENU_KEY_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, boardKeys, isDefaultImage, keyLabel, menuKey, menuName, type RomMenuItem,
 } from '@/lib/rom/menu-config';
@@ -91,7 +92,10 @@ export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; no
   }
   return (
     <div className="col-span-2 min-w-0" data-testid={`rom-adapter-fw-${device.id}`}>
-      <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Adapter firmware</dt>
+      <dt className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--muted-2)' }}>
+        {/* A combined board (rev D) rescues its adapters over SWD: its line "rescuing over SWD… NN%" is explained there. */}
+        Adapter firmware{device.kind === 'combo' && <HelpTip topic="combo-board" />}
+      </dt>
       <dd className="flex min-w-0 flex-col items-start gap-1.5 text-[13px]">
         <ul className="flex flex-col gap-0.5">
           {lines.map((l) => (

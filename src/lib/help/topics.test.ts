@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HELP_TOPICS, HELP_ORDER, HELP_GROUPS, helpGroupOf, type HelpTopicId } from './topics';
 
-const IDS: HelpTopicId[] = ['library', 'boards', 'wifi-networks', 'own-server', 'nfc', 'next-disk', 'write-back', 'write-protect', 'disk-sets', 'hd-hfe', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'network', 'send', 'from-amiga', 'cover-image', 'about', 'preferences', 'sharing', 'remote', 'files', 'stash-net', 'amiga-disks', 'rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet'];
+const IDS: HelpTopicId[] = ['library', 'boards', 'wifi-networks', 'own-server', 'nfc', 'next-disk', 'write-back', 'write-protect', 'disk-sets', 'hd-hfe', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'network', 'send', 'from-amiga', 'cover-image', 'about', 'preferences', 'sharing', 'remote', 'files', 'stash-net', 'amiga-disks', 'rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet', 'combo-board'];
 // Internal words a reader of the help should never meet (spec §5).
 const BANNED = /\b(PSRAM|TBYB|poll|sha256|cursor|WPROT)\b/i;
 
@@ -359,7 +359,7 @@ describe('help groups (C5 spec §3.1, Ruling 14)', () => {
       ['server', 'This server'],
     ]);
     expect(HELP_GROUPS[0].topics).toEqual(['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'next-disk', 'nfc', 'write-protect']);
-    expect(HELP_GROUPS[1].topics).toEqual(['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet']);
+    expect(HELP_GROUPS[1].topics).toEqual(['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet', 'combo-board']);
     expect(HELP_GROUPS[2].topics).toEqual(['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image']);
     expect(HELP_GROUPS[3].topics).toEqual(['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga']);
     expect(HELP_GROUPS[4].topics).toEqual(['preferences', 'sharing', 'remote', 'own-server', 'about']);
@@ -367,7 +367,7 @@ describe('help groups (C5 spec §3.1, Ruling 14)', () => {
   it('put every topic in exactly one group, and HELP_ORDER is the groups flattened', () => {
     const all = HELP_GROUPS.flatMap((g) => g.topics);
     expect([...all].sort()).toEqual([...IDS].sort());
-    expect(new Set(all).size).toBe(30);
+    expect(new Set(all).size).toBe(31);
     expect(HELP_ORDER).toEqual(all);
     expect(helpGroupOf('library').name).toBe('Library and disks');
     expect(helpGroupOf('write-protect').id).toBe('drives');
@@ -520,5 +520,32 @@ describe('Boot menu look help (2026-11-30)', () => {
       'The ROM: folder is the last icon', 'opens as a list', 'Kickstart 2.0', 'Workbench 1.3', 'Dark', 'Background', 'Text',
       'Light', 'Accent', '4 bits a channel', 'notes column', 'key hints line', "latest firmware", 'Amiga is on'])
       expect(b).toContain(w);
+  });
+});
+
+// Review 2026-12-02 item 20: what the 280-word cap had cut from boards is back; the combined board has its own topic.
+describe('boards and the combined board (review 2026-12-02)', () => {
+  it('boards names Get started, the setup page address and Your own server, and links the combined board', () => {
+    const b = bodyText('boards').replace(/\s+/g, ' ');
+    expect(b).toMatch(/A new board shows Get started/);
+    expect(b).toMatch(/http:\/\/192\.168\.4\.1/);
+    expect(b).toMatch(/your own server/i);
+    const html = renderToStaticMarkup(HELP_TOPICS.boards.body as React.ReactElement);
+    expect(html).toContain('href="/help#own-server"');
+    expect(html).toContain('href="/help#combo-board"');
+  });
+  it('rom-boards has its cut lines back and leaves the rescue to combo-board', () => {
+    const b = bodyText('rom-boards').replace(/\s+/g, ' ');
+    for (const w of ['boot menu s name and hiding', 'without affecting the Amiga', 'reported its ROMs yet']) expect(b).toContain(w);
+    expect(b).not.toMatch(/SWD/);
+  });
+  it('combo-board says the card Power words and the rescue line as the card shows them', async () => {
+    const { floppyPowerText } = await import('@/lib/floppy-power');
+    const b = bodyText('combo-board').replace(/\s+/g, ' ');
+    expect(b).toContain(floppyPowerText(true)!);
+    expect(b).toContain(floppyPowerText(false)!);
+    expect(b).toContain('rescuing over SWD… NN%');
+    expect(b).toMatch(/once per power-on/);
+    expect(b).toMatch(/never over an adapter with working firmware/);
   });
 });

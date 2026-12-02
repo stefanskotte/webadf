@@ -211,7 +211,9 @@ export function DeviceCard(
                 board without the sense). */}
             {floppyPowerText(device.floppyPower) && (
               <div className="col-span-2 min-w-0">
-                <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Power</dt>
+                <dt className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--muted-2)' }}>
+                  Power <HelpTip topic="combo-board" />
+                </dt>
                 <dd className="text-[13px]" style={{ color: device.floppyPower ? 'var(--ink)' : 'var(--amber-text)' }}
                     data-testid={`device-floppy-power-${device.id}`}>
                   {floppyPowerText(device.floppyPower)}
