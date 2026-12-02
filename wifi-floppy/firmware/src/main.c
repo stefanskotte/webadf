@@ -97,6 +97,7 @@
 #endif
 #if WF_ROM_HOST
 #include "rom_combo.h"       // the combined board: the ROM host on core1 (spec 2026-12-02-combined-board-design.md)
+#include "status_pace.h"     // ...its status before a poll (review 2026-12-02 HIGH 1)
 #endif
 
 #if WF_PNET_L2
@@ -3333,6 +3334,8 @@ static void core1_main(void) {
         }
         bool rom_owed = true;          // the `rom` object owes a report (the adapters changed, a job ran, ...)
         bool rom_result_owed = false;  // a job's result must be in before the next poll acks it (romAck)
+        status_pace_t pre_status;      // a status owed or due goes before the poll, not only after it (status_pace.h)
+        status_pace_init(&pre_status);
 #endif
         dc_set_hold(&c, swap_holds, &up);
         // A waiting tap -- or a write landed since the poll began (HANDOFF
@@ -3699,6 +3702,9 @@ static void core1_main(void) {
 
             dc_state_t s;
             bool polled = false;
+#if WF_ROM_HOST
+            bool pre_status_pass = false;
+#endif
             if (report_retry) {
                 // Neither the uploader nor the poll this pass: see Item 0.
                 s = c.state;
@@ -3730,6 +3736,13 @@ static void core1_main(void) {
                 s = c.state;
             } else if (combo_instead_of_poll(&rom_owed)) {
                 // Transfer over romnet moves a file (or owes a reply): one step of it instead of the long poll.
+                s = c.state;
+            } else if (c.state != DC_HALTED && c.state != DC_UNPROVISIONED &&
+                       status_pace_due(&pre_status, rom_owed, clock_ms(), last_status_ms, DC_STATUS_PERIOD_MS)) {
+                // A status owed (the `rom` object) or due (60 s): Item 4 below sends it, this pass, instead of a poll.
+                // After the poll was not enough: the ROM host's watch cuts a held poll while the `rom` object is unsent,
+                // and a cut poll `continue`s past Item 4 -- every poll was cut, nothing was ever reported (status_pace.h).
+                pre_status_pass = true;
                 s = c.state;
 #endif
             } else {
@@ -4188,6 +4201,14 @@ static void core1_main(void) {
                     last_reported_version = c.mounted_version;
                 }
             }
+#if WF_ROM_HOST
+            // The status before the poll: went (nothing owed, the period restarted), or a backoff before the next try
+            // ahead of a poll -- the polls go on meanwhile (status_pace.h).
+            if (pre_status_pass)
+                status_pace_result(&pre_status,
+                                   !rom_owed && (uint32_t)(clock_ms() - last_status_ms) < DC_STATUS_PERIOD_MS,
+                                   clock_ms());
+#endif
 
             // Multi-disk preload (spec §4.3): at most once per dc_step, and
             // only after one that really polled and came back idle -- not cut
