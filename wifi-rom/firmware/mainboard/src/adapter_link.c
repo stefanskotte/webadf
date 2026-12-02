@@ -156,6 +156,8 @@ bool link_powered(int port) {
     return link_hello_ms(port, &h, LINK_PROBE_MS) == LINK_OK;   // (an answer clears s_quiet: call_locked)
 }
 
+bool link_power_unsensed(int port) { return port >= 0 && port < s_b->ports && pins(port)->vsense < 0; }
+
 static void port_pins(int port, bool on) {
     if (on == pins_on[port]) return;
     const link_port_pins_t *q = pins(port);

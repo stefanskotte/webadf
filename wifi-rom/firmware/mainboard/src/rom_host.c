@@ -457,7 +457,14 @@ void rom_host_boot_hello(void) {
         link_lock(UINT32_MAX);   // (each call takes it too; held over the round so a console waits between)
         for (int p = 0; p < LINK_PORTS; p++) {
             if (done[p]) continue;
-            if (!link_powered(p)) { done[p] = true; continue; }
+            if (!link_powered(p)) {
+                // Off, by its 5 V sense: done. A port with no sense (the combined board's trial pins) reads as unpowered
+                // until its adapter answers -- one booting a trial image may answer late -- so it is asked again (a
+                // LINK_PROBE_MS HELLO, link_powered's) for the whole window (review 2026-12-02 LOW 6).
+                if (link_power_unsensed(p)) all = false;
+                else done[p] = true;
+                continue;
+            }
             link_hello_t h;
             link_status_t st = link_hello_ms(p, &h, 100);
             done[p] = st == LINK_OK && !(h.fw_known && h.fw_trial);

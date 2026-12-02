@@ -113,6 +113,9 @@ void link_unlock(void);
 // (link_port_pins_t.vsense -1): true while its adapter answers (LINK_QUIET_MAX timeouts in a row make it false), and
 // when it has gone quiet, asked HELLO now (a quick one, LINK_PROBE_MS) to find out.
 bool link_powered(int port);
+// A fitted port with no 5 V sense (vsense -1): link_powered can only tell by an answer, so false says "nothing answered
+// yet", not "off" (the combined board's trial pins; rom_host_boot_hello keeps asking such a port).
+bool link_power_unsensed(int port);
 #define LINK_QUIET_MAX 3
 #define LINK_PROBE_MS  100
 

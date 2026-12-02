@@ -94,7 +94,8 @@ void rom_host_init(const rom_host_env_t *env);
 
 // Right at boot, before the radio: HELLO every powered adapter until each has answered and is no longer on trial (at
 // most 5 s). An adapter that took a staged update at this power-on keeps it on its first HELLO answered (adapter
-// fw_slot.h). Also draws this boot's id (romBoot).
+// fw_slot.h). A port with no 5 V sense (link_power_unsensed) is asked for the whole 5 s unless it answers: it can't
+// tell "off" from "still booting". Also draws this boot's id (romBoot).
 void rom_host_boot_hello(void);
 
 // Between polls, before the status: the boot menu's fetch, the adapters' own firmware staged, the ROM: folder's pages.
