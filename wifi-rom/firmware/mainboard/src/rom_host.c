@@ -102,9 +102,10 @@ static struct { int seq; char kind[16]; char args[384]; } s_mem_job;
 // The server sends a Boot once again to a board that rebooted while it waited (rom/jobs.ts nextRomJob: the job's row
 // still marked waiting, which only jobGo takes back), so the board must never restart the Amiga for it before the server
 // has heard jobGo: else a reboot between the start and the report would restart the Amiga twice. The buffer is held
-// meanwhile (the updater can't take it); never heard within ROM_HOST_IMAGE_WAIT_MS: given back, the job fails "no
-// memory", never run.
+// meanwhile (the updater can't take it); never heard within ROM_HOST_IMAGE_WAIT_MS of the buffer coming (s_go_since: the
+// go phase's own window, not what was left of the wait for the buffer): given back, the job fails "no memory", never run.
 static bool s_mem_go, s_go_built, s_go_heard;
+static uint32_t s_go_since;
 static bool s_json_go;   // the `rom` object rom_host_status_json returned last carries jobGo
 static uint32_t s_img_cap;
 static uint32_t s_run_t0;
@@ -787,7 +788,7 @@ static bool run_step(void) {
         if (s_mem_go) {
             // A Boot once holding its buffer: started once the server has heard it no longer waits (s_mem_go's note).
             if (!s_go_heard) {
-                if (now_ms() - s_mem_since < ROM_HOST_IMAGE_WAIT_MS) {
+                if (now_ms() - s_go_since < ROM_HOST_IMAGE_WAIT_MS) {
                     s_mem_next = now_ms() + 1000u;
                     return false;
                 }
@@ -806,6 +807,7 @@ static bool run_step(void) {
             if (s_img && !strcmp(s_mem_job.kind, "boot")) {   // a restart: the server hears first (s_mem_go)
                 s_mem_go = true;
                 s_go_built = s_go_heard = false;
+                s_go_since = now_ms();
                 s_owe = true;   // ("jobWait" gone from the `rom` object: the report that takes it back)
                 s_mem_next = now_ms() + 1000u;
                 wf_logf(WF_INFO, "job %d: the buffer free after %lu ms: starting once the server has heard", s_mem_job.seq,

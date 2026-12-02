@@ -778,6 +778,66 @@ static void test_boot_waits_until_heard(void) {
     // an add waits for no go (the server sends it again to a rebooted board anyway): it starts when the buffer comes
 }
 
+// The go phase has a window of its own: a buffer that comes just before the memory wait's cap (119.5 s) still gets a
+// whole ROM_HOST_IMAGE_WAIT_MS for the server to hear jobGo, not the half second left of the first wait.
+static void test_boot_go_window_own(void) {
+    serve();
+    char args[160];
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", s_sha);
+    for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
+    s_count = 0;
+    s_phase = 0;
+    const int wb = s_write_begins, rs = s_restarts;
+    s_buffer_busy = true;
+    job(52, "boot", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_waiting_memory());
+    const uint32_t t0 = s_clock;
+    bool result = false;
+    // The buffer held until 119.5 s; then the reports go unheard (the server out of reach) for 60 s more.
+    for (int pass = 0; pass < 4000 && !result; pass++) {
+        if (s_clock - t0 >= ROM_HOST_IMAGE_WAIT_MS - 500) s_buffer_busy = false;
+        if (s_clock - t0 >= ROM_HOST_IMAGE_WAIT_MS + 60000) break;
+        rom_host_between_polls();
+        rom_host_status_json();
+        rom_host_status_sent();
+        if (rom_host_take_result()) { result = true; break; }
+        rom_host_sleep(500);
+    }
+    CHECK(!result && s_write_begins == wb && rom_host_job_busy());   // still holding the buffer for its go
+    CHECK(strstr(rom_host_status_json(), "\"jobGo\":{\"seq\":52}") != NULL);
+    rom_host_status_sent();
+    rom_host_status_heard();   // heard at last: it runs
+    for (int pass = 0; pass < 200 && !result; pass++) {
+        rom_host_between_polls();
+        if (rom_host_take_result()) { result = true; break; }
+        bool owe = false;
+        if (rom_host_instead_of_poll(&owe)) continue;
+        rom_host_sleep(500);
+    }
+    CHECK(result && s_write_begins > wb && s_restarts == rs + 1);
+    CHECK(strstr(rom_host_status_json(), "\"seq\":52,\"ok\":true") != NULL);
+    // never heard: "no memory" a whole window after the buffer came, not at the first wait's cap
+    s_buffer_busy = true;
+    job(53, "boot", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_waiting_memory());
+    const uint32_t t1 = s_clock;
+    uint32_t t_go = 0;
+    result = false;
+    for (int pass = 0; pass < 4000 && !result; pass++) {
+        if (s_clock - t1 >= ROM_HOST_IMAGE_WAIT_MS - 500) s_buffer_busy = false;
+        rom_host_between_polls();
+        if (!t_go && !rom_host_job_waiting_memory()) t_go = s_clock;
+        rom_host_status_json();
+        rom_host_status_sent();
+        if (rom_host_take_result()) { result = true; break; }
+        rom_host_sleep(500);
+    }
+    CHECK(result && t_go && s_clock - t_go >= ROM_HOST_IMAGE_WAIT_MS && s_clock - t_go < ROM_HOST_IMAGE_WAIT_MS + 5000);
+    CHECK(strstr(rom_host_status_json(), "\"seq\":53,\"ok\":false,\"error\":\"no memory\"") != NULL);
+    CHECK(!rom_host_job_busy());
+    s_buffer_busy = false;
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -794,6 +854,7 @@ int main(void) {
     test_job_skip_quiets_the_ack();
     test_add_waits_for_the_buffer();
     test_boot_waits_until_heard();
+    test_boot_go_window_own();
     test_first_look_in_steps();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
