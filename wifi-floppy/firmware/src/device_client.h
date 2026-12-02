@@ -135,9 +135,11 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // PSRAM, handed over by dc_set_rom (wifi-floppy src/rom_combo.c). The status report's body grows by the `rom` object
 // (rom_host.c s_rom_json, 2,816) and ,"kind":"combo" (15) and ,"rom": (7): 1,808 + 2,838 = 4,646, so 4,672; its request
 // by as much: 4,672 + 320 of request line and headers (the 2,048's own margin) = 4,992, so 5,120. Both PSRAM too.
+// The `rom` object's diag (2026-12-02, rom_host.h ROM_HOST_STATUS_JSON_MAX: 2,816 + 640 = 3,456 with its NUL): 1,808 +
+// 3,455 + 22 = 5,285, so 5,376; its request 5,376 + 320 = 5,696, so 5,760.
 #define DC_POLL_BODY_COMBO_BYTES   10240
-#define DC_STATUS_BODY_COMBO_BYTES 4672
-#define DC_STATUS_REQ_COMBO_BYTES  5120
+#define DC_STATUS_BODY_COMBO_BYTES 5376
+#define DC_STATUS_REQ_COMBO_BYTES  5760
 //
 // Moved here from device_client.c so the server side can assert against it:
 // src/lib/device-limits.test.ts computes the worst-case body from the real
@@ -1137,6 +1139,9 @@ typedef struct dc_rom_hooks {
     int status_body_cap;
     char *status_req;
     int status_req_cap;
+    // The web app's romnet switch (wifi-rom mainboard net_setting.h, 2026-12-02): &romNetAck=<ack> after romBoot on every
+    // poll (its presence is the capability: the server sends "romNet" only to such a poll). NULL: not sent.
+    uint32_t (*net_ack)(void *ctx);
 } dc_rom_hooks_t;
 // After dc_init (which zeroes it); h must outlive the client. Every status report from then on that names its firmware
 // also says "kind":"combo" (the server moves the row floppy <-> combo by it: spec section 6, Ruling 3).
