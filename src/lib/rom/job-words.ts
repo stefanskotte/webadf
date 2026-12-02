@@ -2,7 +2,7 @@
 
 export type RomJobRefusal =
   | 'not_found' | 'not_rom' | 'offline' | 'no_report' | 'amiga_off' | 'adapter_error' | 'bus_mismatch' | 'bus_unconfirmed' | 'no_room' | 'restart_32_later' | 'bad_args' | 'running' | 'default_hidden' | 'key_taken'
-  | 'fw_not_due';
+  | 'fw_not_due' | 'no_swd';
 
 export const JOB_WORDS: Record<RomJobRefusal, string> = {
   not_found: 'Board not found',
@@ -20,6 +20,7 @@ export const JOB_WORDS: Record<RomJobRefusal, string> = {
   default_hidden: "The default ROM can't be hidden from the menu",
   key_taken: 'Another ROM on this board already has that start-up key',
   fw_not_due: 'The adapters have no firmware update waiting',
+  no_swd: 'This board cannot rescue an adapter (it has no SWD wires to it)',
 };
 
 /** What the main board says when a job fails (its exact error strings), in words. */
@@ -45,6 +46,13 @@ export const BOARD_ERROR_WORDS: Record<string, string> = {
   'no answer after the restart': 'The adapter did not answer after the restart: reset the Amiga and look again',
   'the new firmware did not keep itself': 'The new firmware did not keep itself; the adapter went back to its old one',
   'the adapter did not restart': 'The adapter did not restart into the new firmware',
+  // Rescue adapter (rescue, the combined board's adapter_rescue.h and swd_rp2350.c words).
+  'this board has no SWD to the adapters': 'This board cannot rescue an adapter (it has no SWD wires to it)',
+  'this board has no SWD to that adapter': 'This board cannot rescue that adapter (it has no SWD wires to it)',
+  'adapter not powered': 'That adapter has no power: switch the Amiga on and try again',
+  'no SWD answer from the adapter': 'The adapter did not answer on SWD: check its cable and that the Amiga is on',
+  'the adapter is not an RP2350': 'That is not a wifirom adapter on the cable',
+  'the read-back failed': "The adapter's flash did not read back as written: try again",
 };
 
 /** A main board from before Boot once answers a boot job "bad job" (it does not know the kind). */
