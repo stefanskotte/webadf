@@ -518,6 +518,30 @@ static void test_watch_pending_in_hook(void) {
     s_x_pend = 0;
 }
 
+// The boot menu's ROM: folder: a page want is answered through the loop -- its HELLO and LIB_PAGE stepped without
+// waiting (in the hook too), the one request between polls (never inside one), the frame sent once; then a fresh look
+// before any page want is taken again (the same one is not sent twice).
+static void test_page_through_the_loop(void) {
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    s_want_page = true;
+    s_want_offset = 20;
+    s_lib_gets = s_lib_in_hook = s_lib_frames = 0;
+    s_clock += ROM_HOST_WATCH_MS;
+    rom_host_sleep(50);   // the watch sees the want
+    for (int pass = 0; pass < 20 && s_want_page; pass++) {
+        rom_host_between_polls();
+        bool owe = false;
+        if (rom_host_instead_of_poll(&owe)) continue;
+        bool ended = held_poll();
+        rom_host_hold_end(ended);
+    }
+    CHECK(!s_want_page && s_lib_gets == 1 && s_lib_in_hook == 0 && s_lib_frames == 1);
+    for (int pass = 0; pass < 5; pass++) { rom_host_between_polls(); rom_host_sleep(200); }
+    CHECK(s_lib_gets == 1 && s_lib_frames == 1);   // the look after it: no want, nothing sent again
+    s_x_pend = 0;
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -528,6 +552,7 @@ int main(void) {
     test_rescue_automatic();
     test_add_link_pending();
     test_watch_pending_in_hook();
+    test_page_through_the_loop();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }

@@ -1349,19 +1349,82 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page) {
     }
 }
 
+// A page as a step machine (rom_jobs.h rom_page_start): its own state apart from the run's (a page can go between a
+// job's tries while the job waits for the very menu that wants it).
+typedef enum { PG_HELLO, PG_GET, PG_SEND } pg_phase_t;
+static struct {
+    bool on;
+    pg_phase_t phase;
+    rom_page_want_t want;
+    uint8_t ask;
+    size_t len;          // the LIB_PAGE frame's
+    const char *err;
+    link_x_t x;
+} PG;
+static ROM_PSRAM_COMBO("rjpgfr") uint8_t s_pg_frame[LINK_LIB_PAGE_FRAME];   // (built before it is sent)
+
+static void page_end(const char *err) {
+    link_x_cancel(&PG.x);
+    PG.err = err;
+    PG.on = false;
+}
+
+void rom_page_start(rom_page_want_t want, const rom_job_env_t *env) {
+    memset(&PG, 0, sizeof PG);
+    PG.on = true;
+    PG.want = want;
+    PG.phase = PG_HELLO;
+    PG.ask = want.limit < LINK_LIB_PAGE_MAX ? want.limit : LINK_LIB_PAGE_MAX;
+    if (!env->library) page_end(ERR_DOWNLOAD);
+}
+
+rom_need_t rom_page_need(void) { return !PG.on ? ROM_NEED_DONE : PG.phase == PG_GET ? ROM_NEED_NET : ROM_NEED_LOCAL; }
+bool rom_page_active(void) { return PG.on; }
+rom_page_want_t rom_page_current(void) { return PG.want; }
+bool rom_page_link_busy(void) { return PG.on && link_x_busy(&PG.x); }
+const char *rom_page_result(void) { return PG.err; }
+void rom_page_cancel(void) { if (PG.on) page_end("cancelled"); }
+
+rom_need_t rom_page_step(const rom_job_env_t *env) {
+    if (!PG.on) return ROM_NEED_DONE;
+    link_status_t st;
+    switch (PG.phase) {
+    case PG_HELLO: {   // a fresh look (HELLO only: no LIST, ~1 ms): still this want?
+        static ROM_PSRAM_COMBO("rjhello") link_hello_t h;
+        st = link_x_hello(&PG.x, PG.want.port, &h, LINK_WAIT_LONG);
+        if (st == LINK_E_PENDING) break;
+        if (st) { page_end(rom_job_link_word(st)); break; }
+        if (h.proto < LINK_PROTO_PAGE || !h.want_page || h.want_offset != PG.want.offset || h.want_limit != PG.want.limit) {
+            page_end(ERR_WANT_GONE);
+            break;
+        }
+        PG.phase = PG_GET;
+        break;
+    }
+    case PG_GET: {     // the server's page (one request), parsed where it lies (the client's buffer), framed
+        const char *body = env->library(env->ctx, PG.want.offset, PG.ask);
+        if (!body) { page_end(ERR_DOWNLOAD); break; }
+        static ROM_PSRAM_COMBO("rjpage") rom_lib_page_t page;   // (rom_lib_parse clears it)
+        if (!rom_lib_parse(body, PG.ask, &page)) { page_end(ERR_PAGE_BAD); break; }
+        if (!(PG.len = link_frame_lib_page(s_pg_frame, page.total, PG.want.offset, page.e, page.n))) {
+            page_end(rom_job_link_word(LINK_E_ARGS));
+            break;
+        }
+        PG.phase = PG_SEND;
+        break;
+    }
+    case PG_SEND:      // one LIB_PAGE, sent once: BUSY is the want gone
+        st = link_x_call(&PG.x, PG.want.port, s_pg_frame, PG.len, NULL, 0, NULL, LINK_WAIT_LONG);
+        if (st == LINK_E_PENDING) break;
+        // BUSY: the menu waits for another offset now, or has left the folder
+        page_end(st == LINK_E_BUSY ? ERR_WANT_GONE : st ? rom_job_link_word(st) : NULL);
+        break;
+    }
+    return rom_page_need();
+}
+
 const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env) {
-    if (!env->library) return ERR_DOWNLOAD;
-    static ROM_PSRAM_COMBO("rjhello") link_hello_t h;
-    link_status_t st = link_hello(want.port, &h);   // a fresh look (HELLO only: no LIST, ~1 ms)
-    if (st) return rom_job_link_word(st);
-    if (h.proto < LINK_PROTO_PAGE || !h.want_page || h.want_offset != want.offset || h.want_limit != want.limit)
-        return ERR_WANT_GONE;
-    uint8_t ask = want.limit < LINK_LIB_PAGE_MAX ? want.limit : LINK_LIB_PAGE_MAX;
-    const char *body = env->library(env->ctx, want.offset, ask);   // parsed where it lies (the client's buffer)
-    if (!body) return ERR_DOWNLOAD;
-    static ROM_PSRAM_COMBO("rjpage") rom_lib_page_t page;   // (rom_lib_parse clears it)
-    if (!rom_lib_parse(body, ask, &page)) return ERR_PAGE_BAD;
-    st = link_lib_page(want.port, page.total, want.offset, page.e, page.n);
-    if (st == LINK_E_BUSY) return ERR_WANT_GONE;   // the menu waits for another offset now, or has left the folder
-    return st ? rom_job_link_word(st) : NULL;
+    rom_page_start(want, env);
+    while (rom_page_step(env) != ROM_NEED_DONE) {}
+    return rom_page_result();
 }

@@ -240,3 +240,14 @@ bool rom_lib_parse(const char *json, uint8_t limit, rom_lib_page_t *page);
 // LIB_PAGE (link_lib_page: no BUSY wait). NULL when the adapter took it, else a short word for the log (nothing sent
 // on a server error or a page that doesn't parse).
 const char *rom_page_run(rom_page_want_t want, const rom_job_env_t *env);
+// The same as a step machine (one at a time, apart from the run: it may go between a job's tries), each step one
+// exchange without waiting (the HELLO, the LIB_PAGE: link_x_*) or the one request (ROM_NEED_NET: between polls only).
+// rom_page_step returns what the next step needs (ROM_NEED_DONE: over, rom_page_result has the word: NULL taken).
+void rom_page_start(rom_page_want_t want, const rom_job_env_t *env);
+rom_need_t rom_page_step(const rom_job_env_t *env);
+rom_need_t rom_page_need(void);
+bool rom_page_active(void);
+rom_page_want_t rom_page_current(void);   // the want of the page under way (or the last one)
+bool rom_page_link_busy(void);    // an exchange of the page's in flight (its answer not in yet)
+const char *rom_page_result(void);
+void rom_page_cancel(void);

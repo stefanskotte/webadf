@@ -2974,6 +2974,22 @@ static void test_run_link_pending(void) {
     start_job(135, "add", args);
     step_all();
     CHECK(rom_run_job_result().ok && F[0].list.count == 1);
+    // a page with its HELLO and LIB_PAGE slow: one request, the frame sent once, taken
+    page_board(20, 20);
+    s_lib_body = "{\"total\":22,\"items\":[{\"c\":\"1a2b3c4d\",\"s\":524288,\"n\":\"K\"}]}";
+    rom_page_want_t w;
+    CHECK(rom_page_wanted(look(), &w));
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 3;
+    int gets0 = s_lib_gets, steps = 0, nets = 0;
+    rom_page_start(w, &env);
+    while (rom_page_active() && steps < 100) {
+        if (rom_page_need() == ROM_NEED_NET) nets++;
+        rom_page_step(&env);
+        steps++;
+    }
+    CHECK(rom_page_result() == NULL && s_lib_gets == gets0 + 1 && nets == 1 && F[0].lib_pages == 1);
+    CHECK(steps == 4 + 1 + 4);   // the HELLO's three answers not in and its own; the request; the LIB_PAGE's
     s_x_pend = 0;
 }
 

@@ -310,7 +310,7 @@ static uint32_t watch_period_ms(void) {
 static bool fetch_due(link_ref_t *want) { return rom_fetch_due(&s_fetch_gate, &s_board, now_ms(), want); }
 // The menu's ROM: folder: is a page to ask for now (from the watch's look)?
 static bool page_due(rom_page_want_t *want) {
-    return !s_page_look && rom_page_due(&s_page_gate, &s_board, now_ms(), want);
+    return !s_page_look && !rom_page_active() && rom_page_due(&s_page_gate, &s_board, now_ms(), want);
 }
 
 /*
@@ -332,6 +332,7 @@ static bool s_run_end;    // ... or for the run's step on the network (the poll 
 
 static bool run_step(void);
 static bool run_due(rom_need_t *need);
+static bool page_step(bool net);
 
 void rom_host_hold_begin(void) {
     s_hold_end = false;
@@ -343,6 +344,14 @@ void rom_host_hold_begin(void) {
 bool rom_host_hold_hook(void) {
     if (s_hold_end || s_page_end || s_run_end) return true;
     if (rom_xfer_reconnect_due()) { s_xfer_end = true; return true; }   // Transfer may have started: connect now
+    if (rom_page_active()) {
+        // A page under way: its steps on the link here (its HELLO, its LIB_PAGE: no waiting); its request ends the hold
+        // (the poll loop takes it between polls; nothing to report).
+        if (rom_page_need() == ROM_NEED_NET) { s_page_end = true; return true; }
+        (void)page_step(false);   // (its end owes nothing: the fresh look after it reports a change)
+        if (rom_page_active() && rom_page_need() == ROM_NEED_NET) s_page_end = true;
+        return false;
+    }
     if (s_run != RUN_NONE) {
         // The run: a step on the link (or a timer's) here, one per call; one that needs the network ends the hold
         // (the poll loop takes it); its end, or a status it owes (progress), ends it at the NEXT call (an answer that
@@ -383,7 +392,10 @@ bool rom_host_sleep(uint32_t ms) {
     for (;;) {   // (ms 0: one pass, no sleep)
         service();
         bool stepped = false;
-        if (s_run != RUN_NONE) {
+        if (rom_page_active() && rom_page_need() != ROM_NEED_NET) {
+            (void)page_step(false);   // a page's link steps (its request waits for the loop)
+            stepped = true;
+        } else if (s_run != RUN_NONE) {
             // the run's steps on the link and its timers go on (its network steps wait for the loop)
             rom_need_t need;
             if (run_due(&need) && need != ROM_NEED_NET) { changed |= run_step(); stepped = true; }
@@ -830,26 +842,51 @@ static bool start_staging(void) {
     return true;   // "updating 0%" owed first (the run's steps follow the report)
 }
 
-// Answers a page want (rom_page_run): the page from the server, one LIB_PAGE. Then a fresh look, due at once, before any
+// Answers a page want (rom_jobs.h rom_page_start): a HELLO (still that want), the page from the server, one LIB_PAGE, a
+// step each (the exchanges without waiting, the request between polls only). Then a fresh look, due at once, before any
 // page want is taken again (so this one isn't taken for a new one: s_page_look).
-static void run_page(rom_page_want_t want) {
-    watch_abort();
+static uint32_t s_page_t0;
+static void start_page(rom_page_want_t want) {
+    watch_abort();   // (its exchange would only hold the port the page asks on)
     rom_job_env_t env = job_env();
     env.fw_begin = NULL;
     env.fw_step = NULL;
-    uint32_t t0 = now_ms();
-    const char *err = rom_page_run(want, &env);
-    rom_page_tried(&s_page_gate, want, err == NULL, now_ms());
-    if (err) wf_logf(WF_WARN, "menu folder: page %lu (up to %u) not sent: %s (%lu ms)", (unsigned long)want.offset,
-                     want.limit, err, (unsigned long)(now_ms() - t0));
-    else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)want.offset,
-                 (unsigned long)(now_ms() - t0));
+    s_page_t0 = now_ms();
+    rom_page_start(want, &env);
+}
+// One step of the page (a network one only with net). True when it ended in it.
+static bool page_step(bool net) {
+    if (!rom_page_active()) return false;
+    if (rom_page_need() == ROM_NEED_NET && !net) return false;
+    rom_job_env_t env = job_env();
+    env.fw_begin = NULL;
+    env.fw_step = NULL;
+    if (rom_page_step(&env) != ROM_NEED_DONE) return false;
+    const char *err = rom_page_result();
+    const rom_page_want_t pw = rom_page_current();   // the want it answered (the gate's key)
+    rom_page_tried(&s_page_gate, pw, err == NULL, now_ms());
+    if (err) wf_logf(WF_WARN, "menu folder: page %lu (up to %u) not sent: %s (%lu ms)", (unsigned long)pw.offset,
+                     pw.limit, err, (unsigned long)(now_ms() - s_page_t0));
+    else wf_logf(WF_INFO, "menu folder: page %lu sent (%lu ms)", (unsigned long)pw.offset,
+                 (unsigned long)(now_ms() - s_page_t0));
     s_page_look = true;
-    s_watch_at = now_ms() - watch_period_ms();
+    s_watch_at = now_ms() - watch_period_ms();   // a fresh look next (the hold hook, the sleep, the loop)
+    return true;
+}
+// Steps the page while due, for RUN_BUDGET_MS at most (one request at most). True when it ended.
+static bool page_some(void) {
+    uint32_t t0 = now_ms();
+    bool ended = false;
+    while (rom_page_active() && now_ms() - t0 < RUN_BUDGET_MS) {
+        bool net = rom_page_need() == ROM_NEED_NET;
+        ended |= page_step(true);
+        if (net || link_waiting()) break;
+    }
+    return ended;
 }
 
 static bool link_waiting(void) {
-    return link_x_busy(&W.x) || link_x_busy(&s_au_x) || rom_run_link_busy();
+    return link_x_busy(&W.x) || link_x_busy(&s_au_x) || rom_run_link_busy() || rom_page_link_busy();
 }
 
 bool rom_host_between_polls(void) {
@@ -863,22 +900,28 @@ bool rom_host_between_polls(void) {
         // one page between its tries (one request, a HELLO and a LIB_PAGE: the job's frames don't mind it, link.c).
         rom_page_want_t page;
         // (none while a rescue holds a port: its adapter is halted, a page to it would only wait out its timeouts)
-        if (s_run != RUN_NONE && s_rescue_port < 0 && run_due(&need) == false && need == ROM_NEED_WAIT &&
-            !rom_run_link_busy() && page_due(&page))
-            run_page(page);
+        if (rom_page_active()) (void)page_some();
+        else if (s_run != RUN_NONE && s_rescue_port < 0 && run_due(&need) == false && need == ROM_NEED_WAIT &&
+                 !rom_run_link_busy() && page_due(&page)) {
+            start_page(page);
+            (void)page_some();
+        }
     } else {
         link_ref_t want;
         int port;
         rom_page_want_t page;
-        if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
+        if (rom_page_active()) {   // a page under way first (one request at a time, fetches and pages alike)
+            (void)page_some();
+        } else if (fetch_due(&want)) {   // the Amiga's menu waits for it: before the status and the poll
             start_fetch(want);
             owe = true;
         } else if (s_env.rescue_due && s_env.rescue_begin && s_env.rescue_due(s_env.ctx, &port)) {
             start_rescue(port);   // a blank adapter: its firmware over SWD (the run's steps from the next call)
         } else if (start_staging()) {   // an adapter behind: staged (taken at its next power-on)
             owe = true;
-        } else if (page_due(&page)) {   // the folder waits for it (one request at a time)
-            run_page(page);
+        } else if (page_due(&page)) {   // the folder waits for it
+            start_page(page);
+            (void)page_some();
         }
     }
     owe |= s_owe;
