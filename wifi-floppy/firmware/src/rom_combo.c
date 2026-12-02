@@ -404,11 +404,21 @@ static void adapter_reset(int port) {
     gpio_disable_pulls((uint)run);
 }
 
-// The rescue's end, whichever way: debug off and the pins let go; a halted core never resumes, so the adapter is reset
-// (it boots what is in flash) -- unless its 5 V went, when nothing is driven into it at all.
-static void rescue_finish(const char *err, bool powered) {
+// The port's 5 V for the rescue's gate: three looks a millisecond apart, each low, before it counts as gone (one ADC
+// sample low ended a rescue as unpowered and left the core halted: review 2026-12-02 item 6).
+static bool rescue_powered(void *ctx) { return link_powered(*(const int *)ctx); }
+static void rescue_wait_us(void *ctx, uint32_t us) { (void)ctx; sleep_us(us); }
+static bool rescue_power_gone(int port) { return adapter_rescue_power_gone(rescue_powered, rescue_wait_us, &port); }
+
+// The rescue's end, whichever way, unless the 5 V is gone for sure (then nothing is driven into it at all): debug off
+// and the debug domain's power requests let go (rp_detach, whatever the attach reached), the SWD pins let go (Hi-Z, no
+// pulls: swd_pico_end; not between steps -- SWCLK let go and taken again would clock a stray bit into the SWD
+// protocol), and a core that was halted, or asked to halt, is reset by a RUN pulse (it never resumes; the reset boots
+// what is in flash). (review 2026-12-02 items 6, 7)
+static void rescue_finish(const char *err, bool power_gone) {
     const bool halted = adapter_rescue_halted(&s_rs.run);
-    if (halted && powered) rp_detach(&s_rs.rp);
+    const bool powered = !power_gone && !rescue_power_gone(s_rs.port);
+    if (powered) rp_detach(&s_rs.rp);
     swd_pico_end(&s_rs.pins);
     if (halted && powered) adapter_reset(s_rs.port);
     s_rs.on = false;
@@ -444,20 +454,20 @@ static bool env_rescue_step(void *ctx, const char **err, uint32_t *wait_ms) {
     (void)ctx;
     *wait_ms = 0;
     if (!s_rs.on) { *err = "the rescue lost its place"; return true; }
-    if (!link_powered(s_rs.port)) {   // the 5 V gone meanwhile: stop, drive nothing more into it
+    if (!link_powered(s_rs.port) && rescue_power_gone(s_rs.port)) {   // the 5 V gone meanwhile: stop, drive nothing more
         *err = RESCUE_ERR_UNPOWERED;
-        rescue_finish(*err, false);
+        rescue_finish(*err, true);
         return true;
     }
     if (!adapter_rescue_step(&s_rs.run, wait_ms)) return false;
     *err = adapter_rescue_err(&s_rs.run);
-    rescue_finish(*err, true);
+    rescue_finish(*err, false);
     return true;
 }
 
 static void env_rescue_cancel(void *ctx) {
     (void)ctx;
-    if (s_rs.on) rescue_finish("cancelled", link_powered(s_rs.port));
+    if (s_rs.on) rescue_finish("cancelled", false);
 }
 
 // The automatic rescue's gate (adapter_rescue.h): a port whose 5 V is there and whose adapter has not answered one

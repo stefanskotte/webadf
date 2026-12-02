@@ -383,6 +383,14 @@ bool adapter_rescue_step(rescue_run_t *s, uint32_t *wait_ms) {
 // still have left the core halted, and a halted core never resumes: the end must reset it.
 bool adapter_rescue_halted(const rescue_run_t *s) { return s->was_halted || s->rp->halted || s->rp->halt_asked; }
 
+bool adapter_rescue_power_gone(bool (*powered)(void *ctx), void (*wait_us)(void *ctx, uint32_t us), void *ctx) {
+    for (int i = 0; i < RESCUE_POWER_SAMPLES; i++) {
+        if (i) wait_us(ctx, RESCUE_POWER_GAP_US);
+        if (powered(ctx)) return false;
+    }
+    return true;
+}
+
 const char *adapter_rescue_install(rp_t *r, const uint8_t *img, uint32_t img_len, uint32_t tbyb_word,
                                    const uint8_t *pt, uint32_t pt_len, void (*progress)(void *ctx, int pct),
                                    void *ctx) {

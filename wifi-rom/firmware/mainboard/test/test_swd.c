@@ -981,6 +981,26 @@ static void a_stuck_register_transfer_keeps_steps_short(void) {
     free(img);
 }
 
+// Review 2026-12-02 item 6: the 5 V is gone only when every look in a row says so.
+static int s_pw_i;
+static const char *s_pw;
+static bool pw_powered(void *ctx) { (void)ctx; char ch = s_pw[s_pw_i]; if (s_pw[s_pw_i + 1]) s_pw_i++; return ch == '1'; }
+static uint32_t s_pw_waited;
+static void pw_wait(void *ctx, uint32_t us) { (void)ctx; s_pw_waited += us; }
+static bool power_gone(const char *looks) {
+    s_pw = looks;
+    s_pw_i = 0;
+    s_pw_waited = 0;
+    return adapter_rescue_power_gone(pw_powered, pw_wait, NULL);
+}
+static void one_low_sample_is_not_power_gone(void) {
+    CHECK(!power_gone("1"));
+    CHECK(!power_gone("01"));    // one low sample (ADC noise): not gone
+    CHECK(!power_gone("001"));
+    CHECK(power_gone("000"));
+    CHECK(s_pw_waited == 2 * RESCUE_POWER_GAP_US);   // over a few ms
+}
+
 static void a_bad_image_ends_before_the_wire(void) {
     uint32_t tw;
     uint8_t *img = make_image(5000, 0x1021, &tw);   // no TBYB
@@ -1049,6 +1069,7 @@ int main(void) {
     blank_check_reads_the_install();
     an_unseen_halt_still_resets();
     a_stuck_register_transfer_keeps_steps_short();
+    one_low_sample_is_not_power_gone();
     auto_finishes_a_cut_install();
     a_bad_image_ends_before_the_wire();
     gate_only_for_a_silent_adapter_once_per_power_on();

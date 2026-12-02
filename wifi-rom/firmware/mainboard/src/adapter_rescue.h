@@ -123,6 +123,12 @@ static inline const char *adapter_rescue_err(const rescue_run_t *s) { return s->
 // flash).
 bool adapter_rescue_halted(const rescue_run_t *s);
 
+// The port's 5 V gone, for sure: RESCUE_POWER_SAMPLES looks in a row, RESCUE_POWER_GAP_US apart, each low (review
+// 2026-12-02 item 6: one low ADC sample used to end a rescue as unpowered, skipping the detach and the RUN pulse, and
+// left the adapter's core halted). Any look that sees it: false.
+#define RESCUE_POWER_SAMPLES 3
+#define RESCUE_POWER_GAP_US  1000u
+bool adapter_rescue_power_gone(bool (*powered)(void *ctx), void (*wait_us)(void *ctx, uint32_t us), void *ctx);
 
 // The whole install on an attached chip, stepped to its end: halt, the ROM's flash functions, the writes, the
 // read-back. NULL when done (the caller resets the chip next), else the error.
