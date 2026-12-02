@@ -42,7 +42,7 @@ describe('firmware_releases', () => {
     expect(ix!.config.unique).toBe(true);
     expect(ix!.config.columns.map((c) => (c as { name: string }).name)).toEqual(['sequence']);
     const where = new PgDialect().sqlToQuery(ix!.config.where!).sql;
-    expect(where).toBe(`"firmware_releases"."product" in ('floppy', 'combo')`);
+    expect(where).toBe(`"firmware_releases"."product" in ('floppy', 'combo', 'combo-revd')`);
   });
 
   it("names its product, defaulting to the floppy's line, and only the three lines", () => {
