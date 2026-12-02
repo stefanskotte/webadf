@@ -2655,9 +2655,10 @@ static void __attribute__((noinline)) qb_core0_step(bool other_write) {
 // The ROM image buffer (an add, a Boot once, a menu fetch: 512 KB) is the firmware update's stage, borrowed under quick
 // boot's rule (spec 2026-12-02 section 3): only while the updater is idle or failed (FAILED waits to download again from
 // the start) and no quick boot store holds the stage as its ring (core0 reads it then: qb_core0_step). The ROM host
-// uses it inside one call on this core (a job, a fetch) and gives it back before returning (image_done), so the
-// updater, which runs on this core too, can never find it lent; an update that comes meanwhile waits for that call, as
-// one waits for a store. When the stage is not free the job answers "no memory" (rom_jobs.c) and the web may ask again.
+// keeps it for a whole run (a job, a fetch: many passes of this loop, rom_host.h) and gives it back at the run's end,
+// whichever way it ends (image_done; a re-pairing too): meanwhile the updater is not stepped (an update that comes waits
+// for the run, as one waits for a store) and no quick boot store starts (qb_may_fetch) -- never two owners. When the
+// stage is not free the job answers "no memory" (rom_jobs.c) and the web may ask again.
 static const fwu_t *g_combo_fwu;          // the updater, once core1_main has one
 static device_client_t *g_combo_dc;       // the poll loop's client (an adapter update's progress reports)
 static bool g_combo_img_lent;
@@ -3546,6 +3547,7 @@ static void core1_main(void) {
             // the boot menu's fetch, the adapters' own firmware, the ROM: folder's pages -- before the status and the poll.
             combo_pump(true);
             if (c.state != DC_HALTED && c.state != DC_UNPROVISIONED && combo_between_polls()) rom_owed = true;
+            if (combo_take_result()) rom_owed = rom_result_owed = true;   // a job's run ended: its result before the next poll
 #endif
             {
                 const int r = g_nfc_reader;
@@ -4027,7 +4029,7 @@ static void core1_main(void) {
                 // (qb_may_fetch), never while it is queued, downloading, staged or applying.
                 if ((!g_qbx.active || g_qbx.erase_only) &&
 #if WF_ROM_HOST
-                    !g_combo_img_lent &&   // (never: the ROM host gives the stage back within its call; the rule kept)
+                    !g_combo_img_lent && !combo_run_busy() &&   // a ROM run holds the stage, or would be cut by the reboot: its end first
 #endif
                     fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
                     const char *st = fwu_state_text(&fwu);
@@ -4264,7 +4266,11 @@ static void core1_main(void) {
             if (c.state != DC_HALTED) {
                 const bool qb_may_fetch = g_fw_stage_ok && polled && s == DC_IDLE_POLL && mount_reported &&
                                           !c.nfc_write_new && !nfc_event_pending(NULL) && !g_nfc_report.owed &&
-                                          !up_has_work(&up) && (fwu.phase == FWU_IDLE || fwu.phase == FWU_FAILED);
+                                          !up_has_work(&up) && (fwu.phase == FWU_IDLE || fwu.phase == FWU_FAILED)
+#if WF_ROM_HOST
+                                          && !g_combo_img_lent   // a ROM run holds the stage: never two owners
+#endif
+                                          ;
                 qb_core1_step(&c, qb_may_fetch, fwu.phase == FWU_QUEUED);
                 if (c.state == DC_HALTED) s = DC_HALTED;   // a 401 on the fetch halts, as everywhere
             }
@@ -4275,8 +4281,7 @@ static void core1_main(void) {
             if (polled && s != DC_HALTED && c.state != DC_HALTED) {
                 const int job = combo_job_due();
                 if (job > 0) {
-                    combo_run_job();
-                    rom_owed = rom_result_owed = true;
+                    combo_run_job();   // started: stepped from the passes to come; its result owed at its end (above)
                 } else if (job < 0) {
                     if (combo_sleep(COMBO_JOB_PACE_MS)) rom_owed = true;
                 }
@@ -4369,6 +4374,7 @@ static void core1_main(void) {
                     bt_hw_tick(1);
 #if WF_ROM_HOST
                     combo_pump(false);   // romnet's frames keep moving through a server outage's backoff
+                    if (combo_run_idle()) rom_owed = true;   // ... and a ROM run's steps on the link
 #endif
                     sleep_ms(step);
                     remaining -= step;

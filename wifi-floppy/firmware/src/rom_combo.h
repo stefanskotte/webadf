@@ -15,10 +15,12 @@
 
 // What the floppy lends the ROM host (main.c).
 typedef struct {
-    bool (*status_now)(void);              // a status report now (an adapter update's progress); true when it went
-    void (*tick)(void);                    // core1's heartbeat (bt_hw_tick: core1_wd.h judges it)
+    bool (*status_now)(void);              // (not used: a run's progress is a status owed to the loop, combo_between_polls)
+    void (*tick)(void);                    // core1's heartbeat (bt_hw_tick: core1_wd.h judges it), from the ROM host's waits
     // The ROM image buffer (an add, a Boot once, a menu fetch): the firmware update's stage, lent while the updater is
-    // idle or failed and quick boot holds none of it (spec section 3); NULL when not now. image_done gives it back.
+    // idle or failed and quick boot holds none of it (spec section 3); NULL when not now. Kept from the run's start to
+    // its end, across the loop's passes (the updater and a quick boot store wait for it meanwhile); image_done gives it
+    // back, whichever way the run ends (a re-pairing too).
     uint8_t *(*image)(uint32_t *cap);
     void (*image_done)(void);
 } combo_board_t;
@@ -33,10 +35,18 @@ void combo_init(const combo_board_t *b);
 void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
                const char *key_hex, uint8_t *tcp_ring);
 
-// Between polls, before the status: the boot menu's fetch, the adapters' own firmware staged, the ROM: folder's pages.
-// True when a status is owed.
+// Between polls, before the status: a run's steps on the link (rom_host.h: a job, the boot menu's fetch, an adapter's
+// firmware, each a step machine), or one started; the ROM: folder's pages. True when a status is owed.
 bool combo_between_polls(void);
-// Transfer over romnet's tick; true when it has work (one step done instead of the poll). *owe |= the watch's change.
+// A job's run ended: its result is to be reported before the next poll (true once).
+bool combo_take_result(void);
+// A run is under way (the firmware updater waits for its end: a reboot mid-run would lose it).
+bool combo_run_busy(void);
+// The loop's own waits (a server outage's backoff): the run's steps on the link and its timers, one pass. True when a
+// status is owed.
+bool combo_run_idle(void);
+// A run's network step (a download's slice), or Transfer over romnet's tick; true when either had work (one step done
+// instead of the poll). *owe |= the watch's change, a run's end.
 bool combo_instead_of_poll(bool *owe);
 
 // The poll's hold: combo_hold_begin before dc_step; combo_hold_hook from its interrupt (poll_wake_pending), true to end the
@@ -45,9 +55,9 @@ void combo_hold_begin(void);
 bool combo_hold_hook(void);
 bool combo_hold_end(bool interrupted);
 
-// After a 200 poll: a romJob it carried. 1: one to run (combo_run_job, then a status until it is in, before the next
-// poll); -1: one that can't be run or acked (no usable seq): combo_sleep(ROM_HOST_JOB_PACE_MS) before polling again;
-// 0: none.
+// After a 200 poll: a romJob it carried. 1: one to run (combo_run_job starts it; stepped from the calls above, the polls
+// going on without romAck; at its end combo_take_result, then a status until it is in, before the next poll); -1: one
+// that can't be run or acked (no usable seq): combo_sleep(ROM_HOST_JOB_PACE_MS) before polling again; 0: none.
 int combo_job_due(void);
 #define COMBO_JOB_PACE_MS 5000   // rom_host.h ROM_HOST_JOB_PACE_MS (rom_combo.c checks)
 void combo_run_job(void);

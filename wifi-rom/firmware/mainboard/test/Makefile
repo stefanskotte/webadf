@@ -11,7 +11,7 @@ DEPS := $(SRC)/rom_report.h $(SRC)/adapter_link.h
 # test_jobs: the job runner against a fake link (the test defines link_*), with the floppy's sha256 and JSON
 # scanner and the adapter's crc32 and menu_config.c (the boot menu's one blob encoder, without its flash) compiled in
 # place, as the firmware does.
-JOBS := $(SRC)/rom_jobs.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
+JOBS := $(SRC)/rom_jobs.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
 
 test: $(TESTS) xip-check
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
@@ -64,7 +64,7 @@ test_fw: test_fw.c $(FWSRC) $(SRC)/rom_fw.h mono.o mono-ed25519.o
 
 # test_adapter_update: the adapters' own firmware update against a fake adapter (the test's), with the link frames, the
 # version parse, the report (its adapterFwState) and the floppy's sha256 (the fake adapter's FW_END check).
-AU := $(SRC)/adapter_update.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(FLOPPY)/sha256.c
+AU := $(SRC)/adapter_update.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(FLOPPY)/sha256.c
 test_adapter_update: test_adapter_update.c $(AU) $(SRC)/adapter_update.h $(DEPS) $(SRC)/link_frames.h
 	$(CC) $(CFLAGS) -o $@ $< $(AU)
 
@@ -77,6 +77,15 @@ test_xfer: test_xfer.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_xfer_ops.h $(SRC)/rom_cl
 # test_xfer_prefetch: the floppy's engine with this board's HTTPS half end to end (the prefetch on the main board's path).
 test_xfer_prefetch: test_xfer_prefetch.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
 	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -o $@ $< $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+
+# test_host: rom_host.c's runs as the poll loops drive them, with the job runner, the adapter update, the report and
+# the frames compiled in place; the link, the network, rom_xfer and the log stood in (test_host.c), pico/time.h's sleeps
+# on the test's clock (include_host).
+HOST := $(SRC)/rom_host.c $(SRC)/rom_jobs.c $(SRC)/adapter_update.c $(SRC)/link_retry.c $(SRC)/link_frames.c \
+        $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c \
+        $(FLOPPY)/json_scan.c
+test_host: test_host.c $(HOST) $(SRC)/rom_host.h $(SRC)/rom_jobs.h $(SRC)/adapter_update.h $(DEPS) include_host/pico/time.h
+	$(CC) $(CFLAGS) -Iinclude_host -o $@ $< $(HOST)
 
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
