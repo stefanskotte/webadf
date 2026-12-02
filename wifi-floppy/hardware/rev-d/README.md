@@ -407,7 +407,7 @@ A test narrowing a signal to 0.12 mm and a +3.3V stub outside the pattern to 0.1
 
 - the regulator pattern's 2 jogs, 5 off-45 segments and 3 kinks (fixed, `verify_reg.py` 0 differences);
 - WL_CS and WL_D keep 4 vias each (they cross the ROM link's back fence and WL_CLK's back run, see group (d));
-- J7's courtyard overlaps J3's by 0.43 mm (rule in `rev-d.kicad_dru`; see group (b));
+- J7's courtyard overlaps J3's by 0.43 mm (rule in `rev-d.kicad_dru`; see group (b)). **Operator ruling 2026-12-02: keep J7 as placed** (vertical JST SH BM03B-SRSS-TB, pin 1 SWCLK, 2 GND, 3 SWDIO: the Raspberry Pi 3-pin debug standard, so the Debug Probe's JST cable plugs straight in); the horizontal SM03B is not used;
 - +5V_A/+5V_B 0.3 mm (the FFC pad width) and the DVDD ring 0.4 mm (operator ruling), above their class;
 - 3 silkscreen warnings new with J7 (2 to the corner cut, 1 over U3's pin-1 mark).
 
