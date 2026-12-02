@@ -4281,16 +4281,7 @@ static void core1_main(void) {
                     if (combo_sleep(COMBO_JOB_PACE_MS)) rom_owed = true;
                 }
             }
-            // The ROM side's flash records (the adapters' update record, romnet's setting), only while the drive is idle by
-            // the rule core0's own settings writes follow (drive_store_idle), and never beside a quick boot store's writes.
-            {
-                const bool motor = g_motor_on;
-                combo_flash_service(!g_qbx.active &&
-                                    drive_store_idle(clock_ms(), motor, !gpio_get(PIN_WGATE),
-                                                     swap_gate_last_activity(g_write_last_ms, g_wgate_last_ms, motor,
-                                                                             g_motor_on_ms),
-                                                     g_up_holds));
-            }
+            // (The ROM side's flash records are core0's to write: combo_flash_service in core0's loop, by its store rule.)
 #endif
             // ...and say so at once, unless a tap is waiting (it goes first;
             // Item 4 carries the owed report on a later pass). Not after a
@@ -6635,6 +6626,19 @@ int main(void) {
             (int32_t)(clock_ms() - key_save_retry_at) >= 0) {
             if (key_store_save(g_board_key.raw)) { g_board_key.unsaved = false; wf_logf(WF_INFO, "up: board key stored"); }
             else { key_save_retry_at = clock_ms() + 5000u; wf_logf(WF_WARN, "up: storing the board key failed -- retry in 5 s"); }
+        }
+#endif
+
+#if WF_ROM_HOST
+        // The combined board's ROM-side flash records (rom_combo.c combo_flash_service: the adapters' update record,
+        // romnet's setting): by the same store rule as the DF1 record and the board key, here on core0, where a slot or
+        // a motor-on cannot slip between the check and the lockout (review 2026-12-02 LOW 5). Never in a pass with one
+        // of those writes pending (one flash write per pass), nor beside a quick boot store. A failed write waits 5 s.
+        {
+            static uint32_t combo_flash_retry_at;
+            if (store_idle && !drive_record_this_pass && !drive_store_pending && !(board_key_backed && g_board_key.unsaved) &&
+                !g_qbx.active && (int32_t)(clock_ms() - combo_flash_retry_at) >= 0 && !combo_flash_service())
+                combo_flash_retry_at = clock_ms() + 5000u;
         }
 #endif
 

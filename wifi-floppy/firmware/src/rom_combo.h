@@ -65,8 +65,10 @@ void combo_poll_xfer(device_client_t *c);
 // may be acted on now (the router turned on; a HELLO, so only from the loop's top, not from a wait).
 void combo_pump(bool may_enable);
 
-// The ROM side's flash records, written only while the drive is idle (idle: the floppy's rule, from main.c): the
-// adapter-update record (rom_host's, deferred to here) and romnet's on/off setting (net_setting_service).
-void combo_flash_service(bool idle);
+// The ROM side's flash records: the adapter-update record (rom_host's, deferred to here) and romnet's on/off setting
+// (net_setting_service). CORE0 ONLY, from its loop, under core0's own store rule (drive_store_idle, as the DF1 record
+// and the board key; review 2026-12-02 LOW 5: core1 cannot know the drive stays idle between its check and the
+// lockout). Nothing to write: returns at once. False when a write failed (the caller waits before the next try).
+bool combo_flash_service(void);
 
 #endif

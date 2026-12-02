@@ -5,6 +5,7 @@
 #include <string.h>
 #include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
 #include "hardware/flash.h"
+#include "hardware/sync.h"         // __dmb
 #include "pico/flash.h"
 #include "pico/time.h"
 #include "adapter_link.h"
@@ -90,9 +91,12 @@ static uint32_t s_pump_rest_until, s_enable_at;
 #define ENABLE_RETRY_MS 10000  // the saved setting's router: tried again this often until the adapter takes it
 
 // The adapters' update record (rom_host.h env->rec_*): a write is kept here (SRAM: flash_safe_execute programs from
-// it) and goes to flash once the drive is idle (combo_flash_service).
+// it) and goes to flash from core0's loop, under core0's own store rule (combo_flash_service). core1 fills the page and
+// then moves s_au_gen; core0 writes until s_au_done catches up. A page core0's lockout caught mid-copy is written torn,
+// but its gen moves only after the copy, so the whole page is written again on a later pass.
 static uint8_t s_au_page[AU_REC_BYTES];
-static bool s_au_owed, s_au_have;
+static bool s_au_have;                       // (core1's)
+static volatile uint32_t s_au_gen, s_au_done;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
@@ -170,7 +174,8 @@ static bool env_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
     (void)ctx;
     memcpy(s_au_page, page, AU_REC_BYTES);
     s_au_have = true;
-    s_au_owed = true;   // flash: once the drive is idle (combo_flash_service)
+    __dmb();
+    s_au_gen++;   // flash: from core0, once the drive is idle (combo_flash_service)
     return true;
 }
 static void link_wait_tick(int port, uint32_t waited_ms) { (void)port; (void)waited_ms; env_tick(NULL); }
@@ -328,13 +333,15 @@ static void au_program(void *page) {
     flash_range_program(RC_AU_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
 }
 
-void combo_flash_service(bool idle) {
-    if (!idle) return;
-    if (s_au_owed) {
-        s_au_owed = false;
-        const bool ok = flash_safe_execute(au_program, s_au_page, 1000) == PICO_OK;
+bool combo_flash_service(void) {
+    bool ok = true;
+    const uint32_t gen = s_au_gen;
+    if (gen != s_au_done) {
+        __dmb();   // (the page as core1 filled it before moving gen)
+        ok = flash_safe_execute(au_program, s_au_page, 1000) == PICO_OK;
         wf_logf(ok ? WF_INFO : WF_ERR, "adapter fw: record %s", ok ? "saved" : "NOT saved");
-        if (!ok) s_au_owed = true;
+        if (ok) s_au_done = gen;
     }
     net_setting_service();   // (`net on|off` to flash, if asked: nothing asks on this board yet -- no rom console)
+    return ok;
 }
