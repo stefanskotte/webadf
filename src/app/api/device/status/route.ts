@@ -128,6 +128,9 @@ const statusBody = z.object({
   // ... and its board beside it (2026-12-02: one firmware line per board, firmware-product.ts): 'pim726' (the rev B
   // trial) or 'revd'. Kept only with "kind":"combo" (boardPatch); anything else dropped -- the telemetry rule.
   board: z.enum(['pim726', 'revd']).optional().catch(undefined),
+  // Rev D's floppy power (2026-12-02): the floppy power header's +5V there or not. Only rev D sends it. Dropped whole
+  // when malformed -- the telemetry rule.
+  floppy: z.object({ power: z.boolean() }).optional().catch(undefined),
   error: z.string().max(500).nullable().optional(),
   psramFree: z.number().int().nonnegative().nullable().optional(),
   // Real WiFi RSSI ranges roughly -100..0 dBm, but a marginal link can report
@@ -215,6 +218,7 @@ export async function POST(request: Request) {
     origDrive: parsed.data.origDrive,
     kind: parsed.data.kind,
     board: parsed.data.board,
+    floppyPower: parsed.data.floppy?.power,
   });
 
   // The kind comes back from recordStatus's own write (after this report's own kind move): a floppy's report costs no

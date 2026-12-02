@@ -98,6 +98,7 @@ static ROM_PSRAM_COMBO("rhaur") au_run_t s_aur;   // the staging's, or the fwada
 // A rescue over SWD under way (the rescue job's, or RUN_RESCUE: the automatic blank check's): the port it holds (-1
 // none: the watch and the folder's pages leave it alone), and RUN_RESCUE's next step (a ROM call under way: a timer).
 static int s_rescue_port = -1;
+static int s_rescue_pct;          // its progress (rom_host_rescue_progress): "rescuing NN%" in the port's adapterFwState
 static bool s_rescue_wait;
 static uint32_t s_rescue_at;
 
@@ -247,7 +248,10 @@ static bool watch_step(void) {
 // Rebuilds the `rom` object from the last look and the adapters' update states. True if it differs from the last one
 // sent.
 static bool rom_rebuild(void) {
-    for (int p = 0; p < LINK_PORTS; p++) au_state_text(&s_au, p, s_board.fw_state[p], sizeof s_board.fw_state[p]);
+    for (int p = 0; p < LINK_PORTS; p++) {
+        if (p == s_rescue_port) snprintf(s_board.fw_state[p], sizeof s_board.fw_state[p], "rescuing %d%%", s_rescue_pct);
+        else au_state_text(&s_au, p, s_board.fw_state[p], sizeof s_board.fw_state[p]);
+    }
     // romnet's switch (net_setting.h) and whether its router runs: a change is news (the web app's save is answered).
     s_board.net.known = true;
     s_board.net.on = net_setting_on(&s_board.net.port);
@@ -576,8 +580,18 @@ static uint32_t job_now(void *ctx) { return now_ms(); }
 static bool rescue_begin(int port, bool automatic, const char **err) {
     if (!s_env.rescue_begin(s_env.ctx, port, automatic, err)) return false;
     s_rescue_port = port;
+    s_rescue_pct = 0;
     s_rescue_wait = false;
+    s_owe = true;   // "rescuing 0%" on the card
     return true;
+}
+
+void rom_host_rescue_progress(int pct) {
+    if (s_rescue_port < 0) return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (pct / ROM_HOST_RESCUE_STEP != s_rescue_pct / ROM_HOST_RESCUE_STEP) s_owe = true;
+    s_rescue_pct = pct;
 }
 static bool rescue_step(const char **err, bool *wait, uint32_t *at) {
     uint32_t w = 0;

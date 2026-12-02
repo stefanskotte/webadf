@@ -561,6 +561,8 @@ export interface DeviceListItem {
   kind: DeviceKind;
   /** A combined board's hardware as it reported it ('pim726' | 'revd'; null none): its firmware line (productOfDevice). */
   board: string | null;
+  /** Rev D's floppy power (devices.floppy_power): false runs from the ROM socket; null a board without the sense. */
+  floppyPower: boolean | null;
   /** One Amiga, two boards (amiga-link.ts): the other board on this board's Amiga, and which link serves the pair. */
   sameAmigaAs: string | null;
   linkPrefer: string;
@@ -709,6 +711,7 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       quickBootTiming: devices.quickBootTiming,
       kind: devices.kind,
       board: devices.board,
+      floppyPower: devices.floppyPower,
       sameAmigaAs: devices.sameAmigaAs,
       linkPrefer: devices.linkPrefer,
       romState: devices.romState,

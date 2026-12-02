@@ -103,6 +103,8 @@ describe('the adapters\' firmware lines', () => {
     expect(adapterFwWords('current')).toEqual({ words: 'up to date', tone: 'ok', updatable: false });
     expect(adapterFwWords('due').updatable).toBe(true);
     expect(adapterFwWords('updating 25%')).toEqual({ words: 'copying the new firmware… 25%', tone: 'busy', updatable: false });
+    // the combined board's rescue over SWD (rom_host.h rom_host_rescue_progress): its progress where an update's shows
+    expect(adapterFwWords('rescuing 50%')).toEqual({ words: 'rescuing over SWD… 50%', tone: 'busy', updatable: false });
     expect(adapterFwWords('staged 0.2.1+gbbb2222')).toEqual({
       words: '0.2.1 is ready and starts the next time the Amiga is switched on', tone: 'busy', updatable: true,
     });

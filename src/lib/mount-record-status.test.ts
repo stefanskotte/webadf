@@ -305,6 +305,15 @@ describe('recordStatus kind (combined board)', () => {
     expect(render(patches[0].board)).toBe(`case when "devices"."kind" in ('floppy', 'combo') then null::text else "devices"."board" end`);
   });
 
+  // Rev D's floppy power: kept as said; a report without it (every other board) leaves the column alone.
+  it("rev D's floppy power is stored as reported, and left alone when absent", async () => {
+    await recordStatus('dev-1', { ...base, floppyPower: false });
+    expect(patches[0].floppyPower).toBe(false);
+    patches.length = 0;
+    await recordStatus('dev-1', { ...base });
+    expect('floppyPower' in patches[0]).toBe(false);
+  });
+
   // Review 2026-12-02 MEDIUM 4: a row becoming combo lets go of its wifirom link, its own side in the same UPDATE.
   it('becoming combo clears the link (preference back to auto, the send cursor moved only if it was linked)', async () => {
     await recordStatus('dev-1', { ...base, kind: 'combo' });

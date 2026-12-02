@@ -411,6 +411,8 @@ export async function recordStatus(
     kind?: 'floppy' | 'combo';
     /** A combined board's hardware ("board", 2026-12-02): its firmware line. See boardPatch. */
     board?: 'pim726' | 'revd';
+    /** Rev D's floppy power ("floppy":{"power":...}): absent from every other board (the column keeps its null). */
+    floppyPower?: boolean;
   },
 ): Promise<{ kind: string } | null> {
   const db = getDb();
@@ -687,6 +689,7 @@ export async function recordStatus(
     }
   }
 
+  if (s.floppyPower !== undefined) patch.floppyPower = s.floppyPower;
   const board = boardPatch(s);
   if (board) patch.board = board;
   if (kind) Object.assign(patch, kindFlipPatch(kind, patch, board ?? undefined));

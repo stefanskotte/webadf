@@ -324,6 +324,12 @@ export const devices = pgTable('devices', {
    */
   board: text('board'),
   /**
+   * Rev D's floppy power (status "floppy":{"power":bool}, 2026-12-02): whether the floppy power header's +5V is there.
+   * False: the board runs from the ROM socket's 5 V (the Amiga's floppy connector unpowered). Null: a board that has no
+   * such sense (every board but rev D), or never said.
+   */
+  floppyPower: boolean('floppy_power'),
+  /**
    * One Amiga, two boards (romnet spec phase 5): the other board on the same Amiga (a WiFiFloppy and a wifirom), set
    * by the person on both rows at once (src/lib/amiga-link.ts); null: this board's Amiga has no other. The pair is one
    * row under NET:, served by one board at a time.

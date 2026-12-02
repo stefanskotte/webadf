@@ -19,6 +19,7 @@ import { QuickBootRow } from './quick-boot-row';
 import { TransferBox } from './transfer-box';
 import { GetStarted } from './get-started';
 import { AttentionStrip } from './attention-strip';
+import { floppyPowerText } from '@/lib/floppy-power';
 import { RomAdapterFirmware, RomBoardCard, RomChipTile } from './rom-board-card';
 import { romHeaderLine } from '@/lib/rom/card-look';
 import { hasFloppy, hasRom, isRomOnly } from '@/lib/device-kind';
@@ -203,6 +204,17 @@ export function DeviceCard(
                 <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Last seen</dt>
                 <dd className="text-[13px]" style={{ color: 'var(--ink)' }} data-testid={`device-seen-${device.id}`}>
                   {relative(device.lastSeenAt, now)}
+                </dd>
+              </div>
+            )}
+            {/* Rev D's power: from the floppy connector, or the ROM socket alone (both values in words; nothing from a
+                board without the sense). */}
+            {floppyPowerText(device.floppyPower) && (
+              <div className="col-span-2 min-w-0">
+                <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Power</dt>
+                <dd className="text-[13px]" style={{ color: device.floppyPower ? 'var(--ink)' : 'var(--amber-text)' }}
+                    data-testid={`device-floppy-power-${device.id}`}>
+                  {floppyPowerText(device.floppyPower)}
                 </dd>
               </div>
             )}

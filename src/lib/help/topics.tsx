@@ -165,12 +165,13 @@ export const HELP_TOPICS = {
         <p>
           <strong>Pairing.</strong> On Devices press <em>Pair a device</em>, give the board a name and
           press <em>Get a code</em>. Join the board&apos;s network <em>wifi-floppy-…</em> from a phone
-          (password <em>wififloppy</em>; setup page at <em>http://192.168.4.1</em>) and enter your 2.4 GHz Wi-Fi
+          (password <em>wififloppy</em>) and enter your 2.4 GHz Wi-Fi
           details and the code; <em>How pairing works</em> has every step.
         </p>
         <p>
-          <strong>The card.</strong> A new board shows <em>Get started</em>. Online means heard from within a
+          <strong>The card.</strong> Online means heard from within a
           minute. <em>Signal</em> reads Good, Fair or Weak. <em>Board settings</em> shows the full firmware version and MAC.
+          <em>Power</em> (rev D): <em>Floppy power off</em> means it runs from the ROM socket.
         </p>
         <p>
           <strong>Firmware updates.</strong> Press <em>Update to &lt;version&gt;</em> on the card (several boards:
@@ -190,10 +191,6 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes a board; your disks stay.
-        </p>
-        <p>
-          <strong>Your own server?</strong> See{' '}
-          <a className="underline" href="/help#own-server">Your own server</a>.
         </p>
         <GoodToKnow items={[
           'An update waits until no disk is mounted, the Amiga is on and the drive is idle.',
@@ -224,9 +221,9 @@ export const HELP_TOPICS = {
           <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is the one
           in use, ★ the default it boots at power-on; <em>not in ROM:</em> means the board holds the only copy. Each
           ⋯ menu has <em>Restart into it now</em>, <em>★ Make default</em>, <em>Move to top</em>, <em>Download</em> (or{' '}
-          <em>Copy to ROM:</em>), <em>Remove from board</em> and the boot menu&apos;s name and hiding. Order and default
+          <em>Copy to ROM:</em>) and <em>Remove from board</em>. Order and default
           changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> puts
-          one of your ROMs on it without affecting the Amiga.
+          one of your ROMs on it.
         </p>
         <p>
           <strong>Boot once</strong> (16-bit boards for now; in <em>Add from ROM:</em> or a ROM: row in Files)
@@ -234,9 +231,12 @@ export const HELP_TOPICS = {
           the default. A ROM already on the board stays; Boot once only restarts into it.
         </p>
         <p>
+          <strong>Adapter firmware</strong> shows each adapter&apos;s version, its update and an SWD rescue
+          (<em>rescuing over SWD… NN%</em>).
+        </p>
+        <p>
           <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
-          <em>The board hasn&apos;t reported its ROMs yet</em>, <em>Amiga is off</em>, or <em>An adapter isn&apos;t
-          answering properly</em>.
+          <em>Amiga is off</em>, or <em>An adapter isn&apos;t answering properly</em>.
         </p>
         <p>
           <strong>On the Amiga.</strong> Press Ctrl+Amiga+Amiga twice, 1-3 s apart: a banner shows the next ROM. Resets or

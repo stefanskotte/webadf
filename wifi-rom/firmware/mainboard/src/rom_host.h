@@ -192,5 +192,10 @@ void rom_host_adapter_fw_state(int port, char *out, size_t cap);
 uint32_t rom_host_net_ack(void);
 // A 200 body's romNet alone (rom_host_take_body calls it): true when it changed the switch (a status is owed).
 bool rom_host_take_net(char *body);
+// A rescue's progress (the board's step machine says it as it goes, adapter_rescue.h progress): the `rom` object's
+// adapterFwState for the port it holds reads "rescuing NN%" while it runs (the card shows it where an adapter update's
+// "updating NN%" shows), a status owed every ROM_HOST_RESCUE_STEP percent. Ignored with no rescue under way.
+#define ROM_HOST_RESCUE_STEP 25
+void rom_host_rescue_progress(int pct);
 // The last look (the combined board's OLED ROM page, built on the same core as the watch: no lock).
 const rom_board_t *rom_host_board(void);

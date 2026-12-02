@@ -505,6 +505,13 @@
       "when": 1796222171141,
       "tag": "0071_combo_board_lines",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796222632531,
+      "tag": "0072_floppy_power",
+      "breakpoints": true
     }
   ]
 }

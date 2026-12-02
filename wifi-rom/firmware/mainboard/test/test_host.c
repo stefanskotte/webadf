@@ -234,6 +234,7 @@ static bool rsc_step(void *ctx, const char **err, uint32_t *wait_ms) {
     s_clock += 12;
     s_rsc_hello_during += s_hellos[s_rsc_port] - s_rsc_hello0;   // nobody asked the held port meanwhile
     s_rsc_hello0 = s_hellos[s_rsc_port];
+    rom_host_rescue_progress(s_rsc_steps * 100 / RSC_SLICES);   // (the board's machine says its progress as it goes)
     if (s_rsc_steps >= RSC_SLICES) { s_rsc_on = false; *err = s_rsc_answer; return true; }
     *wait_ms = s_rsc_steps % 2 ? 3 : 0;
     return false;
@@ -480,6 +481,28 @@ static void test_rescue_automatic(void) {
     CHECK(s_rsc_begins == 1);         // once (the gate's)
 }
 
+// A rescue's progress is the card's: "rescuing NN%" in the held port's adapterFwState while it runs, a status owed at
+// each quarter; gone once it is over.
+static void test_rescue_progress_reported(void) {
+    s_rsc_answer = NULL;
+    job(23, "rescue", "{\"port\":\"a\"}");
+    CHECK(rom_host_run_job(&s_job));
+    CHECK(strstr(rom_host_status_json(), "\"rescuing 0%\"") != NULL);
+    int owed = 0;
+    bool seen_half = false;
+    for (int i = 0; i < 400 && rom_host_job_busy(); i++) {
+        owed += rom_host_between_polls();
+        s_clock += 5;
+        if (strstr(rom_host_status_json(), "\"rescuing 50%\"")) seen_half = true;
+    }
+    CHECK(seen_half && owed >= 3);
+    bool result = rom_host_take_result();
+    (void)result;
+    CHECK(strstr(rom_host_status_json(), "rescuing") == NULL);
+    rom_host_rescue_progress(40);   // none under way: nothing
+    CHECK(strstr(rom_host_status_json(), "rescuing") == NULL);
+}
+
 // Every exchange's answer slow (link_x_*: "not in yet" three times first, as an adapter answering after the spin): an
 // add through the loop ends as before; inside a held poll at most one exchange a hook call, a call that found its
 // answer not in made none; the adapters looked at again after it a step at a time.
@@ -552,6 +575,7 @@ int main(void) {
     test_rescue_job_in_slices();
     test_rescue_cancel();
     test_rescue_automatic();
+    test_rescue_progress_reported();
     test_add_link_pending();
     test_watch_pending_in_hook();
     test_page_through_the_loop();

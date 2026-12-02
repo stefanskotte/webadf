@@ -389,6 +389,7 @@ static void rescue_tick(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); }
 static uint32_t rescue_now(void *ctx) { (void)ctx; return now_ms(); }
 static void rescue_progress(void *ctx, int pct) {
     wf_logf(WF_INFO, "adapter %c rescue: %d%%", 'A' + *(const int *)ctx, pct);
+    rom_host_rescue_progress(pct);   // the card's "rescuing NN%"
 }
 
 // The adapter's RUN low for 10 ms, then let go (its 10k pulls it up): a full chip reset, which boots its flash.
