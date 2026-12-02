@@ -128,6 +128,16 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // a code unit, the nfcWrite title's rule in device-limits.test.ts). 1,696 + 613 = 2,309 (the web half measured the
 // same worst case), so 2,560 (coordinator, 2026-12-01). Five statics, +3,840 B of .bss.
 #define DC_POLL_BODY_BYTES 2560
+// The combined board (WiFiFloppy + ROM, WF_ROM_HOST; spec 2026-12-02-combined-board-design.md section 1): the poll body
+// also carries the ROM host's `romJob` (wifi-rom mainboard rom_client.h: args up to 6656 bytes; the worst boot menu
+// job's args are 5,628, device-limits.test.ts), beside everything above (2,309 at worst): 2,309 + ,"romJob":{"seq":
+// 4294967295,"kind":"fwadapter","args":} (51) + 6,656 = 9,016, so 10,240. Not this static buffer: the poll's own, in
+// PSRAM, handed over by dc_set_rom (wifi-floppy src/rom_combo.c). The status report's body grows by the `rom` object
+// (rom_host.c s_rom_json, 2,816) and ,"kind":"combo" (15) and ,"rom": (7): 1,808 + 2,838 = 4,646, so 4,672; its request
+// by as much: 4,672 + 320 of request line and headers (the 2,048's own margin) = 4,992, so 5,120. Both PSRAM too.
+#define DC_POLL_BODY_COMBO_BYTES   10240
+#define DC_STATUS_BODY_COMBO_BYTES 4672
+#define DC_STATUS_REQ_COMBO_BYTES  5120
 //
 // Moved here from device_client.c so the server side can assert against it:
 // src/lib/device-limits.test.ts computes the worst-case body from the real
@@ -627,6 +637,10 @@ typedef struct {
     // interrupted poll is not one. Only ever counts up (wraps). The fallback needs two of them as well as the
     // time before it moves (one slow request alone must not), and the panel marks "no server" after one.
     uint32_t unanswered;
+#if WF_ROM_HOST
+    // The combined board (dc_set_rom): the ROM host's share of the poll and of every status report. NULL: none.
+    const struct dc_rom_hooks *_rom;
+#endif
 } device_client_t;
 
 void dc_init(device_client_t *c, transport_t *t, clock_ms_fn now,
@@ -1101,5 +1115,35 @@ void dc_set_qb_first(device_client_t *c, uint32_t first_ms);
 #define DC_QB_FETCH_STOPPED (-2)
 int dc_fetch_qb(device_client_t *c, const char *sha256, void (*sink)(void *ctx, const uint8_t *b, int n), void *ctx,
                 bool (*stop)(void *ctx), void *stop_ctx);
+
+#if WF_ROM_HOST
+// --- The combined board (WiFiFloppy + ROM host, WF_ROM_HOST; spec 2026-12-02-combined-board-design.md section 1) ---
+// The floppy's poll and status report carry the ROM host's fields too: one poll, one status report, one device.
+typedef struct dc_rom_hooks {
+    // The poll's &romAck=<ack>&romBoot=<8 lowercase hex> (rom_host_poll_params): every poll, before the boot parameters.
+    void (*poll_params)(void *ctx, uint32_t *rom_ack, uint32_t *rom_boot);
+    // A 200 poll body, before anything of the floppy's reads it: the romJob lifted out and blanked (its args must never
+    // be read as the floppy's keys), then Transfer-over-romnet's cursors (xfer.v, req.v: read, not blanked).
+    void (*take_body)(void *ctx, char *body);
+    // The `rom` object ("" for none) of the report being built, and that it went into one (rom_host_status_sent: counted
+    // as sent even when the report then fails).
+    const char *(*status_json)(void *ctx);
+    void (*status_sent)(void *ctx);
+    void *ctx;
+    // The buffers (PSRAM, the caller's): the poll body (DC_POLL_BODY_COMBO_BYTES), the status body and its request.
+    char *poll_body;
+    int poll_body_cap;
+    char *status_body;
+    int status_body_cap;
+    char *status_req;
+    int status_req_cap;
+} dc_rom_hooks_t;
+// After dc_init (which zeroes it); h must outlive the client. Every status report from then on that names its firmware
+// also says "kind":"combo" (the server moves the row floppy <-> combo by it: spec section 6, Ruling 3).
+void dc_set_rom(device_client_t *c, const dc_rom_hooks_t *h);
+// True once any byte of the answer to the exchange in progress has been read (the ROM host's hold hook must not end a
+// poll then: the server may have marked a romJob in it sent).
+bool dc_answer_started(void);
+#endif
 
 #endif
