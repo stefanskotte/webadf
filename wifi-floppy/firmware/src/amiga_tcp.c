@@ -197,8 +197,24 @@ static int h_req_post(void *ctx, const char *rid, const char *json, int n) { (vo
 static uint32_t h_now(void *ctx) { (void)ctx; return to_ms_since_boot(get_absolute_time()); }
 
 void amiga_tcp_sock_ops(as_ops_t *ops, uint8_t *ring) {
+#if WF_ROM_HOST
+    // The combined board: two engines share this one connection (PaulaNET's, main.c; romnet's, rom_xfer.c), and a
+    // re-pairing fills PaulaNET's ops again while romnet's engine may hold the socket (review 2026-12-02 LOW 7). The ring
+    // and the socket's state are set up once (again only for another ring), never reset under a connection in use; an
+    // engine that takes the socket closes what is there first (t_connect).
+    static bool set;
+    static uint8_t *set_ring;
+    if (!set || ring != set_ring) {
+        if (T.pcb) t_close(NULL);
+        rr_init(&T.ring, ring, RING);
+        T.state = AS_SOCK_CLOSED;
+        set = true;
+        set_ring = ring;
+    }
+#else
     rr_init(&T.ring, ring, RING);
     T.state = AS_SOCK_CLOSED;
+#endif
     ops->ctx = NULL;
     ops->connect = t_connect;
     ops->sock_state = t_state;

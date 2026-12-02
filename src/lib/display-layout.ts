@@ -70,6 +70,24 @@ function stripRecords(b: Uint8Array, id: number): Uint8Array {
 export const ROTATION_FIRMWARE = '1.17.0';
 export const ROTATION_RECORD = 0x80;
 export type Rotation = 0 | 180;
+
+/**
+ * Which pages the panel shows while a disk runs (2026-12-02; display_layout.h REC_PAGES): a setting record like the
+ * rotation, [0] 0x81 [5] 0 floppy / 1 both taking turns / 2 ROM, after the elements and any rotation, only when not the
+ * floppy page alone. Only a combined board (WiFiFloppy + ROM, kind 'combo') draws the ROM page; a floppy board skips
+ * the record, and the server stores one only for a combined board (route.ts).
+ */
+export const PAGES_RECORD = 0x81;
+export const PAGES = ['floppy', 'both', 'rom'] as const;
+export type Pages = (typeof PAGES)[number];
+export const PAGES_LABELS: Record<Pages, string> = {
+  floppy: 'Floppy only', both: 'Floppy and ROM, taking turns', rom: 'ROM only',
+};
+
+/** `b` without its pages record (the card's bezel and the preview draw the floppy page). */
+export function stripPages(b: Uint8Array): Uint8Array {
+  return stripRecords(b, PAGES_RECORD);
+}
 export type ElementName = (typeof ELEMENT_NAMES)[number];
 
 /**
@@ -100,8 +118,8 @@ export interface ElementJson {
   scale: 1 | 2;
   x: number; y: number; w: number; opt: number;
 }
-/** `rotation` absent means 0: the shape every layout had before 1.17.0. */
-export type LayoutJson = { panel: '128x32' | '128x64'; rotation?: Rotation; elements: ElementJson[] };
+/** `rotation` absent means 0: the shape every layout had before 1.17.0. `pages` absent means the floppy page alone. */
+export type LayoutJson = { panel: '128x32' | '128x64'; rotation?: Rotation; pages?: Pages; elements: ElementJson[] };
 
 const FORMAT = 1;
 const HEADER = 4;
@@ -115,7 +133,8 @@ export function panelId(p: LayoutJson['panel']): 0 | 1 {
 
 export function encodeLayout(j: LayoutJson): Uint8Array {
   const turned = j.rotation === 180;
-  const records = j.elements.length + (turned ? 1 : 0);
+  const paged = j.pages !== undefined && j.pages !== 'floppy';
+  const records = j.elements.length + (turned ? 1 : 0) + (paged ? 1 : 0);
   const out = new Uint8Array(HEADER + RECORD * records);
   out[0] = FORMAT;
   out[1] = panelId(j.panel);
@@ -136,6 +155,11 @@ export function encodeLayout(j: LayoutJson): Uint8Array {
     out[r] = ROTATION_RECORD;
     out[r + 5] = 2;
   }
+  if (paged) {
+    const r = HEADER + RECORD * (j.elements.length + (turned ? 1 : 0));
+    out[r] = PAGES_RECORD;
+    out[r + 5] = PAGES.indexOf(j.pages!);
+  }
   return out;
 }
 
@@ -146,10 +170,16 @@ export function decodeLayout(b: Uint8Array): LayoutJson {
   if (b.length !== HEADER + RECORD * n) throw new Error(`layout length ${b.length} does not match ${n} elements`);
   const elements: ElementJson[] = [];
   let rotation: Rotation | undefined;
+  let pages: Pages | undefined;
   for (let i = 0; i < n; i++) {
     const r = HEADER + RECORD * i;
     if (b[r] === ROTATION_RECORD) {
       if (b[r + 5] === 2) rotation = 180;
+      continue;
+    }
+    if (b[r] === PAGES_RECORD) {
+      const p = PAGES[b[r + 5]];
+      if (p && p !== 'floppy') pages = p;
       continue;
     }
     if (b[r] === LEGACY_HEAD_ID) continue;   // withdrawn in 1.18.0: dropped silently
@@ -163,5 +193,5 @@ export function decodeLayout(b: Uint8Array): LayoutJson {
     });
   }
   const panel = b[1] === 1 ? '128x64' : '128x32';
-  return rotation ? { panel, rotation, elements } : { panel, elements };
+  return { panel, ...(rotation ? { rotation } : {}), ...(pages ? { pages } : {}), elements };
 }

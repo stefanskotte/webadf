@@ -227,6 +227,18 @@ static void test_job_result(void) {
                       "\"index\":null}}") != NULL);
 }
 
+// jobGo (review 2026-12-02 round 2 item 4a): a Boot once taken after its wait; never beside jobWait.
+static void test_job_go(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    b.job_go_seq = 52;
+    int n = rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(n > 0 && strstr(out, ",\"jobGo\":{\"seq\":52},\"jobAck\":0") != NULL && !strstr(out, "jobWait"));
+    b.job_go_seq = 0;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(!strstr(out, "jobGo") && !strstr(out, "jobWait"));
+}
+
 static void test_full_board_fits_and_overflow(void) {
     rom_board_t b;
     memset(&b, 0, sizeof b);
@@ -245,11 +257,19 @@ static void test_full_board_fits_and_overflow(void) {
     rc_job_result_t f = {.seq = 4000000000u, .ok = false, .index = -1};
     memset(f.error, 'x', sizeof f.error - 1);
     f.error[sizeof f.error - 1] = 0;
+    b.net = (rom_net_state_t){.known = true, .on = true, .live = false, .port = 1, .ack = 4294967295u};   // romnet's "net"
+    b.job_wait_seq = 4000000000u;   // (the longer of jobWait and jobGo, which never come together)
+    b.job_go_seq = 4000000000u;
     int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
+    CHECK(strstr(out, ",\"jobWait\":{\"seq\":4000000000,\"why\":\"memory\"},\"jobAck\"") != NULL && !strstr(out, "jobGo"));
+    CHECK(strstr(out, ",\"net\":{\"on\":true,\"port\":\"B\",\"ack\":4294967295,\"live\":false},\"jobWait\"") != NULL);
     CHECK(strstr(out, "\"adapterFw\":[\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\",\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\"]") != NULL);
     CHECK(strstr(out, "\"adapterFwState\":[\"\\\"\\\"") != NULL);
     CHECK(n > 0 && n < 2816);   // net_main's s_rom_json has room for the worst case
-    CHECK(n + 512 + 200 < 3584);   // ... and the status around it (rom_client.h RC_STATUS_MAX: the update tail, the rest)
+    // ... and the status around it, with the diag object a status adds (rom_host.c s_rom_out: 2816 + ROM_DIAG_JSON_MAX;
+    // rom_client.h RC_STATUS_MAX: the update tail, the rest)
+    CHECK(n + 9 + ROM_DIAG_JSON_MAX < 2816 + ROM_DIAG_JSON_MAX);
+    CHECK(n + 9 + ROM_DIAG_JSON_MAX + 512 + 200 < 4096);
     printf("  worst case: %d bytes\n", n);
     CHECK(rom_report_json(out, n, &b, 4000000000u, &f) == -1);   // one byte short (the NUL)
     CHECK(rom_report_json(out, n + 1, &b, 4000000000u, &f) == n);
@@ -295,8 +315,13 @@ static void test_poll_path(void) {
     CHECK(rom_poll_path(p, sizeof p, 7, 3, 0x0a1b2c3du, NULL) > 0);
     CHECK_STR(p, "/api/device/poll?since=7&romAck=3&romBoot=0a1b2c3d");
     // the largest: still fits the 96 bytes rc_poll gives it; zero-padded, lowercase (the server's /^[0-9a-f]{8}$/)
-    int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967295u, 0xABCDEF01u, NULL);
-    CHECK_STR(p, "/api/device/poll?since=4294967295&romAck=4294967295&romBoot=abcdef01");
+    // (romAck: the largest job seq there is, rc_take_job's 0x7fffffff; 0xffffffff is ROM_ACK_NONE)
+    int n = rom_poll_path(p, sizeof p, 4294967295u, 2147483647u, 0xABCDEF01u, NULL);
+    CHECK_STR(p, "/api/device/poll?since=4294967295&romAck=2147483647&romBoot=abcdef01");
+    CHECK(n == (int)strlen(p));
+    // a run under way: neither romAck nor romBoot (the server sends no job meanwhile)
+    n = rom_poll_path(p, sizeof p, 12, ROM_ACK_NONE, 0xABCDEF01u, NULL);
+    CHECK_STR(p, "/api/device/poll?since=12");
     CHECK(n == (int)strlen(p));
     rom_poll_path(p, sizeof p, 0, 0, 0, NULL);
     CHECK_STR(p, "/api/device/poll?since=0&romAck=0&romBoot=00000000");
@@ -345,6 +370,75 @@ static void test_adapter_fw(void) {
     CHECK(strstr(out, "\"adapterFw\":[\"0.2.0\",null]") != NULL);
 }
 
+// romnet's switch in the `rom` object: left out until the host fills it, then on/port/ack/live.
+static void test_net_state(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    adapter(&b.port[0], 0, 0, -1, -1);
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(strstr(out, "\"net\"") == NULL);
+    b.net = (rom_net_state_t){.known = true, .on = true, .live = true, .port = 0, .ack = 7};
+    rom_report_json(out, sizeof out, &b, 3, NULL);
+    CHECK(strstr(out, "\"images\":[],\"net\":{\"on\":true,\"port\":\"A\",\"ack\":7,\"live\":true},\"jobAck\":3,") != NULL);
+    b.net.on = false; b.net.live = false; b.net.ack = 0;
+    rom_report_json(out, sizeof out, &b, 3, NULL);
+    CHECK(strstr(out, "\"net\":{\"on\":false,\"port\":\"A\",\"ack\":0,\"live\":false}") != NULL);
+}
+
+// The diag object (Board settings' ROM link details): its shape, a port not fitted, and the worst case's size.
+static void test_diag(void) {
+    rom_diag_t d;
+    memset(&d, 0, sizeof d);
+    d.port[0] = (rom_diag_port_t){.fitted = true, .powered = true, .have_hello = true, .hello_st = 0, .list_st = 0,
+                                  .miss = 0, .sck_hz = 4000000, .reads = 12345, .late = 2, .switches = 3};
+    int n = rom_diag_json(out, sizeof out, &d);
+    CHECK(n == (int)strlen(out));
+    CHECK_STR(out, "{\"ports\":[{\"fit\":true,\"pw\":true,\"hello\":0,\"list\":0,\"miss\":0,\"sck\":4000000,\"fb\":false,"
+                   "\"reads\":12345,\"late\":2,\"sw\":3},{\"fit\":false}]}");
+    d.port[0] = (rom_diag_port_t){.fitted = true, .powered = true, .hello_st = 101, .list_st = 101, .miss = 2,
+                                  .sck_hz = 1000000, .fell_back = true};
+    d.net = (rom_diag_net_t){.known = true, .on = true, .open = false, .port = 0, .polls = 9, .ups = 1, .downs = 2,
+                             .dropped = 3, .refused = 4, .errors = 5, .nat_out = 6, .nat_in = 7, .nat_drops = 8, .live = 1};
+    rom_diag_json(out, sizeof out, &d);
+    CHECK_STR(out, "{\"ports\":[{\"fit\":true,\"pw\":true,\"hello\":101,\"list\":101,\"miss\":2,\"sck\":1000000,\"fb\":true},"
+                   "{\"fit\":false}],\"rn\":{\"on\":true,\"open\":false,\"port\":\"A\",\"polls\":9,\"up\":1,\"down\":2,"
+                   "\"drop\":3,\"refused\":4,\"err\":5,\"natOut\":6,\"natIn\":7,\"natDrop\":8,\"live\":1}}");
+    // the worst case: both ports fitted, every number at its widest
+    for (int p = 0; p < LINK_PORTS; p++)
+        d.port[p] = (rom_diag_port_t){.fitted = true, .powered = true, .have_hello = true, .fell_back = true,
+                                      .hello_st = -2147483647 - 1, .list_st = -2147483647 - 1, .miss = 255,
+                                      .sck_hz = 4294967295u, .reads = 4294967295u, .late = 4294967295u,
+                                      .switches = 4294967295u};
+    d.net = (rom_diag_net_t){.known = true, .on = true, .open = true, .port = 1, .polls = 4294967295u,
+                             .ups = 4294967295u, .downs = 4294967295u, .dropped = 4294967295u, .refused = 4294967295u,
+                             .errors = 4294967295u, .nat_out = 4294967295u, .nat_in = 4294967295u,
+                             .nat_drops = 4294967295u, .live = -2147483647 - 1};
+    n = rom_diag_json(out, sizeof out, &d);
+    printf("  diag worst case: %d bytes\n", n);
+    CHECK(n > 0 && n < ROM_DIAG_JSON_MAX);
+    CHECK(rom_diag_json(out, n, &d) == -1);
+    CHECK(rom_diag_json(out, n + 1, &d) == n);
+}
+
+// The OLED ROM page's names: the adapter's table, short.
+static void test_kick_short(void) {
+    char s[24];
+    link_image_t m;
+    memset(&m, 0, sizeof m);
+    m.kick = true; m.size = K512;
+    m.ver = 40; m.rev = 68;  CHECK_STR(rom_kick_short(&m, s, sizeof s), "3.1 (40.068)");
+    m.ver = 34; m.rev = 5;   CHECK_STR(rom_kick_short(&m, s, sizeof s), "1.3 (34.005)");
+    m.ver = 37; m.rev = 350; CHECK_STR(rom_kick_short(&m, s, sizeof s), "2.05 (37.350)");
+    m.ver = 47; m.rev = 111; CHECK_STR(rom_kick_short(&m, s, sizeof s), "3.2.2 (47.111)");
+    m.ver = 41; m.rev = 12;  CHECK_STR(rom_kick_short(&m, s, sizeof s), "KS 41.012");
+    m.kick = false; m.size = K256;
+    CHECK_STR(rom_kick_short(&m, s, sizeof s), "ROM 256K");
+    m.kick = true; m.ver = 47; m.rev = 115;
+    CHECK(strlen(rom_kick_short(&m, s, sizeof s)) <= 16);   // the longest: "3.2.3 (47.115)" -- the OLED's 16
+    m.ver = 65535; m.rev = 65535;
+    CHECK(strlen(rom_kick_short(&m, s, sizeof s)) <= 16);   // "KS 65535.65535"
+}
+
 int main(void) {
     test_poll_path();
     test_list_needed();
@@ -361,6 +455,10 @@ int main(void) {
     test_job_result();
     test_adapter_fw();
     test_full_board_fits_and_overflow();
+    test_job_go();
+    test_net_state();
+    test_diag();
+    test_kick_short();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");
     return 0;

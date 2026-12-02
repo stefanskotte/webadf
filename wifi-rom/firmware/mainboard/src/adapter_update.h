@@ -2,7 +2,7 @@
 /*
  * The adapters' own firmware, brought to the version this main board carries (adapter_fw.h: one version for both).
  * Pure (the link and the clock come in through au_env_t), so it runs on the host against a fake adapter
- * (test/test_adapter_update.c); net_main.c drives it on core0, between polls.
+ * (test/test_adapter_update.c); rom_host.c steps it from the poll loop, an exchange at a time (au_run_step).
  *
  * Due: an adapter that answers HELLO with a version other than the board's (fw_version.h reads it from the fw
  * string). Not every adapter can take one: before link proto 6, or booted unpartitioned (HELLO's fw slot 3: never given
@@ -45,6 +45,7 @@
 #include <stdint.h>
 #include "adapter_link.h"
 #include "fw_version.h"
+#include "link_retry.h"
 #include "rom_report.h"
 
 #define AU_BOOT_WAIT_MS 90000u    // the job, after FW_BOOT: the new firmware's HELLO, not on trial, within this
@@ -116,15 +117,20 @@ int au_begin(au_t *u, uint32_t now, int ports[LINK_PORTS]);
 void au_state_text(const au_t *u, int port, char *out, size_t cap);
 
 typedef struct {
+    // Both may answer LINK_E_PENDING (the link without waiting, adapter_link.h link_x_*): the exchange's answer not in
+    // yet: the run's step ends there, and the next step makes the same call again (the same request: it goes out once).
     link_status_t (*hello)(void *ctx, int port, link_hello_t *h);   // one HELLO (a quick one: LINK_WAIT_QUICK)
-    // one FW_* frame, READY waits as link_fw_call, a BUSY wait for the banner or menu of at most busy_ms (0: none)
-    link_status_t (*call)(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
-                          uint32_t busy_ms);
-    void (*lock)(void *ctx);     // the link, from FW_INFO / FW_BEGIN to FW_END / FW_BOOT
+    // One FW_* frame, ONE try (READY waits as link_fw_call's), never waiting for the banner or the menu: LINK_E_BUSY_MENU at
+    // once while it is up (the run waits, a timer: au_run_step), LINK_E_BUSY_LOCAL while a romnet session holds the
+    // adapter (a few ms: tried again in a moment), LINK_E_BUSY once a compaction's tries ran out (link_retry.h).
+    link_status_t (*call)(void *ctx, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
+    // the link, from FW_INFO / FW_BEGIN to FW_END / FW_BOOT (a sequence: link_seq_begin), never waited for: false while
+    // the other core holds it (the run tries again at its next step, nothing sent meanwhile)
+    bool (*lock)(void *ctx);
     void (*unlock)(void *ctx);
-    void (*sleep)(void *ctx, uint32_t ms);
+    void (*sleep)(void *ctx, uint32_t ms);   // the blocking wrappers' waits only (au_run, au_job)
     uint32_t (*now)(void *ctx);
-    // may be NULL: every 10% of an upload (u's state already says it: a status may go out from here)
+    // may be NULL: every 10% of an upload (u's state already says it: a status may be owed from here)
     void (*progress)(void *ctx, int port, uint8_t pct);
     void (*note)(void *ctx, const char *msg);             // may be NULL: the log
     void *ctx;
@@ -145,11 +151,44 @@ extern const char AU_MENU_WAIT[];
 #define AU_ERR_NOT_KEPT  "the new firmware did not keep itself"
 #define AU_ERR_NO_GO     "the adapter did not restart"
 
-// Stages (forced false) or updates now (forced: the job: staged if need be, then FW_BOOT and the wait) ports[0..n) in
-// that order; stops at the first that fails. NULL when done, else the error word of the one that failed.
+// A run: stages (forced false) or updates now (forced: the job: staged if need be, then FW_BOOT and the wait) ports[0..n)
+// in that order; stops at the first that fails. A step machine (the caller's loop runs between its steps): each
+// au_run_step is one exchange (a HELLO, a frame of the upload); its waits are timers (au_run_wait): the banner or the
+// menu (the job: one try a second, AU_JOB_BUSY_MS a frame; the automatic staging: none, AU_MENU_WAIT), a romnet
+// session's few ms, the new firmware's HELLO every AU_HELLO_MS after FW_BOOT. The link is held (env->lock) from FW_INFO /
+// FW_BEGIN to FW_END / FW_BOOT, across steps.
+typedef struct {
+    int ports[LINK_PORTS], n, k;
+    bool forced;
+    uint8_t phase;
+    bool locked, waiting;
+    uint32_t at;           // waiting: the next step not before
+    uint32_t pos;          // FW_DATA's
+    uint32_t t0;           // after FW_BOOT: the wait's start
+    bool seen_new, stayed;
+    link_busy_t busy;
+    bool want_lock;        // the lock wanted: taken at the start of a step (env->lock), nothing sent until it is
+    bool begun;            // the upload's 0% said (an FW_BEGIN tried again is not a new start)
+    // the job's look first (au_job_begin): each asked port HELLO'd a step at a time (B first), the ones behind kept
+    bool asking;
+    int ask[LINK_PORTS], nask, ai;
+    const char *ask_last;  // "amiga off" until one answers
+} au_run_t;
+void au_run_begin(au_run_t *r, const int *ports, int n, bool forced);
+// One step. True when the run is over: *why NULL when done, else the error word of the port that failed (AU_MENU_WAIT:
+// staging met the menu). False: more to do (au_run_wait says when).
+bool au_run_step(au_t *u, const au_env_t *env, au_run_t *r, const char **why);
+// True with *at when the next step waits for that time.
+bool au_run_wait(const au_run_t *r, uint32_t *at);
+// Given up (a re-pairing): the link let go; a port being updated is due again (nothing counted).
+void au_run_cancel(au_t *u, const au_env_t *env, au_run_t *r);
+// The run stepped to its end (env->sleep for its waits). NULL when done, else the error word of the one that failed.
 const char *au_run(au_t *u, const au_env_t *env, const int *ports, int n, bool forced);
 
 // The fwadapter job ("Update now"): port 0 (A), 1 (B), or -1 for every powered adapter (B then A). Its failure record
 // cleared first. Each is asked HELLO now: one current already is left alone, and none due is done. NULL when done,
 // else the error word ("amiga off" when none is powered, the link's word for a port that doesn't answer).
 const char *au_job(au_t *u, const au_env_t *env, int port);
+// The same as a run, its HELLOs too (one a step, before the run proper): true, unless port is not one (*why). Its end
+// (au_run_step's *why) as au_job's.
+bool au_job_begin(au_t *u, const au_env_t *env, au_run_t *r, int port, const char **why);

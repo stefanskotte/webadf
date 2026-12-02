@@ -17,7 +17,7 @@
  * a manifest over the same bytes the board downloads and verifies (spec D4),
  * so the published blob and the signed bytes must be identical.
  *
- * Usage:  pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
+ * Usage:  pnpm firmware:publish [--product floppy|rom|combo] [--board pim726|revd] [--build-dir <dir>] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
  *
  * --product rom (wifirom OTA plan, Task 5): wifirom's line instead of the WiFiFloppy's (the default). The version is
  * WIFIROM_FW_VERSION, read from the main board's generated header and checked against the image itself and
@@ -25,6 +25,21 @@
  * wifirom_main.bin (checked along its own block loop, never by scanning the file: it embeds the adapter's image);
  * the blob goes to firmware/rom/<version>.bin, the row to product 'rom' (its own sequence), and the GitHub release is
  * rom-<semver> (romGithubReleasePlan). TEST builds ("TEST build" notes) never go to GitHub, as on the floppy's line.
+ *
+ * --product combo (combined board spec 2026-12-02 §6): the combined board's line. The image is the floppy firmware's
+ * own wifi_floppy.bin built with WF_ROM_HOST=ON, so the file name says nothing: it is read from its own build directory
+ * (--build-dir, default wifi-floppy/firmware/build-combo, where `pnpm combo:build` puts it), and that directory's
+ * CMakeCache.txt must say WF_ROM_HOST=ON (refuseBuildFlavour; a floppy publish refuses a build that says ON). The blob
+ * goes to firmware/combo/<version>.bin, the row to product 'combo' (its own sequence), the GitHub release is
+ * combo-<semver>. Otherwise every check is the floppy's.
+ *
+ * --board pim726|revd (with --product combo; default pim726): the combined board's lines are one per board (a wrong
+ * image halts and reverts): pim726 is the rev B trial's line 'combo' (build-combo, `pnpm combo:build`), revd rev D's
+ * line 'combo-revd' (build-combo-revd, `pnpm combo:build:revd`; blob firmware/combo-revd/<version>.bin, GitHub
+ * combo-revd-<semver>). The build's CMakeCache.txt must say that board (WF_BOARD; refuseBuildFlavour). Both lines count
+ * the floppy's one sequence. --product combo-revd is the same as --product combo --board revd.
+ *
+ * --build-dir: the floppy firmware's CMake build directory to publish from (floppy and combo only).
  *
  * --allow-local-storage: publish even though file storage resolves to local disk
  * (no BLOB_READ_WRITE_TOKEN). Only a self-hoster publishing into their own
@@ -43,13 +58,13 @@ import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, sign as edSign } from 'node:crypto';
 import { readFileSync, existsSync, statSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { user } from '@/db/schema/auth';
 import { firmwareStore, storageLabel } from '@/lib/storage';
-import { publishRelease, readExistingReleases } from '@/lib/firmware-releases';
+import { publishRelease, readExistingReleases, readSpaceSequences } from '@/lib/firmware-releases';
 import { decidePublish, PublishRefused } from '@/lib/firmware-publish-rules';
 import {
   firmwareManifest, refuseReleaseImage, refuseRegistryArtifact, refuseInstallImage, refuseInstallImageMismatch,
@@ -61,7 +76,10 @@ import {
   githubReleasePlan, assertSameBytes, checkInstallUf2, INSTALL_UF2_BUILD_NAME, type GithubReleaseInput,
 } from '@/lib/firmware-github-release';
 import { signingKeyId, PRIVATE_KEY_PATH } from './firmware-signing-key';
-import { parseProduct, releaseBlobPath } from '@/lib/firmware-product';
+import {
+  COMBO_BOARDS, comboProduct, isComboProduct, parseProduct, refuseBuildFlavour, releaseBlobPath,
+  type ComboBoard, type FirmwareProduct,
+} from '@/lib/firmware-product';
 import {
   ROM_BUILD, readRomVersionHeader, refuseRomVersion, refuseRomReleaseImage, refuseRomRegistryArtifact,
   refuseRomAdapterInstall, romGithubReleasePlan,
@@ -83,6 +101,8 @@ try {
   ({ values: args } = parseArgs({
     options: {
       product: { type: 'string', default: 'floppy' },
+      board: { type: 'string' },
+      'build-dir': { type: 'string' },
       notes: { type: 'string' },
       security: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
@@ -93,20 +113,38 @@ try {
     strict: true,
   }));
 } catch (e) {
-  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
+  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--product floppy|rom|combo] [--board pim726|revd] [--build-dir <dir>] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
 }
-const product = parseProduct(args.product) ?? die(`--product must be floppy or rom, not ${args.product}`);
+const asked = parseProduct(args.product) ?? die(`--product must be floppy, rom or combo, not ${args.product}`);
+if (args.board !== undefined && !isComboProduct(asked)) die('--board is for the combined board (--product combo).');
+if (args.board !== undefined && !(COMBO_BOARDS as readonly string[]).includes(args.board)) {
+  die(`--board must be ${COMBO_BOARDS.join(' or ')}, not ${args.board}`);
+}
+const product: FirmwareProduct = isComboProduct(asked) && args.board !== undefined ? comboProduct(args.board as ComboBoard) : asked;
+if (asked === 'combo-revd' && product !== 'combo-revd') die("--product combo-revd is rev D's line: --board revd or none.");
 const rom = product === 'rom';
+const combo = isComboProduct(product);
 const at = (p: string) => join(repoRoot, p);
-// The line's files. The floppy's are where they always were.
-const buildDir = rom ? at(ROM_BUILD.dir) : at('wifi-floppy/firmware/build');
+if (rom && args['build-dir']) die('--build-dir is for the floppy firmware (--product floppy or combo), not wifirom.');
+// The line's files. The floppy's are where they always were; the combined board's are the same project's, built with
+// WF_ROM_HOST=ON into a directory of their own.
+const buildDir = rom ? at(ROM_BUILD.dir)
+  : args['build-dir'] ? resolve(repoRoot, args['build-dir'])
+  : at(product === 'combo-revd' ? 'wifi-floppy/firmware/build-combo-revd' : combo ? 'wifi-floppy/firmware/build-combo' : 'wifi-floppy/firmware/build');
 const headerPath = rom ? at(ROM_BUILD.header) : join(buildDir, 'generated/wifi_floppy_version.h');
 const binPath = rom ? at(ROM_BUILD.bin) : join(buildDir, 'wifi_floppy.bin');
 // The first-install image (non-TBYB) and the UF2 that carries it: GitHub only.
 const installBinPath = rom ? at(ROM_BUILD.installBin) : join(buildDir, 'wifi_floppy_install.bin');
 const installUf2Path = rom ? at(ROM_BUILD.installUf2) : join(buildDir, INSTALL_UF2_BUILD_NAME);
-const buildHint = rom ? 'pnpm wifirom:build' : 'pnpm firmware:build';
+const buildHint = rom ? 'pnpm wifirom:build' : product === 'combo-revd' ? 'pnpm combo:build:revd' : combo ? 'pnpm combo:build' : 'pnpm firmware:build';
 console.log(`product   ${product}`);
+if (!rom) {
+  // Which flavour this build directory holds (the images share one file name): refused before anything else is read.
+  console.log(`build     ${buildDir}`);
+  const cachePath = join(buildDir, 'CMakeCache.txt');
+  const flavour = refuseBuildFlavour(isComboProduct(product) ? product : 'floppy', existsSync(cachePath) ? readFileSync(cachePath, 'utf8') : null);
+  if (flavour) die(`Publish refused: ${flavour} (${buildDir}).`);
+}
 const dryRun = args['dry-run'] ?? false;
 const notes = args.notes ?? null;
 const security = args.security ?? false;
@@ -250,9 +288,12 @@ if (security) console.log('security  YES');
 // to report the refusal the real publish would hit, which is the entire point
 // of a dry run.
 const existing = await readExistingReleases(product);
+// The floppy's and the combined board's lines count one sequence (sequenceSpace: one board moves between them and keeps
+// one installed sequence); wifirom's its own.
+const space = await readSpaceSequences(product);
 let sequence: number;
 try {
-  sequence = decidePublish(existing, { version, semver });
+  sequence = decidePublish(existing, { version, semver }, space);
 } catch (e) {
   if (e instanceof PublishRefused) die(`\nPublish refused: ${e.detail ?? e.reason}`);
   throw e;
@@ -342,7 +383,7 @@ try {
     try {
       publishToGithub({ version, semver, sequence: published.sequence, sha256, signature, signingKeyId: keyId, notes, security });
     } catch (e) {
-      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish${rom ? ' --product rom' : ''} --github-only`);
+      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish${product === 'floppy' ? '' : ` --product ${product}`}${args['build-dir'] ? ` --build-dir ${args['build-dir']}` : ''} --github-only`);
     }
   }
 } catch (e) {
@@ -354,7 +395,7 @@ try {
 // wifirom's: wifirom_main.bin and the main board's and adapter's install files (src/lib/rom-firmware-release.ts).
 function publishToGithub(r: GithubReleaseInput): void {
   if (rom) { publishRomToGithub(r); return; }
-  const plan = githubReleasePlan(r);
+  const plan = githubReleasePlan(r, isComboProduct(product) ? product : 'floppy');
   if (!plan.publish) { console.log(`GitHub release skipped: ${plan.reason}`); return; }
   const files = ['wifi_floppy.bin', 'wifi_floppy.uf2', 'wifi_floppy_pt.uf2'].map((f) => join(buildDir, f));
   for (const f of files) if (!existsSync(f)) throw new Error(`missing ${f}`);
@@ -373,11 +414,13 @@ function publishToGithub(r: GithubReleaseInput): void {
   const gh = (a: string[]) => execFileSync('gh', a, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   let exists = true;
   try { gh(['release', 'view', plan.tag]); } catch { exists = false; }
+  // A combined board's release never becomes the repo's "Latest" (plan.latest): that is the floppy's download.
+  const latest = plan.latest ? [] : ['--latest=false'];
   if (exists) {
-    gh(['release', 'edit', plan.tag, '--title', plan.title, '--notes', plan.body]);
+    gh(['release', 'edit', plan.tag, '--title', plan.title, '--notes', plan.body, ...latest]);
     gh(['release', 'upload', plan.tag, ...assets, '--clobber']);
   } else {
-    gh(['release', 'create', plan.tag, ...assets, '--target', commit, '--title', plan.title, '--notes', plan.body]);
+    gh(['release', 'create', plan.tag, ...assets, '--target', commit, '--title', plan.title, '--notes', plan.body, ...latest]);
   }
   console.log(`GitHub release ${plan.tag} ${exists ? 'updated' : 'created'} with the published files.`);
 }

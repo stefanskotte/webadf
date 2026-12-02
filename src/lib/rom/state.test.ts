@@ -36,6 +36,35 @@ describe('romStateSchema', () => {
     expect(romStateSchema.safeParse({ ...good, adapterFwState: ['x'.repeat(65)] }).success).toBe(false);
     expect(romStateSchema.safeParse({ ...good, adapterFwState: ['current', 'current', 'current'] }).success).toBe(false);
   });
+  it('takes romnet\'s switch (net) and the link details (diag), drops a malformed one and keeps the rest', () => {
+    const net = { on: true, port: 'A', ack: 3, live: false };
+    const diag = {
+      ports: [{ fit: true, pw: true, hello: 0, list: 0, miss: 0, sck: 4000000, fb: false, reads: 9, late: 0, sw: 1 }, { fit: false }],
+      rn: { on: true, open: false, port: 'A', polls: 1, up: 2, down: 3, drop: 0, refused: 0, err: 0, natOut: 4, natIn: 5, natDrop: 0, live: 1 },
+    };
+    const r = romStateSchema.parse({ ...good, net, diag });
+    expect(r.net).toEqual(net);
+    expect(r.diag).toEqual(diag);
+    const bad = romStateSchema.parse({ ...good, net: { on: 'yes' }, diag: { ports: 'x' } });
+    expect(bad.net).toBeUndefined();
+    expect(bad.diag).toBeUndefined();
+    expect(bad.images).toHaveLength(2);
+    expect(romStateSchema.parse(good).net).toBeUndefined();
+  });
+  it('takes a job waiting for the board\'s memory (jobWait), drops a malformed one and keeps the rest', () => {
+    expect(romStateSchema.parse({ ...good, jobWait: { seq: 7, why: 'memory' } }).jobWait).toEqual({ seq: 7, why: 'memory' });
+    expect(romStateSchema.parse(good).jobWait).toBeUndefined();
+    const bad = romStateSchema.parse({ ...good, jobWait: { seq: 'x' } });
+    expect(bad.jobWait).toBeUndefined();
+    expect(bad.bus).toBe(good.bus);
+  });
+  it('takes a job the board takes after its wait (jobGo), drops a malformed one and keeps the rest', () => {
+    expect(romStateSchema.parse({ ...good, jobGo: { seq: 7 } }).jobGo).toEqual({ seq: 7 });
+    expect(romStateSchema.parse(good).jobGo).toBeUndefined();
+    const bad = romStateSchema.parse({ ...good, jobGo: { seq: 0 } });
+    expect(bad.jobGo).toBeUndefined();
+    expect(bad.bus).toBe(good.bus);
+  });
   it('accepts no job', () => {
     expect(romStateSchema.parse({ ...good, job: null }).job).toBeNull();
   });

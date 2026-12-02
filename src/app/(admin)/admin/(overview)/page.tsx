@@ -27,7 +27,8 @@ export default async function AdminOverviewPage() {
     readCurrentReleases(),
   ]);
   const attention = needsAttention(candidates, current, now);
-  // Each firmware line on its own (sequences do not compare across lines): the WiFiFloppy's first, then wifirom's.
+  // Each firmware line on its own (sequences do not compare across lines): the WiFiFloppy's first, then wifirom's, then
+  // the combined board's.
   const distribution = FIRMWARE_PRODUCTS.flatMap((p) => orderDistribution(
     dist.filter((r) => (r.product ?? 'floppy') === p), current[p]?.sequence ?? null));
   const tiles = overviewTiles(counts, boards);
@@ -99,7 +100,7 @@ export default async function AdminOverviewPage() {
                           style={{ background: row.current ? 'var(--online-dot)' : 'var(--dash)' }} />
                     <span className="min-w-0 font-mono [overflow-wrap:anywhere]" style={{ color: 'var(--ink)' }}
                           title={row.version ?? undefined}>
-                      {row.product === 'rom' ? `${productLabel('rom')} ` : ''}{versionLabel(row.version)}
+                      {row.product && row.product !== 'floppy' ? `${productLabel(row.product)} ` : ''}{versionLabel(row.version)}
                     </span>
                     {row.current && (
                       <span data-dist="current" className="shrink-0 text-[12px]" style={{ color: 'var(--success-fg)' }}>

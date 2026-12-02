@@ -200,8 +200,39 @@ static void test_adjust(void) {
     CHECK(nat_cksum_adjust(0xDD2F, 0x5555, 0x3285) == 0x0000);
 }
 
+// nat_owns (the combined board's PaulaNET sort asks it, review 2026-12-02 MEDIUM 3): exactly what nat_in would take.
+static void test_owns(void) {
+    setup();
+    uint8_t t[16] = {8, 0, 0, 0, 0x12, 0x34, 0, 1, 'p', 'i', 'n', 'g'}, p[64];
+    size_t l = ip(p, 1, RN_NAT_AMIGA, SITE, t, 12);
+    CHECK(nat_out(&n, p, l, 1000) == NAT_SEND);
+    uint16_t id = rd16(p + 24);
+    CHECK(nat_owns(&n, 1, id, SITE, 0, 1100));
+    CHECK(nat_owns(&n, 1, id, SITE, 999, 1100));          // (ICMP: no port)
+    CHECK(!nat_owns(&n, 1, id, SITE + 1, 0, 1100));       // from elsewhere
+    CHECK(!nat_owns(&n, 1, (uint16_t)(id + 1), SITE, 0, 1100));
+    CHECK(!nat_owns(&n, 1, id, SITE, 0, 1000 + NAT_UDP_MS + 1));   // timed out
+    // UDP: a query out, its answer's tuple owned; the same port from another remote port is not
+    uint8_t u[12] = {0x04, 0x00, 0x00, 0x35, 0, 12, 0, 0, 'q', 'u', 'e', 'r'};
+    l = ip(p, 17, RN_NAT_AMIGA, SITE, u, 12);
+    CHECK(nat_out(&n, p, l, 2000) == NAT_SEND);
+    uint16_t x = rd16(p + 20);
+    CHECK(nat_owns(&n, 17, x, SITE, 53, 2100));
+    CHECK(!nat_owns(&n, 17, x, SITE, 54, 2100));
+    CHECK(!nat_owns(&n, 6, x, SITE, 53, 2100));            // another protocol
+    CHECK(!nat_owns(&n, 17, 0xC000, SITE, 53, 2100));      // lwIP's own range: never
+    // and nothing changed: nat_in still translates the answer
+    uint8_t a[12] = {0x00, 0x35, (uint8_t)(x >> 8), (uint8_t)x, 0, 12, 0, 0, 'a', 'n', 's', 'w'};
+    l = ip(p, 17, SITE, WAN, a, 12);
+    CHECK(nat_in(&n, p, l, 2200) == NAT_SEND && rd32(p + 16) == RN_NAT_AMIGA);
+    // no Wi-Fi address: nothing is the NAT's
+    n.wan_ip = 0;
+    CHECK(!nat_owns(&n, 17, x, SITE, 53, 2300));
+}
+
 int main(void) {
     test_adjust();
+    test_owns();
     test_icmp();
     test_ping_gateway();
     test_dns();

@@ -198,6 +198,28 @@ static void test_diag_format_names_staged_and_retry(void) {
           "the server still hears queued for staged");
 }
 
+// Review 2026-12-02 round 2 item 4b: which phases keep the combined board's ROM jobs off the stage (main.c
+// combo_image / combo_image_busy). QUEUED holds nothing: a job takes the stage at once instead of waiting two minutes
+// and failing; the download follows (the updater isn't stepped while the stage is lent).
+static void test_stage_in_use_only_while_it_holds_update_data(void) {
+    CHECK(!fwu_stage_in_use(FWU_IDLE), "idle: free");
+    CHECK(!fwu_stage_in_use(FWU_FAILED), "failed: free");
+    CHECK(!fwu_stage_in_use(FWU_QUEUED), "queued: nothing in it yet");
+    CHECK(fwu_stage_in_use(FWU_DOWNLOADING), "downloading: being filled");
+    CHECK(fwu_stage_in_use(FWU_STAGED), "staged: holds the image");
+    CHECK(fwu_stage_in_use(FWU_APPLYING), "applying");
+    CHECK(fwu_stage_in_use(FWU_REBOOTING), "rebooting");
+    // a queued update waiting out a retry's backoff (5xx): nothing in the stage, lendable
+    fresh();
+    fw_offer_t o = offer(); fwu_on_instruction(&u, &o, FW_OK);
+    CHECK(!fwu_stage_in_use(u.phase), "offer taken: queued, free");
+    fetch_status = 503;
+    fwu_step(&u, &OPS, &st, true, 1000);   // -> downloading
+    CHECK(fwu_stage_in_use(u.phase), "downloading");
+    fwu_step(&u, &OPS, &st, true, 1000);   // 503 -> queued, retry later
+    CHECK(u.phase == FWU_QUEUED && !fwu_stage_in_use(u.phase), "a retry's backoff: free");
+}
+
 int main(void) {
     RUN(test_fresh_updater_reports_nothing);
     RUN(test_happy_path_ends_in_a_reboot_with_pending_recorded);
@@ -214,5 +236,6 @@ int main(void) {
     RUN(test_diag_first_period_and_phase_change);
     RUN(test_diag_input_change_while_staged);
     RUN(test_diag_format_names_staged_and_retry);
+    RUN(test_stage_in_use_only_while_it_holds_update_data);
     return REPORT();
 }

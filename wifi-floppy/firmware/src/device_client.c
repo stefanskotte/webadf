@@ -48,7 +48,12 @@
 // (14) had already taken the worst path to 259, and the worst request -- 73 bytes of request line and headers, a
 // 69-byte Host (a 63-character override and :65535), a 127-character token (TOKEN_STORE_MAX_LEN) -- to 528, past 512.
 // &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 adds 118: path 377, request 646, so 672.
+#if WF_ROM_HOST
+// The combined board's poll also carries &romAck=4294967295&romBoot=ffffffff (36): 646 + 36 = 682, so 704.
+#define DC_POLL_REQ_BYTES 704
+#else
 #define DC_POLL_REQ_BYTES 672
+#endif
 // Quick boot's parameters (dc_qb_params): qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 is 117.
 #define DC_QB_PARAMS_MAX 117
 // One path buffer for the leaf requests that build a path from an argument -- the image fetch, the firmware fetch,
@@ -89,6 +94,32 @@ typedef struct {
     // Never reset by this sink -- the owner clears it when it resets `len`.
     bool truncated;
 } dc_body_buf_t;
+
+#if WF_ROM_HOST
+// The combined board's poll body (dc_set_rom: the caller's PSRAM buffer, DC_POLL_BODY_COMBO_BYTES): the same rules as
+// dc_body_sink, a buffer of the caller's size.
+typedef struct {
+    char *buf;
+    int cap, len;
+    bool truncated;
+} dc_xbody_t;
+static void dc_xbody_sink(void *ctx, const uint8_t *b, int n) {
+    dc_xbody_t *body = ctx;
+    if (n <= 0) return;
+    int space = body->cap - 1 - body->len;
+    if (space <= 0) { body->truncated = true; return; }
+    int take = n < space ? n : space;
+    if (take < n) body->truncated = true;
+    memcpy(body->buf + body->len, b, (size_t)take);
+    body->len += take;
+    body->buf[body->len] = '\0';
+}
+
+// Bytes of the answer read so far in the exchange in progress (dc_answer_started).
+static volatile int s_answer_bytes;
+bool dc_answer_started(void) { return s_answer_bytes > 0; }
+void dc_set_rom(device_client_t *c, const dc_rom_hooks_t *h) { c->_rom = h; }
+#endif
 
 static void dc_body_sink(void *ctx, const uint8_t *b, int n) {
     dc_body_buf_t *body = ctx;
@@ -409,6 +440,9 @@ static bool dc_attempt(device_client_t *c, const char *req, int req_len,
     http_resp_init(r);
     *read_bytes_out = 0;
     *interrupted_out = false;
+#if WF_ROM_HOST
+    s_answer_bytes = 0;
+#endif
     const uint32_t t0 = c->now();
     c->last_xfer.reused = false;
     c->last_xfer.retried = false;
@@ -472,6 +506,9 @@ static bool dc_attempt(device_client_t *c, const char *req, int req_len,
         }
         if (got == 0) break;                          // clean close
         *read_bytes_out += got;
+#if WF_ROM_HOST
+        s_answer_bytes = *read_bytes_out;
+#endif
         bool fed = http_resp_feed(r, buf, got, sink, sink_ctx);
         g_ms_feed += c->now() - t_b;
         if (!fed) {
@@ -1400,6 +1437,13 @@ void dc_set_orig(device_client_t *c, bool present, bool active, orig_mode_t mode
     c->_orig_mode = (uint8_t)mode;
 }
 
+#if DC_FLOPPY_POWER
+void dc_set_floppy_power(device_client_t *c, bool present) {
+    c->_floppy_sensed = true;
+    c->_floppy_power = present;
+}
+#endif
+
 bool dc_orig_take(device_client_t *c, uint32_t *seq, orig_mode_t *mode) {
     if (!c->orig_owed) return false;
     c->orig_owed = false;
@@ -2014,8 +2058,18 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
                  c->_server_custom ? "true" : "false", c->_server_noverify ? "noverify" : "verify");
     else server_tail[0] = '\0';
 
+#if WF_ROM_HOST
+    // The combined board (dc_set_rom): the body and the request in the caller's buffers (PSRAM, room for `rom`), never
+    // static ones (3.8 KB of SRAM the heap keeps); a client without them reports nothing on this board.
+    if (!c->_rom || !c->_rom->status_body || !c->_rom->status_req) return false;
+    char *const body = c->_rom->status_body;
+    const size_t body_cap = (size_t)c->_rom->status_body_cap;
+#define DC_SB_CAP body_cap
+#else
     static char body[DC_STATUS_BODY_BYTES];
-    int body_len = snprintf(body, sizeof body,
+#define DC_SB_CAP sizeof body
+#endif
+    int body_len = snprintf(body, DC_SB_CAP,
         "{\"mountedSha256\":%s,\"mountedDiskId\":%s,\"version\":%lu,"
         "\"error\":%s,\"psramFree\":%d,\"firmwareVersion\":%s,\"rssi\":%d,"
         "\"trackMaxBytes\":%u%s%s%s%s%s%s%s%s%s%s%s",
@@ -2025,50 +2079,88 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
         // playsHd: only from a build with the drive-ID responder (HD spec §5.5).
         c->_plays_hd ? ",\"playsHd\":true" : "",
         sel1_tail, df1_tail, drive_tail, orig_tail, net_tail, server_tail);
-    if (body_len < 0 || body_len >= (int)sizeof body) return false; // should never happen; give up quietly
+    if (body_len < 0 || body_len >= (int)DC_SB_CAP) return false; // should never happen; give up quietly
+#if DC_FLOPPY_POWER
+    // Rev D's floppy power (dc_set_floppy_power), straight into the body like the keys below. 25 bytes.
+    if (c->_floppy_sensed) {
+        int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"floppy\":{\"power\":%s}",
+                         c->_floppy_power ? "true" : "false");
+        if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) body_len += k;
+        else body[body_len] = '\0';
+    }
+#endif
     // The boot I2C scan, written straight into the body (no tail buffer of its own: .bss), then the
     // closing brace. "" until the scan is done, or from a client never given one.
-    body_len += i2c_scan_json(c->_i2c, body + body_len, sizeof body - (size_t)body_len);
+    body_len += i2c_scan_json(c->_i2c, body + body_len, DC_SB_CAP - (size_t)body_len);
     // The boot trail and the newest tag failure (1.18.2), likewise straight into the body; each only until heard.
     // A key that would not fit (it cannot, at the sizes above) is left out and stays owed -- never the report.
     bool boot_sent = false, fail_sent = false;
     if (c->_last_boot_owed) {
-        int k = snprintf(body + body_len, sizeof body - (size_t)body_len, ",\"lastBoot\":%s", c->_last_boot);
-        if (k > 0 && body_len + k + 1 < (int)sizeof body) { body_len += k; boot_sent = true; }
+        int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"lastBoot\":%s", c->_last_boot);
+        if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; boot_sent = true; }
         else body[body_len] = '\0';
     }
     if (c->_nfc_fail_owed) {
         static char esc[2 * sizeof c->_nfc_fail + 2];
         dc_json_escape(esc, sizeof esc, c->_nfc_fail);
-        int k = snprintf(body + body_len, sizeof body - (size_t)body_len, ",\"nfcFail\":\"%s\"", esc);
-        if (k > 0 && body_len + k + 1 < (int)sizeof body) { body_len += k; fail_sent = true; }
+        int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"nfcFail\":\"%s\"", esc);
+        if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; fail_sent = true; }
         else body[body_len] = '\0';
     }
     // The board key's first 4 digits (1.19.0), likewise straight into the body, until heard (ruling P13).
     bool key_sent = false;
     if (c->_up_key_owed) {
-        int k = snprintf(body + body_len, sizeof body - (size_t)body_len, ",\"upKey\":\"%.4s\"", c->_up_key);
-        if (k > 0 && body_len + k + 1 < (int)sizeof body) { body_len += k; key_sent = true; }
+        int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"upKey\":\"%.4s\"", c->_up_key);
+        if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; key_sent = true; }
         else body[body_len] = '\0';
     }
     // Wi-Fi networks (2026-11-15): the "wifi" tail, rendered straight into the body, only while owed; left out
     // (still owed) when it does not fit -- the lastBoot rule.
     bool wifi_sent = false;
     if (c->_wifi_on && c->_wifi_owed && c->_wifi_write) {
-        const int room = (int)sizeof body - body_len - 1;   // the closing brace
+        const int room = (int)DC_SB_CAP - body_len - 1;   // the closing brace
         int k = room > 0 ? c->_wifi_write(c->_wifi_ctx, body + body_len, room) : -1;
         if (k > 0 && k < room) { body_len += k; wifi_sent = true; }
         else body[body_len] = '\0';
     }
-    if (body_len + 1 >= (int)sizeof body) return false;
+#if WF_ROM_HOST
+    // The combined board: "kind":"combo" in every report that names its firmware (the server moves the row by it:
+    // a report naming its firmware without a kind is plain floppy firmware), and the ROM host's `rom` object.
+    if (c->_rom) {
+        if (fw_version) {
+            const char *board = c->_rom->board ? c->_rom->board(c->_rom->ctx) : NULL;
+            int k = board ? snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"kind\":\"combo\",\"board\":\"%.8s\"", board)
+                          : snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"kind\":\"combo\"");
+            if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) body_len += k;
+            else return false;   // (it always fits: the budget counts it)
+        }
+        const char *rom = c->_rom->status_json ? c->_rom->status_json(c->_rom->ctx) : "";
+        if (rom && rom[0]) {
+            int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len, ",\"rom\":%s", rom);
+            if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) body_len += k;
+            else body[body_len] = '\0';   // (never, at DC_STATUS_BODY_COMBO_BYTES: left out, reported next time)
+        }
+        if (c->_rom->status_sent) c->_rom->status_sent(c->_rom->ctx);   // built in: counted as sent (rom_host.h)
+    }
+#endif
+    if (body_len + 1 >= (int)DC_SB_CAP) return false;
     body[body_len++] = '}';
     body[body_len] = '\0';
 
+#if WF_ROM_HOST
+    char *const req = c->_rom->status_req;
+    const size_t req_cap = (size_t)c->_rom->status_req_cap;
+#define DC_SR_CAP req_cap
+#else
     static char req[DC_STATUS_REQ_BYTES];
-    int req_len = http_build_request(req, sizeof req, "POST", DC_STATUS_PATH,
+#define DC_SR_CAP sizeof req
+#endif
+    int req_len = http_build_request(req, DC_SR_CAP, "POST", DC_STATUS_PATH,
                                      c->host_header, c->token, body);
     if (req_len < 0) return false;
 
+#undef DC_SB_CAP
+#undef DC_SR_CAP
     static http_resp_t r;   // static: see the STACK note above
     bool ok = dc_exchange(c, req, req_len, dc_discard_sink, NULL, &r, /*retryable=*/true);
     if (!ok || !r.body_complete) return false; // best-effort; the poll loop is what matters
@@ -2098,6 +2190,9 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
     if (accepted && fail_sent) c->_nfc_fail_owed = false;   // core1 only: nothing set a newer one meanwhile
     if (accepted && key_sent) c->_up_key_owed = false;
     if (accepted && wifi_sent) c->_wifi_owed = false;   // core1 only: nothing owed it again meanwhile
+#if WF_ROM_HOST
+    if (accepted && c->_rom && c->_rom->status_heard) c->_rom->status_heard(c->_rom->ctx);
+#endif
     if (accepted) {
         c->_net_sent_valid = true;
         c->_net_sent_on = net_sent.on;
@@ -2418,7 +2513,13 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     // &xferStandby=1 (one Amiga, two boards, romnet spec phase 5) adds 14: 259, so 272.
     // &qb=<64 hex>&qbAck=4294967295&qbOn=1&qbT=4294967295.4294967295 (quick boot, 2026-12-01) adds 118: 377, so 384.
     // test_poll_url_carries_display_ack / _drive_ack / poll_url_carries_df1_ack / send_poll_params_only_once_set send them.
+#if WF_ROM_HOST
+    // &romAck=4294967295&romBoot=ffffffff (the combined board, dc_set_rom) adds 36: 413, and &romNetAck=4294967295
+    // (the web app's romnet switch, 2026-12-02) 21: 434, so 448.
+    static char path[448];
+#else
     static char path[384];
+#endif
     int plen = snprintf(path, sizeof path, "/api/device/poll?since=%lu&nfcAck=%lu&displayAck=%lu",
              (unsigned long)c->since, (unsigned long)c->nfc_ack, (unsigned long)c->display_ack);
     if (c->_df1_capable && plen > 0 && plen < (int)sizeof path)
@@ -2453,6 +2554,24 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     // the boot parameters, which stay last.
     plen = (int)strnlen(path, sizeof path);
     if (plen > 0 && plen < (int)sizeof path) dc_qb_params(c, path + plen, sizeof path - (size_t)plen, "&");
+#if WF_ROM_HOST
+    // The combined board's ROM host (dc_set_rom): romAck (the last job finished) and romBoot (this boot's id). romAck's
+    // presence is the capability: the server sends romJob only to a poll that carries it. 0xFFFFFFFF (rom_report.h
+    // ROM_ACK_NONE): a ROM run under way, neither is sent (no job comes meanwhile, none wakes the hold).
+    plen = (int)strnlen(path, sizeof path);
+    if (c->_rom && c->_rom->poll_params && plen > 0 && plen < (int)sizeof path) {
+        uint32_t rom_ack = 0, rom_boot = 0;
+        c->_rom->poll_params(c->_rom->ctx, &rom_ack, &rom_boot);
+        if (rom_ack != 0xFFFFFFFFu)
+            snprintf(path + plen, sizeof path - (size_t)plen, "&romAck=%lu&romBoot=%08lx", (unsigned long)rom_ack,
+                     (unsigned long)rom_boot);
+        // The web app's romnet switch: its ack (net_setting.h), the capability for the body's romNet.
+        plen = (int)strnlen(path, sizeof path);
+        if (c->_rom->net_ack && plen < (int)sizeof path)
+            snprintf(path + plen, sizeof path - (size_t)plen, "&romNetAck=%lu",
+                     (unsigned long)c->_rom->net_ack(c->_rom->ctx));
+    }
+#endif
     // Disk at startup (dc_set_boot): last, so every older parameter keeps its place.
     static char bootp[24];   // static: see the STACK note above
     dc_boot_params(c, bootp);
@@ -2464,18 +2583,37 @@ static dc_state_t dc_step_inner(device_client_t *c) {
     int req_len = http_build_request(req, sizeof req, "GET", path, c->host_header, c->token, NULL);
     if (req_len < 0) return dc_enter_backoff(c); // unexpected: since is bounded, host is fixed
 
+#if WF_ROM_HOST
+    // The combined board: the body in the caller's buffer (dc_set_rom: PSRAM, room for a romJob), never a static one
+    // (its 2.5 KB of SRAM is the heap's: the floppy's heap low-water sits near its floor). The client that polls has
+    // the hooks from before its first poll (rom_combo.c combo_attach); one without them cannot poll on this board.
+    static dc_xbody_t body;
+    if (!c->_rom || !c->_rom->poll_body) {
+        wf_logf(WF_ERR, "poll: no ROM hooks on this client (dc_set_rom)");
+        return dc_enter_backoff(c);
+    }
+    body.buf = c->_rom->poll_body;
+    body.cap = c->_rom->poll_body_cap;
+    body.len = 0;
+    body.truncated = false;
+    body.buf[0] = '\0';
+#define DC_POLL_SINK dc_xbody_sink
+#else
     static dc_body_buf_t body;
     body.len = 0;
     body.truncated = false;
     body.buf[0] = '\0';
+#define DC_POLL_SINK dc_body_sink
+#endif
     static http_resp_t r;
     // The poll-interrupt is on the transport for this one exchange and no
     // other: set just before, cleared just after, whatever happened.
     c->t->interrupted = c->_poll_intr;
     c->t->interrupt_ctx = c->_poll_intr_ctx;
     bool interrupted = false;
-    bool ok = dc_exchange_i(c, req, req_len, NULL, 0, dc_body_sink, &body, &r, /*retryable=*/true,
+    bool ok = dc_exchange_i(c, req, req_len, NULL, 0, DC_POLL_SINK, &body, &r, /*retryable=*/true,
                             &interrupted);
+#undef DC_POLL_SINK
     c->t->interrupted = NULL;
     c->t->interrupt_ctx = NULL;
 
@@ -2578,6 +2716,11 @@ static dc_state_t dc_step_inner(device_client_t *c) {
             // takes -- rather than parsing whatever prefix arrived.
             return dc_enter_backoff(c);
         }
+#if WF_ROM_HOST
+        // The combined board's ROM host before anything of the floppy's: the romJob out (and blanked), then its
+        // Transfer cursors (dc_set_rom).
+        if (c->_rom && c->_rom->take_body) c->_rom->take_body(c->_rom->ctx, body.buf);
+#endif
         dc_take_quick_boot(c, body.buf);     // quick boot: FIRST -- its version, sha256, diskId and label must never be read as the body's
         dc_take_xfer(c, body.buf);           // PaulaNET Phase 4: lifted and blanked first, like the objects below
         dc_take_req(c, body.buf);

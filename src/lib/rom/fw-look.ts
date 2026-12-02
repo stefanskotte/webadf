@@ -101,6 +101,8 @@ export function adapterFwWords(state: string | null): { words: string; tone: Ada
   if (!state) return { words: '', tone: 'plain', updatable: false };
   if (state === 'current') return { words: 'up to date', tone: 'ok', updatable: false };
   if (state === 'due') return { words: 'new firmware found, copying it to the adapter shortly', tone: 'busy', updatable: true };
+  const rescue = /^rescuing (\d{1,3})%$/.exec(state);   // the combined board's rescue over SWD (rom_host.h)
+  if (rescue) return { words: `rescuing over SWD… ${rescue[1]}%`, tone: 'busy', updatable: false };
   const pct = /^updating (\d{1,3})%$/.exec(state);
   if (pct) return { words: `copying the new firmware… ${pct[1]}%`, tone: 'busy', updatable: false };
   const staged = /^staged (\S+)$/.exec(state);

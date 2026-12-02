@@ -93,6 +93,19 @@ bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h) {
     return true;
 }
 
+bool link_parse_list(const uint8_t *b, size_t n, link_list_t *l) {
+    if (n < 3 || b[0] > LINK_MAX_IMAGES || n < 3 + 17u * b[0]) return false;
+    l->count = b[0]; l->selected = (int8_t)b[1]; l->current = (int8_t)b[2];
+    for (int i = 0; i < l->count; i++) {
+        const uint8_t *e = b + 3 + 17 * i;
+        link_image_t *m = &l->img[i];
+        m->offset = le32(e); m->size = le32(e + 4); m->crc32 = le32(e + 8);
+        m->ver = (uint16_t)(e[12] | e[13] << 8); m->rev = (uint16_t)(e[14] | e[15] << 8);
+        m->kick = e[16] & 1; m->servable = e[16] & 2; m->once = e[16] & 4;
+    }
+    return true;
+}
+
 size_t link_frame_lib_page(uint8_t out[LINK_LIB_PAGE_FRAME], uint32_t total, uint32_t offset, const link_lib_entry_t *e,
                            int n) {
     if (n < 0 || n > LINK_LIB_PAGE_MAX) return 0;

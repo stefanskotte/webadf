@@ -1,6 +1,6 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { blobs } from './catalog';
-import { devices } from './devices';
+import { bytea, devices } from './devices';
 
 /**
  * A Kickstart ROM in an organisation's library (canonical image, big-endian, 256 or 512 KiB). The bytes live in the
@@ -60,3 +60,27 @@ export const romJobs = pgTable('rom_jobs', {
   uniqueIndex('rom_jobs_device_seq_uniq').on(t.deviceId, t.seq),
   index('rom_jobs_org_idx').on(t.orgId),
 ]);
+
+/**
+ * A copy back sent in parts (POST /api/device/rom-upload?offset=&total=&sha256=, spec 2026-12-02 follow-up: a board's
+ * network core never stops for one 512 KB request). One row per board and container (its sha256): the parts stage in
+ * rom_upload_parts (blob stores cannot append) until the part that ends the container commits it -- the whole checked
+ * against sha256, then registered as a whole upload is -- and records what it answered (rom_id, existed), so a retry of
+ * the last part gets the same answer. Rows older than a day are dropped at the next session opened.
+ */
+export const romUploadSessions = pgTable('rom_upload_sessions', {
+  deviceId: text('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
+  sha256: text('sha256').notNull(),
+  total: integer('total').notNull(),
+  romId: text('rom_id'),
+  existed: boolean('existed'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.deviceId, t.sha256] })]);
+
+/** One staged part (<= 64 KB), keyed by its offset: the same offset sent again replaces it (a retry is safe). */
+export const romUploadParts = pgTable('rom_upload_parts', {
+  deviceId: text('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
+  sha256: text('sha256').notNull(),
+  offset: integer('offset').notNull(),
+  data: bytea('data').notNull(),
+}, (t) => [primaryKey({ columns: [t.deviceId, t.sha256, t.offset] })]);

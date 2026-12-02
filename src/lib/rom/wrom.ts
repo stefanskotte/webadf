@@ -30,3 +30,51 @@ export function decodeWrom(bytes: Uint8Array): { payload: Uint8Array } {
   if (crcOf(payload) !== dv.getUint32(12, true)) throw new Error('wrom: bad crc');
   return { payload };
 }
+
+/**
+ * A slice of a ROM board's download (?offset=&length= on /api/device/rom/<sha256> and /by-ref/<ref>): the board takes a
+ * 512 KB ROM in pieces, its loop running between them (wifi-rom mainboard rom_jobs.c "the run"), as it takes a file it
+ * sends to the Amiga (/api/device/send/<id>). Both or neither: null for neither (the whole container, as before),
+ * 'bad' for anything else -- one missing, not whole numbers, a length of 0 or over WROM_SLICE_MAX.
+ */
+export const WROM_SLICE_MAX = 65536;
+export function wromSliceParams(url: string): { offset: number; length: number } | null | 'bad' {
+  const q = new URL(url).searchParams;
+  const o = q.get('offset'), l = q.get('length');
+  if (o === null && l === null) return null;
+  const int = (v: string | null) => (v !== null && /^\d{1,10}$/.test(v) ? Number(v) : null);
+  const offset = int(o), length = int(l);
+  if (offset === null || length === null || length === 0 || length > WROM_SLICE_MAX) return 'bad';
+  return { offset, length };
+}
+
+/**
+ * Bytes [offset, offset + length) of the WROM container of a payload of `size` bytes whose CRC-32 is crc32Hex, cut at
+ * the container's end; the header made here, the payload read only where the slice covers it (read: the store's ranged
+ * read, payload offsets). null for an offset at or past the end.
+ */
+export async function wromSlice(
+  read: (offset: number, length: number) => Promise<Uint8Array>, crc32Hex: string, size: number,
+  offset: number, length: number,
+): Promise<Uint8Array | null> {
+  const total = WROM_HEADER + size;
+  if (offset >= total) return null;
+  const end = Math.min(total, offset + length);
+  const out = new Uint8Array(end - offset);
+  if (offset < WROM_HEADER) {
+    const head = new Uint8Array(WROM_HEADER);
+    const dv = new DataView(head.buffer);
+    dv.setUint32(0, WROM_MAGIC, true);
+    dv.setUint32(4, WROM_VERSION, true);
+    dv.setUint32(8, size, true);
+    dv.setUint32(12, parseInt(crc32Hex, 16) >>> 0, true);
+    out.set(head.subarray(offset, Math.min(WROM_HEADER, end)), 0);
+  }
+  const from = Math.max(offset, WROM_HEADER);
+  if (from < end) {
+    const bytes = await read(from - WROM_HEADER, end - from);
+    if (bytes.length !== end - from) throw new Error('wrom: short read');
+    out.set(bytes, from - offset);
+  }
+  return out;
+}

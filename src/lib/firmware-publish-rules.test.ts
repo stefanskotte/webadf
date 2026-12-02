@@ -103,6 +103,24 @@ describe('decidePublish', () => {
     expect(decidePublish(existing, input('1.1.0+gb222222'))).toBe(3);
   });
 
+  // Review 2026-12-02 HIGH 2: the floppy's and the combined board's lines share one sequence space. The version and
+  // semver rules stay per line (`existing`); the sequence is above every row of the space.
+  it("numbers a release above its whole sequence space, not only its own line's", () => {
+    const comboLine: ExistingRelease[] = [];
+    const space = [{ sequence: 147 }, { sequence: 149 }];   // the floppy's releases
+    expect(decidePublish(comboLine, input('1.0.0+gc000001'), space)).toBe(150);
+    // the floppy's next, after a combo release took 150
+    const floppyLine: ExistingRelease[] = [{ version: '1.26.0+ga111111', semver: '1.26.0', sequence: 149 }];
+    expect(decidePublish(floppyLine, input('1.26.1+gb222222'), [...space, { sequence: 150 }])).toBe(151);
+  });
+
+  it('keeps the version and semver rules per line, whatever the shared space holds', () => {
+    // A combo release may share a floppy release's version string, and may start below the floppy's semver.
+    const space = [{ sequence: 149 }];
+    expect(decidePublish([], input('1.26.0+ga111111'), space)).toBe(150);
+    expect(decidePublish([], input('0.1.0+ga111111'), space)).toBe(150);
+  });
+
   it('is a PublishRefused, so callers can map it to one status', () => {
     try {
       decidePublish([], input('1.0.0+ga111111-dirty'));

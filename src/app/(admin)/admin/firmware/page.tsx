@@ -58,7 +58,9 @@ export default async function AdminFirmwarePage({
   const subtitle = total === 0
     ? 'No releases published · nothing to compare devices against'
     : `${total} published · ${current ? `current ${current.version}` : 'no current release yet'}`
-      + (currents.rom ? ` · ${productLabel('rom')} current ${currents.rom.version}` : '');
+      + (currents.rom ? ` · ${productLabel('rom')} current ${currents.rom.version}` : '')
+      + (currents.combo ? ` · ${productLabel('combo')} current ${currents.combo.version}` : '')
+      + (currents['combo-revd'] ? ` · ${productLabel('combo-revd')} current ${currents['combo-revd'].version}` : '');
 
   return (
     <>
@@ -125,9 +127,9 @@ export default async function AdminFirmwarePage({
                 </div>
                 <div data-fw-part="middle" className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <div className="flex flex-wrap gap-1.5">
-                    {r.product === 'rom' && (
+                    {r.product !== 'floppy' && (
                       <span data-testid="fw-tag-product" className={PILL} style={{ background: 'var(--track)', color: 'var(--ink)' }}>
-                        {productLabel('rom')}
+                        {productLabel(r.product)}
                       </span>
                     )}
                     {r.isCurrent ? (

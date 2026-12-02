@@ -13,10 +13,11 @@ import { firmwareRepo } from '@/lib/admin-firmware';
 import { releaseBlobPath, releaseImageName, type FirmwareProduct } from '@/lib/firmware-product';
 
 export interface FirmwareImportResult { imported: string[]; skipped: { tag: string; reason: string }[]; waiting?: string; error?: string }
-// fw-X.Y.Z: the WiFiFloppy's line; rom-X.Y.Z: wifirom's (the main board image, rom-firmware-release.ts). Each is
-// imported into its own line (firmware_releases.product), known versions and sequences counted per line.
-const TAG = /^(fw|rom)-(\d+\.\d+\.\d+)$/;
-const TAG_PRODUCT: Record<string, FirmwareProduct> = { fw: 'floppy', rom: 'rom' };
+// fw-X.Y.Z: the WiFiFloppy's line; rom-X.Y.Z: wifirom's (the main board image, rom-firmware-release.ts); combo-X.Y.Z:
+// the combined board's (the floppy firmware built with the ROM host, githubReleasePlan(r, 'combo')). Each is imported
+// into its own line (firmware_releases.product), known versions and sequences counted per line.
+const TAG = /^(fw|rom|combo|combo-revd)-(\d+\.\d+\.\d+)$/;
+const TAG_PRODUCT: Record<string, FirmwareProduct> = { fw: 'floppy', rom: 'rom', combo: 'combo', 'combo-revd': 'combo-revd' };
 // githubReleasePlan's body: "wifi-floppy firmware <v> (sequence N)." / notes / "First install: ..." / boilerplate;
 // romGithubReleasePlan's: "wifirom firmware <v> (sequence N)." / notes / "First install: ..." / boilerplate.
 const HEADER = /^(wifi-floppy|wifirom) firmware [^\n]*\(sequence \d+\)\.[ \t]*(\r?\n|$)/;

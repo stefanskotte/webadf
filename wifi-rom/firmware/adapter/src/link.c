@@ -298,6 +298,16 @@ void link_init(link_buf_t *b, romswitch_t *sw) {
     gpio_set_function(WIFIROM_LINK_SCK_PIN, GPIO_FUNC_SPI);
     gpio_set_function(WIFIROM_LINK_MISO_PIN, GPIO_FUNC_SPI);
     gpio_pull_up(WIFIROM_LINK_NCS_PIN);   // idle high when no main board is connected
+    // Slow edges on the two lines this end drives over the FFC (MISO, READY): at 4 MHz at most, nanosecond edges only
+    // add crosstalk and ringing on a long cable, and the adapter has no series resistor on them (operator 2026-12-02:
+    // longer FFCs). The main board does the same for SCK, MOSI and nCS (mainboard adapter_link.c). Slow slew, at the
+    // default 4 mA drive: the slew gives most of the crosstalk benefit, the drive keeps margin at 4 MHz on a long cable
+    // (review 2026-12-02 item 16).
+    const uint out[] = {WIFIROM_LINK_MISO_PIN, WIFIROM_LINK_READY_PIN};
+    for (int i = 0; i < 2; i++) {
+        gpio_set_slew_rate(out[i], GPIO_SLEW_RATE_SLOW);
+        gpio_set_drive_strength(out[i], GPIO_DRIVE_STRENGTH_4MA);
+    }
     L->free = rom_store_free();
     rx_dma = dma_claim_unused_channel(true);
     tx_dma = dma_claim_unused_channel(true);

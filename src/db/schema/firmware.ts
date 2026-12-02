@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, text, integer, boolean, timestamp, unique, check } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, boolean, timestamp, unique, uniqueIndex, check } from 'drizzle-orm/pg-core';
 
 /**
  * Published firmware releases, newest by `sequence`.
@@ -26,10 +26,13 @@ import { pgTable, text, integer, boolean, timestamp, unique, check } from 'drizz
 export const firmwareReleases = pgTable('firmware_releases', {
   id: text('id').primaryKey(),
   /**
-   * Which firmware line (src/lib/firmware-product.ts, migration 0065): 'floppy' (the WiFiFloppy, every release before
-   * the column) or 'rom' (the wifirom main board). Every reader filters by it: a board is offered, shown and served only
-   * its own line. Version and sequence are unique PER PRODUCT: each line counts its own sequence from 1, and a board
-   * only ever compares sequences of its own line (the signed manifest's anti-rollback number).
+   * Which firmware line (src/lib/firmware-product.ts, migrations 0065, 0068 and 0071): 'floppy' (the WiFiFloppy, every
+   * release before the column), 'rom' (the wifirom main board), 'combo' (the combined board's rev B trial: the floppy
+   * firmware built with the ROM host) or 'combo-revd' (the same for rev D: one image per board). Every reader filters by it: a board is offered, shown and served only
+   * its own line. Version and sequence are unique PER PRODUCT, and the floppy's and the combined board's lines share ONE
+   * sequence besides (firmware_releases_board_sequence_key, migration 0068; firmware-product.ts sequenceSpace): it is
+   * one board, moving between the two lines, with one installed sequence (the signed manifest's anti-rollback number).
+   * wifirom's line counts its own.
    */
   product: text('product').notNull().default('floppy'),
   /** The full reported string, e.g. `1.0.0+gd16a1da` -- what a device sends. */
@@ -59,5 +62,7 @@ export const firmwareReleases = pgTable('firmware_releases', {
 }, (t) => [
   unique('firmware_releases_product_version_key').on(t.product, t.version),
   unique('firmware_releases_product_sequence_key').on(t.product, t.sequence),
-  check('firmware_releases_product_check', sql`${t.product} in ('floppy', 'rom')`),
+  // One sequence space for the WiFiFloppy and the combined board (sequenceSpace): the backstop for two publishes racing.
+  uniqueIndex('firmware_releases_board_sequence_key').on(t.sequence).where(sql`${t.product} in ('floppy', 'combo', 'combo-revd')`),
+  check('firmware_releases_product_check', sql`${t.product} in ('floppy', 'rom', 'combo', 'combo-revd')`),
 ]);

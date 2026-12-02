@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type 
 import { useRouter } from 'next/navigation';
 import { loadDisplayWasm, type DisplayWasm, type PreviewState } from '@/lib/display-wasm';
 import {
-  decodeLayout, encodeLayout, NFC_ELEMENT_FIRMWARE, panelId, ROTATION_FIRMWARE,
+  decodeLayout, encodeLayout, NFC_ELEMENT_FIRMWARE, PAGES, PAGES_LABELS, panelId, ROTATION_FIRMWARE, type Pages,
   STATUS_ICON_FIRMWARE, STATUS_OPT, type ElementJson, type ElementName, type LayoutJson,
 } from '@/lib/display-layout';
 import {
@@ -105,14 +105,23 @@ function withStatusStyle(l: LayoutJson, iconOk: boolean): LayoutJson {
   };
 }
 
-type BoardCaps = Pick<DeviceListItem, 'displayNfcElement' | 'displayStatusIcon' | 'displayRotation'>;
+type BoardCaps = Pick<DeviceListItem, 'displayNfcElement' | 'displayStatusIcon' | 'displayRotation' | 'kind'>;
 
-/** What a board can be sent: the nfc element, the status icon and a turn only where its firmware has them. */
+/** `l` showing `pages` (absent or 'floppy': the floppy page alone, with no pages key). */
+function paged(l: LayoutJson, pages: LayoutJson['pages']): LayoutJson {
+  const plain = { ...l };
+  delete plain.pages;
+  return pages && pages !== 'floppy' ? { ...plain, pages } : plain;
+}
+
+/** What a board can be sent: the nfc element, the status icon and a turn only where its firmware has them; the ROM page
+ *  only to a combined board (the server refuses it for any other). */
 function forBoard(l: LayoutJson, device: BoardCaps): LayoutJson {
-  return withRotation(
+  const b = withRotation(
     withStatusStyle(withNfc(l, device.displayNfcElement), device.displayStatusIcon),
     device.displayRotation,
   );
+  return device.kind === 'combo' ? b : paged(b, undefined);
 }
 
 export function fromBase64(s: string): Uint8Array {
@@ -506,17 +515,17 @@ function LoadedEditor({ device, wasm, onOpenChange, finalFocus }: {
   // a reset), so the refresh that follows cannot overwrite the newer edit.
   const save = () => {
     const sent = layout;
-    return send({ panel: sent.panel, rotation: sent.rotation, elements: sent.elements }, () => {
+    return send({ panel: sent.panel, rotation: sent.rotation, pages: sent.pages, elements: sent.elements }, () => {
       if (layoutRef.current === sent) setDirty(false);
     });
   };
   // Reset puts the ELEMENTS back to the built-in default; a turn is how the
-  // board is mounted, not part of the layout's look, so it is kept.
+  // board is mounted, not part of the layout's look, so it is kept -- and so are the pages (a combined board).
   const reset = () => {
     const sent = layout;
-    return send({ reset: true, panel: sent.panel, rotation: sent.rotation }, () => {
+    return send({ reset: true, panel: sent.panel, rotation: sent.rotation, pages: sent.pages }, () => {
       if (layoutRef.current !== sent) return;
-      setLayout(turned(defaultLayout(wasm, sent.panel, device), sent.rotation));
+      setLayout(paged(turned(defaultLayout(wasm, sent.panel, device), sent.rotation), sent.pages));
       setDirty(false);
     });
   };
@@ -607,7 +616,7 @@ function LoadedEditor({ device, wasm, onOpenChange, finalFocus }: {
                       { value: '128x32' as const, label: '128×32', testId: `display-panel-${id}-128x32` },
                       { value: '128x64' as const, label: '128×64', testId: `display-panel-${id}-128x64` },
                     ]}
-                    onChange={(p) => edit(turned(defaultLayout(wasm, p, device), layout.rotation))} busy={busy}
+                    onChange={(p) => edit(paged(turned(defaultLayout(wasm, p, device), layout.rotation), layout.pages))} busy={busy}
                     className="seg seg--sm self-start"
                     itemClass="seg-item font-mono !text-[12px] !font-semibold" />
             <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Match the screen fitted to your board.</span>
@@ -638,6 +647,23 @@ function LoadedEditor({ device, wasm, onOpenChange, finalFocus }: {
                 </span>
               )}
           </div>
+
+          {device.kind === 'combo' && (
+            // The combined board's ROM page (help: romnet): which pages show while a disk runs. The preview draws the
+            // floppy page; the board draws the ROM page from its adapters.
+            <div className="flex flex-col gap-2">
+              <span className={labelCls} style={{ color: 'var(--muted-2)' }}>Pages</span>
+              <select value={layout.pages ?? 'floppy'} className={field} style={fieldStyle} data-testid={`display-pages-${id}`}
+                      aria-label="Pages" disabled={busy}
+                      onChange={(ev) => edit(paged(layout, ev.target.value as Pages))}>
+                {PAGES.map((p) => <option key={p} value={p}>{PAGES_LABELS[p]}</option>)}
+              </select>
+              <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`display-pages-note-${id}`}>
+                The ROM page shows the Kickstart each adapter serves, the boot menu&apos;s default, the link and romnet.
+                The preview shows the floppy page.
+              </span>
+            </div>
+          )}
 
           <button type="button" aria-pressed={snap} onClick={() => setSnap(!snap)} data-testid={`display-snap-${id}`}
                   className="flex h-8 items-center gap-2.5 self-start text-[13px] font-medium"

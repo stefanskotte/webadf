@@ -6,6 +6,7 @@
 #include <string.h>
 #include "crc32.h"
 #include "link_frames.h"
+#include "link_retry.h"
 #include "menu_config.h"
 #include "rom_jobs.h"
 #include "sha256.h"
@@ -66,10 +67,17 @@ static uint32_t le32(const uint8_t *p);
 
 bool link_lock(uint32_t ms) { (void)ms; return true; }
 void link_unlock(void) {}
+static int s_seq;   // link_seq_begin's depth: every write under it, let go at every end
+bool link_seq_begin(uint32_t ms) { (void)ms; s_seq++; return true; }
+void link_seq_end(void) { s_seq--; }
 bool link_powered(int port) { return F[port].powered; }
 
+static int s_session;   // > 0: a romnet session holds the adapter for this many more exchanges (everything BUSY)
+static int s_exchanges;  // every exchange on the link (HELLO, LIST, a frame): a step's are counted by the step tests
 link_status_t link_hello(int port, link_hello_t *h) {
     if (!F[port].powered) return LINK_E_UNPOWERED;
+    s_exchanges++;
+    if (s_session > 0) { s_session--; return LINK_E_BUSY; }
     if (F[port].hello_st) return F[port].hello_st;
     *h = F[port].hello;
     h->count = (uint8_t)F[port].list.count;
@@ -78,6 +86,7 @@ link_status_t link_hello(int port, link_hello_t *h) {
 
 link_status_t link_list(int port, link_list_t *l) {
     if (!F[port].powered) return LINK_E_UNPOWERED;
+    s_exchanges++;
     if (F[port].fail_list) return F[port].fail_list;
     *l = F[port].list;
     return LINK_OK;
@@ -270,7 +279,157 @@ link_status_t link_menu_set(int port, const uint8_t *blob, uint16_t len) {
     return LINK_OK;
 }
 
+link_status_t link_hello_ms(int port, link_hello_t *h, uint32_t ms) { (void)ms; return link_hello(port, h); }
+link_status_t link_list_ms(int port, link_list_t *l, uint32_t ms) { (void)ms; return link_list(port, l); }
+
+// --- the frames, as the adapter takes them (link.c), into the fakes above ---
+static uint32_t s_clock;   // the fake clock (env.now; env.sleep moves it)
+// The banner or the menu: commands that change the store or the settings answer BUSY while the port's HELLO shows a
+// phase (busy_menu set) until busy_until on the clock; then the phase is back to 0.
+static bool menu_refused(uint8_t cmd) {
+    return cmd == 0x05 || cmd == 0x07 || cmd == 0x08 || cmd == 0x0A || cmd == 0x10 || cmd == 0x11 || cmd == 0x12;
+}
+static uint32_t s_busy_until[LINK_PORTS];
+static bool s_busy_menu[LINK_PORTS];
+static int s_busy_answers;
+static uint8_t s_menu_acc[LINK_PORTS][LINK_MENU_BLOB_MAX];
+static int s_frames_on[LINK_PORTS];   // every frame that came, per port (the upload's pieces counted one by one)
+static bool s_fetching[LINK_PORTS];   // the menu's fetch frames (the menu up: link.c fetch_write)
+static uint8_t *s_up_buf[LINK_PORTS];
+static uint32_t s_up_size[LINK_PORTS], s_up_pos[LINK_PORTS];
+static uint8_t s_up_flags[LINK_PORTS];
+static bool s_up_open[LINK_PORTS];
+
+static link_status_t up_frame(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    fake_port_t *p = &F[port];
+    if (req[0] == 0x10) {
+        uint8_t flags = n == 10 ? req[9] : 0;
+        p->uploads++;
+        p->last_flags = flags;
+        s_up_open[port] = false;
+        if (flags && p->hello.proto < LINK_PROTO_ONCE) return LINK_E_ARGS;
+        if (p->fail_upload) {
+            if (p->fail_list_after) F[1 - port].fail_list = p->fail_list_after;
+            return p->fail_upload;
+        }
+        uint32_t size = le32(req + 1);
+        uint32_t room = p->list.count >= LINK_MAX_IMAGES ? p->store_room : p->hello.free;
+        if (flags & LINK_UPLOAD_ONCE)
+            for (int k = p->list.count - 1; k >= 0; k--)
+                if (p->list.img[k].once && k != p->list.current) {
+                    room += p->list.img[k].size;
+                    list_remove(p, k);
+                    if (p->list.current > k) p->list.current--;
+                    if (p->list.selected > k) p->list.selected--;
+                }
+        if (p->list.count >= LINK_MAX_IMAGES || room < size) return LINK_E_SPACE;
+        free(s_up_buf[port]);
+        s_up_buf[port] = malloc(size);
+        s_up_size[port] = size;
+        s_up_pos[port] = 0;
+        s_up_flags[port] = flags;
+        s_up_open[port] = true;
+        if (got) *got = max >= 4 ? 4 : 0;
+        return LINK_OK;
+    }
+    if (!s_up_open[port]) return LINK_E_ORDER;
+    if (req[0] == 0x11) {
+        if (le32(req + 1) != s_up_pos[port] || s_up_pos[port] + (n - 5) > s_up_size[port]) return LINK_E_ARGS;
+        memcpy(s_up_buf[port] + s_up_pos[port], req + 5, n - 5);
+        s_up_pos[port] += (uint32_t)(n - 5);
+        return LINK_OK;
+    }
+    if (s_up_pos[port] != s_up_size[port]) return LINK_E_ORDER;
+    s_up_open[port] = false;
+    int i = p->list.count++;
+    link_image_t *m = &p->list.img[i];
+    memset(m, 0, sizeof *m);
+    m->once = s_up_flags[port] & LINK_UPLOAD_ONCE;
+    m->size = s_up_size[port];
+    m->crc32 = crc32_update(0, s_up_buf[port], s_up_size[port]);
+    p->bytes[i] = s_up_buf[port];
+    s_up_buf[port] = NULL;
+    if (max) out[0] = (uint8_t)i;
+    if (got) *got = 1;
+    return LINK_OK;
+}
+
+link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ms) {
+    (void)ms;
+    if (got) *got = 0;
+    fake_port_t *p = &F[port];
+    if (!p->powered) return LINK_E_UNPOWERED;
+    s_exchanges++;
+    s_frames_on[port]++;
+    if (s_session > 0) { s_session--; return LINK_E_BUSY; }
+    if (s_busy_menu[port] && menu_refused(req[0]) && !p->hello.want_size) {
+        if ((int32_t)(s_clock - s_busy_until[port]) < 0) { s_busy_answers++; return LINK_E_BUSY; }
+        s_busy_menu[port] = false;
+        p->hello.phase = 0;
+    }
+    switch (req[0]) {
+    case 0x05: return link_delete(port, req[1]);
+    case 0x07: return link_restart(port, req[1] == 0xff ? -1 : req[1]);
+    case 0x08: {
+        static link_ref_t order[LINK_MAX_IMAGES];
+        int k = req[1];
+        for (int i = 0; i < k; i++) order[i] = (link_ref_t){le32(req + 2 + 8 * i), le32(req + 6 + 8 * i)};
+        link_ref_t def;
+        bool has = req[2 + 8 * k];
+        if (has) def = (link_ref_t){le32(req + 3 + 8 * k), le32(req + 7 + 8 * k)};
+        return link_arrange(port, order, k, has ? &def : NULL);
+    }
+    case 0x09: {
+        link_ref_t img = {le32(req + 1), le32(req + 5)};
+        uint16_t len = (uint16_t)(req[13] | req[14] << 8);
+        link_status_t st = link_read(port, img, le32(req + 9), out, len);
+        if (!st && got) *got = len;
+        return st;
+    }
+    case 0x0A: {   // MENU_SET: the pieces gathered; the first counts the call (a failure there), the last commits
+        uint16_t off = (uint16_t)(req[1] | req[2] << 8), total = (uint16_t)(req[3] | req[4] << 8);
+        size_t k = n - 5;
+        if (off == 0) {
+            p->menu_sets++;
+            if (p->fail_menu_set) return p->fail_menu_set;
+        }
+        if (total > LINK_MENU_BLOB_MAX || off + k > total) return LINK_E_ARGS;
+        memcpy(s_menu_acc[port] + off, req + 5, k);
+        if (off + k == total) { memcpy(p->menu, s_menu_acc[port], total); p->menu_len = total; }
+        return LINK_OK;
+    }
+    case 0x0C: {   // LIB_PAGE (the page's step machine sends the frame itself): as link_lib_page takes it
+        p->lib_pages++;
+        memcpy(p->lib_frame, req, n);
+        p->lib_len = n;
+        p->lib_answer = adapter_lib_page(p, req, n);
+        if (p->lib_answer == LINK_OK) p->hello.want_page = false;
+        return p->lib_answer;
+    }
+    case 0x10: case 0x11: case 0x12:
+        if (req[0] == 0x10) {
+            s_fetching[port] = p->hello.phase != 0;   // the menu up: only its fetch is taken (link.c fetch_write)
+            if (s_fetching[port]) p->fetch_calls++;
+        }
+        if (s_fetching[port]) { int pt = port; return fake_fetch_send(&pt, req, n, out, max, got); }
+        return up_frame(port, req, n, out, max, got);
+    }
+    return LINK_E_UNKNOWN;
+}
+
+#include "link_x_fake.h"
+
 static void reset_ports(void) {
+    for (int p = 0; p < LINK_PORTS; p++) {
+        free(s_up_buf[p]);
+        s_up_buf[p] = NULL;
+        s_up_open[p] = s_fetching[p] = s_busy_menu[p] = false;
+        s_frames_on[p] = 0;
+        s_up_pos[p] = s_up_size[p] = 0;
+    }
+    s_session = 0;
+    s_busy_answers = 0;
+    s_seq = 0;
     for (int p = 0; p < LINK_PORTS; p++) {
         for (int i = 0; i < F[p].list.count; i++) free(F[p].bytes[i]);
         free(F[p].w_buf);
@@ -315,17 +474,40 @@ static bool s_upload_ok;
 static int s_uploads;
 static uint8_t s_buf[ROM_WROM_MAX];
 
-static bool fake_download(void *ctx, const char *sha256, uint8_t *buf, uint32_t cap, uint32_t *len) {
-    s_downloads++;
-    snprintf(s_asked_sha, sizeof s_asked_sha, "%s", sha256);
-    if (!s_download_ok || s_wrom_len > cap) return false;
-    memcpy(buf, s_wrom, s_wrom_len);
-    *len = s_wrom_len;
+// The server's ROM routes with ?offset=&length= (src/app/api/device/rom/...): the slice asked for, cut at the
+// container's end (an offset past it: 400). s_whole: a server from before the slices (the whole container whatever was
+// asked). Counted as a download at offset 0.
+static bool s_whole;
+static int s_parts;
+static uint32_t s_part_max;   // the largest slice asked for
+static bool serve_part(uint32_t off, uint32_t len, uint8_t *buf, uint32_t cap, uint32_t *got) {
+    s_parts++;
+    if (len > s_part_max) s_part_max = len;
+    if (s_whole) {
+        if (s_wrom_len > cap) return false;
+        memcpy(buf, s_wrom, s_wrom_len);
+        *got = s_wrom_len;
+        return true;
+    }
+    if (off >= s_wrom_len) return false;
+    uint32_t n = s_wrom_len - off < len ? s_wrom_len - off : len;
+    if (n > cap) return false;
+    memcpy(buf, s_wrom + off, n);
+    *got = n;
     return true;
+}
+
+static bool fake_download(void *ctx, const char *sha256, uint32_t off, uint32_t len, uint8_t *buf, uint32_t cap,
+                          uint32_t *got) {
+    if (off == 0) s_downloads++;
+    snprintf(s_asked_sha, sizeof s_asked_sha, "%s", sha256);
+    if (!s_download_ok) return false;
+    return serve_part(off, len, buf, cap, got);
 }
 
 static bool fake_upload(void *ctx, const uint8_t *wrom, uint32_t len) {
     s_uploads++;
+    CHECK(s_seq == 0);   // network only: the link let go meanwhile
     memcpy(s_uploaded, wrom, len);
     s_uploaded_len = len;
     return s_upload_ok;
@@ -337,16 +519,26 @@ static char s_ref_sha[65];        // the X-Rom-Sha256 the fake server sends ("" 
 static bool s_ref_ok;             // false: a 404
 static int s_ref_drop_want_port = -1;   // >= 0: the menu's want goes during the download (Esc)
 
-static bool fake_download_ref(void *ctx, link_ref_t ref, uint8_t *buf, uint32_t cap, uint32_t *len, char sha256[65]) {
-    s_ref_downloads++;
+static bool fake_download_ref(void *ctx, link_ref_t ref, uint32_t off, uint32_t len, uint8_t *buf, uint32_t cap,
+                              uint32_t *got, char sha256[65]) {
+    if (off == 0) s_ref_downloads++;
     s_asked_ref = ref;
     if (s_ref_drop_want_port >= 0) F[s_ref_drop_want_port].hello.want_crc = F[s_ref_drop_want_port].hello.want_size = 0;
-    if (!s_ref_ok || s_wrom_len > cap) return false;
-    memcpy(buf, s_wrom, s_wrom_len);
-    *len = s_wrom_len;
+    if (!s_ref_ok) return false;
     memcpy(sha256, s_ref_sha, 65);
-    return true;
+    return serve_part(off, len, buf, cap, got);
 }
+
+// env.part: by sha256 (add, boot), or by ref (the boot menu's fetch)
+static bool fake_part(void *ctx, const char *sha256, link_ref_t ref, uint32_t off, uint32_t len, uint8_t *buf,
+                      uint32_t cap, uint32_t *got, char sha_out[65]) {
+    return sha256 ? fake_download(ctx, sha256, off, len, buf, cap, got)
+                  : fake_download_ref(ctx, ref, off, len, buf, cap, got, sha_out);
+}
+
+static uint32_t fake_now(void *ctx) { return s_clock; }
+static int s_sleeps;
+static void fake_sleep(void *ctx, uint32_t ms) { s_sleeps++; s_clock += ms; }
 
 static char s_note[128];
 static int s_notes;
@@ -366,8 +558,8 @@ static const char *fake_library(void *ctx, uint32_t offset, uint8_t limit) {
     return s_lib_body;
 }
 
-static rom_job_env_t env = {fake_download, fake_upload, fake_note, NULL, s_buf, sizeof s_buf, fake_download_ref,
-                            fake_library, NULL};
+static rom_job_env_t env = {.part = fake_part, .upload = fake_upload, .note = fake_note, .buf = s_buf,
+                            .cap = sizeof s_buf, .library = fake_library, .now = fake_now, .sleep = fake_sleep};
 
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -394,6 +586,9 @@ static uint32_t serve(uint32_t size, uint8_t seed, char sha_out[65]) {
 
 static void reset_all(void) {
     reset_ports();
+    s_x_pend = 0;
+    s_x_pend_each = 1;
+    s_x_pendings = s_x_busy_calls = 0;
     s_wrom_len = 0;
     s_download_ok = false;
     s_downloads = 0;
@@ -412,6 +607,10 @@ static void reset_all(void) {
     s_lib_gets = 0;
     s_lib_offset = s_lib_limit = 0;
     s_lib_move_want_port = -1;
+    s_whole = false;
+    s_parts = 0;
+    s_part_max = 0;
+    s_sleeps = 0;
 }
 
 static rc_job_result_t run(int seq, const char *kind, const char *args) {
@@ -420,7 +619,9 @@ static rc_job_result_t run(int seq, const char *kind, const char *args) {
     j.seq = seq;
     snprintf(j.kind, sizeof j.kind, "%s", kind);
     snprintf(j.args, sizeof j.args, "%s", args);
-    return rom_job_run(&j, &env);
+    rc_job_result_t r = rom_job_run(&j, &env);
+    CHECK(s_seq == 0 && !rom_run_active());   // the link let go, whatever the outcome
+    return r;
 }
 
 static char args[1536];
@@ -1718,13 +1919,22 @@ static void test_hello_parse_proto6(void) {
 }
 
 // The fwadapter job ("Update now"): {} or {port: "a"|"b"}, handed to the board's adapter update (env->fw_adapter).
-static int s_fwa_calls, s_fwa_port;
+static int s_fwa_calls, s_fwa_port, s_fwa_steps, s_fwa_steps_left, s_fwa_cancels;
 static const char *s_fwa_answer;
-static const char *fake_fw_adapter(void *ctx, int port) {
+static bool fake_fw_begin(void *ctx, int port, const char **err) {
     s_fwa_calls++;
     s_fwa_port = port;
-    return s_fwa_answer;
+    s_fwa_steps = 0;
+    if (!s_fwa_steps_left) { *err = s_fwa_answer; return false; }   // over at once
+    return true;
 }
+static bool fake_fw_step(void *ctx, const char **err, rom_need_t *need, uint32_t *at) {
+    s_fwa_steps++;
+    if (--s_fwa_steps_left > 0) { *need = ROM_NEED_WAIT; *at = s_clock + 500; return false; }
+    *err = s_fwa_answer;
+    return true;
+}
+static void fake_fw_cancel(void *ctx) { s_fwa_cancels++; }
 static void test_fwadapter_job(void) {
     rom_job_args_t a;
     CHECK(rom_job_parse("fwadapter", "{}", &a) && a.kind == RJ_FWADAPTER && a.port == -1);
@@ -1738,8 +1948,11 @@ static void test_fwadapter_job(void) {
     rc_job_result_t r = run(70, "fwadapter", "{}");
     CHECK(!r.ok);
     CHECK_STR(r.error, "bad job");
-    env.fw_adapter = fake_fw_adapter;
+    env.fw_begin = fake_fw_begin;
+    env.fw_step = fake_fw_step;
+    env.fw_cancel = fake_fw_cancel;
     s_fwa_calls = 0;
+    s_fwa_steps_left = 0;
     s_fwa_answer = NULL;
     r = run(71, "fwadapter", "{\"port\":\"b\"}");
     CHECK(r.ok && r.seq == 71 && r.index == -1 && s_fwa_calls == 1 && s_fwa_port == LINK_PORT_B);
@@ -1750,6 +1963,90 @@ static void test_fwadapter_job(void) {
     CHECK(F[0].uploads == 0 && F[0].deletes == 0);   // nothing else on the link
     // the kind fits the poll's job (rom_client.h rc_job_t.kind)
     CHECK(sizeof ((rc_job_t *)0)->kind > strlen("fwadapter"));
+    env = saved;
+}
+
+// The rescue job ("Rescue adapter"): {port: "a"|"b"}, required, handed to the board's SWD rescue -- a step machine of
+// the board's (env->rescue_begin/_step/_cancel), stepped by the run like fwadapter's; a board without one (the main
+// board, the PIM726 trial) answers that it has no SWD.
+static int s_rsc_begins, s_rsc_port, s_rsc_steps, s_rsc_cancels, s_rsc_slices;
+static const char *s_rsc_answer, *s_rsc_begin_err;
+static bool s_rsc_begin_ok;
+static bool fake_rescue_begin(void *ctx, int port, const char **err) {
+    s_rsc_begins++;
+    s_rsc_port = port;
+    s_rsc_steps = 0;
+    *err = s_rsc_begin_err;
+    return s_rsc_begin_ok;
+}
+// s_rsc_slices steps, every other one a wait (a ROM call under way), then over with s_rsc_answer.
+static bool fake_rescue_step(void *ctx, const char **err, rom_need_t *need, uint32_t *at) {
+    s_rsc_steps++;
+    if (s_rsc_steps >= s_rsc_slices) { *err = s_rsc_answer; return true; }
+    *need = s_rsc_steps % 2 ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
+    *at = fake_now(NULL) + 2;
+    return false;
+}
+static void fake_rescue_cancel(void *ctx) { s_rsc_cancels++; }
+static void test_rescue_job(void) {
+    rom_job_args_t a;
+    CHECK(rom_job_parse("rescue", "{\"port\":\"a\"}", &a) && a.kind == RJ_RESCUE && a.port == LINK_PORT_A);
+    CHECK(rom_job_parse("rescue", "{\"port\":\"b\"}", &a) && a.kind == RJ_RESCUE && a.port == LINK_PORT_B);
+    CHECK(!rom_job_parse("rescue", "{}", &a));   // never "every adapter": one, named
+    CHECK(!rom_job_parse("rescue", "{\"port\":\"c\"}", &a));
+    CHECK(!rom_job_parse("rescue", "{\"port\":0}", &a));
+    reset_all();
+    rom_job_env_t saved = env;
+    env.rescue_begin = NULL;
+    env.rescue_step = NULL;
+    rc_job_result_t r = run(80, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok);
+    CHECK_STR(r.error, ROM_JOB_ERR_NO_SWD);
+    env.rescue_begin = fake_rescue_begin;
+    env.rescue_step = fake_rescue_step;
+    env.rescue_cancel = fake_rescue_cancel;
+    // done, in slices: the run steps the board's machine to its end (its waits as timers)
+    s_rsc_begins = s_rsc_cancels = 0;
+    s_rsc_begin_ok = true;
+    s_rsc_begin_err = NULL;
+    s_rsc_answer = NULL;
+    s_rsc_slices = 9;
+    r = run(81, "rescue", "{\"port\":\"b\"}");
+    CHECK(r.ok && r.seq == 81 && r.index == -1 && s_rsc_begins == 1 && s_rsc_port == LINK_PORT_B);
+    CHECK(s_rsc_steps == 9 && s_rsc_cancels == 0);
+    // failed on the way: its word
+    s_rsc_answer = "the read-back failed";
+    s_rsc_slices = 3;
+    r = run(82, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok && s_rsc_begins == 2 && s_rsc_port == LINK_PORT_A);
+    CHECK_STR(r.error, "the read-back failed");
+    // refused at its start (no 5 V): over at once, nothing stepped
+    s_rsc_begin_ok = false;
+    s_rsc_begin_err = "adapter not powered";
+    r = run(83, "rescue", "{\"port\":\"a\"}");
+    CHECK(!r.ok && s_rsc_begins == 3 && s_rsc_steps == 0);
+    CHECK_STR(r.error, "adapter not powered");
+    r = run(84, "rescue", "{}");
+    CHECK(!r.ok && s_rsc_begins == 3);
+    CHECK_STR(r.error, "bad job");
+    // given up mid-rescue (a re-pairing): the board's machine cancelled, the result "cancelled"
+    s_rsc_begin_ok = true;
+    s_rsc_slices = 100;
+    static rc_job_t j;
+    memset(&j, 0, sizeof j);
+    j.seq = 85;
+    snprintf(j.kind, sizeof j.kind, "rescue");
+    snprintf(j.args, sizeof j.args, "{\"port\":\"a\"}");
+    rom_job_start(&j, &env);
+    for (int i = 0; i < 5; i++) { s_clock += 5; rom_run_step(&env); }
+    CHECK(rom_run_active() && s_rsc_steps > 0 && s_rsc_steps < 100);
+    rom_run_cancel(&env);
+    CHECK(!rom_run_active() && s_rsc_cancels == 1);
+    r = rom_run_job_result();
+    CHECK(!r.ok);
+    CHECK_STR(r.error, "cancelled");
+    CHECK(F[0].uploads == 0 && F[0].deletes == 0);
+    CHECK(sizeof ((rc_job_t *)0)->kind > strlen("rescue"));
     env = saved;
 }
 
@@ -2330,6 +2627,424 @@ static void test_fetch_proto5(void) {
     CHECK(!rom_page_wanted(look(), &pw));
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The run, a step at a time (rom_jobs.h "the run"): what each step needs and does, its waits as timers.
+
+typedef struct {
+    int steps, local, net, waits;
+    int max_exchanges;   // the most link exchanges one step made
+    int net_exchanges;   // link exchanges in a step that needed the network (none)
+    int seq_in_net;      // network steps taken with the link held
+    rom_need_t first;
+} steps_t;
+
+// Steps the run to its end as a caller's loop does: a step when due, the fake clock moved to a wait's end otherwise.
+static steps_t step_all(void) {
+    steps_t t;
+    memset(&t, 0, sizeof t);
+    t.first = rom_run_need(NULL);
+    for (int guard = 0; rom_run_active() && guard < 200000; guard++) {
+        uint32_t at = 0;
+        rom_need_t need = rom_run_need(&at);
+        if (need == ROM_NEED_WAIT && (int32_t)(at - s_clock) > 0) {
+            t.waits++;
+            CHECK(rom_run_step(&env) == ROM_NEED_WAIT);   // not due: nothing done
+            s_clock = at;
+            continue;
+        }
+        int x0 = s_exchanges, parts0 = s_parts;
+        rom_run_step(&env);
+        int x = s_exchanges - x0;
+        t.steps++;
+        if (x > t.max_exchanges) t.max_exchanges = x;
+        if (need == ROM_NEED_NET) {
+            t.net++;
+            t.net_exchanges += x;
+            if (s_seq) t.seq_in_net++;
+        } else {
+            t.local++;
+            CHECK(s_parts == parts0);   // a step on the link never asks the network
+        }
+    }
+    return t;
+}
+
+// One step as a caller's loop takes it: a wait's end awaited (the fake clock moved) first.
+static void step1(void) {
+    uint32_t at = 0;
+    if (rom_run_need(&at) == ROM_NEED_WAIT && (int32_t)(at - s_clock) > 0) s_clock = at;
+    rom_run_step(&env);
+}
+
+static rc_job_t s_sj;
+static void start_job(int seq, const char *kind, const char *a) {
+    memset(&s_sj, 0, sizeof s_sj);
+    s_sj.seq = seq;
+    snprintf(s_sj.kind, sizeof s_sj.kind, "%s", kind);
+    snprintf(s_sj.args, sizeof s_sj.args, "%s", a);
+    rom_job_start(&s_sj, &env);
+}
+
+// add, stepped: a look (one exchange a step), the download in ROM_PART_BYTES slices (network steps, the link not held),
+// the hashing in slices, a look under the hold, the upload a frame a step, the index's LIST. Nothing on the link inside
+// a network step, nothing on the network inside a link step, at most one exchange a step.
+static void test_run_add_steps(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    uint32_t crc = serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    int x0 = s_exchanges;
+    start_job(80, "add", args);
+    CHECK(rom_run_active() && !rom_run_is_fetch() && s_exchanges == x0 && s_parts == 0);   // nothing yet
+    steps_t t = step_all();
+    rc_job_result_t r = rom_run_job_result();
+    CHECK(r.ok && r.seq == 80 && r.index == 0 && F[0].list.count == 1 && F[0].list.img[0].crc32 == crc);
+    CHECK(t.first == ROM_NEED_LOCAL);
+    uint32_t parts = (WROM_HEADER + K512 + ROM_PART_BYTES - 1) / ROM_PART_BYTES;
+    CHECK(t.net == (int)parts && s_parts == (int)parts && s_part_max == ROM_PART_BYTES);
+    CHECK(t.net_exchanges == 0 && t.seq_in_net == 0);
+    CHECK(t.max_exchanges == 1);
+    // look (3: A's HELLO, A's LIST, B unpowered) + hash (16) + look (3) + BEGIN + 512 DATA + END + the step past the last
+    // port + LIST
+    CHECK(t.local == 3 + (int)(K512 / ROM_HASH_SLICE) + 3 + 1 + (int)(K512 / LINK_UPLOAD_BLOCK) + 1 + 1 + 1);
+    CHECK(t.waits == 0 && s_seq == 0);
+    CHECK(memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    // a server from before the slices: the whole container in the first answer, taken whole
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    s_whole = true;
+    start_job(81, "add", args);
+    t = step_all();
+    CHECK(rom_run_job_result().ok && s_parts == 1 && t.net == 1 && F[0].list.count == 1);
+    // ... and a wrong container from it: refused as before
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K256, 9, sha);
+    s_whole = true;
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    CHECK_STR(run(82, "add", args).error, "bad image");
+    // the server fails half-way: "download failed", nothing written
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    start_job(83, "add", args);
+    for (int i = 0; i < 6; i++) step1();   // the look and four slices
+    s_download_ok = false;
+    step_all();
+    CHECK_STR(rom_run_job_result().error, "download failed");
+    CHECK(F[0].uploads == 0 && s_seq == 0);
+    // a container shorter than its size (the server's slice cut at its end): "bad image" at the header, no more asked
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K256, 9, sha);   // header says 256 KB
+    s_wrom_len = 40000;    // and the body ends early
+    start_job(84, "add", args);
+    step_all();
+    CHECK_STR(rom_run_job_result().error, "bad image");
+    CHECK(s_parts == 1);
+}
+
+// The banner or the boot menu answering BUSY: waited out by timers (one try a second, the run's caller free between),
+// the link held throughout; LINK_BUSY_WAIT_MS at a command that starts something, LINK_BUSY_UPLOAD_MS inside an upload.
+static void test_run_menu_waits(void) {
+    // WRITE_BEGIN meets the menu for 4 s: four tries a second apart, then the upload
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    start_job(90, "add", args);
+    // up to the look under the hold
+    while (rom_run_active() && F[0].uploads == 0) {
+        if (rom_run_need(NULL) == ROM_NEED_LOCAL && s_parts == (int)((WROM_HEADER + K512 + ROM_PART_BYTES - 1) / ROM_PART_BYTES) &&
+            !s_busy_menu[0]) {
+            s_busy_menu[0] = true;
+            F[0].hello.phase = 4;   // the banner
+            s_busy_until[0] = s_clock + 4000;
+        }
+        step1();
+    }
+    steps_t t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1);
+    CHECK(s_busy_answers == 4 && t.max_exchanges <= 1 && F[0].uploads == 1);   // (the tries were before the loop's end)   // (a try and its HELLO)
+    // the menu opens mid-upload and stays 2 minutes: the same frame tried each second, nothing lost
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    start_job(91, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 100 * LINK_UPLOAD_BLOCK) step1();
+    s_busy_menu[0] = true;
+    F[0].hello.phase = 6;
+    s_busy_until[0] = s_clock + 120000;
+    uint32_t t0 = s_clock;
+    t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1 && memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    CHECK(t.waits == 120 && s_clock - t0 >= 120000 && t.max_exchanges <= 2);
+    // ... and one that stays past LINK_BUSY_UPLOAD_MS: given up there, "busy: ... boot menu"
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    start_job(92, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 3 * LINK_UPLOAD_BLOCK) step1();
+    s_busy_menu[0] = true;
+    F[0].hello.phase = 6;
+    s_busy_until[0] = s_clock + 10000000;
+    t0 = s_clock;
+    step_all();
+    CHECK_STR(rom_run_job_result().error, "busy: the Amiga is in the boot menu or ROM switch");
+    CHECK(s_clock - t0 >= LINK_BUSY_UPLOAD_MS && s_clock - t0 < LINK_BUSY_UPLOAD_MS + 5000 && s_seq == 0);
+    // DELETE meets it past LINK_BUSY_WAIT_MS: the remove fails "busy", the link let go
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K256, 3);
+    s_busy_menu[0] = true;
+    F[0].hello.phase = 6;
+    s_busy_until[0] = s_clock + 60000;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    t0 = s_clock;
+    start_job(93, "remove", args);
+    step_all();
+    CHECK_STR(rom_run_job_result().error, "busy: the Amiga is in the boot menu or ROM switch");
+    CHECK(s_clock - t0 >= LINK_BUSY_WAIT_MS && s_clock - t0 < LINK_BUSY_WAIT_MS + 2000 && F[0].list.count == 1);
+    // ... closing within it: done
+    s_busy_until[0] = s_clock + 3000;
+    start_job(94, "remove", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 0);
+    // MENU_SET pieces and RESTART the same way
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    c = put_image(LINK_PORT_A, K256, 3);
+    s_busy_menu[0] = true;
+    F[0].hello.phase = 6;
+    s_busy_until[0] = s_clock + 2500;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    start_job(95, "restart", args);
+    t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].restarts == 1 && t.waits == 3);
+}
+
+// A romnet session (everything BUSY for a few ms, HELLO too) met mid-upload: tried again in a moment, uncounted.
+static void test_run_session_busy(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    start_job(100, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 10 * LINK_UPLOAD_BLOCK) step1();
+    s_session = 40;   // 20 tries (each a frame and its HELLO): more than LINK_BUSY_TRIES, uncounted
+    steps_t t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1 && t.waits >= 20);
+    CHECK(memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+}
+
+// Abandoned (a re-pairing) mid-upload: the link let go, the run over, no result; the next one starts clean.
+static void test_run_cancel(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    start_job(110, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 50 * LINK_UPLOAD_BLOCK) step1();
+    CHECK(s_seq == 1);
+    rom_run_cancel(&env);
+    CHECK(!rom_run_active() && s_seq == 0 && rom_run_need(NULL) == ROM_NEED_DONE);
+    CHECK(F[0].list.count == 0);   // the adapter's open upload: dropped by the next WRITE_BEGIN
+    rc_job_result_t r = run(111, "add", args);
+    CHECK(r.ok && F[0].list.count == 1 && memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    // during the wait for the menu too
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K256, 3);
+    s_busy_menu[0] = true;
+    F[0].hello.phase = 6;
+    s_busy_until[0] = s_clock + 60000;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    start_job(112, "remove", args);
+    for (int i = 0; i < 4; i++) step1();
+    CHECK(rom_run_need(NULL) == ROM_NEED_WAIT && s_seq == 1);
+    rom_run_cancel(&env);
+    CHECK(s_seq == 0 && !rom_run_active());
+    // the fwadapter job: its own run given up too
+    reset_all();
+    env.fw_begin = fake_fw_begin;
+    env.fw_step = fake_fw_step;
+    env.fw_cancel = fake_fw_cancel;
+    s_fwa_steps_left = 5;
+    s_fwa_cancels = 0;
+    start_job(113, "fwadapter", "{}");
+    step1();
+    CHECK(rom_run_active() && rom_run_need(NULL) == ROM_NEED_WAIT);
+    rom_run_cancel(&env);
+    CHECK(s_fwa_cancels == 1 && !rom_run_active());
+    env.fw_begin = NULL;
+    env.fw_step = NULL;
+    env.fw_cancel = NULL;
+}
+
+// The copy back (fetch): READ a step each, the CRC-32 as they come; the POST a network step, the link let go first.
+// The boot job and the menu's fetch: their frames a step each too.
+static void test_run_other_steps(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K256, 5);
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    start_job(120, "fetch", args);
+    steps_t t = step_all();
+    CHECK(rom_run_job_result().ok && s_uploads == 1 && t.net == 1 && t.seq_in_net == 0 && t.max_exchanges == 1);
+    CHECK(t.local == 3 + (int)(K256 / LINK_READ_MAX));   // the look (A: HELLO, LIST; B unpowered), a READ each
+    // the menu's fetch: download slices, then the once upload a frame a step (no waits)
+    char sha[65];
+    uint32_t crc = fetch_board(sha);
+    rom_fetch_start((link_ref_t){crc, K512}, &env);
+    CHECK(rom_run_is_fetch());
+    t = step_all();
+    CHECK(rom_run_fetch_result() == NULL && F[0].list.count == 2 && t.waits == 0 && t.max_exchanges == 1);
+    CHECK(t.net == (int)((WROM_HEADER + K512 + ROM_PART_BYTES - 1) / ROM_PART_BYTES) && t.seq_in_net == 0 && s_seq == 0);
+    // a sha that changes between slices (the library replaced under the download): refused
+    crc = fetch_board(sha);
+    rom_fetch_start((link_ref_t){crc, K512}, &env);
+    while (rom_run_active() && s_parts < 3) step1();
+    s_ref_sha[3] = s_ref_sha[3] == 'a' ? 'b' : 'a';
+    step_all();
+    CHECK_STR(rom_run_fetch_result(), "bad image");
+    CHECK(F[0].frames == 0 && s_seq == 0);
+}
+
+// Every exchange's answer slow to come (link_x_*: LINK_E_PENDING three times first, as an adapter answering after the
+// spin): the run ends exactly as before, each step at most one exchange, a step that found its answer not in yet having
+// done nothing else (no exchange, no request); the frame resent never (it went out once); a BUSY's HELLO slow too.
+static void test_run_link_pending(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    char sha[65];
+    uint32_t crc = serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 3;
+    start_job(130, "add", args);
+    steps_t t = step_all();
+    rc_job_result_t r = rom_run_job_result();
+    CHECK(r.ok && r.index == 0 && F[0].list.count == 1 && F[0].list.img[0].crc32 == crc && s_seq == 0);
+    CHECK(memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    CHECK(t.max_exchanges == 1 && t.net_exchanges == 0 && s_x_busy_calls > 0 && s_x_pendings >= 3 * 516);
+    CHECK(F[0].uploads == 1 && s_frames_on[0] > 0);   // one WRITE_BEGIN (a DATA twice would be "out of order")
+    // a romnet session mid-upload, its HELLOs slow as well: waited out, the upload whole
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    start_job(131, "add", args);
+    while (rom_run_active() && s_up_pos[0] < 10 * LINK_UPLOAD_BLOCK) step1();
+    s_session = 10;
+    t = step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1 && memcmp(F[0].bytes[0], s_wrom + WROM_HEADER, K512) == 0);
+    // remove, arrange, menu and a copy back the same way
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K256, 5);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 2;
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":262144}", c);
+    start_job(132, "fetch", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && s_uploads == 1);
+    start_job(133, "remove", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 0 && F[0].deletes == 1);
+    // cancelled with an answer not in: the exchange given up (x idle), the next run clean
+    reset_all();
+    adapter(LINK_PORT_A, 0, 4u << 20);
+    serve(K512, 9, sha);
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", sha);
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 5;
+    start_job(134, "add", args);
+    step1();
+    CHECK(rom_run_link_busy());
+    rom_run_cancel(&env);
+    CHECK(!rom_run_active() && !rom_run_link_busy() && s_seq == 0);
+    s_x_pend = 0;
+    start_job(135, "add", args);
+    step_all();
+    CHECK(rom_run_job_result().ok && F[0].list.count == 1);
+    // a page with its HELLO and LIB_PAGE slow: one request, the frame sent once, taken
+    page_board(20, 20);
+    s_lib_body = "{\"total\":22,\"items\":[{\"c\":\"1a2b3c4d\",\"s\":524288,\"n\":\"K\"}]}";
+    rom_page_want_t w;
+    CHECK(rom_page_wanted(look(), &w));
+    s_x_pend = 1 << 20;
+    s_x_pend_each = 3;
+    int gets0 = s_lib_gets, steps = 0, nets = 0;
+    rom_page_start(w, &env);
+    while (rom_page_active() && steps < 100) {
+        if (rom_page_need() == ROM_NEED_NET) nets++;
+        rom_page_step(&env);
+        steps++;
+    }
+    CHECK(rom_page_result() == NULL && s_lib_gets == gets0 + 1 && nets == 1 && F[0].lib_pages == 1);
+    CHECK(steps == 4 + 1 + 4);   // the HELLO's three answers not in and its own; the request; the LIB_PAGE's
+    s_x_pend = 0;
+}
+
+// The copy back in parts (env->upload_part): the container's SHA-256 a slice a step, then one 32 KB part a step at its
+// offset, the link let go; a part the server failed is sent again at the next step (ROM_POST_TRIES), then "upload failed".
+static uint8_t s_parts_buf[WROM_HEADER + K512];
+static uint32_t s_parts_end;
+static int s_part_calls, s_part_fail;   // s_part_fail: the next this-many part requests fail
+static char s_part_sha[65];
+static bool fake_upload_part(void *ctx, const uint8_t *part, uint32_t off, uint32_t len, uint32_t total, const char *sha) {
+    s_part_calls++;
+    CHECK(s_seq == 0 && len <= ROM_POST_PART && off + len <= total && total <= sizeof s_parts_buf);
+    if (s_part_fail > 0) { s_part_fail--; return false; }
+    CHECK(off == s_parts_end);   // in order, none twice once taken
+    memcpy(s_parts_buf + off, part, len);
+    s_parts_end = off + len;
+    snprintf(s_part_sha, sizeof s_part_sha, "%s", sha);
+    return true;
+}
+static void test_copy_back_in_parts(void) {
+    reset_all();
+    adapter(LINK_PORT_A, 0, 1u << 20);
+    uint32_t c = put_image(LINK_PORT_A, K512, 3);
+    rom_job_env_t e = env;
+    e.upload_part = fake_upload_part;
+    s_parts_end = 0;
+    s_part_calls = 0;
+    s_part_fail = 2;   // the first part fails twice: sent a third time
+    snprintf(args, sizeof args, "{\"crc\":\"%08x\",\"size\":524288}", c);
+    start_job(140, "fetch", args);
+    int nets = 0, guard = 0;
+    while (rom_run_active() && guard++ < 100000) { if (rom_run_need(NULL) == ROM_NEED_NET) nets++; rom_run_step(&e); }
+    CHECK(rom_run_job_result().ok && s_uploads == 0);
+    const uint32_t total = WROM_HEADER + K512, parts = (total + ROM_POST_PART - 1) / ROM_POST_PART;
+    CHECK(s_parts_end == total && s_part_calls == (int)parts + 2 && nets == (int)parts + 2);
+    CHECK(!memcmp(s_parts_buf + WROM_HEADER, F[0].bytes[0], K512) && le32(s_parts_buf) == WROM_MAGIC);
+    sha256_t h;
+    uint8_t d[32];
+    char hex[65];
+    sha256_init(&h);
+    sha256_update(&h, s_parts_buf, total);
+    sha256_final(&h, d);
+    sha256_hex(d, hex);
+    CHECK(!strcmp(hex, s_part_sha));   // the container's own SHA-256
+    // a part that keeps failing: "upload failed" after ROM_POST_TRIES
+    s_parts_end = 0;
+    s_part_fail = 100;
+    start_job(141, "fetch", args);
+    guard = 0;
+    while (rom_run_active() && guard++ < 100000) rom_run_step(&e);
+    CHECK_STR(rom_run_job_result().error, "upload failed");
+    CHECK(s_seq == 0);
+    s_part_fail = 0;
+}
+
 int main(void) {
     test_parse();
     test_targets();
@@ -2363,6 +3078,7 @@ int main(void) {
     test_hello_parse();
     test_hello_parse_proto6();
     test_fwadapter_job();
+    test_rescue_job();
     test_fetch_wanted();
     test_fetch_run();
     test_fetch_want_gone();
@@ -2375,6 +3091,13 @@ int main(void) {
     test_page_empty_and_errors();
     test_page_gate();
     test_fetch_proto5();
+    test_run_add_steps();
+    test_run_menu_waits();
+    test_run_session_busy();
+    test_run_cancel();
+    test_run_other_steps();
+    test_run_link_pending();
+    test_copy_back_in_parts();
     reset_ports();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("all passed\n");

@@ -50,6 +50,15 @@ typedef enum { EL_STATUS = 1, EL_WIFI = 2, EL_WRITE = 3, EL_TITLE = 4,
 #define LAYOUT_ROT_0   0
 #define LAYOUT_ROT_180 2
 
+// A SETTING record (the combined board, 2026-12-02): which pages the panel shows in a running state, in the record's opt
+// byte -- DISP_PAGES_FLOPPY (as always), DISP_PAGES_BOTH (the floppy's and the ROM page taking turns), DISP_PAGES_ROM
+// (the ROM page only). Every other byte 0. Above EL_LAST, so a floppy board skips it (the web app sends it only to a
+// combined board anyway); read back with layout_pages (combined builds and the host tests).
+#define REC_PAGES          0x81
+#define DISP_PAGES_FLOPPY  0
+#define DISP_PAGES_BOTH    1
+#define DISP_PAGES_ROM     2
+
 typedef struct { uint8_t id, visible, scale, x, y, w, opt; } layout_el_t;   // scale 1 or 2
 typedef struct { panel_t panel; uint8_t n; layout_el_t el[LAYOUT_MAX_ELEMENTS]; } layout_t;
 
@@ -75,5 +84,11 @@ const layout_t *layout_builtin(panel_t p);
 /** layout_builtin(p) with its status element drawn as the icon: the built-in
  *  screens of a board whose custom layout chose the icon (1.15.0). */
 const layout_t *layout_builtin_icon(panel_t p);
+
+#if WF_ROM_HOST || WFMF_HOST_TEST
+/** The pages a blob asks for: its REC_PAGES record's opt (a value this firmware doesn't know reads as
+ *  DISP_PAGES_FLOPPY), or DISP_PAGES_FLOPPY when it has none. */
+uint8_t layout_pages(const uint8_t *buf, size_t len);
+#endif
 
 #endif

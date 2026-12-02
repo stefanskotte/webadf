@@ -20,8 +20,14 @@ void romnet_router_driver_seen(void);
 // the next datagram for it (0: none).
 bool romnet_router_up(void *ctx, const uint8_t *d, size_t n);
 size_t romnet_router_down(void *ctx, uint8_t *d);
+// The combined board (wifi-floppy pnet_bridge.c, PaulaNET's shared-IP sort): is a datagram from the Wi-Fi to port (ICMP
+// echo reply: id) from rip:rport an answer romnet's NAT will take (nat_owns)? False while the router is off. lwIP's
+// network context (the lwIP lock held), as the input hook.
+bool romnet_router_owns(uint8_t proto, uint16_t port, uint32_t rip, uint16_t rport);
 typedef struct { nat_t nat; uint32_t ring_drops, too_big, no_pbuf, sent, queued; int live; } romnet_router_stats_t;
 void romnet_router_stats(romnet_router_stats_t *s);
+// The NAT's counters alone (no table copy: the status's diag object, from the poll's core): out, in, dropped, live.
+void romnet_router_counts(uint32_t *out, uint32_t *in, uint32_t *drops, int *live);
 // The board's TCP to the Amiga as the link sees it (tcp_watch.h): its counters now; mark: a file starts (rom_xfer.c).
 void romnet_router_tcp(tw_counts_t *out, bool mark);
 // romnet's file channel (rom_stream.h): its frames from the Amiga go to it, and it fills the DOWNs no datagram takes.

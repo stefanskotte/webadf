@@ -43,6 +43,10 @@ typedef struct {
     // firmware update's `update` and `instructionVersion` (rom_fw_take), which must come out of the body first.
     void (*on_body)(void *ctx, char *body);
     void *on_body_ctx;
+    // poll: &romNetAck=<net_ack> after the rest when net_param (the web app's romnet switch, net_setting.h; the main
+    // board sets both before each poll). Left false, the path is as before.
+    bool net_param;
+    uint32_t net_ack;
 } rom_client_t;
 
 void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, const char *host_header);
@@ -58,6 +62,11 @@ rc_result_t rc_register(rom_client_t *c, const char *pairing_code, const char *f
 // x: Transfer's poll parameters (rom_report.h rom_poll_path), NULL for none.
 rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
                     const rom_poll_xfer_t *x, rc_job_t *job);
+// The romJob of a 200 poll body (rc_poll's own; another board's poll, rom_host_take_job): lifted out of body and
+// blanked there (the flat lookups after it can't see keys inside its args) into job: seq > 0 a job, -1 one without a
+// readable seq (it comes again at once: don't poll straight back), 0 none; kind "" when kind or args didn't parse (the
+// runner refuses it), args_too_big for a menu whose args didn't fit.
+void rc_take_job(char *body, rc_job_t *job);
 // True once any byte of the answer to the request in progress has been read: a hook must not end the hold then (the
 // server may already have marked a job in it as sent; a restart comes again only to the same boot id).
 bool rc_answer_started(void);
@@ -71,12 +80,27 @@ rc_result_t rc_get_rom(rom_client_t *c, const char *token, const char *sha256, u
 // when the answer had none (or not 64 characters).
 rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uint32_t size, uint8_t *buf, uint32_t cap,
                            uint32_t *len, char sha256[65]);
+// A slice of a WROM container, for a caller that must not hold the connection seconds long (rom_jobs.c's step machine:
+// a 512 KB download in ROM_PART_BYTES pieces, its caller's loop running between them, as the floppy's Transfer chunks):
+// GET /api/device/rom/<sha256>?offset=&length= (sha256 not NULL), or /api/device/rom/by-ref/<crc>-<size>?offset=&length=
+// (sha_out then gets X-Rom-Sha256, as rc_get_rom_ref), the bytes into buf (up to cap: more is refused), *got of them. A
+// server from before the slices answers the whole container whatever the offset: *got is then its whole length (the
+// caller tells by it, at offset 0, and takes the whole).
+rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha256, uint32_t crc, uint32_t size,
+                            uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
+                            char sha_out[65]);
 // GET /api/device/rom/library?offset=<offset>&limit=<limit>: a page of the ROM: library for the boot menu's folder
 // (JSON, rom_jobs.h rom_lib_parse): RC_OK on a whole 200 that fits the client's body buffer (the poll's BODY_MAX, 8192
 // bytes), *body then that buffer, NUL-terminated, valid until the client's next request (NULL otherwise).
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body);
 // POST /api/device/rom-upload with a WROM container as the body (binary, sent from the caller's memory).
 rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, uint32_t len);
+// The same in parts (POST /api/device/rom-upload?offset=&total=&sha256=): bytes [off, off + len) of a container of total
+// bytes whose SHA-256 is sha_hex (64 lower-case hex), len <= RC_ROM_PART_MAX. The server stages each part (the same
+// offset again replaces it: a retry is safe) and commits at the one that ends the container. RC_OK on a 2xx answer.
+#define RC_ROM_PART_MAX 65536u
+rc_result_t rc_put_rom_part(rom_client_t *c, const char *token, const uint8_t *part, uint32_t off, uint32_t len,
+                            uint32_t total, const char *sha_hex);
 
 // GET /api/device/firmware/<version>: this board's own firmware image (a release's .bin, the main board's), its body
 // handed to sink as it arrives (fw_stage_sink: PSRAM, with a running SHA-256); restart (may be NULL) before a retry on
@@ -86,7 +110,7 @@ int rc_get_firmware(rom_client_t *c, const char *token, const char *version,
                     void (*sink)(void *ctx, const uint8_t *b, int n), void (*restart)(void *ctx), void *ctx);
 
 // POST /api/device/status with the given JSON object (the caller builds it; up to RC_STATUS_MAX bytes).
-#define RC_STATUS_MAX 3584   // the rom object (s_rom_json, net_main.c) + the update tail (512) + the rest, with room
+#define RC_STATUS_MAX 4096   // the rom object with its diag (rom_host.h ROM_HOST_STATUS_JSON_MAX, 3,456) + the update tail (512) + the rest (test_report.c)
 rc_result_t rc_status(rom_client_t *c, const char *token, const char *json);
 
 // --- Transfer over romnet (romnet spec phase 5): the HTTPS half of amiga_send.c's ops (rom_xfer.c), the floppy's

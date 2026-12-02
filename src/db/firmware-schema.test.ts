@@ -2,7 +2,7 @@
 // the top of devices-schema.test.ts: drizzle-kit's schema glob is a flat
 // './src/db/schema/*.ts' and would try to require() a test file.
 import { describe, it, expect } from 'vitest';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { firmwareReleases } from './schema/firmware';
 
 describe('firmware_releases', () => {
@@ -35,7 +35,17 @@ describe('firmware_releases', () => {
     expect(byName.firmware_releases_product_sequence_key).toEqual(['product', 'sequence']);
   });
 
-  it("names its product, defaulting to the floppy's line, and only the two lines", () => {
+  // Review 2026-12-02 HIGH 2: the WiFiFloppy's and the combined board's lines count one sequence (sequenceSpace).
+  it("makes the sequence unique across the floppy's and the combined board's lines", () => {
+    const ix = t.indexes.find((i) => i.config.name === 'firmware_releases_board_sequence_key');
+    expect(ix).toBeDefined();
+    expect(ix!.config.unique).toBe(true);
+    expect(ix!.config.columns.map((c) => (c as { name: string }).name)).toEqual(['sequence']);
+    const where = new PgDialect().sqlToQuery(ix!.config.where!).sql;
+    expect(where).toBe(`"firmware_releases"."product" in ('floppy', 'combo', 'combo-revd')`);
+  });
+
+  it("names its product, defaulting to the floppy's line, and only the three lines", () => {
     expect(col('product')!.notNull).toBe(true);
     expect(col('product')!.default).toBe('floppy');
     expect(t.checks.map((c) => c.name)).toContain('firmware_releases_product_check');

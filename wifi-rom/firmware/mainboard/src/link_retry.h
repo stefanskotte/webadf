@@ -29,6 +29,23 @@ typedef struct {
     void *ctx;
 } link_retry_t;
 
+// The same policy one answer at a time, for a caller that must not sleep (the step machines: rom_jobs.c, adapter_update.c,
+// whose waits are timers its loop comes back to). b starts zeroed for each command; after a BUSY answer the caller asks
+// HELLO (LINK_HELD_MENU: its phase is not 0; LINK_HELD_SESSION: HELLO itself answered BUSY, a romnet session open, which
+// answers every other command BUSY for its few ms: adapter link.c) and link_busy_next says what next: LINK_OK with
+// *wait_ms to try the command again after (0: at once), or the final status (LINK_E_BUSY_MENU, LINK_E_BUSY).
+// A session is waited out LINK_BUSY_SESSION_MS at a time, uncounted, LINK_BUSY_SESSION_MAX_MS in all (the adapter
+// ends one within RN_SESSION_MAX_US); past that it counts as a plain BUSY.
+#define LINK_BUSY_SESSION_MS     2u
+#define LINK_BUSY_SESSION_MAX_MS 2000u
+typedef enum { LINK_HELD_NO, LINK_HELD_MENU, LINK_HELD_SESSION } link_held_t;
+typedef struct {
+    uint32_t waited;    // ms waited for the banner or the menu so far
+    uint32_t session;   // ms waited for romnet sessions so far
+    int plain;          // BUSY answers at phase 0 so far
+} link_busy_t;
+link_status_t link_busy_next(link_busy_t *b, link_held_t held, uint32_t max_wait_ms, uint32_t *wait_ms);
+
 // Runs attempt until it answers anything but BUSY. Returns that; LINK_E_BUSY_MENU if the banner or menu (HELLO
 // phase != 0) was still up when the wait ran out; LINK_E_BUSY if it kept answering BUSY with phase 0 (compacting that
 // doesn't end) or HELLO didn't answer.

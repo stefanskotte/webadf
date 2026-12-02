@@ -8,9 +8,10 @@ import { stableId } from '@/lib/ingest';
 import { romBoardOnline } from './board';
 import { bootFits } from './card-look';
 import { adapterFwUpdatable } from './fw-look';
-import { romJobArgsSchemas } from './job-wire';
+import { canRescue, romJobArgsSchemas } from './job-wire';
 import type { RomJobRefusal } from './job-words';
 import { ROM_JOB_EXPIRY_MS, type RomJobKind, type RomJobView } from './types';
+import { hasRom } from '@/lib/device-kind';
 
 export type { RomJobKind, RomJobView } from './types';
 export type { RomJobRefusal } from './job-words';
@@ -54,9 +55,10 @@ export async function createRomJob(
     kind: devices.kind, lastSeenAt: devices.lastSeenAt, romState: devices.romState,
   }).from(devices).where(and(eq(devices.id, deviceId), eq(devices.orgId, orgId))).limit(1);
   if (!dev) return { ok: false, reason: 'not_found' };
-  if (dev.kind !== 'rom') return { ok: false, reason: 'not_rom' };
+  if (!hasRom(dev.kind)) return { ok: false, reason: 'not_rom' };   // a ROM main board or a combined board (device-kind.ts)
 
   if (!KINDS.includes(kind)) return { ok: false, reason: 'bad_args' };
+  if (kind === 'rescue' && !canRescue(dev.kind)) return { ok: false, reason: 'no_swd' };
   const parsed = romJobArgsSchemas[kind].safeParse(args);
   if (!parsed.success) return { ok: false, reason: 'bad_args' };
   const a = parsed.data as Record<string, unknown>;
@@ -152,6 +154,13 @@ export const ROM_BOOT_RE = /^[0-9a-f]{8}$/;
  * The same boot polling again with romAck below the restart's seq never read it (the board reports every job before
  * it polls again; its watch can end a poll before the answer is read), so it gets it again. A board that sends no
  * romBoot (or a garbled one) never gets a sent restart again.
+ *
+ * Except a Boot once the board was waiting on when it rebooted (round 2 item 4a): a combined board's job that finds the
+ * image buffer held by its firmware update waits (jobWait), and that update ends in a reboot. Such a job's row is marked
+ * waiting (board.ts recordRomState) from the board's jobWait until its jobGo, and the board starts it only once a
+ * report with jobGo was accepted -- so a row still marked waiting is one the board never started: it goes out again to
+ * the board's next boot (as add and fetch do), its sentBoot moved to that boot and the mark taken off (a second wait
+ * marks it again).
  */
 export async function nextRomJob(
   deviceId: string, romAck: number, now: Date = new Date(), romBoot: string | null = null,
@@ -166,16 +175,27 @@ export async function nextRomJob(
   const sentRestartToThisBoot = boot !== null
     ? and(eq(romJobs.state, 'sent'), inArray(romJobs.kind, RESTARTS), sql`${romJobs.result}->>'sentBoot' = ${boot}`)
     : undefined;
+  const sentRestartNeverStarted = boot !== null
+    ? and(eq(romJobs.state, 'sent'), inArray(romJobs.kind, RESTARTS), sql`${romJobs.result}->>'waiting' = 'true'`)
+    : undefined;
   const [row] = await db.select().from(romJobs)
     .where(and(
       eq(romJobs.deviceId, deviceId), gt(romJobs.seq, romAck),
       or(
         eq(romJobs.state, 'pending'), and(eq(romJobs.state, 'sent'), notInArray(romJobs.kind, RESTARTS)),
-        sentRestartToThisBoot,
+        sentRestartToThisBoot, sentRestartNeverStarted,
       ),
     ))
     .orderBy(romJobs.seq).limit(1);
   if (!row) return null;
+  const result = row.result as { sentBoot?: string; waiting?: boolean } | null;
+  if (row.state === 'sent' && boot !== null && result?.waiting === true && result.sentBoot !== boot) {
+    // A Boot once never started, to the board's next boot: sent to it now (the same-boot rule from here), unmarked.
+    await db.update(romJobs).set({
+      sentAt: now,
+      result: sql`(coalesce(${romJobs.result}, '{}'::jsonb) - 'waiting') || ${JSON.stringify({ sentBoot: boot })}::jsonb`,
+    }).where(and(eq(romJobs.id, row.id), eq(romJobs.state, 'sent')));
+  }
   if (row.state === 'pending') {
     // Merged, never replaced (recordRomState and the copy-back upload merge into result too).
     await db.update(romJobs).set({

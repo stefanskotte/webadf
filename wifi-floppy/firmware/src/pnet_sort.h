@@ -74,7 +74,8 @@ typedef struct {
     uint8_t  frag_next;
     pnet_frag_t frag[PNET_SORT_FRAGS];
 } pnet_shared_t;
-/* Shared mode's inbound demux: true when lwIP holds a live pcb for this tuple (proto 6 or 17; host order). */
+/* Shared mode's inbound demux: true when lwIP holds a live pcb for this tuple (proto 6 or 17; host order). The combined
+ * board (WF_ROMNET_NAT) also asks it for proto 1, an echo reply's id (romnet's NAT, pnet_bridge.c). */
 typedef bool (*pnet_owns_fn)(void *ctx, uint8_t proto, uint16_t lport, uint32_t rip, uint16_t rport);
 
 typedef struct {

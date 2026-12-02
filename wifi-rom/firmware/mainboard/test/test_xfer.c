@@ -134,8 +134,13 @@ static void t_poll(void) {
     rom_poll_path(p, sizeof p, 1, 2, 3, &x);
     CHECK(strstr(p, "&rx=c&xferStandby=1&reqAck=9") != NULL);   // standing by, echoed
     rom_poll_xfer_t w = {.xfer_ack = 4294967295u, .rx = 'u', .req_on = true, .req_ack = 4294967295u, .proto = 255, .browse = true, .write = true, .standby = true};
-    int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967295u, 0xffffffffu, &w);
-    CHECK(n > 0 && n < ROM_POLL_PATH_MAX);
+    int n = rom_poll_path(p, sizeof p, 4294967295u, 4294967294u, 0xffffffffu, &w);   // (the longest romAck there is)
+    CHECK(n > 0 && n < ROM_POLL_PATH_MAX && strstr(p, "&romAck=4294967294&romBoot=ffffffff&"));
+    // a job under way: no romAck, no romBoot (the server sends no job and isn't woken by one meanwhile)
+    rom_poll_xfer_t z = {.xfer_ack = 7, .rx = 'c'};
+    CHECK(rom_poll_path(p, sizeof p, 1, ROM_ACK_NONE, 3, &z) > 0 &&
+          !strcmp(p, "/api/device/poll?since=1&xferAck=7&rx=c&xferStandby=0"));
+    CHECK(rom_poll_path(p, sizeof p, 9, ROM_ACK_NONE, 3, NULL) > 0 && !strcmp(p, "/api/device/poll?since=9"));
     CHECK(rom_poll_path(p, 80, 1, 2, 3, &w) == -1);
 }
 
@@ -151,7 +156,79 @@ static void t_body(void) {
     CHECK(!rom_xfer_body(none, &xv, &xs, &rv, &rs, &sb) && !xs && !rs && xv == 35 && sb);   // (no xfer: standing unchanged)
 }
 
+// rc_take_job (rom_client.c): the romJob of a poll body, as rc_poll takes it and another board's poll (rom_host_take_job)
+// does: lifted out and blanked, so the flat lookups after it can't see keys inside its args.
+static void t_take_job(void) {
+    static rc_job_t j;
+    char b1[] = "{\"version\":3}";
+    memset(&j, 0x55, sizeof j);
+    rc_take_job(b1, &j);
+    CHECK(j.seq == 0 && !j.kind[0] && !j.args_too_big);
+    char b2[] = "{\"version\":3,\"romJob\":null}";
+    rc_take_job(b2, &j);
+    CHECK(j.seq == 0);
+    char b3[] = "{\"romJob\":{\"seq\":7,\"kind\":\"remove\",\"args\":{\"crc\":\"0badf00d\",\"version\":99}},\"version\":4}";
+    rc_take_job(b3, &j);
+    CHECK(j.seq == 7 && !strcmp(j.kind, "remove") && strstr(j.args, "0badf00d") && !j.args_too_big);
+    CHECK(strstr(b3, "\"version\":4") != NULL && strstr(b3, "99") == NULL && strstr(b3, "0badf00d") == NULL);   // blanked
+    char b4[] = "{\"romJob\":{\"kind\":\"remove\",\"args\":{}},\"version\":4}";
+    rc_take_job(b4, &j);
+    CHECK(j.seq == -1);   // no seq: still a job (comes again at once)
+    char b5[] = "{\"romJob\":{\"seq\":9,\"kind\":\"remove\"},\"version\":4}";
+    rc_take_job(b5, &j);
+    CHECK(j.seq == 9 && !j.kind[0]);   // no args: the runner refuses it, acked like any other
+}
+
+// A ROM's WROM container in slices (rc_get_rom_part: rom_jobs.c's download a slice a step): the paths with the offset and
+// length, the bytes into the buffer, the X-Rom-Sha256 of a by-ref slice; a server from before the slices answers the
+// whole container (got says so).
+static void t_rom_part(void) {
+    setup();
+    static uint8_t buf[64];
+    uint32_t got = 0;
+    char sha[65] = "x";
+    const char *s64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nWROMabcd");
+    CHECK(rc_get_rom_part(&C, TOKEN, s64, 0, 0, 0, 8, buf, sizeof buf, &got, sha) == RC_OK && got == 8 &&
+          !memcmp(buf, "WROMabcd", 8));
+    CHECK(starts(fake_last_request(), "GET /api/device/rom/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?offset=0&length=8 HTTP/1.1\r\n"));
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Rom-Sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n\r\nefgh");
+    CHECK(rc_get_rom_part(&C, TOKEN, NULL, 0x00c0ffee, 524288, 32768, 4, buf, sizeof buf, &got, sha) == RC_OK && got == 4);
+    CHECK(starts(fake_last_request(), "GET /api/device/rom/by-ref/00c0ffee-524288?offset=32768&length=4 HTTP/1.1\r\n"));
+    CHECK(!strcmp(sha, s64));
+    // the whole container from an older server: all of it (up to cap), got its length
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nWROM0123456789abcdef");
+    CHECK(rc_get_rom_part(&C, TOKEN, s64, 0, 0, 0, 8, buf, sizeof buf, &got, sha) == RC_OK && got == 20);
+    // more than the room: refused; a 404: no
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nWROM0123456789abcdef");
+    CHECK(rc_get_rom_part(&C, TOKEN, s64, 0, 0, 0, 8, buf, 10, &got, sha) != RC_OK);
+    fake_push_response("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(rc_get_rom_part(&C, TOKEN, s64, 0, 0, 0, 8, buf, sizeof buf, &got, sha) != RC_OK);
+}
+
+// The copy back's parts: POST /api/device/rom-upload?offset=&total=&sha256= with the part as the body; a 2xx is RC_OK,
+// anything else not; a part past its total or too long never sent.
+static void t_rom_upload_part(void) {
+    setup();
+    static const char sha[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static uint8_t part[32];
+    for (int i = 0; i < 32; i++) part[i] = (uint8_t)i;
+    fake_push_response("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 32768, 32, 524304, sha) == RC_OK);
+    CHECK(starts(fake_last_request(), "POST /api/device/rom-upload?offset=32768&total=524304&sha256=0123456789abcdef"));
+    CHECK(strstr(fake_last_request(), "Content-Length: 32\r\n") != NULL);
+    fake_push_response("HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 0, 32, 524304, sha) != RC_OK);
+    int n = fake_request_count();
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 524300, 32, 524304, sha) != RC_OK);   // past its total
+    CHECK(rc_put_rom_part(&C, TOKEN, part, 0, RC_ROM_PART_MAX + 1, 600000, sha) != RC_OK);
+    CHECK(fake_request_count() == n);
+}
+
 int main(void) {
+    t_rom_part();
+    t_rom_upload_part();
+    t_take_job();
     t_queue_and_requests();
     t_chunk();
     t_posts();

@@ -246,6 +246,10 @@ static pnet_sort_to_t owner(const pnet_sort_t *s, const uint8_t *f, size_t len, 
     if (ip->proto != 1u || len < ip->l4 + 8u) return PNET_SORT_BOARD;
     const uint8_t t = l4[0];
     if (t == 8u) return PNET_SORT_BOARD;                           /* echo request: lwIP answers */
+#if WF_ROMNET_NAT
+    /* The combined board: romnet's NAT pings from this address too (its echo id is the outside port, net_nat.h). */
+    if (t == 0u && board_owns(s, 1u, be16(l4 + 4), ip->src, 0u)) return PNET_SORT_BOARD;
+#endif
     if (t == 0u) return PNET_SORT_AMIGA;                           /* echo reply: lwIP sends no pings */
     if (t != 3u && t != 4u && t != 5u && t != 11u && t != 12u) return PNET_SORT_BOARD;
     /* An error quoting our datagram: its IPv4 header, then its first 8 bytes. */

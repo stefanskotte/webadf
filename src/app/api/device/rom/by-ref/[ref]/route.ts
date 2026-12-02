@@ -4,7 +4,8 @@ import { devices } from '@/db/schema/devices';
 import { roms } from '@/db/schema/roms';
 import { requireDevice, deviceAuthResponse } from '@/lib/device-auth';
 import { diskStore } from '@/lib/storage';
-import { encodeWrom } from '@/lib/rom/wrom';
+import { encodeWrom, wromSlice, wromSliceParams } from '@/lib/rom/wrom';
+import { hasRom } from '@/lib/device-kind';
 
 /** `<crc32 8 lower-case hex>-<size>`, as the boot menu's library item names a ROM (menu-config.ts buildMenuArgs). */
 const REF_RE = /^([0-9a-f]{8})-(262144|524288)$/;
@@ -27,12 +28,14 @@ export async function GET(request: Request, ctx: { params: Promise<{ ref: string
   if (!m) return Response.json({ error: 'bad_ref' }, { status: 400 });
   const crc = m[1];
   const size = Number(m[2]);
+  const slice = wromSliceParams(request.url);   // ?offset=&length=: a slice of the container (as /rom/<sha256>)
+  if (slice === 'bad') return Response.json({ error: 'bad_range' }, { status: 400 });
 
   const db = getDb();
   const [dev] = await db.select({ kind: devices.kind, romState: devices.romState }).from(devices)
     .where(and(eq(devices.id, device.deviceId), eq(devices.orgId, device.orgId))).limit(1);
   // 404 throughout: a caller learns nothing about whether the ROM exists elsewhere.
-  if (dev?.kind !== 'rom' || dev.romState?.bus !== 16) return Response.json({ error: 'not_found' }, { status: 404 });
+  if (!dev || !hasRom(dev.kind) || dev.romState?.bus !== 16) return Response.json({ error: 'not_found' }, { status: 404 });
   const [rom] = await db.select({ sha256: roms.sha256 }).from(roms)
     .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.bus, dev.romState.bus), eq(roms.busConfirmed, true)))
     .orderBy(roms.createdAt).limit(1);
@@ -41,6 +44,25 @@ export async function GET(request: Request, ctx: { params: Promise<{ ref: string
     const [unset] = await db.select({ id: roms.id }).from(roms)
       .where(and(eq(roms.orgId, device.orgId), eq(roms.crc32, crc), eq(roms.size, size), eq(roms.busConfirmed, false))).limit(1);
     return Response.json({ error: unset ? 'bus_unconfirmed' : 'not_found' }, { status: 404 });
+  }
+
+  if (slice) {
+    let body: Uint8Array | null;
+    try {
+      body = await wromSlice((o, l) => diskStore.readRange(rom.sha256, o, l), crc, size, slice.offset, slice.length);
+    } catch {
+      return Response.json({ error: 'blob_unavailable' }, { status: 503 });
+    }
+    if (!body) return Response.json({ error: 'bad_range' }, { status: 400 });
+    return new Response(body as unknown as BodyInit, {
+      status: 200,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-length': String(body.byteLength),
+        'cache-control': 'no-store',
+        'x-rom-sha256': rom.sha256,   // on every slice: the board checks each names the same ROM
+      },
+    });
   }
 
   let stored: Uint8Array;

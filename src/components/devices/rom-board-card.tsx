@@ -24,6 +24,8 @@ import {
   ADAPTERS_UPDATED_WORDS, UPDATE_ADAPTERS_TITLE, UPDATE_ADAPTERS_WORDS, adapterFirmwareLines, adapterFwUpdatable, adapterJobNews,
   type AdapterFwTone,
 } from '@/lib/rom/fw-look';
+import { hasFloppy } from '@/lib/device-kind';
+import { HelpTip } from '@/components/help/help-tip';
 import {
   DEFAULT_MENU, MENU_KEY_MAX, MENU_NAME_MAX, MENU_NOTE_MAX, boardKeys, isDefaultImage, keyLabel, menuKey, menuName, type RomMenuItem,
 } from '@/lib/rom/menu-config';
@@ -90,7 +92,10 @@ export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; no
   }
   return (
     <div className="col-span-2 min-w-0" data-testid={`rom-adapter-fw-${device.id}`}>
-      <dt className="text-[12px]" style={{ color: 'var(--muted-2)' }}>Adapter firmware</dt>
+      <dt className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--muted-2)' }}>
+        {/* A combined board (rev D) rescues its adapters over SWD: its line "rescuing over SWD… NN%" is explained there. */}
+        Adapter firmware{device.kind === 'combo' && <HelpTip topic="combo-board" />}
+      </dt>
       <dd className="flex min-w-0 flex-col items-start gap-1.5 text-[13px]">
         <ul className="flex flex-col gap-0.5">
           {lines.map((l) => (
@@ -142,9 +147,11 @@ export function RomAdapterFirmware({ device, now }: { device: DeviceListItem; no
 export function RomBoardCard({ device, now, floppies = [] }: { device: DeviceListItem; now: number; floppies?: { id: string; name: string }[] }) {
   const st = device.romState;
   const status = romBoardStatus(device.lastSeenAt, st, now);
+  // A combined board's card already says it is offline (the floppy's strip above): no second red strip for that.
+  const offlineSaid = !status.ok && status.reason === 'offline' && hasFloppy(device.kind);
   return (
     <div className="mx-3 mb-3 flex flex-col gap-3" data-testid={`rom-card-${device.id}`}>
-      {!status.ok && status.reason !== 'no_report' && (
+      {!status.ok && status.reason !== 'no_report' && !offlineSaid && (
         <div className="rounded-[14px] px-4 py-3" style={{ background: 'var(--danger-bg)' }} data-testid={`rom-offline-${device.id}`}>
           <p className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>{status.words}</p>
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
@@ -210,7 +217,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   const onBoard = new Set(st.images.map(key));
   for (const j of active) {
     const im = jobImage(j, library);
-    if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library));
+    if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library, st.jobWait));
   }
   // A row of its own for an add, and for a Boot once of a ROM the board does not hold yet (it arrives as a once image).
   const adding = active.filter((j) => {
@@ -451,7 +458,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
               <tr key={j.id} data-testid="rom-row-adding">
                 {arranging && <td className={cell} style={cellStyle} />}
                 <td className={cell} style={{ ...cellStyle, color: 'var(--muted-2)' }}>·</td>
-                <td colSpan={4} className={cell} style={{ ...cellStyle, color: 'var(--muted)' }}>{jobDoing(j, library)}</td>
+                <td colSpan={4} className={cell} style={{ ...cellStyle, color: 'var(--muted)' }}>{jobDoing(j, library, st.jobWait)}</td>
               </tr>
             ))}
             {rows.length === 0 && adding.length === 0 && (

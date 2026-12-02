@@ -50,6 +50,10 @@ void nat_init(nat_t *n);
 int nat_out(nat_t *n, uint8_t *pkt, size_t len, uint32_t now_ms);
 // A datagram from the Wi-Fi: translated in place for the Amiga (NAT_SEND), or NAT_NOT_OURS (lwIP's own: untouched).
 int nat_in(nat_t *n, uint8_t *pkt, size_t len, uint32_t now_ms);
+// Would nat_in take an answer from rip:rport to outside port x (proto 6 or 17; ICMP 1: an echo reply with id x, rport
+// ignored)? A live mapping matches it. Untouched, uncounted: the combined board's PaulaNET sort asks it (pnet_bridge.c)
+// so an answer for romnet's Amiga, on the address PaulaNET's Amiga shares, reaches the NAT and not that Amiga.
+bool nat_owns(const nat_t *n, uint8_t pr, uint16_t x, uint32_t rip, uint16_t rport, uint32_t now_ms);
 // Live mappings now.
 int nat_live(const nat_t *n, uint32_t now_ms);
 

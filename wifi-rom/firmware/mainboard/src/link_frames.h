@@ -38,6 +38,11 @@ size_t link_frame_menu_get(uint8_t out[LINK_MENU_GET_FRAME], uint16_t offset);
 #define LINK_HELLO_MAX 596
 bool link_parse_hello(const uint8_t *b, size_t n, link_hello_t *h);
 
+// LIST's answer (payload, n bytes): count u8, selected i8, current i8, then 17 bytes an image. False if it doesn't add
+// up (count over LINK_MAX_IMAGES, or shorter than count images). LINK_LIST_MAX: the most a LIST payload can be.
+#define LINK_LIST_MAX (3 + 17 * LINK_MAX_IMAGES)
+bool link_parse_list(const uint8_t *b, size_t n, link_list_t *l);
+
 // LIB_PAGE: 0x0C, total u32, offset u32, n u8, n x {crc u32, size u32, len u8, name[len]}. Returns its length, 0 if n
 // is out of range (over LINK_LIB_PAGE_MAX) or a name's len over LINK_LIB_NAME_MAX.
 #define LINK_LIB_PAGE_FRAME (10 + LINK_LIB_PAGE_MAX * (9 + LINK_LIB_NAME_MAX))

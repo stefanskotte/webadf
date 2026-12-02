@@ -6,6 +6,7 @@ import { devices } from '@/db/schema/devices';
 import { listReleases } from '@/lib/firmware-releases';
 import { buildRegistry } from '@/lib/firmware-state';
 import { decideRomOffer, type RomOffer } from './fw-offer-rules';
+import { isRomOnly } from '@/lib/device-kind';
 
 /**
  * After a ROM board's status report: point it at the newest real wifirom release when it is behind (decideRomOffer),
@@ -24,7 +25,7 @@ export async function offerRomFirmware(deviceId: string, now: Date = new Date())
     desiredFirmwareVersion: devices.desiredFirmwareVersion, desiredFirmwareSetAt: devices.desiredFirmwareSetAt,
     firmwareUpdateState: devices.firmwareUpdateState, firmwareUpdateError: devices.firmwareUpdateError,
   }).from(devices).where(eq(devices.id, deviceId)).limit(1);
-  if (!d || d.kind !== 'rom') return null;
+  if (!d || !isRomOnly(d.kind)) return null;   // a ROM main board only: a combined board is on the combo line, updated by request
   // A board that cannot update needs no registry read (the common case for a board before OTA).
   if (!d.updateProtocol || d.updateProtocol < 1) return { offer: null, why: 'cannot_update', latest: null };
 

@@ -105,8 +105,19 @@ function jobName(j: RomJobView, library: RomRow[]): string {
   return im ? romImageName(im, library) : 'the ROM';
 }
 
-/** What a job in flight says: "Adding Kickstart 3.2…". */
-export function jobDoing(j: RomJobView, library: RomRow[]): string {
+/**
+ * What a job in flight says: "Adding Kickstart 3.2…". `wait`: the board's jobWait (its image buffer busy for now: a
+ * firmware update or a quick boot store has it), which says so for that job.
+ */
+export function jobDoing(j: RomJobView, library: RomRow[], wait?: { seq: number; why: string } | null): string {
+  const doing = jobDoingWords(j, library);
+  if (wait && wait.seq === j.seq && (j.state === 'pending' || j.state === 'sent')) {
+    return `${doing.replace(/…$/, '')}: waiting for the board's memory (a firmware update or quick boot has it)…`;
+  }
+  return doing;
+}
+
+function jobDoingWords(j: RomJobView, library: RomRow[]): string {
   const a = (j.args ?? {}) as Record<string, unknown>;
   switch (j.kind) {
     case 'add': return `Adding ${jobName(j, library)}…`;
@@ -117,6 +128,7 @@ export function jobDoing(j: RomJobView, library: RomRow[]): string {
     case 'menu': return 'Saving the boot menu to the adapter…';
     case 'boot': return bootingWords(jobName(j, library));
     case 'fwadapter': return 'Updating the adapters…';
+    case 'rescue': return `Rescuing adapter ${String(a.port ?? '').toUpperCase()}…`;
   }
 }
 
@@ -143,6 +155,7 @@ export function jobProblem(jobs: RomJobView[], library: RomRow[], now: number): 
     arrange: 'Saving the order', menu: 'Saving the boot menu', fetch: `Copying ${jobName(newest, library)} to ROM:`,
     boot: `Booting ${jobName(newest, library)} once`,
     fwadapter: 'Updating the adapters',
+    rescue: `Rescuing adapter ${String(a.port ?? '').toUpperCase()}`,
   }[newest.kind];
   const why = jobFailure(s, newest.error, newest.kind);
   return { job: newest, words: `${what} did not work: ${why}.` };

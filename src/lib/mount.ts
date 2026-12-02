@@ -1,4 +1,5 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { deviceOfferProductSql } from '@/lib/device-product-sql';
+import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
@@ -182,6 +183,10 @@ export interface PollTick {
   romJobVersion: number;
   /** The quick boot cursor (spec 2026-12-01): compared against the board's ?qbAck=. */
   quickBootVersion: number;
+  /** romnet from the web app (2026-12-02, src/lib/rom/net.ts): the cursor, against the board's ?romNetAck=, and the switch. */
+  romNetVersion: number;
+  romNet: boolean;
+  romNetPort: 'A' | 'B';
   /** The Amiga's last address (R17): sent as xfer.ip. */
   netAmigaIpLast: string | null;
   /** The other board on the same Amiga (amiga-link.ts), or null. */
@@ -218,6 +223,9 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
       wifiSeq: devices.wifiSeq,
       romJobVersion: devices.romJobVersion,
       quickBootVersion: devices.quickBootVersion,
+      romNetVersion: devices.romNetVersion,
+      romNet: devices.romNet,
+      romNetPort: devices.romNetPort,
       origDriveVersion: devices.origDriveVersion,
       origDrive: devices.origDrive,
       netAmigaIpLast: devices.netAmigaIpLast,
@@ -234,6 +242,7 @@ export async function readPollTick(deviceId: string): Promise<PollTick | null> {
         secondDrive: asSecondDriveMode(row.secondDrive) ?? 'off',
         secondDriveReported: asSecondDriveMode(row.secondDriveReported),
         origDrive: asOrigDriveMode(row.origDrive) ?? 'auto',
+        romNetPort: row.romNetPort === 'B' ? 'B' : 'A',
       }
     : null;
 }
@@ -397,6 +406,13 @@ export async function recordStatus(
     wifi?: { nets: string[]; cur: number; ack: number; res: string | null; setup: number };
     /** Original drive (rev C, 2026-11-19): sent only by a board with the expander -- its presence means capable. */
     origDrive?: { mode: OrigDriveMode; version: number; present: boolean; active: boolean };
+    /** What the running build is (combined board spec 2026-12-02 §6, Ruling 3): 'combo' from the floppy firmware built
+     *  with the ROM host. Plain floppy firmware sends nothing. See kindPatch. */
+    kind?: 'floppy' | 'combo';
+    /** A combined board's hardware ("board", 2026-12-02): its firmware line. See boardPatch. */
+    board?: 'pim726' | 'revd';
+    /** Rev D's floppy power ("floppy":{"power":...}): absent from every other board (the column keeps its null). */
+    floppyPower?: boolean;
   },
 ): Promise<{ kind: string } | null> {
   const db = getDb();
@@ -420,6 +436,8 @@ export async function recordStatus(
     patch.lastErrorAt = s.error ? new Date() : null;
   }
   if (s.version !== undefined) patch.mountedVersion = s.version;
+  const kind = kindPatch(s);
+  if (kind) patch.kind = kind;
   // Absent leaves the column alone; an explicit null clears it. Same rule as
   // every other optional field here -- a partial report must never wipe a
   // value a fuller one established.
@@ -671,10 +689,79 @@ export async function recordStatus(
     }
   }
 
+  if (s.floppyPower !== undefined) patch.floppyPower = s.floppyPower;
+  const board = boardPatch(s);
+  if (board) patch.board = board;
+  if (kind) Object.assign(patch, kindFlipPatch(kind, patch, board ?? undefined));
+
   // The device's kind comes back with the write (no second query): the status route sends a ROM board's report on
   // to its ROM follow-ups and a floppy's nowhere. Null when the row is gone.
   const [row] = await db.update(devices).set(patch).where(eq(devices.id, deviceId)).returning({ kind: devices.kind });
+  // A combined board is one Amiga's both boards (device-kind.ts): never linked to a wifirom (amiga-link.ts). Its own
+  // side was let go in the write above (kindFlipPatch); a wifirom still naming it lets go here, with its send cursor
+  // moved so its poll hears it serves alone. Normally no row matches.
+  if (row?.kind === 'combo') {
+    await db.update(devices)
+      .set({ sameAmigaAs: null, linkPrefer: 'auto', sendVersion: sql`${devices.sendVersion} + 1` })
+      .where(eq(devices.sameAmigaAs, deviceId));
+  }
   return row ?? null;
+}
+
+/**
+ * What a floppy <-> combo move (kindPatch) changes besides the kind, in the same UPDATE against the row's pre-image
+ * (review 2026-12-02 MEDIUM 4, LOW 9a). `kind` is kindPatch's expression, `patch` the update so far (its
+ * desiredFirmware* may already hold the completion CASE). Exported for the tests.
+ *  - A move clears the firmware the person asked for: the two lines share version strings, so a floppy release asked for
+ *    could name a combo image of the same string, or none (the instruction joins on product = kind).
+ *  - A row that becomes combo lets go of a link to a wifirom (sameAmigaAs): servingBoard would prefer the wifirom and
+ *    stand the combined board back, and the wifirom's card would no longer list it. Its link preference goes back to
+ *    'auto' and its send cursor moves (its poll's standing changes), as linkBoards does on an unlink.
+ */
+export function kindFlipPatch(kind: SQL, patch: PgUpdateSetSource<typeof devices>, board?: SQL): PgUpdateSetSource<typeof devices> {
+  // (a combined board moving between boards' lines is a line change too: board, boardPatch)
+  const flips = board
+    ? sql`((${kind}) is distinct from ${devices.kind} or (${board}) is distinct from ${devices.board})`
+    : sql`(${kind}) is distinct from ${devices.kind}`;
+  const keep = (cur: unknown, col: SQLWrapper) => sql`case when ${flips} then null else ${cur !== undefined ? cur : col} end`;
+  const linked = sql`((${kind}) = 'combo' and ${devices.sameAmigaAs} is not null)`;
+  return {
+    desiredFirmwareVersion: keep(patch.desiredFirmwareVersion, devices.desiredFirmwareVersion),
+    desiredFirmwareSetAt: keep(patch.desiredFirmwareSetAt, devices.desiredFirmwareSetAt),
+    desiredFirmwareSetByUserId: keep(patch.desiredFirmwareSetByUserId, devices.desiredFirmwareSetByUserId),
+    sameAmigaAs: sql`case when (${kind}) = 'combo' then null else ${devices.sameAmigaAs} end`,
+    linkPrefer: sql`case when ${linked} then 'auto' else ${devices.linkPrefer} end`,
+    sendVersion: sql`case when ${linked} then ${devices.sendVersion} + 1 else ${devices.sendVersion} end`,
+  };
+}
+
+/**
+ * A board paired as a floppy that boots the combined firmware becomes a combined board, and back when plain floppy
+ * firmware returns (spec 2026-12-02 §6, Ruling 3): no re-pairing, its disks and settings kept. The kind is build-bound,
+ * like trackMaxBytes: a report that names its firmware without a kind comes from a build that is not combined (plain
+ * floppy firmware never sends one), so a 'combo' row goes back to 'floppy'. A 'rom' row (the wifirom main board) is
+ * never moved either way: it registered as one and its firmware is another line. Column-relative, so it is decided
+ * against the row's own value under the update's lock (no read first). Exported for the tests.
+ */
+export function kindPatch(s: { kind?: 'floppy' | 'combo'; firmwareVersion?: string | null }): SQL | null {
+  if (s.kind !== undefined) return sql`case when ${devices.kind} in ('floppy', 'combo') then ${s.kind} else ${devices.kind} end`;
+  if (s.firmwareVersion !== undefined) return sql`case when ${devices.kind} = 'combo' then 'floppy' else ${devices.kind} end`;
+  return null;
+}
+
+/**
+ * A combined board's board (devices.board, its firmware line: firmware-product.ts productOfDevice), build-bound as the
+ * kind is: a report with "kind":"combo" sets it to what it says ('pim726' | 'revd'; none: null -- read as the trial's
+ * line on its card, but offered no firmware until it says: offerProductOfDevice); one that names its firmware without a kind (plain floppy firmware) clears it. A 'rom' row keeps its own (none).
+ * Exported for the tests.
+ */
+export function boardPatch(s: { kind?: 'floppy' | 'combo'; board?: 'pim726' | 'revd'; firmwareVersion?: string | null }): SQL | null {
+  if (s.kind !== undefined) {
+    const v = s.kind === 'combo' ? s.board ?? null : null;
+    return sql`case when ${devices.kind} in ('floppy', 'combo') then ${v}::text else ${devices.board} end`;
+  }
+  if (s.firmwareVersion !== undefined) return sql`case when ${devices.kind} in ('floppy', 'combo') then null::text else ${devices.board} end`;
+  return null;
 }
 
 /**
@@ -748,7 +835,7 @@ export async function readFirmwareInstruction(
     // offered one, even if a desired version somehow named it. And only a release of the board's own line
     // (firmware_releases.product = devices.kind): a floppy is never offered wifirom firmware, nor the reverse.
     .leftJoin(firmwareReleases, and(
-      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, devices.kind),
+      eq(firmwareReleases.version, devices.desiredFirmwareVersion), eq(firmwareReleases.product, deviceOfferProductSql()),
       releaseVisibleToSql(devices.orgId)))
     .where(eq(devices.id, deviceId))
     .limit(1);

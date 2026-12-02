@@ -314,8 +314,21 @@ export const devices = pgTable('devices', {
   upKey: text('up_key'),
 
   // --- ROM boards (Kickstart ROM adapter, migration 0062; src/lib/rom/) ---
-  /** 'floppy' | 'rom': set once at registration from "kind":"rom". */
+  /** 'floppy' | 'rom' | 'combo' (src/lib/device-kind.ts): set at registration from "kind"; a floppy row moves to
+   *  'combo' and back from its status reports (mount.ts kindPatch, migration 0068), a 'rom' row never moves. */
   kind: text('kind').notNull().default('floppy'),
+  /**
+   * A combined board's hardware, as its status reports it ("board":"pim726"|"revd", 2026-12-02): picks its firmware line
+   * (firmware-product.ts productOfDevice: revd -> combo-revd, else combo). Null: never said (a board before it, or not
+   * combined); cleared when the row goes back to floppy (mount.ts kindPatch).
+   */
+  board: text('board'),
+  /**
+   * Rev D's floppy power (status "floppy":{"power":bool}, 2026-12-02): whether the floppy power header's +5V is there.
+   * False: the board runs from the ROM socket's 5 V (the Amiga's floppy connector unpowered). Null: a board that has no
+   * such sense (every board but rev D), or never said.
+   */
+  floppyPower: boolean('floppy_power'),
   /**
    * One Amiga, two boards (romnet spec phase 5): the other board on the same Amiga (a WiFiFloppy and a wifirom), set
    * by the person on both rows at once (src/lib/amiga-link.ts); null: this board's Amiga has no other. The pair is one
@@ -331,6 +344,17 @@ export const devices = pgTable('devices', {
   romJobVersion: integer('rom_job_version').notNull().default(0),
   /** The boot menu's settings (migration 0063, src/lib/rom/menu-config.ts); null = defaults. */
   romMenu: jsonb('rom_menu').$type<RomMenuConfig>(),
+  // --- romnet from the web app (2026-12-02, migration 0069; src/lib/rom/net.ts) ---
+  /** romnet on or off, as the person chose in Board settings. Meaningful only once romNetVersion > 0. */
+  romNet: boolean('rom_net').notNull().default(false),
+  /**
+   * Cursor, bumped on every save; the board echoes ?romNetAck= and takes "romNet":{seq,on} from every body. 0 = never
+   * chosen here: the board keeps its own (on on a combined board, the console's word on the main board). The board's
+   * ack and what it does now come back in rom_state.net.
+   */
+  romNetVersion: integer('rom_net_version').notNull().default(0),
+  /** The adapter port romnet runs on ('A' | 'B'), saved with romNet; a one-port board only ever has 'A'. */
+  romNetPort: text('rom_net_port').notNull().default('A'),
 
   // --- Wi-Fi networks from the web app (2026-11-15, migration 0060; src/lib/wifi-networks.ts) ---
   /**

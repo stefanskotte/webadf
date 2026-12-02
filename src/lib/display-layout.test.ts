@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import {
   encodeLayout, decodeLayout, layoutMinFirmware, ELEMENT_NAMES, panelId, NFC_ELEMENT_FIRMWARE, STATUS_ICON_FIRMWARE, STATUS_OPT,
-  stripHeadRecords, stripRotation, ROTATION_FIRMWARE, ROTATION_RECORD, type LayoutJson,
+  stripHeadRecords, stripRotation, stripPages, PAGES_RECORD, ROTATION_FIRMWARE, ROTATION_RECORD, type LayoutJson,
 } from './display-layout';
 
 const FIX = 'wifi-floppy/firmware/test/fixtures/layouts';
@@ -89,6 +89,33 @@ describe('display layout encoding', () => {
       expect(decodeLayout(b)).toEqual({ panel: '128x32', rotation: 180, elements: [one] });
       b[9] = 0;
       expect(decodeLayout(b).rotation).toBeUndefined();
+    });
+  });
+
+  describe('pages (the combined board, 2026-12-02): a setting record after the elements and any rotation', () => {
+    const one = { id: 'wifi' as const, visible: true, scale: 1 as const, x: 0, y: 0, w: 0, opt: 0 };
+    it('both / rom add [0x81 0 0 0 0 1|2 0 0]; floppy (or none) writes no record', () => {
+      expect(PAGES_RECORD).toBe(0x81);
+      expect(Array.from(encodeLayout({ panel: '128x32', pages: 'both', elements: [one] })))
+        .toEqual([1, 0, 2, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0x81, 0, 0, 0, 0, 1, 0, 0]);
+      expect(decodeLayout(encodeLayout({ panel: '128x32', pages: 'rom', elements: [one] })))
+        .toEqual({ panel: '128x32', pages: 'rom', elements: [one] });
+      const plain = encodeLayout({ panel: '128x32', elements: [one] });
+      expect(Array.from(encodeLayout({ panel: '128x32', pages: 'floppy', elements: [one] }))).toEqual(Array.from(plain));
+      expect(decodeLayout(plain).pages).toBeUndefined();
+    });
+    it('rides with a rotation: rotation first, then pages; strips alone', () => {
+      const b = encodeLayout({ panel: '128x64', rotation: 180, pages: 'both', elements: [one] });
+      expect(b[2]).toBe(3);
+      expect(Array.from(b.subarray(12, 20))).toEqual([0x80, 0, 0, 0, 0, 2, 0, 0]);
+      expect(Array.from(b.subarray(20, 28))).toEqual([0x81, 0, 0, 0, 0, 1, 0, 0]);
+      expect(decodeLayout(b)).toEqual({ panel: '128x64', rotation: 180, pages: 'both', elements: [one] });
+      expect(decodeLayout(stripPages(b))).toEqual({ panel: '128x64', rotation: 180, elements: [one] });
+    });
+    it('an unknown pages value reads as the floppy page', () => {
+      const b = encodeLayout({ panel: '128x32', pages: 'rom', elements: [one] });
+      b[17] = 9;
+      expect(decodeLayout(b).pages).toBeUndefined();
     });
   });
 

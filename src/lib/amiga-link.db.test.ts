@@ -17,6 +17,7 @@ const { eq } = await import('drizzle-orm');
 const { devices } = await import('@/db/schema/devices');
 const L = await import('./amiga-link');
 const { listSendTargets } = await import('./send-targets');
+const { recordStatus } = await import('./mount');
 
 const NOW = Date.now();
 async function board(id: string, orgId: string, extra: Partial<typeof devices.$inferInsert> = {}) {
@@ -82,5 +83,27 @@ describe('one Amiga, two boards', () => {
     expect((await row('rom')).sameAmigaAs).toBeNull();
     expect((await row('flo2')).sameAmigaAs).toBeNull();
     expect((await listSendTargets(getDb(), 'org-a', NOW)).map((t) => t.id).sort()).toEqual(['flo', 'flo2', 'rom']);
+  });
+
+  // Review 2026-12-02 MEDIUM 4: a linked floppy that boots the combined firmware is one Amiga's both boards by itself.
+  it('a linked floppy that becomes combo lets go of the link on both sides; the wifirom serves alone', async () => {
+    expect(await L.linkBoards(getDb(), 'org-a', 'rom', 'flo', 'floppy')).toBe(true);
+    await getDb().update(devices).set({ desiredFirmwareVersion: '1.26.0+gabc', desiredFirmwareSetAt: new Date() })
+      .where(eq(devices.id, 'flo'));
+    const romV = (await row('rom')).sendVersion, floV = (await row('flo')).sendVersion;
+    expect(await recordStatus('flo', { mountedSha256: null, firmwareVersion: '1.26.0+gcombo', kind: 'combo' }))
+      .toEqual({ kind: 'combo' });
+    const f = await row('flo'), r = await row('rom');
+    expect([f.kind, f.sameAmigaAs, f.linkPrefer, f.sendVersion]).toEqual(['combo', null, 'auto', floV + 1]);
+    expect([r.sameAmigaAs, r.linkPrefer, r.sendVersion]).toEqual([null, 'auto', romV + 1]);
+    // LOW 9a: the floppy release it was asked to run is not the combo line's
+    expect([f.desiredFirmwareVersion, f.desiredFirmwareSetAt]).toEqual([null, null]);
+    expect((await L.standbyOf(getDb(), 'rom', NOW)).standby).toBe(false);
+    expect((await listSendTargets(getDb(), 'org-a', NOW)).map((t) => t.id).sort()).toEqual(['flo', 'flo2', 'rom']);
+    // the next combo report moves nothing more
+    await recordStatus('flo', { mountedSha256: null, firmwareVersion: '1.26.0+gcombo', kind: 'combo' });
+    expect([(await row('flo')).sendVersion, (await row('rom')).sendVersion]).toEqual([floV + 1, romV + 1]);
+    // and it can't be linked again while combo
+    expect(await L.linkBoards(getDb(), 'org-a', 'rom', 'flo', 'auto')).toBe(false);
   });
 });

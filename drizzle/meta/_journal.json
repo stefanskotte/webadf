@@ -477,6 +477,41 @@
       "when": 1796162291558,
       "tag": "0067_quick_boot",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796208633191,
+      "tag": "0068_combo_board",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796217668623,
+      "tag": "0069_rom_net",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1796221793853,
+      "tag": "0070_rom_upload_parts",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796222171141,
+      "tag": "0071_combo_board_lines",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796222632531,
+      "tag": "0072_floppy_power",
+      "breakpoints": true
     }
   ]
 }

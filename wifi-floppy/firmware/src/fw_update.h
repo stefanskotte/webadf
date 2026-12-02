@@ -43,6 +43,14 @@ void fwu_fail(fwu_t *u, const char *why);
 void fwu_refuse(fwu_t *u, const char *why);
 void fwu_on_instruction(fwu_t *u, const fw_offer_t *offer_or_null, fw_verdict_t verdict);
 bool fwu_step(fwu_t *u, const fwu_ops_t *ops, fw_state_t *st, bool idle, uint32_t now_ms);
+// The stage holds update data, or is about to be filled with it (DOWNLOADING), or the board is past the point of no
+// return (APPLYING, REBOOTING): nobody else may use it now. IDLE and FAILED hold nothing; nor does QUEUED (an offer
+// taken, its download not begun, perhaps waiting out a retry's backoff): a lender of the stage that keeps the updater
+// from stepping while it is lent (the combined board's ROM jobs, main.c combo_image) may lend it then, and the download
+// follows once it is given back (review 2026-12-02 round 2 item 4b).
+static inline bool fwu_stage_in_use(fwu_phase_t p) {
+    return p == FWU_DOWNLOADING || p == FWU_STAGED || p == FWU_APPLYING || p == FWU_REBOOTING;
+}
 const char *fwu_state_text(const fwu_t *u);   // NULL when there is nothing to report
 const char *fwu_error_text(const fwu_t *u);   // NULL unless FAILED
 

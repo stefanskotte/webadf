@@ -11,7 +11,7 @@ DEPS := $(SRC)/rom_report.h $(SRC)/adapter_link.h
 # test_jobs: the job runner against a fake link (the test defines link_*), with the floppy's sha256 and JSON
 # scanner and the adapter's crc32 and menu_config.c (the boot menu's one blob encoder, without its flash) compiled in
 # place, as the firmware does.
-JOBS := $(SRC)/rom_jobs.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
+JOBS := $(SRC)/rom_jobs.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c $(FLOPPY)/json_scan.c
 
 test: $(TESTS) xip-check
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
@@ -64,7 +64,7 @@ test_fw: test_fw.c $(FWSRC) $(SRC)/rom_fw.h mono.o mono-ed25519.o
 
 # test_adapter_update: the adapters' own firmware update against a fake adapter (the test's), with the link frames, the
 # version parse, the report (its adapterFwState) and the floppy's sha256 (the fake adapter's FW_END check).
-AU := $(SRC)/adapter_update.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(FLOPPY)/sha256.c
+AU := $(SRC)/adapter_update.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(FLOPPY)/sha256.c
 test_adapter_update: test_adapter_update.c $(AU) $(SRC)/adapter_update.h $(DEPS) $(SRC)/link_frames.h
 	$(CC) $(CFLAGS) -o $@ $< $(AU)
 
@@ -77,6 +77,25 @@ test_xfer: test_xfer.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_xfer_ops.h $(SRC)/rom_cl
 # test_xfer_prefetch: the floppy's engine with this board's HTTPS half end to end (the prefetch on the main board's path).
 test_xfer_prefetch: test_xfer_prefetch.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
 	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -o $@ $< $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c
+
+# test_host: rom_host.c's runs as the poll loops drive them, with the job runner, the adapter update, the report and
+# the frames compiled in place; the link, the network, rom_xfer and the log stood in (test_host.c), pico/time.h's sleeps
+# on the test's clock (include_host).
+HOST := $(SRC)/rom_host.c $(SRC)/rom_jobs.c $(SRC)/adapter_update.c $(SRC)/link_retry.c $(SRC)/link_frames.c \
+        $(SRC)/fw_version.c $(SRC)/rom_report.c $(ADAPTER)/crc32.c $(ADAPTER)/menu_config.c $(FLOPPY)/sha256.c \
+        $(FLOPPY)/json_scan.c
+test_host: test_host.c $(HOST) $(SRC)/rom_host.h $(SRC)/rom_jobs.h $(SRC)/adapter_update.h $(DEPS) include_host/pico/time.h
+	$(CC) $(CFLAGS) -Iinclude_host -o $@ $< $(HOST)
+
+# test_link_x: adapter_link.c's non-blocking exchange compiled in place on the SDK's stand-ins (include_link) against a
+# fake adapter that keeps the adapter's link rules (a deferred NET POLL, a slow command, an answer answered late).
+LINKX := $(SRC)/adapter_link.c $(SRC)/link_clock.c $(SRC)/link_retry.c $(SRC)/link_frames.c $(ADAPTER)/crc32.c
+test_link_x: test_link_x.c $(LINKX) $(SRC)/adapter_link.h include_link/sdk_fake.h
+	$(CC) $(CFLAGS) -Iinclude_link -o $@ $< $(LINKX)
+
+# test_net_setting: net_setting.c's device half (the record in flash, net_setting_service) on a flash in memory.
+test_net_setting: test_net_setting.c $(SRC)/net_setting.c $(SRC)/net_setting.h include_ns/ns_fake.h include_ns/ns_window.h include_ns/hardware/sync.h
+	$(CC) $(CFLAGS) -Iinclude_ns "-DNET_SETTING_TEST_WINDOW=ns_window" "-DNET_SETTING_TEST_TORN=ns_torn" -include include_ns/ns_window.h -o $@ $< $(SRC)/net_setting.c
 
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
@@ -95,3 +114,9 @@ RN := ../../romnet
 RXC := ../../../../tools/receive/core
 test_stream_e2e: test_stream_e2e.c $(SRC)/rom_stream.c $(SRC)/rom_stream.h $(RN)/rn_stream.c $(RN)/rn_stream.h $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(DEPS) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c
 	$(CC) $(CFLAGS) -I$(FLOPPY_TEST) -I$(RN) -I$(RXC) -I$(RXC)/../test -Wno-unused-function -Wno-deprecated-declarations -o $@ $< $(SRC)/rom_stream.c $(RN)/rn_stream.c $(SRC)/rom_xfer_ops.c $(SRC)/rom_client.c $(COMMON) $(FLOPPY)/amiga_send.c $(FLOPPY)/amiga_rxring.c $(FLOPPY)/amiga_req.c $(FLOPPY)/http.c $(FLOPPY)/json_scan.c $(FLOPPY_TEST)/transport_fake.c $(RXC)/rx_proto.c $(RXC)/rx_crc.c $(RXC)/rx_names.c
+
+# test_swd: the adapter rescue over SWD -- the wire against a clock-level fake SWD target, the RP2350 layer and the
+# install against a model of the chip (its debug registers, boot ROM table and flash functions), the automatic gate.
+SWD := $(SRC)/swd_wire.c $(SRC)/swd_rp2350.c $(SRC)/adapter_rescue.c
+test_swd: test_swd.c $(SWD) $(SRC)/swd_wire.h $(SRC)/swd_rp2350.h $(SRC)/adapter_rescue.h
+	$(CC) $(CFLAGS) -o $@ $< $(SWD)

@@ -1,5 +1,6 @@
 // The webadf client for the `rom` device kind: see rom_client.h.
 #include "rom_client.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,13 +23,13 @@ typedef struct {
     bool answered;      // a byte of the response has been read (rc_answer_started)
 } body_t;
 
-static body_t s_body;
+static ROM_PSRAM_COMBO("rcbody") body_t s_body;   // (ROM_PSRAM_COMBO, not zeroed there: rc_init and every exchange clear it)
 // A header the request in progress wants to see (rc_get_rom_ref: X-Rom-Sha256), installed on every attempt.
 static void (*s_on_header)(void *ctx, const char *name, const char *val, int vlen);
 static void *s_on_header_ctx;
-static char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body
+static ROM_PSRAM_COMBO("rcreq") char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body (ROM_PSRAM_COMBO: built before each use)
 static bool s_no_retry;   // the request in progress is not sent again on a fresh connection (the server acts on it)
-static http_resp_t s_resp;
+static ROM_PSRAM_COMBO("rcresp") http_resp_t s_resp;   // (http_resp_init before each exchange)
 
 static void body_sink(void *ctx, const uint8_t *b, int n) {
     body_t *o = ctx;
@@ -44,6 +45,9 @@ void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, c
     c->host = host;
     c->port = port;
     c->host_header = host_header;
+    s_body.len = 0;   // (s_body is in PSRAM, not zeroed: nothing answered yet, rc_answer_started)
+    s_body.truncated = s_body.interrupted = s_body.answered = false;
+    s_body.buf[0] = 0;
 }
 
 // Writes all n bytes: a TLS write may take fewer than asked (one record at a time, transport_tls.c).
@@ -76,7 +80,7 @@ static bool exchange_to(rom_client_t *c, int req_len, const uint8_t *body, uint3
         if (t->connect(t, c->host, c->port) < 0) return false;
         bool reused = t->reused && t->reused(t);
         bool ok = write_all(t, (const uint8_t *)s_req, (uint32_t)req_len) && (!body || write_all(t, body, body_len));
-        static uint8_t chunk[512];
+        static ROM_PSRAM_COMBO("rcchunk") uint8_t chunk[512];
         while (ok && !s_resp.body_complete) {
             int n = t->read(t, chunk, sizeof chunk, timeout_ms);
             if (n <= 0) { ok = false; s_body.interrupted = n == TRANSPORT_INTERRUPTED; break; }
@@ -143,22 +147,12 @@ static rc_result_t common_status(int status, const char *body) {
     return RC_RETRY;
 }
 
-rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
-                    const rom_poll_xfer_t *x, rc_job_t *job) {
-    char path[ROM_POLL_PATH_MAX];
+void rc_take_job(char *body, rc_job_t *job) {
     memset(job, 0, sizeof *job);
-    if (rom_poll_path(path, sizeof path, since, rom_ack, boot, x) < 0) return RC_RETRY;
-    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
-    if (n < 0) return RC_RETRY;
-    if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;
-    if (s_resp.status == 204) return RC_IDLE;
-    if (s_resp.status != 200) return common_status(s_resp.status, s_body.buf);
-    if (s_body.truncated) { wf_logf(WF_WARN, "poll: body over %d bytes: refused", BODY_MAX); return RC_RETRY; }
-    // The job first, blanked out of the body, so the flat lookups below can't see keys inside its args.
-    static char obj[BODY_MAX + 1];
-    if (json_has(s_body.buf, "romJob") && !json_is_null(s_body.buf, "romJob")) {
+    static ROM_PSRAM_COMBO("rcjob") char obj[BODY_MAX + 1];   // (ROM_PSRAM_COMBO, not zeroed there: read only where json_object filled it)
+    if (json_has(body, "romJob") && !json_is_null(body, "romJob")) {
         uint32_t seq;
-        if (!json_object(s_body.buf, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||
+        if (!json_object(body, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||
             seq == 0 || seq > 0x7fffffffu) {
             wf_logf(WF_WARN, "poll: a romJob without a seq (or too big to read): not run");
             memset(job, 0, sizeof *job);
@@ -178,6 +172,27 @@ rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t
             job->seq = (int)seq;
         }
     }
+}
+
+rc_result_t rc_poll(rom_client_t *c, const char *token, uint32_t since, uint32_t rom_ack, uint32_t boot,
+                    const rom_poll_xfer_t *x, rc_job_t *job) {
+    char path[ROM_POLL_PATH_MAX];
+    memset(job, 0, sizeof *job);
+    int plen = rom_poll_path(path, sizeof path, since, rom_ack, boot, x);
+    if (plen < 0) return RC_RETRY;
+    // &romNetAck=4294967295 (21) after the worst path (150): 171, inside ROM_POLL_PATH_MAX.
+    if (c->net_param) {
+        int k = snprintf(path + plen, sizeof path - (size_t)plen, "&romNetAck=%lu", (unsigned long)c->net_ack);
+        if (k < 0 || k >= (int)sizeof path - plen) return RC_RETRY;
+    }
+    int n = http_build_request(s_req, sizeof s_req, "GET", path, c->host_header, token, NULL);
+    if (n < 0) return RC_RETRY;
+    if (!exchange(c, n, POLL_TIMEOUT_MS)) return s_body.interrupted ? RC_INTERRUPTED : RC_RETRY;
+    if (s_resp.status == 204) return RC_IDLE;
+    if (s_resp.status != 200) return common_status(s_resp.status, s_body.buf);
+    if (s_body.truncated) { wf_logf(WF_WARN, "poll: body over %d bytes: refused", BODY_MAX); return RC_RETRY; }
+    // The job first, blanked out of the body, so the flat lookups below can't see keys inside its args.
+    rc_take_job(s_body.buf, job);
     if (c->on_body) c->on_body(c->on_body_ctx, s_body.buf);   // the update offer out, before the flat lookups
     if (!json_u32(s_body.buf, "version", &c->version)) return RC_RETRY;
     return RC_OK;
@@ -310,6 +325,28 @@ rc_result_t rc_get_rom_ref(rom_client_t *c, const char *token, uint32_t crc, uin
     return r;
 }
 
+rc_result_t rc_get_rom_part(rom_client_t *c, const char *token, const char *sha256, uint32_t crc, uint32_t size,
+                            uint32_t offset, uint32_t length, uint8_t *buf, uint32_t cap, uint32_t *got,
+                            char sha_out[65]) {
+    char path[160], label[40];
+    if (sha256) {
+        snprintf(path, sizeof path, "/api/device/rom/%s?offset=%lu&length=%lu", sha256, (unsigned long)offset,
+                 (unsigned long)length);
+        snprintf(label, sizeof label, "%.12s@%lu", sha256, (unsigned long)offset);
+        return get_wrom(c, token, path, label, buf, cap, got);
+    }
+    snprintf(path, sizeof path, "/api/device/rom/by-ref/%08lx-%lu?offset=%lu&length=%lu", (unsigned long)crc,
+             (unsigned long)size, (unsigned long)offset, (unsigned long)length);
+    snprintf(label, sizeof label, "%08lx-%lu@%lu", (unsigned long)crc, (unsigned long)size, (unsigned long)offset);
+    sha_out[0] = 0;
+    s_on_header = sha_header;
+    s_on_header_ctx = sha_out;
+    rc_result_t r = get_wrom(c, token, path, label, buf, cap, got);
+    s_on_header = NULL;
+    s_on_header_ctx = NULL;
+    return r;
+}
+
 rc_result_t rc_get_library(rom_client_t *c, const char *token, uint32_t offset, uint32_t limit, const char **body) {
     char path[96];
     *body = NULL;
@@ -337,6 +374,21 @@ rc_result_t rc_put_rom(rom_client_t *c, const char *token, const uint8_t *wrom, 
         return RC_RETRY;
     if (s_resp.status / 100 == 2) return RC_OK;
     wf_logf(WF_WARN, "rom-upload: HTTP %d %.80s", s_resp.status, s_body.buf);
+    return common_status(s_resp.status, s_body.buf);
+}
+
+rc_result_t rc_put_rom_part(rom_client_t *c, const char *token, const uint8_t *part, uint32_t off, uint32_t len,
+                            uint32_t total, const char *sha_hex) {
+    if (len == 0 || len > RC_ROM_PART_MAX || off + len > total || strlen(sha_hex) != 64) return RC_RETRY;
+    char path[160];
+    snprintf(path, sizeof path, "/api/device/rom-upload?offset=%lu&total=%lu&sha256=%s", (unsigned long)off,
+             (unsigned long)total, sha_hex);
+    int n = http_build_head(s_req, sizeof s_req, "POST", path, c->host_header, token, "application/octet-stream", (int)len);
+    if (n < 0 || !exchange_to(c, n, part, len, READ_TIMEOUT_MS, NULL, NULL, NULL) || !s_resp.body_complete)
+        return RC_RETRY;
+    if (s_resp.status / 100 == 2) return RC_OK;
+    wf_logf(WF_WARN, "rom-upload part %lu+%lu: HTTP %d %.80s", (unsigned long)off, (unsigned long)len, s_resp.status,
+            s_body.buf);
     return common_status(s_resp.status, s_body.buf);
 }
 

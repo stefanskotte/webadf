@@ -5,6 +5,8 @@
 //
 // Pure decisions here (tested); scripts/firmware-release.ts does the I/O.
 
+import { productLabel, releaseTagPrefix, type ComboProduct } from '@/lib/firmware-product';
+
 export interface GithubReleaseInput {
   version: string;        // the full build string, e.g. 1.8.1+g1f343d5
   semver: string;         // 1.8.1
@@ -22,6 +24,12 @@ export type GithubReleasePlan =
       publish: true; tag: string; title: string; body: string; manifest: Record<string, unknown>;
       /** The release asset name of the single drag-and-drop first-install UF2. */
       installAsset: string;
+      /**
+       * Whether GitHub may make it the repo's "Latest" release (gh's default, by date and version). Never a combined
+       * board's (review 2026-12-02 LOW 9d): the repo's latest is what a WiFiFloppy owner downloads, and a combo image
+       * there would take the place of the floppy's. The publish script passes --latest=false then.
+       */
+      latest: boolean;
     };
 
 /**
@@ -31,8 +39,9 @@ export type GithubReleasePlan =
  * It is a USB-only file -- never the OTA image (refuseRegistryArtifact).
  */
 export const INSTALL_UF2_BUILD_NAME = 'wifi-floppy-install.uf2';
-export function installAssetName(semver: string): string {
-  return `wifi-floppy-install-${semver}.uf2`;
+export function installAssetName(semver: string, product: 'floppy' | ComboProduct = 'floppy'): string {
+  return product === 'combo' ? `wifi-floppy-rom-install-${semver}.uf2`
+    : product === 'combo-revd' ? `wifi-floppy-rom-revd-install-${semver}.uf2` : `wifi-floppy-install-${semver}.uf2`;
 }
 
 /** A TEST build is bench-only and never a public download. */
@@ -40,11 +49,17 @@ export function isTestBuild(notes: string | null): boolean {
   return notes !== null && /^TEST build/.test(notes);
 }
 
-export function githubReleasePlan(r: GithubReleaseInput): GithubReleasePlan {
+/**
+ * `product`: the WiFiFloppy's line (fw-<semver>) or the combined board's (combo-<semver>: the same firmware built with
+ * the ROM host, spec 2026-12-02 §6). Both release the same file names (wifi_floppy.bin and its UF2s); the tag, the title
+ * and the install asset's name tell them apart. The body's first line is the same shape for both, so a self-hoster's
+ * import (firmware-import.ts) reads either.
+ */
+export function githubReleasePlan(r: GithubReleaseInput, product: 'floppy' | ComboProduct = 'floppy'): GithubReleasePlan {
   if (isTestBuild(r.notes)) return { publish: false, reason: 'TEST build: never published to GitHub' };
   if (!/^\d+\.\d+\.\d+$/.test(r.semver)) return { publish: false, reason: `not a release semver: ${r.semver}` };
-  const tag = `fw-${r.semver}`;
-  const installAsset = installAssetName(r.semver);
+  const tag = `${releaseTagPrefix(product)}${r.semver}`;
+  const installAsset = installAssetName(r.semver, product);
   const body = [
     `wifi-floppy firmware ${r.version} (sequence ${r.sequence}).`,
     '',
@@ -62,9 +77,10 @@ export function githubReleasePlan(r: GithubReleaseInput): GithubReleasePlan {
   return {
     publish: true,
     tag,
-    title: `Firmware ${r.semver}`,
+    title: product !== 'floppy' ? `${productLabel(product)} firmware ${r.semver}` : `Firmware ${r.semver}`,
     body,
     installAsset,
+    latest: product === 'floppy',
     manifest: {
       version: r.version,
       semver: r.semver,

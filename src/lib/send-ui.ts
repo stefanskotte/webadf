@@ -1,5 +1,6 @@
 import type { TransferStatus } from '@/lib/transfers';
 import { SEND_FILE_MAX, SEND_QUEUE_MAX_BYTES, SEND_QUEUE_MAX_FILES } from '@/lib/send-limits';
+import type { DeviceKind } from '@/lib/device-kind';
 
 // Every word the web app says about sending to the Amiga (spec 2026-10-16 §4; plan 2026-10-17). Pure and
 // client-safe: the type import above is erased, so nothing server-side reaches the bundle.
@@ -18,8 +19,9 @@ export type SendTarget = {
   firmwareVersion: string | null; rxProto: number | null; browseOn: boolean;
   /** Transfer 2.5's writing switch (NET: volumes phase 2, writeBlock). */
   writeOn: boolean;
-  /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet): the floppy's firmware minimums are the floppy's (floppyFwAtLeast). */
-  kind: 'floppy' | 'rom';
+  /** 'floppy' | 'rom' (a wifirom main board serving Transfer over romnet) | 'combo' (both, device-kind.ts): the floppy's
+   *  firmware minimums are the floppy line's (floppyFwAtLeast). */
+  kind: DeviceKind;
   /** One Amiga, two boards (amiga-link.ts): "<the other board> standing by" when this board serves a linked pair, else null. */
   linkNote?: string | null;
 };
@@ -112,9 +114,25 @@ export function receiverRunning(t: Pick<SendTarget, 'rx' | 'rxAt'>, sending: boo
   return t.rx === 'c' && (sending || (t.rxAt !== null && now - t.rxAt <= RX_FRESH_MS));
 }
 
+/** A combined board's romnet reported Transfer lately (within RX_FRESH_MS): an old report is no proof it still does. */
+const romnetFresh = (rxAt: number | null, now: number): boolean => rxAt !== null && now - rxAt <= RX_FRESH_MS;
+
+/**
+ * Whether a board reaches its Amiga's network for Transfer. A wifirom main board always does (romnet is its one way to
+ * the Amiga). A floppy does when its DF1 is in Network mode (PaulaNET). A combined board does either way: DF1 in Network
+ * mode, OR romnet has reported Transfer's state lately (rxAt within RX_FRESH_MS, the wifirom board's own signal) --
+ * romnet serves Transfer whatever DF1 is (spec 2026-12-02 §5, Ruling 6).
+ */
+export function onTheNetwork(kind: DeviceKind, secondDrive: string | null, rxAt: number | null, now: number): boolean {
+  if (kind === 'rom') return true;
+  if (secondDrive === 'net') return true;
+  return kind === 'combo' && romnetFresh(rxAt, now);
+}
+
 export function receiverLine(t: SendTarget, q: { waiting: number; sending: boolean }, now: number): { ok: boolean; text: string } {
   if (!t.online) return { ok: false, text: 'The board is offline. Files wait until it is back.' };
-  if (!t.network) return { ok: false, text: 'The board is not in Network mode. Files wait until it is.' };
+  // A combined board whose romnet reports Transfer (lately) is on the network whatever DF1 is (Ruling 6).
+  if (!t.network && !(t.kind === 'combo' && romnetFresh(t.rxAt, now))) return { ok: false, text: 'The board is not in Network mode. Files wait until it is.' };
   if (receiverRunning(t, q.sending, now)) return { ok: true, text: 'Transfer is running on the Amiga' };
   if (t.rx === null || t.rx === '-') return { ok: false, text: 'The board has not seen the Amiga on the network yet' };
   if (q.waiting > 0) return { ok: false, text: 'Start Transfer on the Amiga' };

@@ -155,6 +155,7 @@ int main(void) {
     stdio_init_all();
     wf_log_init();
     fw_rom_boot_init();
+    link_set_board(&LINK_BOARD_MAINBOARD);
     link_init();
     flash_safe_execute_core_init();
     net_fw_boot();

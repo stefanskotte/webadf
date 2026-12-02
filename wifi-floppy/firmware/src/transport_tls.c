@@ -169,6 +169,16 @@ void tls_set_noverify(bool on) { s_noverify = on; }
 // as any connect failure does and is made again later. The poll's read already gives way (its interrupt).
 static bool (*s_yield)(void);
 void tls_set_yield(bool (*fn)(void)) { s_yield = fn; }
+#if WF_ROM_HOST
+// The combined board (WiFiFloppy + ROM host): romnet's link pump, run every millisecond a read or a write waits, so
+// the Amiga's datagrams keep moving while the one network core waits on the server (rom_combo.c). Never holds the
+// network lock when called (as the interrupted hook).
+static void (*s_idle)(void);
+void tls_set_idle(void (*fn)(void)) { s_idle = fn; }
+#define TLS_IDLE() do { if (s_idle) s_idle(); } while (0)
+#else
+#define TLS_IDLE() do { } while (0)
+#endif
 // After a request gave way, the next ones do not for TLS_YIELD_QUIET_MS (review of 7f3de257): should the event not
 // be handled at once, a request per pass would otherwise give way on its first wait -- a new pcb, a SYN and a close
 // each time, a hot spin.
@@ -628,6 +638,7 @@ static int tls_write(struct transport *t, const uint8_t *b, int n) {
         net_radio_unlock();
         if (absolute_time_diff_us(get_absolute_time(), deadline) <= 0)
             return tls_fail(TLS_ERR_WRITE_TIMEOUT, "no send room, write timed out", (int)WRITE_TIMEOUT_MS);
+        TLS_IDLE();
         sleep_ms(1);
         wait_ms++;
     }
@@ -731,6 +742,7 @@ static int tls_read(struct transport *t, uint8_t *b, int cap, int timeout_ms) {
             }
             return TLS_ERR_READ_TIMEOUT;
         }
+        TLS_IDLE();
         sleep_ms(1);
     }
 

@@ -669,3 +669,78 @@ int display_pump(display_t *d, int budget) {
     }
     return 0;
 }
+
+#if WF_ROM_HOST || WFMF_HOST_TEST
+// ---------------------------------------------------------------- the ROM page (display.h)
+
+static const char *rom_link_word(uint8_t l) {
+    switch (l) {
+        case DISP_LINK_FAST:     return "fast";
+        case DISP_LINK_SLOW:     return "slow";
+        case DISP_LINK_FALLBACK: return "slow*";   // fell back from the fast clock for good (link_clock.h)
+        default:                 return "down";
+    }
+}
+static const char *rom_net_word(uint8_t n) { return n == DISP_RN_UP ? "up" : n == DISP_RN_ON ? "on" : "off"; }
+
+// "A 3.1 (40.068)", "B off", ...: an adapter's row, both values of its state shown (never a blank row for a port).
+static void rom_port_line(const disp_rom_t *r, int i, char out[32]) {
+    const char port = (char)('A' + i);
+    switch (r->state[i]) {
+        case DISP_ROM_OK:
+            snprintf(out, 32, "%c %s", port, r->serving[i][0] ? r->serving[i] : "ok, nothing served");
+            break;
+        case DISP_ROM_ERROR:      snprintf(out, 32, "%c no answer", port); break;
+        case DISP_ROM_ABSENT:     snprintf(out, 32, "%c missing", port); break;
+        case DISP_ROM_NOT_FITTED: snprintf(out, 32, "%c not fitted", port); break;
+        default:                  snprintf(out, 32, "%c off", port); break;
+    }
+}
+
+void display_render_rom(const disp_rom_t *r, panel_t p, int tick, uint8_t fb[DISP_FB_MAX]) {
+    memset(fb, 0, DISP_FB_MAX);
+    g_rows = panel_height(p);
+    g_scale = 1;
+    const int two = r->ports >= 2;
+    char line[32], def[32];
+    snprintf(def, sizeof def, "Def %s", r->def[0] ? r->def : "-");
+    if (p == PANEL_128x64) {
+        // "ROM" at 2x, the link and romnet beside it, then a row each: A, B, the default, its name in full.
+        g_scale = 2;
+        draw_text(fb, 0, 0, "ROM", 64);
+        g_scale = 1;
+        snprintf(line, sizeof line, "link %s", rom_link_word(r->link));
+        draw_text(fb, 40, 0, line, 118);
+        snprintf(line, sizeof line, "net %s", rom_net_word(r->net));
+        draw_text(fb, 40, 8, line, 118);
+        int y = 20;
+        for (int i = 0; i < (two ? 2 : 1); i++, y += LINE_H) { rom_port_line(r, i, line); draw_text(fb, 0, y, line, DISP_W); }
+        if (!two) y += LINE_H;   // (one port: the default keeps its place)
+        draw_text(fb, 0, y + 4, "Boot menu default", DISP_W);
+        draw_text(fb, 0, y + 4 + LINE_H, r->def[0] ? r->def : "none", DISP_W);
+    } else {
+        // 128x32: four rows. "ROM fast net up", A, B (two ports) and the default.
+        snprintf(line, sizeof line, "ROM %s net %s", rom_link_word(r->link), rom_net_word(r->net));
+        draw_text(fb, 0, 0, line, 118);
+        rom_port_line(r, 0, line);
+        draw_text(fb, 0, LINE_H, line, DISP_W);
+        if (two) {
+            rom_port_line(r, 1, line);
+            draw_text(fb, 0, 2 * LINE_H, line, DISP_W);
+            draw_text(fb, 0, 3 * LINE_H, def, DISP_W);
+        } else {
+            draw_text(fb, 0, 2 * LINE_H, def, DISP_W);
+        }
+    }
+    draw_lemming(fb, 120, 0, tick);   // core0's loop still turning, on this page too
+}
+
+void display_set_rom(display_t *d, const disp_rom_t *r, int tick) { display_render_rom(r, d->panel, tick, d->fb); }
+
+bool display_rom_page_now(uint8_t pages, disp_status_t st, uint32_t ms) {
+    if (!display_state_is_running(st)) return false;
+    if (pages == DISP_PAGES_ROM) return true;
+    if (pages != DISP_PAGES_BOTH) return false;
+    return ms % (DISP_PAGE_FLOPPY_MS + DISP_PAGE_ROM_MS) >= DISP_PAGE_FLOPPY_MS;
+}
+#endif

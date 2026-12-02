@@ -197,12 +197,19 @@ void sntp_time_apply(uint32_t unix_sec);
 // input hook sees every IPv4 datagram first, and the board's own DNS client keeps its source ports out of the NAT's
 // outside range (0x6000-0x7FFF; lwIP's own TCP/UDP ports are 0xC000-0xFFFF), so an answer meant for the board can
 // never match a mapping of the Amiga's.
-#if WF_ROMNET_NAT
+// The combined board (WiFiFloppy + ROM, WF_ROM_HOST: both on) takes one hook file with both sets of hooks
+// (combo_lwip_hooks.h); PaulaNET's port ranges below then hold for romnet too: lwIP's TCP/UDP ports and DNS's source ports
+// are 0x8000-0xBFFF, clear of the NAT's outside range (0x6000-0x7FFF), as DNS_PORT_ALLOWED below requires.
+#if WF_ROMNET_NAT && !WF_PNET_L2
 #define LWIP_HOOK_FILENAME "romnet_lwip_hooks.h"
 #define DNS_PORT_ALLOWED(port) ((port) >= 1024u && ((port) < 0x6000u || (port) > 0x7FFFu))
 #endif
 #if WF_PNET_L2
+#if WF_ROMNET_NAT
+#define LWIP_HOOK_FILENAME "combo_lwip_hooks.h"
+#else
 #define LWIP_HOOK_FILENAME "pnet_lwip_hooks.h"
+#endif
 // Shared-IP mode (pnet_shared.h, ruling 2026-11-15): lwIP and the Amiga's AmiTCP_NG may use ONE address, so their
 // outgoing tuples must never collide. AmiTCP_NG picks ephemeral ports in 49152-65535 (IPPORT_ANONMIN, random) --
 // lwIP's own default range -- so lwIP's move to 0x8000-0xBFFF (32768-49151). These three are each #ifndef-guarded

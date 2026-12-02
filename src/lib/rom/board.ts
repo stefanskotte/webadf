@@ -18,6 +18,21 @@ export async function recordRomState(deviceId: string, state: RomState, now: Dat
   const db = getDb();
   await db.update(devices).set({ romState: state, romStateAt: now }).where(eq(devices.id, deviceId));
 
+  // A sent job the board waits on (jobWait: its image buffer held for now) is marked waiting -- not started, so a Boot
+  // once may go again to the board once it has rebooted (jobs.ts nextRomJob) -- until the board says it takes it
+  // (jobGo, which it does before starting it: rom_host.c s_mem_go). Nothing else takes the mark back: a report from a
+  // rebooted board knows nothing of the wait (review 2026-12-02 round 2 item 4a).
+  if (state.jobWait) {
+    await db.update(romJobs)
+      .set({ result: sql`coalesce(${romJobs.result}, '{}'::jsonb) || '{"waiting":true}'::jsonb` })
+      .where(and(eq(romJobs.deviceId, deviceId), eq(romJobs.seq, state.jobWait.seq), eq(romJobs.state, 'sent')));
+  }
+  if (state.jobGo) {
+    await db.update(romJobs)
+      .set({ result: sql`${romJobs.result} - 'waiting'` })
+      .where(and(eq(romJobs.deviceId, deviceId), eq(romJobs.seq, state.jobGo.seq), eq(romJobs.state, 'sent')));
+  }
+
   const j = state.job;
   if (!j) return { addDone: false };
   // Only a job still waiting on the board; an expired or already settled one stays as it is. One older than the expiry

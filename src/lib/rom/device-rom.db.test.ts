@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client } from 'pg';
 
 const base = process.env.TEST_DATABASE_URL!;
@@ -7,6 +7,14 @@ const url = new URL(base); url.pathname = `/${DB}`; process.env.DATABASE_URL = u
 process.env.STORAGE_DIR ??= (await import('node:fs')).mkdtempSync('/tmp/webadf-rom-dev-');
 process.env.BLOB_READ_WRITE_TOKEN = '';
 async function admin(stmt: string) { const c = new Client({ connectionString: base }); await c.connect(); try { await c.query(stmt); } finally { await c.end(); } }
+
+// The staged-bytes cap lowered so a test reaches it with two half-sent containers (the real one fits two whole ones).
+const realStagedMax = vi.hoisted(() => ({ v: 0 }));
+vi.mock('@/lib/rom/upload-sessions', async (importOriginal) => {
+  const m = await importOriginal<typeof import('@/lib/rom/upload-sessions')>();
+  realStagedMax.v = m.ROM_UPLOAD_STAGED_MAX;
+  return { ...m, ROM_UPLOAD_STAGED_MAX: 600_000 };
+});
 
 const { getDb, closeDb } = await import('@/db');
 const { migrate } = await import('drizzle-orm/node-postgres/migrator');
@@ -34,6 +42,13 @@ const up = (tok: string, body: Uint8Array) => POST(new Request('http://x/api/dev
   method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: body as unknown as BodyInit }));
 
 const boardState = (bus: 16 | 32) => ({ bus, adapters: ['ok'], free: 600000, running: 0, default: 0, images: [], jobAck: 0, job: null }) as never;
+// with a query (?offset=&length=: a slice)
+const getQ = (tok: string | null, s: string, q: string) => GET(
+  new Request(`http://x/api/device/rom/${s}${q}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ sha256: s }) });
+const getRefQ = (tok: string | null, ref: string, q: string) => GET_REF(
+  new Request(`http://x/api/device/rom/by-ref/${ref}${q}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
+  { params: Promise.resolve({ ref }) });
 const getRef = (tok: string | null, ref: string) => GET_REF(
   new Request(`http://x/api/device/rom/by-ref/${ref}`, { headers: tok ? { authorization: `Bearer ${tok}` } : {} }),
   { params: Promise.resolve({ ref }) });
@@ -78,6 +93,23 @@ describe('GET /api/device/rom/[sha256]', () => {
     expect(r.headers.get('content-length')).toBe(String(body.length));
     expect(body.length).toBe(16 + rom.length);
     expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('serves it in slices (?offset=&length=, the board taking it in pieces): together the whole body', async () => {
+    const whole = new Uint8Array(await (await get('t-r16', s)).arrayBuffer());
+    const got = new Uint8Array(whole.length);
+    for (let o = 0; o < whole.length; o += 32768) {
+      const r = await getQ('t-r16', s, `?offset=${o}&length=32768`);
+      expect(r.status).toBe(200);
+      const b = new Uint8Array(await r.arrayBuffer());
+      expect(r.headers.get('content-length')).toBe(String(b.length));
+      expect(b.length).toBe(Math.min(32768, whole.length - o));
+      got.set(b, o);
+    }
+    expect(got).toEqual(whole);
+    expect((await getQ('t-r16', s, `?offset=${whole.length}&length=10`)).status).toBe(400);   // past the end
+    expect((await getQ('t-r16', s, '?offset=0')).status).toBe(400);                         // one without the other
+    expect((await getQ('t-r16', s, '?offset=0&length=0')).status).toBe(400);
+    expect((await getQ('t-b2', s, '?offset=0&length=10')).status).toBe(404);                  // not its org's: as whole
   });
   it('401 without a token, 400 on a bad digest', async () => {
     expect((await get(null, s)).status).toBe(401);
@@ -202,6 +234,163 @@ describe('POST /api/device/rom-upload', () => {
   });
 });
 
+describe('POST /api/device/rom-upload in parts (?offset=&total=&sha256=)', () => {
+  const part = (tok: string, w: Uint8Array, off: number, len: number, shaHex = sha(w), total = w.length) =>
+    POST(new Request(`http://x/api/device/rom-upload?offset=${off}&total=${total}&sha256=${shaHex}`, {
+      method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: w.slice(off, off + len) as unknown as BodyInit }));
+  const sendAll = async (tok: string, w: Uint8Array, size = 32768) => {
+    let last: Response | undefined;
+    for (let o = 0; o < w.length; o += size) last = await part(tok, w, o, Math.min(size, w.length - o));
+    return last!;
+  };
+  it('stages the parts and commits at the last one: the same ROM as a whole upload, its fetch job told', async () => {
+    const r = makeTestRom({ ver: 40, rev: 63, size: 524288 });
+    const w = encodeWrom(r);
+    await getDb().insert(romJobs).values({ id: 'jp', orgId: 'd1', deviceId: 'b1', seq: 30, kind: 'fetch', args: {}, state: 'sent' });
+    for (let o = 0; o + 32768 < w.length; o += 32768) {
+      const res = await part('t-b1', w, o, 32768);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, offset: o, length: 32768 });
+    }
+    const lastOff = Math.floor((w.length - 1) / 32768) * 32768;
+    const fin = await part('t-b1', w, lastOff, w.length - lastOff);
+    expect(fin.status).toBe(200);
+    const fj = await fin.json();
+    expect(fj.existed).toBe(false);
+    expect((await listRoms('d1')).find((x) => x.id === fj.romId)?.sha256).toBe(sha(r));
+    const [j] = await getDb().select().from(romJobs).where(eq(romJobs.id, 'jp'));
+    expect(j.result).toEqual({ romId: fj.romId });
+    // the last part again (its answer lost): the same answer, nothing registered twice; a middle part again: committed
+    expect(await (await part('t-b1', w, lastOff, w.length - lastOff)).json()).toEqual(fj);
+    expect(await (await part('t-b1', w, 32768, 32768)).json()).toEqual({ ok: true, committed: true });
+    const { romUploadParts } = await import('@/db/schema/roms');
+    expect((await getDb().select().from(romUploadParts)).length).toBe(0);   // the parts go at the commit
+    // the same ROM copied back again later (offset 0 starts it over): existed
+    expect(await (await sendAll('t-b1', w)).json()).toEqual({ romId: fj.romId, existed: true });
+  });
+  it('a part sent twice (a retry) is taken once; parts out of order are fine', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 64, size: 262144 }));   // 9 parts of 32 KB, the last 16 bytes
+    const offs = [32768, 0, 0, 98304, 65536, 131072, 163840, 196608, 229376, 196608];
+    for (const o of offs) expect((await part('t-b1', w, o, 32768)).status).toBe(200);
+    const res = await part('t-b1', w, 262144, 16);
+    expect(res.status).toBe(200);
+    expect((await res.json()).existed).toBe(false);
+  });
+  it('the last part with one missing: 409 with how much is whole; sent, then the last again commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 65, size: 262144 }));
+    for (let o = 0; o < 262144; o += 32768) if (o !== 65536) await part('t-b1', w, o, 32768);
+    const miss = await part('t-b1', w, 262144, 16);
+    expect(miss.status).toBe(409);
+    expect(await miss.json()).toEqual({ error: 'parts_missing', have: 65536 });
+    await part('t-b1', w, 65536, 32768);
+    expect((await part('t-b1', w, 262144, 16)).status).toBe(200);
+  });
+  it('refuses a sha that does not match (and drops the parts), bad numbers, a part too big, a floppy board', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 66, size: 262144 }));
+    const wrong = 'f'.repeat(64);
+    for (let o = 0; o < 262144; o += 65536) await part('t-b1', w, o, 65536, wrong);
+    const res = await part('t-b1', w, 262144, 16, wrong);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('sha_mismatch');
+    const { romUploadSessions } = await import('@/db/schema/roms');
+    expect((await getDb().select().from(romUploadSessions).where(eq(romUploadSessions.sha256, wrong))).length).toBe(0);
+    expect((await part('t-b1', w, 0, 65536, 'xyz')).status).toBe(400);
+    expect((await POST(new Request(`http://x/api/device/rom-upload?offset=${w.length - 10}&total=${w.length}&sha256=${sha(w)}`, {
+      method: 'POST', headers: { authorization: 'Bearer t-b1' }, body: new Uint8Array(20) as unknown as BodyInit }))).status).toBe(400);   // past total
+    expect((await part('t-b1', w, 0, 65536, sha(w), 700 * 1024)).status).toBe(400);      // total over a ROM's
+    const big = encodeWrom(makeTestRom({ ver: 40, rev: 67, size: 524288 }));
+    expect((await part('t-b1', big, 0, 70000)).status).toBe(413);                          // over 64 KB
+    expect((await part('t-f1', w, 0, 65536)).status).toBe(404);
+    expect((await part('t-b2', w, 0, 65536)).status).toBe(200);   // another org's board: its own session
+  });
+});
+
+describe('POST /api/device/rom-upload in parts: bounded per board', () => {
+  const part = (tok: string, w: Uint8Array, off: number, len: number, shaHex = sha(w), total = w.length) =>
+    POST(new Request(`http://x/api/device/rom-upload?offset=${off}&total=${total}&sha256=${shaHex}`, {
+      method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: w.slice(off, off + len) as unknown as BodyInit }));
+  const U = () => import('./upload-sessions');
+  const S = async () => (await import('@/db/schema/roms')).romUploadSessions;
+  const P = async () => (await import('@/db/schema/roms')).romUploadParts;
+  beforeAll(async () => {
+    await getDb().insert(devices).values([
+      { id: 'bu', orgId: 'd1', name: 'Bounded', tokenHash: hashDeviceToken('t-bu'), kind: 'rom' },
+      { id: 'bx', orgId: 'd1', name: 'Staged', tokenHash: hashDeviceToken('t-bx'), kind: 'combo' },
+    ]);
+  });
+  it('two whole containers fit the real staged cap; a total over one container is refused', async () => {
+    const { ROM_UPLOAD_OPEN_MAX, ROM_UPLOAD_TOTAL_MAX } = await U();
+    expect(ROM_UPLOAD_OPEN_MAX * ROM_UPLOAD_TOTAL_MAX).toBeLessThanOrEqual(realStagedMax.v);
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 70, size: 524288 }));
+    expect(w.length).toBe(ROM_UPLOAD_TOTAL_MAX);
+    expect((await part('t-bu', w, 0, 100, sha(w), ROM_UPLOAD_TOTAL_MAX + 1)).status).toBe(400);
+    expect((await getDb().select().from(await S()).where(eq((await S()).deviceId, 'bu'))).length).toBe(0);
+  });
+  it('a third session opened drops the oldest open one and its parts; the others carry on', async () => {
+    const [wa, wb, wc] = [71, 72, 73].map((rev) => encodeWrom(makeTestRom({ ver: 40, rev, size: 262144 })));
+    for (const w of [wa, wb, wc]) expect((await part('t-bu', w, 0, 32768)).status).toBe(200);
+    const sessions = await getDb().select().from(await S()).where(eq((await S()).deviceId, 'bu'));
+    expect(sessions.map((x) => x.sha256).sort()).toEqual([sha(wb), sha(wc)].sort());
+    const parts = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bu'));
+    expect(parts.map((x) => x.sha256).sort()).toEqual([sha(wb), sha(wc)].sort());
+    let last: Response | undefined;
+    for (let o = 32768; o < wb.length; o += 32768) last = await part('t-bu', wb, o, Math.min(32768, wb.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+  });
+  it('staged bytes past the cap: 413; a part replacing one already staged is still taken', async () => {
+    const [wa, wb] = [74, 75].map((rev) => encodeWrom(makeTestRom({ ver: 40, rev, size: 524288 })));
+    for (let o = 0; o < 9 * 32768; o += 32768) {
+      expect((await part('t-bx', wa, o, 32768)).status).toBe(200);
+      expect((await part('t-bx', wb, o, 32768)).status).toBe(200);
+    }
+    const over = await part('t-bx', wa, 9 * 32768, 32768);   // 589,824 staged + 32,768 > 600,000
+    expect(over.status).toBe(413);
+    expect(await over.json()).toEqual({ error: 'staged_too_large' });
+    expect((await part('t-bx', wa, 32768, 32768)).status).toBe(200);
+  });
+  it('the last part failing on our side (503 blob_unavailable) keeps the parts: its retry commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 76, size: 262144 }));
+    for (let o = 0; o < 262144; o += 32768) expect((await part('t-bu', w, o, 32768)).status).toBe(200);
+    const put = vi.spyOn(diskStore, 'put').mockRejectedValueOnce(new Error('blob store down'));
+    const down = await part('t-bu', w, 262144, 16);
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: 'blob_unavailable' });
+    put.mockRestore();
+    const kept = await getDb().select().from(await P()).where(eq((await P()).sha256, sha(w)));
+    expect(kept.length).toBe(9);
+    const again = await part('t-bu', w, 262144, 16);
+    expect(again.status).toBe(200);
+    expect((await again.json()).existed).toBe(false);
+    expect((await getDb().select().from(await P()).where(eq((await P()).sha256, sha(w)))).length).toBe(0);
+  });
+  it('the same container started over with other part sizes: the new tiling replaces the old, and commits', async () => {
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 77, size: 262144 }));
+    for (let o = 0; o < 196608; o += 65536) expect((await part('t-bu', w, o, 65536)).status).toBe(200);   // 64 KB parts, abandoned
+    let last: Response | undefined;
+    for (let o = 0; o < w.length; o += 32768) last = await part('t-bu', w, o, Math.min(32768, w.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+    // and back the other way (32 KB staged, then 64 KB parts), the same sha copied back again
+    const v = encodeWrom(makeTestRom({ ver: 40, rev: 78, size: 262144 }));
+    for (let o = 0; o < 131072; o += 32768) await part('t-bu', v, o, 32768);
+    for (let o = 0; o < v.length; o += 65536) last = await part('t-bu', v, o, Math.min(65536, v.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+  });
+  it('the sweep drops sessions past their 24 h and their parts', async () => {
+    const { expireRomUploads } = await U();
+    const before = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bx'));
+    expect(before.length).toBeGreaterThan(0);
+    expect(await expireRomUploads(getDb(), new Date())).toEqual({ sessions: 0, parts: 0 });
+    const r = await expireRomUploads(getDb(), new Date(Date.now() + 25 * 3600 * 1000));
+    expect(r.sessions).toBeGreaterThanOrEqual(3);
+    expect(r.parts).toBeGreaterThanOrEqual(before.length);
+    expect((await getDb().select().from(await P())).length).toBe(0);
+    expect((await getDb().select().from(await S())).filter((x) => x.romId === null).length).toBe(0);
+  });
+});
+
 describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
   const crcOf = async (sha256: string) => (await getDb().select().from(roms).where(eq(roms.sha256, sha256)))[0];
   it('serves the same WROM body as the sha route, with X-Rom-Sha256, to a 16-bit board of the org', async () => {
@@ -217,6 +406,16 @@ describe('GET /api/device/rom/by-ref/<crc>-<size> (boot menu fetch)', () => {
     expect(r.headers.get('content-length')).toBe(String(body.length));
     expect(body).toEqual(new Uint8Array(await (await get('t-r16', s)).arrayBuffer()));
     expect(decodeWrom(body).payload).toEqual(rom);
+  });
+  it('serves slices too, each with X-Rom-Sha256', async () => {
+    const row = await crcOf(s);
+    const ref = `${row.crc32}-${row.size}`;
+    const whole = new Uint8Array(await (await get('t-r16', s)).arrayBuffer());
+    const r = await getRefQ('t-r16', ref, '?offset=32768&length=65536');
+    expect(r.status).toBe(200);
+    expect(r.headers.get('x-rom-sha256')).toBe(s);
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(whole.slice(32768, 32768 + 65536));
+    expect((await getRefQ('t-r16', ref, '?offset=0&length=65537')).status).toBe(400);   // over WROM_SLICE_MAX
   });
   it('401 without a token, 400 on a malformed ref (upper case, bad size, no dash)', async () => {
     const row = await crcOf(s);

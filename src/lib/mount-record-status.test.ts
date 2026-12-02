@@ -35,9 +35,13 @@ describe('recordStatus firmware completion', () => {
     await recordStatus('dev-1', { ...base, firmwareUpdateState: 'applying', firmwareUpdateError: null });
     expect(patches).toHaveLength(1);
     const p = patches[0];
-    expect(p.desiredFirmwareVersion).toBeUndefined();
-    expect(p.desiredFirmwareSetAt).toBeUndefined();
-    expect(p.desiredFirmwareSetByUserId).toBeUndefined();
+    // No completion: the desired version is never compared with the reported one. (A report naming its firmware
+    // carries the kind, and with it the floppy <-> combo move's clear, kindFlipPatch: a CASE on the kind and the board
+    // (a combined board's line is its board's: boardPatch, 2026-12-02).)
+    for (const k of ['desiredFirmwareVersion', 'desiredFirmwareSetAt', 'desiredFirmwareSetByUserId'] as const) {
+      expect(render(p[k])).toMatch(/^case when \(\(case when "devices"\."kind" = 'combo' then 'floppy' else "devices"\."kind" end\) is distinct from "devices"\."kind" or \(case when "devices"\."kind" in \('floppy', 'combo'\) then null::text else "devices"\."board" end\) is distinct from "devices"\."board"\) then null else "devices"\."desired_firmware_\w+" end$/);
+      expect(dialect.sqlToQuery(p[k] as SQL).params).toEqual([]);
+    }
     // The trial's own progress still lands, plainly.
     expect(p.firmwareUpdateState).toBe('applying');
     expect(p.firmwareVersion).toBe('1.1.3+gabc');
@@ -250,5 +254,72 @@ describe('recordStatus i2c (boot scan, fw 1.17.0)', () => {
   it('a report without firmwareVersion and without a scan leaves it alone', async () => {
     await recordStatus('dev-1', { mountedSha256: null });
     expect(patches[0]).not.toHaveProperty('i2cAddrs');
+  });
+});
+
+// Combined board (spec 2026-12-02 §6, Ruling 3): the kind moves floppy <-> combo from the report, in the one UPDATE,
+// as a CASE on the row's own value that never touches a 'rom' row.
+describe('recordStatus kind (combined board)', () => {
+  const params = (v: unknown) => dialect.sqlToQuery(v as SQL).params;
+
+  it('a report saying "combo" sets the kind, except on a rom row', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo' });
+    const k = patches[0].kind;
+    expect(render(k)).toMatch(/^case when "devices"\."kind" in \('floppy', 'combo'\) then \$1 else "devices"\."kind" end$/);
+    expect(params(k)).toEqual(['combo']);
+  });
+
+  it('a report saying "floppy" moves a combo row back the same way', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'floppy' });
+    expect(params(patches[0].kind)).toEqual(['floppy']);
+    expect(render(patches[0].kind)).toContain(`in ('floppy', 'combo')`);
+  });
+
+  it('a report naming its firmware without a kind is plain floppy firmware: a combo row goes back to floppy', async () => {
+    await recordStatus('dev-1', { ...base });
+    expect(render(patches[0].kind)).toBe(`case when "devices"."kind" = 'combo' then 'floppy' else "devices"."kind" end`);
+  });
+
+  it('a heartbeat with neither firmware nor kind leaves the kind alone', async () => {
+    await recordStatus('dev-1', { mountedSha256: null });
+    expect('kind' in patches[0]).toBe(false);
+    for (const k of ['desiredFirmwareVersion', 'sameAmigaAs', 'linkPrefer', 'sendVersion']) expect(k in patches[0]).toBe(false);
+  });
+
+  // Review 2026-12-02 LOW 9a: the two lines share version strings; a move clears what the person asked for.
+  it('a move clears the desired firmware, keeping the completion CASE otherwise', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo', firmwareUpdateState: null });
+    const v = render(patches[0].desiredFirmwareVersion);
+    expect(v).toMatch(/^case when \(\(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+ else "devices"\."kind" end\) is distinct from "devices"\."kind" or \(case when "devices"\."kind" in \('floppy', 'combo'\) then \$\d+::text else "devices"\."board" end\) is distinct from "devices"\."board"\) then null else case when "devices"\."desired_firmware_version" = \$\d+ then null/);
+    expect(render(patches[0].desiredFirmwareSetAt)).toMatch(/is distinct from "devices"\."board"\) then null else case when/);
+  });
+
+  // 2026-12-02: a combined board's board (its firmware line) rides with the kind: kept with combo, cleared without.
+  it('the board: set from a combined report, cleared by a plain one, a rom row keeps its own', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo', board: 'revd' });
+    const q = dialect.sqlToQuery(patches[0].board as SQL);
+    expect(q.sql).toBe(`case when "devices"."kind" in ('floppy', 'combo') then $1::text else "devices"."board" end`);
+    expect(q.params).toEqual(['revd']);
+    patches.length = 0;
+    await recordStatus('dev-1', { ...base, firmwareVersion: '1.0.0+gx' });
+    expect(render(patches[0].board)).toBe(`case when "devices"."kind" in ('floppy', 'combo') then null::text else "devices"."board" end`);
+  });
+
+  // Rev D's floppy power: kept as said; a report without it (every other board) leaves the column alone.
+  it("rev D's floppy power is stored as reported, and left alone when absent", async () => {
+    await recordStatus('dev-1', { ...base, floppyPower: false });
+    expect(patches[0].floppyPower).toBe(false);
+    patches.length = 0;
+    await recordStatus('dev-1', { ...base });
+    expect('floppyPower' in patches[0]).toBe(false);
+  });
+
+  // Review 2026-12-02 MEDIUM 4: a row becoming combo lets go of its wifirom link, its own side in the same UPDATE.
+  it('becoming combo clears the link (preference back to auto, the send cursor moved only if it was linked)', async () => {
+    await recordStatus('dev-1', { ...base, kind: 'combo' });
+    const p = patches[0];
+    expect(render(p.sameAmigaAs)).toMatch(/^case when \(case when .* end\) = 'combo' then null else "devices"\."same_amiga_as" end$/);
+    expect(render(p.linkPrefer)).toMatch(/^case when \(\(case when .* end\) = 'combo' and "devices"\."same_amiga_as" is not null\) then 'auto' else "devices"\."link_prefer" end$/);
+    expect(render(p.sendVersion)).toMatch(/then "devices"\."send_version" \+ 1 else "devices"\."send_version" end$/);
   });
 });

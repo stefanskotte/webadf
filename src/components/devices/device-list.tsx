@@ -8,6 +8,8 @@ import type { FirmwareState, ReleaseRef } from '@/lib/firmware-state';
 import type { NextInfo } from '@/lib/next-disk';
 import { MAX_UPDATE_BATCH, overBatchCap } from '@/lib/firmware-update-rules';
 import type { RomOffer } from '@/lib/rom/fw-offer-rules';
+import { offerProductOfDevice, productOfDevice } from '@/lib/firmware-product';
+import { hasRom, isRomOnly } from '@/lib/device-kind';
 import { DeviceCard } from './device-card';
 import { DevicesEmpty } from './devices-empty';
 import { FirmwareNotice } from './firmware-notice';
@@ -23,7 +25,7 @@ import { PairAnotherButton } from './pairing';
  * the server would refuse.
  */
 export function DeviceList({
-  devices, now, states, selectableIds, latest, romTarget = null, romOfferById = {}, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
+  devices, now, states, selectableIds, latest, romTarget = null, comboLatest = null, comboRevdLatest = null, romOfferById = {}, behind, security, nextById, sendLineById, transferById, uploadLineById, skipPassword = false,
 }: {
   devices: DeviceListItem[];
   now: number;
@@ -36,6 +38,13 @@ export function DeviceList({
    * fw-offer-rules.ts). Such a card has its own "Update to"; a ROM board is never in the multi-select.
    */
   romTarget?: ReleaseRef | null;
+  /**
+   * The combined board line's newest release (firmware-product.ts 'combo'): a combined board's own "Update to". Like a
+   * ROM board, never in the multi-select (the update bar names the floppy line's release).
+   */
+  comboLatest?: ReleaseRef | null;
+  /** ... and rev D's (combo-revd): a combined board is offered its own board's image. */
+  comboRevdLatest?: ReleaseRef | null;
   /** Each ROM board's automatic offer decision (fw-offer-rules.ts), for its firmware words. */
   romOfferById?: Record<string, RomOffer>;
   /** How many boards are behind `latest`, and whether a security release is pending (the banner's words). */
@@ -76,7 +85,11 @@ export function DeviceList({
 
   const selectable = new Set(selectableIds);
   /** The release a board's own "Update to" asks for: its line's (firmware-product.ts). */
-  const targetOf = (d: DeviceListItem): ReleaseRef | null => (d.kind === 'rom' ? romTarget : latest);
+  const targetOf = (d: DeviceListItem): ReleaseRef | null => {
+    const p = offerProductOfDevice(d.kind, d.board);   // a combined board that hasn't said its board: none
+    if (p === null) return null;
+    return p === 'rom' ? romTarget : p === 'combo' ? comboLatest : p === 'combo-revd' ? comboRevdLatest : latest;
+  };
   // Intersected with `selectable`, not just with `devices`. LiveRefresh calls
   // router.refresh() while an update is in flight -- that is the point of
   // putting the update into the fingerprint -- so a ticked board can stop
@@ -226,8 +239,9 @@ export function DeviceList({
 
   // Ticking boards for one update is offered only when two or more can be updated (2026-11-12); each such card has its
   // own "Update to <version>" either way.
-  // ROM boards never: their target is another line's release (and a TEST build at that).
-  const multiIds = devices.filter((d) => d.kind !== 'rom' && selectable.has(d.id));
+  // Floppy boards only: a ROM board's or a combined board's target is another line's release.
+  const onFloppyLine = (d: DeviceListItem) => productOfDevice(d.kind) === 'floppy';
+  const multiIds = devices.filter((d) => onFloppyLine(d) && selectable.has(d.id));
   const multi = multiIds.length >= 2;
 
   return (
@@ -235,7 +249,7 @@ export function DeviceList({
       {latest && behind > 0 && (
         // No action in the banner (operator 2026-11-12): the card's own "Update to <version>" is the one button; the
         // banner keeps the release and its notes.
-        <FirmwareNotice behind={behind} total={devices.filter((d) => d.kind !== 'rom').length} latest={latest} security={security} />
+        <FirmwareNotice behind={behind} total={devices.filter(onFloppyLine).length} latest={latest} security={security} />
       )}
       {latest && picked.size > 0 && !single && (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl p-4" data-testid="update-bar"
@@ -284,8 +298,10 @@ export function DeviceList({
           {devices.map((d, i) => (
             <DeviceCard
               key={d.id} device={d} now={now} firmware={states[i]}
-              floppies={d.kind === 'rom' ? devices.filter((x) => x.kind !== 'rom').map((x) => ({ id: x.id, name: x.name })) : undefined}
-              selection={multi && d.kind !== 'rom' && selectable.has(d.id)
+              // One Amiga, two boards (amiga-link.ts): a ROM-only board links to a floppy-only board. A combined board
+              // is both already: never linked, and never offered as a ROM board's floppy.
+              floppies={isRomOnly(d.kind) ? devices.filter((x) => !hasRom(x.kind)).map((x) => ({ id: x.id, name: x.name })) : undefined}
+              selection={multi && onFloppyLine(d) && selectable.has(d.id)
                 ? { selected: picked.has(d.id) && !single, onToggle: toggle }
                 : undefined}
               onUpdate={targetOf(d) && selectable.has(d.id) ? updateOne : undefined}

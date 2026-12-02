@@ -44,6 +44,9 @@
 #include "hardware/psram.h"    // psram_check_address
 #include "pico/stdlib.h"
 #include "hardware/sync.h"       // __dmb (pnet_bridge_down_req)
+#if WF_ROMNET_NAT
+#include "romnet_router.h"       // the combined board: romnet's NAT answers on the shared address (pnet_owns)
+#endif
 
 #define PNET_RX_SLOTS    64u
 #define PNET_TX_SLOTS    32u
@@ -81,6 +84,12 @@ static uint32_t host_ip(const ip_addr_t *a) { return a ? lwip_ntohl(ip4_addr_get
 // Shared mode's demux (pnet_shared.h IN): does lwIP hold a live pcb for this tuple? The network context, lock held.
 static bool pnet_owns(void *ctx, uint8_t proto, uint16_t lport, uint32_t rip, uint16_t rport) {
     (void)ctx;
+#if WF_ROMNET_NAT
+    // The combined board: romnet's NAT sends its Amiga's datagrams from this same address (outside ports and echo ids
+    // NAT_PORT_LO..), and takes their answers in lwIP's IPv4 input hook -- after this sort, and with no pcb lwIP could
+    // show here. An answer to a live mapping is the board's (lwIP's input, then the hook); never PaulaNET's Amiga.
+    if (romnet_router_owns(proto, lport, rip, rport)) return true;
+#endif
     if (proto == 6u) {
         for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
             if (p->local_port == lport && p->remote_port == rport && host_ip(&p->remote_ip) == rip) return true;

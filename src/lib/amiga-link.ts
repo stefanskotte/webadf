@@ -5,6 +5,7 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { isOnline } from '@/lib/device-state';
+import { asDeviceKind, isRomOnly } from '@/lib/device-kind';
 
 import { asLinkPrefer, type LinkPrefer } from '@/lib/amiga-link-words';
 export { LINK_PREFERS, asLinkPrefer, type LinkPrefer } from '@/lib/amiga-link-words';
@@ -53,7 +54,8 @@ export async function linkBoards(db: Db, orgId: string, romId: string, floppyId:
     const rows = await tx.select({ id: devices.id, kind: devices.kind, sameAmigaAs: devices.sameAmigaAs }).from(devices)
       .where(and(eq(devices.orgId, orgId), inArray(devices.id, ids)));
     const rom = rows.find((r) => r.id === romId), floppy = floppyId ? rows.find((r) => r.id === floppyId) : null;
-    if (!rom || rom.kind !== 'rom' || (floppyId && (!floppy || floppy.kind !== 'floppy'))) return false;
+    // One of each ONLY kind: a combined board (device-kind.ts) is one Amiga's both boards already, never linked.
+    if (!rom || !isRomOnly(rom.kind) || (floppyId && (!floppy || asDeviceKind(floppy.kind) !== 'floppy'))) return false;
     // let go of earlier partners (of either board), and anything pointing at these two
     const touched = new Set<string>(ids);
     for (const r of rows) if (r.sameAmigaAs) touched.add(r.sameAmigaAs);

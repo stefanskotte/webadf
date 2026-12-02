@@ -14,7 +14,9 @@ export type TargetRefusal =
   | 'update_in_flight'
   | 'unverifiable_release'
   /** The version is a release of the other firmware line (a floppy's for a ROM board, or the reverse). */
-  | 'other_product';
+  | 'other_product'
+  /** A combined board that has not reported which board it is (devices.board): no image is offered until it does. */
+  | 'board_unknown';
 
 export interface TargetCandidate {
   id: string;

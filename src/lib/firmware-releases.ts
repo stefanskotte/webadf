@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { getDb, type Db } from '@/db';
 import { firmwareReleases } from '@/db/schema/firmware';
 import { isTestOrgSql } from '@/lib/test-org';
 import type { ReleaseRef } from '@/lib/firmware-state';
 import type { FirmwareShow } from '@/lib/admin-firmware';
 import { decidePublish, PublishRefused, type ExistingRelease } from '@/lib/firmware-publish-rules';
-import { FIRMWARE_PRODUCTS, type FirmwareProduct } from '@/lib/firmware-product';
+import { FIRMWARE_PRODUCTS, sequenceSpace, type FirmwareProduct } from '@/lib/firmware-product';
 
 // Every read here is of ONE firmware line (firmware_releases.product, src/lib/firmware-product.ts): `product` is a
 // required argument everywhere, never a default -- a call site that forgot it must not compile and quietly read the
-// floppy's line for a ROM board (or the reverse). Sequences are per line: comparing them across lines means nothing.
+// floppy's line for a ROM board (or the reverse). Sequences are per sequence space (firmware-product.ts sequenceSpace):
+// the floppy's and the combined board's lines count one sequence (one board moves between them), wifirom's its own.
 
 export interface PublishInput {
   product: FirmwareProduct;
@@ -38,6 +39,14 @@ export async function readExistingReleases(product: FirmwareProduct): Promise<Ex
     .where(eq(firmwareReleases.product, product));
 }
 
+/** Every release's sequence in `product`'s sequence space (sequenceSpace): what a new release's sequence must exceed. */
+export async function readSpaceSequences(product: FirmwareProduct): Promise<{ sequence: number }[]> {
+  return getDb()
+    .select({ sequence: firmwareReleases.sequence })
+    .from(firmwareReleases)
+    .where(inArray(firmwareReleases.product, [...sequenceSpace(product)]));
+}
+
 /**
  * Records a published release.
  *
@@ -50,7 +59,9 @@ export async function readExistingReleases(product: FirmwareProduct): Promise<Ex
  * The unique constraints on `version` and `sequence` are the backstop: two
  * publishes racing would both read the same maximum and compute the same next
  * sequence, and the second insert is refused by the database rather than
- * quietly producing two releases that claim the same position.
+ * quietly producing two releases that claim the same position. For the shared
+ * space (a floppy and a combo publish racing), firmware_releases_board_sequence_key
+ * (migration 0068) is that backstop.
  */
 export async function publishRelease(
   input: PublishInput,
@@ -58,8 +69,8 @@ export async function publishRelease(
   expectedSequence: number,
 ): Promise<{ id: string; sequence: number }> {
   const db = getDb();
-  const existing = await readExistingReleases(input.product);
-  const sequence = decidePublish(existing, input);
+  const [existing, space] = await Promise.all([readExistingReleases(input.product), readSpaceSequences(input.product)]);
+  const sequence = decidePublish(existing, input, space);
   if (sequence !== expectedSequence) {
     // The signature covers the sequence (spec D4). A sequence that moved between
     // signing and recording would publish a signature that never verifies.
@@ -232,8 +243,10 @@ export async function listReleasesFull(
     .from(firmwareReleases)
     .leftJoin(user, eq(user.id, firmwareReleases.publishedByUserId))
     .where(showSql(opts.show))
-    // 'floppy' < 'rom': the WiFiFloppy's line first, as it always was; then wifirom's.
-    .orderBy(firmwareReleases.product, desc(firmwareReleases.sequence))
+    // The lines in FIRMWARE_PRODUCTS' order: the WiFiFloppy's first, as it always was; then wifirom's, then the combined
+    // board's (not alphabetical: 'combo' would sort first).
+    .orderBy(sql`case ${firmwareReleases.product} ${sql.join(FIRMWARE_PRODUCTS.map((p, i) => sql`when ${p} then ${i}`), sql` `)} end`,
+      desc(firmwareReleases.sequence))
     .limit(opts.limit)
     .offset(opts.offset);
   return rows.map((r) => ({ ...r, product: r.product as FirmwareProduct, isCurrent: r.isCurrent === true }));
@@ -279,7 +292,8 @@ export async function latestReleaseMarker(orgId: string): Promise<string> {
 /**
  * Self-hosting P3 D3: a release imported from GitHub keeps the sequence its signature covers -- never
  * decidePublish's next number (TEST builds take sequences that never reach GitHub). The unique version
- * and sequence constraints (per line) make a second import of the same release a no-op. `product` is required: the
+ * and sequence constraints (per line, and one sequence across the floppy's and combo's lines) make a second import of
+ * the same release a no-op. `product` is required: the
  * column's default would file a wifirom release under the floppy's line.
  */
 export async function importRelease(

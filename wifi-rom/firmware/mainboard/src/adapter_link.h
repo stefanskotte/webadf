@@ -1,14 +1,18 @@
 #pragma once
 /*
  * The main board's end of the adapter link (the adapter's end: firmware/adapter/src/link.c, which documents
- * the frames and commands). One adapter per FFC port: port A on SPI0, port B on SPI1, the main board the SPI
- * master (mode 3, 1 MHz), with the adapter's READY line and the port's 5 V sense.
+ * the frames and commands). One adapter per FFC port: on the main board port A on SPI0, port B on SPI1, the board the
+ * SPI master (mode 3, 1 MHz), with the adapter's READY line and the port's 5 V sense. The pins come from the board's
+ * table (link_board_t, link_set_board): another board (the WiFiFloppy with the ROM host) has its own.
  *
  * Every link pin stays an input (Hi-Z) until the port's 5 V is seen, as the main board requires: an
- * unpowered adapter must not be fed through its pins.
+ * unpowered adapter must not be fed through its pins. (A board without the 5 V sense can't wait for it: its pins are
+ * driven while it is asked, link_port_pins_t.vsense.)
  *
- * Calls block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
- * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout.
+ * The calls below block until the adapter answers (an erase or a CRC over flash can take a second or two); none of
+ * them disturbs the Amiga, which the adapter keeps serving from SRAM throughout. A loop that must never stop for one
+ * (the network core's step machines: the watch, jobs, the adapters' own firmware, romnet's pump) uses the non-blocking
+ * form instead, link_x_* below: the request goes out, and the answer is picked up by a later call once READY is up.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -74,6 +78,32 @@ typedef struct {
 
 #define LINK_READ_MAX 512   // READ's largest piece
 
+// The board's link pins (one table per board; GPIO numbers, -1 where the board has none). ports: how many FFC ports are
+// fitted (0..LINK_PORTS; port indices from ports on are "not fitted": never powered, every call LINK_E_UNPOWERED).
+typedef struct {
+    uint8_t spi;                        // the SPI block: 0 or 1 (its hardware pins: MISO = RX, nCS, SCK, MOSI = TX)
+    int8_t run, swdio, swclk;           // the adapter's RUN and SWD: not driven by this firmware (left as reset leaves them)
+    int8_t ready, miso, ncs, sck, mosi;
+    // The port's 5 V, halved, on an ADC GPIO; -1: no sense. A port without one counts as powered while its adapter
+    // answers (link_powered), and its pins are driven whenever it is asked (they can't wait for a 5 V nobody sees).
+    int8_t vsense;
+} link_port_pins_t;
+#define LINK_HIZ_MAX 6
+typedef struct {
+    uint8_t ports;
+    link_port_pins_t port[LINK_PORTS];
+    int8_t reset_out;                   // high pulls the Amiga's /RST low (link_amiga_reset); -1 none
+    int8_t reset_in;                    // the Amiga's /RST, read (link_amiga_in_reset); -1 none
+    // GPIOs tied to a link pin through a resistor on the module (the PIM726 pairs GP26-28 with GP40-42): held Hi-Z with
+    // no pulls (an RP2350 GPIO resets with its pull-down on, which would load the pin). -1 ends the list.
+    int8_t hiz[LINK_HIZ_MAX];
+} link_board_t;
+// The wifirom main board's (main-board schematic, hardware/README.md).
+extern const link_board_t LINK_BOARD_MAINBOARD;
+// The board's table, once, before link_init (the table must outlive the firmware: a static const).
+void link_set_board(const link_board_t *b);
+const link_board_t *link_get_board(void);
+
 // Sets up the pins and the lock: before core1 starts.
 void link_init(void);
 // Both cores use the link: every call below takes the lock for its exchange (link_upload for the whole upload).
@@ -81,19 +111,93 @@ void link_init(void);
 // link_lock(ms) waits up to ms (UINT32_MAX: forever), false if the other core kept it. Recursive.
 bool link_lock(uint32_t ms);
 void link_unlock(void);
-// True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on).
+// A sequence a step machine spreads over many calls (an upload frame by frame, its caller's loop running between them:
+// rom_jobs.c, adapter_update.c): link_seq_begin (waits up to ms, as link_lock) ... link_seq_end. Unlike link_lock, the
+// lock itself is taken only for each exchange: romnet's NET frames (the pump) still go between the sequence's -- the
+// adapter takes them between WRITE_DATA frames, they touch neither the store nor an upload under way (adapter link.c:
+// only WRITE_BEGIN and FW_BEGIN close one) -- while every other command from the other core, and link_lock there,
+// waits for the sequence's end. Nests on its own core.
+bool link_seq_begin(uint32_t ms);
+void link_seq_end(void);
+// True if the port's 5 V is present (the adapter is powered: fitted, and the Amiga on). A port without a 5 V sense
+// (link_port_pins_t.vsense -1): true while its adapter answers (LINK_QUIET_MAX timeouts in a row make it false), and
+// when it has gone quiet, asked HELLO now (a quick one, LINK_PROBE_MS) to find out.
 bool link_powered(int port);
+// A fitted port with no 5 V sense (vsense -1): link_powered can only tell by an answer, so false says "nothing answered
+// yet", not "off" (the combined board's trial pins; rom_host_boot_hello keeps asking such a port).
+bool link_power_unsensed(int port);
+#define LINK_QUIET_MAX 3
+#define LINK_PROBE_MS  100
 
 // One raw exchange: req[0..n) out, the answer's payload (after cmd and status) into out[0..max), *got bytes.
 link_status_t link_call(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got);
 // The same, each wait for READY bounded by ready_ms.
 link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got, uint32_t ready_ms);
 
+// --- The non-blocking exchange: one request, its answer picked up later ---
+//
+// link_x_call sends req on port and returns: LINK_E_PENDING while the answer isn't in yet, then (a later call with the
+// same x, req, out ...) the exchange's status as link_call_ms gives it, with the answer in out. The caller calls again
+// from each pass of its loop; nothing in between is held: no lock, no wait (READY is watched LINK_X_SPIN_US right after
+// the request, where most answers come in tens of microseconds; after that, looked at once a call). ready_ms is the
+// answer's deadline from the request (LINK_E_TIMEOUT after it), checked at each call: a hung adapter costs its caller
+// nothing but the deadline's passing, an adapter compacting its store (WRITE_BEGIN: LINK_WAIT_WRITE_BEGIN) the same.
+// The request is sent from req at the first call that can send it (the port may still be finishing the last exchange,
+// READY not yet dropped, or another exchange be in flight on it: LINK_E_PENDING, the request not sent yet: req must stay
+// as it is until a status other than LINK_E_PENDING comes back); out is written only at the call that returns the
+// status. An exchange not sent within ready_ms (at least LINK_X_SEND_MS) of the first try: LINK_E_TIMEOUT.
+// The adapter's rules are kept as the blocking calls keep them (adapter link.c): one exchange at a time per port, the
+// next request only once READY has dropped after the last answer was read, an answer nobody read (READY high before a
+// request) read and dropped first. The blocking calls wait for an exchange in flight on their port (another core's), or
+// answer LINK_E_BUSY_LOCAL (the same core's: it can't end while they wait). No BUSY retry here: a step machine sorts a
+// BUSY itself (link_retry.h link_busy_next, a HELLO to tell the menu from a romnet session).
+// Worst step on a 1 MHz link: a 1 KB WRITE_DATA written (~8 ms of SPI) plus the spin; at 4 MHz ~2 ms plus the spin.
+#define LINK_X_SPIN_US 2000u
+#define LINK_X_SEND_MS 3000u
+// An answer whose command byte is not the request's (resp[2] != cmd) is a stale one when that byte is one the adapter
+// can still owe: RN_LINK_CMD (a NET POLL the adapter deferred, link.c ST_DEFER, answers up to ~1 s later, perhaps from
+// before a main-board reboot) or the command last given up on on that port (timed out or cancelled after it went out).
+// The adapter drops a request that comes while it still owes or holds an answer (link.c: a deferred POLL's respond
+// re-arms its receiver; a request clocked in while it is responding is taken as the answer's read), so the request was
+// never handled: the stale answer is read and dropped and the request sent again, up to LINK_X_RESENDS times (then
+// LINK_E_PROTOCOL), never reported as done. Any other byte is a garbled answer (frames carry no check) to a request that
+// may have run: LINK_E_PROTOCOL at once, as the blocking calls answer it, never sent again.
+#define LINK_X_RESENDS 3u
+// After an exchange given up on (timed out or cancelled once sent), the port is unsure until an answer is read on it:
+// before any request but a HELLO, a HELLO goes first (again every LINK_X_RESYNC_MS while unanswered, within the request's
+// own time) and its answer, whichever request's it is, proves the adapter owes nothing: a late answer to the abandoned
+// request is never taken as the next one's, even under the same command byte (a DELETE after a DELETE that timed out).
+#define LINK_X_RESYNC_MS 300u
+typedef struct {
+    uint8_t state;      // 0 idle, 1 not sent yet (tried since t0), 2 sent: its answer due by due
+    int8_t port;
+    uint8_t cmd;        // the request's command byte (req[0]), checked against the answer's
+    uint8_t resends;    // sent again after a stale answer (LINK_X_RESENDS at most)
+    uint8_t resync;     // the frame in flight is the resync HELLO (LINK_X_RESYNC_MS), not the request
+    uint32_t t0, due;   // time_us_32
+} link_x_t;
+link_status_t link_x_call(link_x_t *x, int port, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got,
+                          uint32_t ready_ms);
+// HELLO and LIST in that form (the parse as link_hello_ms / link_list_ms; a HELLO's proto sets the port's clock).
+link_status_t link_x_hello(link_x_t *x, int port, link_hello_t *h, uint32_t ready_ms);
+link_status_t link_x_list(link_x_t *x, int port, link_list_t *l, uint32_t ready_ms);
+// Given up (a run cancelled, the watch set aside for a job): x idle again. An exchange in flight is left to the
+// adapter: its answer, when it comes, is read and dropped before the port's next request (or its deadline passes).
+void link_x_cancel(link_x_t *x);
+static inline bool link_x_busy(const link_x_t *x) { return x->state != 0; }
+// The port's power without waiting: 1 on, 0 off; -1 for a port with no 5 V sense that has gone quiet (link_powered
+// would ask a HELLO now: ask it with link_x_hello, LINK_PROBE_MS, and take a timeout as off).
+int link_power_state(int port);
+
 // The port's SCK (link_clock.h): 1 MHz until a HELLO says proto 8, then LINK_SCK_FAST (4 MHz), back to 1 MHz for good
 // if the fast clock keeps failing. link_set_sck sets one outright (`rom linkspeed`, up to LINK_SCK_FAST_MAX: adapter
 // link.h LINK_SCK_MAX_HZ), 0 back to that policy. Returns the rate the SPI really runs at (a divisor of clk_peri).
 #define LINK_SCK_FAST_MAX 16000000u
 uint32_t link_set_sck(int port, uint32_t hz);
+
+// The port's clock as the policy has it now (Board settings' ROM link details): the SCK in Hz (0: not fitted), and
+// whether the fast clock fell back to the slow one for good (link_clock.h). A read of two words: no lock.
+void link_clock_info(int port, uint32_t *sck_hz, bool *fell_back);
 
 link_status_t link_hello(int port, link_hello_t *h);
 link_status_t link_list(int port, link_list_t *l);
@@ -176,6 +280,7 @@ link_status_t link_lib_page(int port, uint32_t total, uint32_t offset, const lin
 typedef void (*link_wait_note_t)(int port, uint32_t waited_ms);
 void link_set_wait_note(link_wait_note_t f);
 
-// Hold the Amiga's /RST for ms (Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
+// Hold the Amiga's /RST for ms (the main board: Q1 on GP20). On a 68000 this resets the chips only: use link_restart.
+// A board without the line (reset_out -1): nothing happens; without reset_in, never "in reset".
 void link_amiga_reset(uint32_t ms);
 bool link_amiga_in_reset(void);

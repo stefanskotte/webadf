@@ -3,7 +3,7 @@ import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
 import { listReleases } from '@/lib/firmware-releases';
 import { buildRegistry, type ReleaseRef, type Registry } from '@/lib/firmware-state';
-import { FIRMWARE_PRODUCTS, productOfDevice, type FirmwareProduct } from '@/lib/firmware-product';
+import { FIRMWARE_PRODUCTS, offerProductOfDevice, type FirmwareProduct } from '@/lib/firmware-product';
 import { refuseTarget, type TargetRefusal } from '@/lib/firmware-update-rules';
 
 export type BatchRefusal = { deviceId: string; name: string; reason: TargetRefusal };
@@ -44,7 +44,7 @@ export async function requestFirmwareUpdate(
   // device -- the same rule setDesired already follows.
   const rows = await db
     .select({
-      id: devices.id, name: devices.name, kind: devices.kind,
+      id: devices.id, name: devices.name, kind: devices.kind, board: devices.board,
       updateProtocol: devices.updateProtocol,
       firmwareVersion: devices.firmwareVersion,
       desiredFirmwareVersion: devices.desiredFirmwareVersion,
@@ -60,8 +60,10 @@ export async function requestFirmwareUpdate(
 
   const refusals: BatchRefusal[] = [];
   for (const d of rows) {
-    const { target, reg } = line[productOfDevice(d.kind)];
-    const reason = target ? refuseTarget(d, target, reg) : 'other_product';
+    // A combined board that has not reported its board is offered no image (offerProductOfDevice): board_unknown.
+    const p = offerProductOfDevice(d.kind, d.board);
+    const { target, reg } = p ? line[p] : { target: null, reg: null };
+    const reason = p === null ? 'board_unknown' : target ? refuseTarget(d, target, reg!) : 'other_product';
     if (reason) refusals.push({ deviceId: d.id, name: d.name, reason });
   }
   if (refusals.length > 0) return { ok: false, kind: 'refused', refusals };

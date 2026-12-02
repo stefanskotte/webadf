@@ -164,13 +164,14 @@ export const HELP_TOPICS = {
       <>
         <p>
           <strong>Pairing.</strong> On Devices press <em>Pair a device</em>, give the board a name and
-          press <em>Get a code</em>. Join the board&apos;s network <em>wifi-floppy-…</em> from a phone
+          press <em>Get a code</em>. Join the board&apos;s network <em>wifi-floppy-…</em> by phone
           (password <em>wififloppy</em>; setup page at <em>http://192.168.4.1</em>) and enter your 2.4 GHz Wi-Fi
-          details and the code; <em>How pairing works</em> has every step.
+          and the code; <em>How pairing works</em> has every step.
         </p>
         <p>
-          <strong>The card.</strong> A new board shows <em>Get started</em>. Online means heard from within a
+          <strong>The card.</strong> A new board shows <em>Get started</em>. Online means heard within a
           minute. <em>Signal</em> reads Good, Fair or Weak. <em>Board settings</em> shows the full firmware version and MAC.
+          Also a ROM board: <a className="underline" href="/help#combo-board">combined boards</a>.
         </p>
         <p>
           <strong>Firmware updates.</strong> Press <em>Update to &lt;version&gt;</em> on the card (several boards:
@@ -189,11 +190,10 @@ export const HELP_TOPICS = {
           <em>Previous start stopped at: I2C scan</em>, firmware 1.18.2) share one amber strip: press <em>Details</em>.
         </p>
         <p>
-          <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes a board; your disks stay.
+          <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes it; your disks stay.
         </p>
         <p>
-          <strong>Your own server?</strong> See{' '}
-          <a className="underline" href="/help#own-server">Your own server</a>.
+          Running <a className="underline" href="/help#own-server">your own server</a>?
         </p>
         <GoodToKnow items={[
           'An update waits until no disk is mounted, the Amiga is on and the drive is idle.',
@@ -216,22 +216,25 @@ export const HELP_TOPICS = {
     body: (
       <>
         <p>
-          <strong>Pairing.</strong> Each board belongs to one Amiga, with its own card. As for a floppy board:{' '}
+          <strong>Pairing.</strong> Each board belongs to one Amiga, with its own card.{' '}
           <em>Pair a device</em> gives a code, then join the board&apos;s network <em>wifirom-…</em> (password{' '}
           <em>wifirom-setup</em>) and enter your Wi-Fi and the code.
         </p>
         <p>
-          <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is the one
+          <strong>The card.</strong> <em>ROMs on the board</em> lists its Kickstarts in order: <em>running</em> is
           in use, ★ the default it boots at power-on; <em>not in ROM:</em> means the board holds the only copy. Each
           ⋯ menu has <em>Restart into it now</em>, <em>★ Make default</em>, <em>Move to top</em>, <em>Download</em> (or{' '}
           <em>Copy to ROM:</em>), <em>Remove from board</em> and the boot menu&apos;s name and hiding. Order and default
-          changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> puts
-          one of your ROMs on it without affecting the Amiga.
+          changes wait in a bar until <em>Save to adapter</em>; <em>Arrange</em> lets you drag. <em>Add from ROM:</em> adds
+          one of your ROMs without affecting the Amiga.
         </p>
         <p>
           <strong>Boot once</strong> (16-bit boards for now; in <em>Add from ROM:</em> or a ROM: row in Files)
           restarts the Amiga into a ROM without keeping it: tagged <em>once</em>, gone at the next reset, which boots
           the default. A ROM already on the board stays; Boot once only restarts into it.
+        </p>
+        <p>
+          <strong>Adapter firmware:</strong> each adapter&apos;s version and update.
         </p>
         <p>
           <strong>When it can&apos;t take changes</strong> the card says why: <em>Board is offline</em>,{' '}
@@ -277,6 +280,84 @@ export const HELP_TOPICS = {
           'A board that can’t take changes now (offline, or its Amiga off) is marked in the list with the reason, and refuses them until it can.',
           'A 16-bit board takes only 16-bit ROMs, and a 32-bit pair only 32-bit ones.',
         ]} />
+      </>
+    ),
+  },
+
+  // romnet from the web app and the ROM link details (2026-12-02). Sources: rom-net-setting.tsx + src/lib/rom/net.ts
+  // (On | Off, the Adapter port A | B only when diag reports two fitted ports, ROM_NET_HINT, romNetStatus words, shown only when the board reports the switch, applied at once, the
+  // console's `rom net on|off` still works on the main board and stands until the next save here); wifi-rom mainboard
+  // net_setting.h (the seq kept with the switch; a combined board starts on); rom-link-details.tsx + link-details.ts
+  // (per port: power, hello / list, missed in a row, link clock fast / slow / fell back, bus reads / late / switches,
+  // adapter firmware and update; romnet: link, frames, NAT); rom_report.h rom_diag_t (sent with each status, at least
+  // once a minute).
+  romnet: {
+    title: 'romnet, ROM link details and the ROM page',
+    short:
+      'romnet gives the Amiga a network through the ROM adapter and this board\u2019s Wi-Fi. Switch it on or off in Board settings, where ROM link details also shows how the adapters are doing.',
+    body: (
+      <>
+        <p>
+          <strong>romnet.</strong> With romnet <em>On</em>, the Amiga&apos;s romnet.device reaches your network through
+          the ROM adapter: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, and Transfer can use it. Switch it in{' '}
+          <em>Board settings</em> › <em>romnet</em> (a board with two adapter ports also asks which one) and{' '}
+          <em>Save to board</em>; the board switches at once, no restart.
+          The line under it says what the board does now: <em>On: the Amiga is on the network</em>, <em>On, waiting for
+          adapter A to answer</em>, or <em>Off</em>, with <em>Waiting for the board</em> until it has taken your change.
+        </p>
+        <p>
+          A board that holds a floppy drive and the ROM host starts with romnet on. On a ROM board the USB console&apos;s{' '}
+          <em>rom net on</em> and <em>rom net off</em> still work, and stand until you save here again.
+        </p>
+        <p>
+          <strong>ROM link details</strong>, folded at the foot of <em>Board settings</em>, shows each adapter port as the
+          board last reported it: power, answers and misses, the link speed (fast, slow, or fell back after errors), the
+          Amiga&apos;s ROM reads, the adapter&apos;s firmware, then romnet&apos;s traffic. It updates at least once a
+          minute while the board is online.
+        </p>
+        <p>
+          <strong>The ROM page.</strong> On a board that is both a floppy and a ROM board, the display editor&apos;s{' '}
+          <em>Pages</em> shows the floppy page, the ROM page, or both taking turns (8 s and 4 s). The ROM page lists the
+          Kickstart each adapter serves, the boot menu&apos;s default, the link speed and romnet.
+        </p>
+        <GoodToKnow items={[
+          'romnet needs adapter firmware with romnet; an older adapter leaves it waiting.',
+          'The switch appears once the board runs firmware that reports it.',
+        ]} />
+      </>
+    ),
+  },
+
+  // The combined board (spec 2026-12-02): kind 'combo' (device-kind.ts hasFloppy/hasRom: the floppy's card and drives
+  // plus the ROM section), its own firmware line (firmware-product.ts; none offered until it reports its board);
+  // rev D's Power fact (floppy-power.ts, status "floppy":{"power":...}); the SWD rescue (wifi-rom mainboard
+  // adapter_rescue.h: automatic only for an adapter whose flash holds no working firmware, with 5 V present, once per
+  // power-on; fw-look.ts "rescuing over SWD… NN%"; the board is never stalled: a rescue runs in short steps).
+  'combo-board': {
+    title: 'Floppy and ROM in one board',
+    short:
+      'One board can be your WiFi floppy and your ROM board at once. Its card shows both together.',
+    body: (
+      <>
+        <p>
+          <strong>One card.</strong> A board running the combined firmware (<em>WiFiFloppy + ROM</em>) shows its drives
+          and its <em>ROMs on the board</em> on one card. A floppy board that gets the combined firmware keeps its
+          pairing, disks and settings. Its updates come from its own line, offered once the board has said which board
+          it is. See <a className="underline" href="/help#boards">Boards</a> and{' '}
+          <a className="underline" href="/help#rom-boards">ROM boards</a>.
+        </p>
+        <p>
+          <strong>Power</strong> (rev D boards) says where the board takes its power from: <em>From the floppy power
+          connector</em>, or, in amber, <em>Floppy power off: running from the ROM socket</em>. Then the board and its
+          Wi-Fi still run from the Amiga&apos;s Kickstart socket; check the floppy power cable.
+        </p>
+        <p>
+          <strong>Adapter rescue.</strong> A rev D board is wired to its ROM adapters and can put firmware back on one
+          that has none working (an adapter update cut off half-way, say). It does that by itself, once per power-on,
+          only while the adapter has power, and never over an adapter with working firmware. The card&apos;s{' '}
+          <em>Adapter firmware</em> line reads <em>rescuing over SWD… NN%</em> while it runs; reset the Amiga when it
+          is done. The floppy keeps working meanwhile.
+        </p>
       </>
     ),
   },
@@ -679,7 +760,7 @@ export const HELP_TOPICS = {
         <p>
           Pick the <em>Panel</em> (128×32 or 128×64) and drag elements into place, shown or hidden, at 1× or 2×.{' '}
           <em>Preview as</em> shows other situations. <em>Rotation</em> 180° turns every screen for a board mounted
-          upside down; the preview and the card&rsquo;s screen stay upright.
+          upside down; previews stay upright.
         </p>
         <p>
           The <em>Track</em> counter reads cylinder, a side arrow, then the last cylinder, as{' '}
@@ -697,8 +778,8 @@ export const HELP_TOPICS = {
           <em>Reset to default</em> restores the standard layout and keeps the rotation.
         </p>
         <p>
-          Your layout is used while a disk runs; other screens use the standard layout for your panel size, with your
-          status choice.
+          Your layout is used while a disk runs; other screens use the standard layout, with your status choice. A
+          board with ROM adapters adds <em>Pages</em> (<a className="underline" href="/help#romnet">romnet</a>).
         </p>
         <GoodToKnow items={[
           'Display layouts need board firmware 1.7.1 or newer; the NFC icon 1.10.0; the status icon 1.15.0; rotation 1.17.0; the side arrow 1.18.0.',
@@ -1215,7 +1296,7 @@ export type HelpGroup = { id: HelpGroupId; name: string; topics: readonly HelpTo
  */
 export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'drives', name: 'Drives', topics: ['boards', 'wifi-networks', 'display', 'second-drive', 'orig-drive', 'quick-boot', 'next-disk', 'nfc', 'write-protect'] },
-  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files'] },
+  { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet', 'combo-board'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
   { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },

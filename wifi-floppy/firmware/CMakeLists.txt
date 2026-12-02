@@ -136,6 +136,129 @@ if (WF_A2B_DISCARD)
   list(APPEND WFMF_FIRMWARE_SOURCES src/a2b_discard.c)
   message(WARNING "WF_A2B_DISCARD is ON: a TEST build. Publish it only with --notes starting \"TEST build\".")
 endif ()
+# The combined board (spec docs/superpowers/specs/2026-12-02-combined-board-design.md): this firmware with the wifirom
+# main board's ROM host in it -- the ROM adapters on the link, their jobs, the boot menu's fetches and pages, their own
+# firmware, romnet with its router and Transfer -- on core1 beside the floppy's network side (core0, the floppy, gets
+# none of it). OFF builds exactly the floppy firmware. ON is published as its own product, `combo`
+# (scripts/firmware-release.ts --product combo reads this option back from CMakeCache.txt), built into its own
+# directory: `pnpm combo:build` (build-combo). The ROM sources are compiled in place from wifi-rom/firmware, never copied
+# (the rom console, and the main board's main.c, net_main.c and floppy_shims.c, are not: this firmware has its own).
+option(WF_ROM_HOST "The combined board: the wifirom main board's ROM host built in (its own product, combo)" OFF)
+list(APPEND WFMF_COMMON_DEFS WF_ROM_HOST=$<IF:$<BOOL:${WF_ROM_HOST}>,1,0>)
+if (WF_ROM_HOST)
+  if (NOT WF_PNET_L2)
+    message(FATAL_ERROR "WF_ROM_HOST needs WF_PNET_L2: Transfer's engine and the board key are PaulaNET's (amiga_send.c)")
+  endif ()
+  set(WFROM_FW ${CMAKE_CURRENT_LIST_DIR}/../../wifi-rom/firmware)
+  set(WFROM_MB ${WFROM_FW}/mainboard/src)
+  set(WFROM_ADAPTER_SRC ${WFROM_FW}/adapter/src)
+  set(WFROM_ROMNET ${WFROM_FW}/romnet)
+  # The version the adapter image must carry (cmake/gen_adapter_fw.cmake refuses another): wifirom's, ../VERSION and
+  # git, as the main board's. The combined image itself reports the floppy's version (WF_FIRMWARE_VERSION).
+  include(${WFROM_FW}/cmake/wifirom_version.cmake)
+  set(WFROM_VERSION_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/wifirom_version.h)
+  wifirom_version_header(wifirom_version WIFIROM_FW_VERSION ${WFROM_VERSION_HEADER})
+  # The adapter's firmware, built first and carried as data (adapter_fw.h): the main board's ExternalProject and
+  # generator, reused as they are (wifi-rom/firmware/mainboard/CMakeLists.txt explains both).
+  # The board (spec section 2): pim726 (the rev B trial, the default) or revd (both FFC ports, VSENSE, the Amiga reset
+  # line, SWD to each adapter, 16 MB PSRAM). One build per board: src/rom_combo.c holds both link tables, and refuses at
+  # boot to drive one on the other board (combo_board_check).
+  set(WF_BOARD "pim726" CACHE STRING "The combined board's hardware: pim726 (rev B trial) or revd")
+  set_property(CACHE WF_BOARD PROPERTY STRINGS pim726 revd)
+  if (NOT WF_BOARD MATCHES "^(pim726|revd)$")
+    message(FATAL_ERROR "WF_BOARD must be pim726 or revd (got '${WF_BOARD}')")
+  endif ()
+  set(WFROM_ADAPTER_TARGETS romserve)
+  set(WFROM_ADAPTER_RESCUE_BYPRODUCTS)
+  if (WF_BOARD STREQUAL "revd")
+    # The rescue over SWD writes what tools/swd.sh install writes: the partition table, and the non-TBYB image (made
+    # from adapter_fw by clearing its TBYB flag, checked against the adapter build's own romserve_install.bin).
+    list(APPEND WFROM_ADAPTER_TARGETS romserve_install romserve_pt)
+    set(WFROM_ADAPTER_RESCUE_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/adapter/romserve_install.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/adapter/romserve_pt.bin)
+  endif ()
+  include(ExternalProject)
+  set(WFROM_ADAPTER_BUILD ${CMAKE_CURRENT_BINARY_DIR}/adapter)
+  set(WFROM_ADAPTER_BIN ${WFROM_ADAPTER_BUILD}/romserve.bin)
+  set(WFROM_ADAPTER_VERSION_HEADER ${WFROM_ADAPTER_BUILD}/generated/romserve_version.h)
+  set(WFROM_ADAPTER_CMAKE_ARGS -DPICO_SDK_PATH=${PICO_SDK_PATH})
+  if (picotool_DIR)
+    list(APPEND WFROM_ADAPTER_CMAKE_ARGS -Dpicotool_DIR=${picotool_DIR})
+  endif ()
+  if (PICO_TOOLCHAIN_PATH)
+    list(APPEND WFROM_ADAPTER_CMAKE_ARGS -DPICO_TOOLCHAIN_PATH=${PICO_TOOLCHAIN_PATH})
+  endif ()
+  ExternalProject_Add(adapter_build
+    SOURCE_DIR ${WFROM_FW}/adapter
+    BINARY_DIR ${WFROM_ADAPTER_BUILD}
+    CMAKE_GENERATOR ${CMAKE_GENERATOR}
+    CMAKE_ARGS ${WFROM_ADAPTER_CMAKE_ARGS}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build ${WFROM_ADAPTER_BUILD} --target ${WFROM_ADAPTER_TARGETS}
+    BUILD_ALWAYS ON
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS ${WFROM_ADAPTER_BIN} ${WFROM_ADAPTER_VERSION_HEADER} ${WFROM_ADAPTER_RESCUE_BYPRODUCTS})
+  set(WFROM_ADAPTER_FW_C ${CMAKE_CURRENT_BINARY_DIR}/generated/adapter_fw.c)
+  add_custom_command(
+    OUTPUT ${WFROM_ADAPTER_FW_C}
+    COMMAND ${CMAKE_COMMAND} -DBIN=${WFROM_ADAPTER_BIN} -DVERSION_HEADER=${WFROM_ADAPTER_VERSION_HEADER}
+            -DMAIN_VERSION_HEADER=${WFROM_VERSION_HEADER} -DOUT=${WFROM_ADAPTER_FW_C}
+            -P ${WFROM_FW}/cmake/gen_adapter_fw.cmake
+    DEPENDS ${WFROM_ADAPTER_BIN} ${WFROM_ADAPTER_VERSION_HEADER} ${WFROM_VERSION_HEADER}
+            ${WFROM_FW}/cmake/gen_adapter_fw.cmake
+    COMMENT "adapter image (romserve.bin) -> adapter_fw.c"
+    VERBATIM)
+  add_custom_target(adapter_fw DEPENDS ${WFROM_ADAPTER_FW_C})
+  add_dependencies(adapter_fw adapter_build wifirom_version)
+  # The ROM host (rom_host.h) and what it drives; the ROM requests' client (rom_client.c: its poll and status are not
+  # used -- the floppy's device_client makes the one poll and the one report); romnet's router, NAT and file channel;
+  # Transfer over romnet (rom_xfer.c, on the floppy's amiga_send.c engine already in this build); the adapter's CRC and
+  # boot menu encoder (menu_config.c without its flash). src/rom_combo.c is the floppy's side of the seam.
+  list(APPEND WFMF_FIRMWARE_SOURCES src/rom_combo.c
+    ${WFROM_MB}/rom_host.c ${WFROM_MB}/rom_client.c ${WFROM_MB}/rom_jobs.c ${WFROM_MB}/rom_report.c ${WFROM_MB}/fw_version.c
+    ${WFROM_MB}/adapter_link.c ${WFROM_MB}/adapter_update.c ${WFROM_MB}/link_frames.c ${WFROM_MB}/link_stream.c
+    ${WFROM_MB}/link_clock.c ${WFROM_MB}/link_retry.c
+    ${WFROM_MB}/net_echo.c ${WFROM_MB}/net_nat.c ${WFROM_MB}/tcp_watch.c ${WFROM_MB}/net_setting.c
+    ${WFROM_MB}/romnet_router.c ${WFROM_MB}/rom_stream.c ${WFROM_ROMNET}/rn_stream.c
+    ${WFROM_MB}/rom_xfer.c ${WFROM_MB}/rom_xfer_ops.c
+    ${WFROM_ADAPTER_SRC}/crc32.c ${WFROM_ADAPTER_SRC}/menu_config.c
+    ${WFROM_ADAPTER_SRC}/flash_qe.c   # the flash's QE bit before PSRAM, on both boards (main.c; review 2026-12-02 item 15)
+    ${WFROM_ADAPTER_FW_C})
+  list(APPEND WFMF_COMMON_DEFS
+    WF_ROMNET_NAT=1                 # romnet's router: its lwIP input hook (lwipopts.h: combo_lwip_hooks.h with PaulaNET's)
+    MENU_CONFIG_NO_FLASH            # the adapter's menu_config.c without its flash: the boot menu blob's one encoder
+    NET_SETTING_SECTOR_FROM_TOP=9   # romnet's on/off record: the ninth sector from the top (src/rom_combo.c's flash map)
+    NET_SETTING_DEFAULT_ON=1)       # ...on, on port A, while none is stored (no rom console here to turn it on)
+  if (WF_BOARD STREQUAL "revd")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(WFROM_RESCUE_C ${CMAKE_CURRENT_BINARY_DIR}/generated/adapter_rescue_fw.c)
+    add_custom_command(
+      OUTPUT ${WFROM_RESCUE_C}
+      COMMAND ${Python3_EXECUTABLE} ${WFROM_FW}/tools/gen_adapter_rescue.py
+              --fw ${WFROM_ADAPTER_BIN} --install ${WFROM_ADAPTER_BUILD}/romserve_install.bin
+              --pt ${WFROM_ADAPTER_BUILD}/romserve_pt.bin --out ${WFROM_RESCUE_C}
+      DEPENDS ${WFROM_ADAPTER_BIN} ${WFROM_ADAPTER_BUILD}/romserve_install.bin ${WFROM_ADAPTER_BUILD}/romserve_pt.bin
+              ${WFROM_FW}/tools/gen_adapter_rescue.py
+      COMMENT "adapter rescue data (partition table, TBYB flag offset) -> adapter_rescue_fw.c"
+      VERBATIM)
+    add_custom_target(adapter_rescue_fw DEPENDS ${WFROM_RESCUE_C})
+    add_dependencies(adapter_rescue_fw adapter_build)
+    # Rev D: the SWD rescue (the adapter's flash written by this board when it is blank, or on the web's "Rescue"), the
+    # 16 MB PSRAM (wf_firmware_target).
+    # (floppy_power.c too: rev D's floppy +5V sense. Only here: an unused object in the link still moves the linker's
+    # veneers, and every other image must stay as it was.)
+    list(APPEND WFMF_FIRMWARE_SOURCES src/floppy_power.c
+      ${WFROM_MB}/swd_wire.c ${WFROM_MB}/swd_rp2350.c ${WFROM_MB}/adapter_rescue.c ${WFROM_MB}/swd_pico.c
+      ${WFROM_RESCUE_C})
+    list(APPEND WFMF_COMMON_DEFS WF_BOARD_REVD=1
+      PICO_AUTO_DETECT_PSRAM_SIZE=1)   # the part's own ID says its size: an 8 MB part fails combo_board_check clearly
+  else ()
+    list(APPEND WFMF_COMMON_DEFS WF_BOARD_REVD=0)
+  endif ()
+  message(STATUS "WF_ROM_HOST: board ${WF_BOARD}")
+  # adapter_fw is read by nothing at boot but its version: kept whole for the adapters' update (adapter_fw.h).
+  list(APPEND WFMF_COMMON_LINK_OPTIONS -Wl,-u,adapter_fw)
+  message(STATUS "WF_ROM_HOST is ON: the combined board (WiFiFloppy + ROM host); publish it as --product combo.")
+endif ()
 # Stack frames (HANDOFF 3ax): 1.7.0 died because one 1232-byte frame took core0's
 # boot path past its stack (2 KB then, 4 KB since 1.7.1) -- a hard fault before
 # USB came up, invisible to every host test. Any frame of ours over 768 bytes now
@@ -503,6 +626,18 @@ function(wf_firmware_target TGT)
   pico_enable_stdio_uart(${TGT} 0)
   pico_enable_stdio_usb(${TGT} 1)
   pico_hash_binary(${TGT})
+  if (WF_ROM_HOST)
+    # After the floppy's own src: its headers are found first (no name is in both, checked 2026-12-02).
+    target_include_directories(${TGT} PRIVATE ${WFROM_MB} ${WFROM_ROMNET} ${WFROM_ADAPTER_SRC})
+    target_link_libraries(${TGT} hardware_spi hardware_adc)   # the adapter link (SPI1), and its 5 V sense where fitted
+    add_dependencies(${TGT} wifirom_version adapter_fw)
+    if (WF_BOARD STREQUAL "revd")
+      add_dependencies(${TGT} adapter_rescue_fw)
+      # Rev D's PSRAM is 16 MB (ISSI IS66WVS16M8; the board header says the PIM726's 8): the linker's PSRAM region
+      # and PICO_PSRAM_SIZE_BYTES for this target.
+      pico_override_psram_size(${TGT} 16777216)
+    endif ()
+  endif ()
 endfunction()
 
 wf_firmware_target(wifi_floppy)
