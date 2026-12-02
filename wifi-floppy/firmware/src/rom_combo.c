@@ -270,7 +270,9 @@ static uint32_t env_now(void *ctx) { (void)ctx; return now_ms(); }
 // Rev D (16 MB PSRAM): the ROM image buffer is its own, never the update stage, so an add, a Boot once or a menu fetch
 // never meets "no memory" during a board OTA or a quick boot store (spec section 3). Sized for a 1 MB ROM (webadf#17:
 // 32-bit pairs' 1 MB images) and its WROM header, though rom_jobs takes no more than ROM_WROM_MAX until #17 lands
-// (env_image gives it ROM_WROM_MAX). Only core1 uses it, inside one call (a job, a fetch): nothing else can hold it.
+// (env_image gives it ROM_WROM_MAX). Only core1 uses it, for the one run at a time (rom_host.h: lent from a job's or a
+// fetch's start to its end): nothing else can hold it, and the update stage is never touched (env_image_done gives
+// nothing back to the floppy).
 #define COMBO_ROM_IMAGE_BYTES (WROM_HEADER + 1024u * 1024u)
 _Static_assert(COMBO_ROM_IMAGE_BYTES >= ROM_WROM_MAX, "the own buffer holds at least what rom_jobs needs");
 static __uninitialized_psram("romimg") uint8_t s_rom_image[COMBO_ROM_IMAGE_BYTES];   // (filled before each read)
@@ -287,7 +289,12 @@ static uint8_t *env_image(void *ctx, uint32_t *cap) {
     *cap = ROM_WROM_MAX;   // (the stage is larger: an answer is never taken past what a ROM can be)
     return buf;
 }
-static void env_image_done(void *ctx) { (void)ctx; if (s_b.image_done) s_b.image_done(); }
+static void env_image_done(void *ctx) {
+    (void)ctx;
+#if !WF_BOARD_REVD   // (rev D: its own buffer, nothing borrowed)
+    if (s_b.image_done) s_b.image_done();
+#endif
+}
 static const uint8_t *env_rec_read(void *ctx) {
     (void)ctx;
     return s_au_have ? s_au_page : (const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + RC_AU_FLASH_OFFSET);
