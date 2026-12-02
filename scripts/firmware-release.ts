@@ -17,7 +17,7 @@
  * a manifest over the same bytes the board downloads and verifies (spec D4),
  * so the published blob and the signed bytes must be identical.
  *
- * Usage:  pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
+ * Usage:  pnpm firmware:publish [--product floppy|rom|combo] [--build-dir <dir>] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]
  *
  * --product rom (wifirom OTA plan, Task 5): wifirom's line instead of the WiFiFloppy's (the default). The version is
  * WIFIROM_FW_VERSION, read from the main board's generated header and checked against the image itself and
@@ -25,6 +25,15 @@
  * wifirom_main.bin (checked along its own block loop, never by scanning the file: it embeds the adapter's image);
  * the blob goes to firmware/rom/<version>.bin, the row to product 'rom' (its own sequence), and the GitHub release is
  * rom-<semver> (romGithubReleasePlan). TEST builds ("TEST build" notes) never go to GitHub, as on the floppy's line.
+ *
+ * --product combo (combined board spec 2026-12-02 §6): the combined board's line. The image is the floppy firmware's
+ * own wifi_floppy.bin built with WF_ROM_HOST=ON, so the file name says nothing: it is read from its own build directory
+ * (--build-dir, default wifi-floppy/firmware/build-combo, where `pnpm combo:build` puts it), and that directory's
+ * CMakeCache.txt must say WF_ROM_HOST=ON (refuseBuildFlavour; a floppy publish refuses a build that says ON). The blob
+ * goes to firmware/combo/<version>.bin, the row to product 'combo' (its own sequence), the GitHub release is
+ * combo-<semver>. Otherwise every check is the floppy's.
+ *
+ * --build-dir: the floppy firmware's CMake build directory to publish from (floppy and combo only).
  *
  * --allow-local-storage: publish even though file storage resolves to local disk
  * (no BLOB_READ_WRITE_TOKEN). Only a self-hoster publishing into their own
@@ -43,7 +52,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, sign as edSign } from 'node:crypto';
 import { readFileSync, existsSync, statSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { and, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
@@ -61,7 +70,7 @@ import {
   githubReleasePlan, assertSameBytes, checkInstallUf2, INSTALL_UF2_BUILD_NAME, type GithubReleaseInput,
 } from '@/lib/firmware-github-release';
 import { signingKeyId, PRIVATE_KEY_PATH } from './firmware-signing-key';
-import { parseProduct, releaseBlobPath } from '@/lib/firmware-product';
+import { parseProduct, refuseBuildFlavour, releaseBlobPath } from '@/lib/firmware-product';
 import {
   ROM_BUILD, readRomVersionHeader, refuseRomVersion, refuseRomReleaseImage, refuseRomRegistryArtifact,
   refuseRomAdapterInstall, romGithubReleasePlan,
@@ -83,6 +92,7 @@ try {
   ({ values: args } = parseArgs({
     options: {
       product: { type: 'string', default: 'floppy' },
+      'build-dir': { type: 'string' },
       notes: { type: 'string' },
       security: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
@@ -93,20 +103,32 @@ try {
     strict: true,
   }));
 } catch (e) {
-  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--product floppy|rom] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
+  die(`${(e as Error).message}\n\nUsage: pnpm firmware:publish [--product floppy|rom|combo] [--build-dir <dir>] [--notes "..."] [--security] [--dry-run] [--no-github] [--github-only] [--allow-local-storage]`);
 }
-const product = parseProduct(args.product) ?? die(`--product must be floppy or rom, not ${args.product}`);
+const product = parseProduct(args.product) ?? die(`--product must be floppy, rom or combo, not ${args.product}`);
 const rom = product === 'rom';
+const combo = product === 'combo';
 const at = (p: string) => join(repoRoot, p);
-// The line's files. The floppy's are where they always were.
-const buildDir = rom ? at(ROM_BUILD.dir) : at('wifi-floppy/firmware/build');
+if (rom && args['build-dir']) die('--build-dir is for the floppy firmware (--product floppy or combo), not wifirom.');
+// The line's files. The floppy's are where they always were; the combined board's are the same project's, built with
+// WF_ROM_HOST=ON into a directory of their own.
+const buildDir = rom ? at(ROM_BUILD.dir)
+  : args['build-dir'] ? resolve(repoRoot, args['build-dir'])
+  : at(combo ? 'wifi-floppy/firmware/build-combo' : 'wifi-floppy/firmware/build');
 const headerPath = rom ? at(ROM_BUILD.header) : join(buildDir, 'generated/wifi_floppy_version.h');
 const binPath = rom ? at(ROM_BUILD.bin) : join(buildDir, 'wifi_floppy.bin');
 // The first-install image (non-TBYB) and the UF2 that carries it: GitHub only.
 const installBinPath = rom ? at(ROM_BUILD.installBin) : join(buildDir, 'wifi_floppy_install.bin');
 const installUf2Path = rom ? at(ROM_BUILD.installUf2) : join(buildDir, INSTALL_UF2_BUILD_NAME);
-const buildHint = rom ? 'pnpm wifirom:build' : 'pnpm firmware:build';
+const buildHint = rom ? 'pnpm wifirom:build' : combo ? 'pnpm combo:build' : 'pnpm firmware:build';
 console.log(`product   ${product}`);
+if (!rom) {
+  // Which flavour this build directory holds (the images share one file name): refused before anything else is read.
+  console.log(`build     ${buildDir}`);
+  const cachePath = join(buildDir, 'CMakeCache.txt');
+  const flavour = refuseBuildFlavour(combo ? 'combo' : 'floppy', existsSync(cachePath) ? readFileSync(cachePath, 'utf8') : null);
+  if (flavour) die(`Publish refused: ${flavour} (${buildDir}).`);
+}
 const dryRun = args['dry-run'] ?? false;
 const notes = args.notes ?? null;
 const security = args.security ?? false;
@@ -342,7 +364,7 @@ try {
     try {
       publishToGithub({ version, semver, sequence: published.sequence, sha256, signature, signingKeyId: keyId, notes, security });
     } catch (e) {
-      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish${rom ? ' --product rom' : ''} --github-only`);
+      console.error(`GitHub release NOT published: ${(e as Error).message}\nRepair with: pnpm firmware:publish${product === 'floppy' ? '' : ` --product ${product}`}${args['build-dir'] ? ` --build-dir ${args['build-dir']}` : ''} --github-only`);
     }
   }
 } catch (e) {
@@ -354,7 +376,7 @@ try {
 // wifirom's: wifirom_main.bin and the main board's and adapter's install files (src/lib/rom-firmware-release.ts).
 function publishToGithub(r: GithubReleaseInput): void {
   if (rom) { publishRomToGithub(r); return; }
-  const plan = githubReleasePlan(r);
+  const plan = githubReleasePlan(r, combo ? 'combo' : 'floppy');
   if (!plan.publish) { console.log(`GitHub release skipped: ${plan.reason}`); return; }
   const files = ['wifi_floppy.bin', 'wifi_floppy.uf2', 'wifi_floppy_pt.uf2'].map((f) => join(buildDir, f));
   for (const f of files) if (!existsSync(f)) throw new Error(`missing ${f}`);

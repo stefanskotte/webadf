@@ -232,8 +232,10 @@ export async function listReleasesFull(
     .from(firmwareReleases)
     .leftJoin(user, eq(user.id, firmwareReleases.publishedByUserId))
     .where(showSql(opts.show))
-    // 'floppy' < 'rom': the WiFiFloppy's line first, as it always was; then wifirom's.
-    .orderBy(firmwareReleases.product, desc(firmwareReleases.sequence))
+    // The lines in FIRMWARE_PRODUCTS' order: the WiFiFloppy's first, as it always was; then wifirom's, then the combined
+    // board's (not alphabetical: 'combo' would sort first).
+    .orderBy(sql`case ${firmwareReleases.product} ${sql.join(FIRMWARE_PRODUCTS.map((p, i) => sql`when ${p} then ${i}`), sql` `)} end`,
+      desc(firmwareReleases.sequence))
     .limit(opts.limit)
     .offset(opts.offset);
   return rows.map((r) => ({ ...r, product: r.product as FirmwareProduct, isCurrent: r.isCurrent === true }));

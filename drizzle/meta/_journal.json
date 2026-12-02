@@ -477,6 +477,13 @@
       "when": 1796162291558,
       "tag": "0067_quick_boot",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796208633191,
+      "tag": "0068_combo_board",
+      "breakpoints": true
     }
   ]
 }

@@ -41,6 +41,8 @@ build-pnet/
 build-pnet1/
 build-pnet2/
 build-offcheck/
+# The combined board (WiFiFloppy + ROM host, WF_ROM_HOST=ON): pnpm combo:build.
+build-combo/
 .DS_Store
 
 # next.js scaffold defaults

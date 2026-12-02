@@ -104,3 +104,27 @@ describe('checkInstallUf2', () => {
     expect(checkInstallUf2(Buffer.alloc(512), 'x')).toMatch(/magic/);
   });
 });
+
+// Combined board (spec 2026-12-02 §6): the same files as the floppy's, its own tag, title and install asset name.
+describe('the GitHub release for a combined board version', () => {
+  it('is tagged combo-<semver>, carries wifi_floppy.bin, and reads like the floppy body for the import', () => {
+    const p = githubReleasePlan(base, 'combo');
+    expect(p.publish).toBe(true);
+    if (!p.publish) return;
+    expect(p.tag).toBe('combo-1.8.1');
+    expect(p.title).toBe('WiFiFloppy + ROM firmware 1.8.1');
+    expect(p.installAsset).toBe('wifi-floppy-rom-install-1.8.1.uf2');
+    expect(p.manifest).toMatchObject({ file: 'wifi_floppy.bin', sequence: 50 });
+    expect(p.body).toMatch(/^wifi-floppy firmware 1\.8\.1\+g1f343d5 \(sequence 50\)\./);
+  });
+
+  it('the floppy line is unchanged by default', () => {
+    expect(installAssetName('1.8.1')).toBe('wifi-floppy-install-1.8.1.uf2');
+    const p = githubReleasePlan(base);
+    expect(p.publish && p.tag).toBe('fw-1.8.1');
+  });
+
+  it('never publishes a combined TEST build either', () => {
+    expect(githubReleasePlan({ ...base, notes: 'TEST build: combo bench' }, 'combo').publish).toBe(false);
+  });
+});

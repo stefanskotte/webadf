@@ -35,7 +35,7 @@ describe('firmware_releases', () => {
     expect(byName.firmware_releases_product_sequence_key).toEqual(['product', 'sequence']);
   });
 
-  it("names its product, defaulting to the floppy's line, and only the two lines", () => {
+  it("names its product, defaulting to the floppy's line, and only the three lines", () => {
     expect(col('product')!.notNull).toBe(true);
     expect(col('product')!.default).toBe('floppy');
     expect(t.checks.map((c) => c.name)).toContain('firmware_releases_product_check');
