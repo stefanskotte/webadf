@@ -1,6 +1,172 @@
-# Rev D: rev C plus the wifirom ROM-adapter host (in progress)
+# Rev D: rev C plus the wifirom ROM-adapter host (in progress: not routed to U1 yet)
 
-This directory starts as a copy of `../rev-c` (2026-12-02); the text below is rev C's README until rev D's own replaces it.
+Rev C with the wifirom main board's adapter host added, so one board does the floppy and the ROM: two FFC ports
+(J10 ROM A, J11 ROM B) for the ROM adapters and the Amiga reset line (J12). Spec: `docs/superpowers/specs/2026-12-02-combined-board-design.md`
+(combo worktree). Reference circuit: `wifi-rom/hardware/main-board`. Started 2026-12-02 as a copy of `../rev-c`; rev C's files are untouched.
+
+**State: schematic done, parts placed, the widening routed. The 20 lines from U1 to the ROM link are NOT routed** (22 DRC
+"unconnected" items): see "What is left". Not a board to order.
+
+## Checks (2026-12-02, at commit "power from either side")
+
+| Check | Result |
+|---|---|
+| KiCad DRC, with schematic parity | 0 errors, 0 parity, **22 unconnected** (the U1-side lines, below). 42 warnings: rev C's 38 (silk at edges and over M1's pads, one 0.03 mm pour neck), plus TP1's silk circle over U1 pin 35 / C15 and over C15's silk, and the board name 0.2 mm from the top edge |
+| ERC | 0 errors, 0 warnings |
+| `verify_sch.py` | 121 of 121 multi-pin nets match |
+| `verify_pins.py rev-d.kicad_pcb` | 307 of 307: rev C's, plus the ROM-link GPIO map, the SPI functions (RX/SCK/TX on the right GPIO, ports on different SPI blocks), VSENSE on ADC pins, J10/J11 pin by pin against the main board's `parts.json`, one 33R per link line, pull-ups, dividers, the OR diodes, J8 fed only from +5V |
+| `verify_reg.py` | 0 differences (regulator untouched) |
+| `check45.py rev-d.kicad_pcb` | PASS (rev C's 2 accepted steps and the regulator's 10 flags) |
+| ralice `trackgeom.py` on the new copper (`.bench/rev-d/geom.py`) | 105 segments, 32 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
+| ralice `trackgeom.py` on rev C's copper (baseline, not re-routed) | 972 segments, 210 vias: 5 off-45, 0 acute, 3 kinks, 0 hairpins, 27 jogs, 26 90-degree bends |
+| `pnpm hw:verify rev-d` | fails only on the 22 unconnected items; every rev-d check passes (FFC pinout vs the main board, 33R, pull-ups, dividers, OR diodes, reset) |
+
+## ROM link pin map (paste into the firmware's rev D board table)
+
+As the coordinator's map; no line was swapped (the routing that would have justified a swap is not done).
+
+| Port | Line | GPIO | QFN pin | Function |
+|---|---|---|---|---|
+| A | MISO | GP32 | 40 | SPI0 RX |
+| A | nCS | GP33 | 42 | software chip select |
+| A | SCK | GP34 | 43 | SPI0 SCK |
+| A | MOSI | GP35 | 44 | SPI0 TX |
+| A | READY | GP36 | 45 | input |
+| A | RUN | GP37 | 46 | open drain, 10k (R47) to +3.3V |
+| A | SWDIO | GP38 | 47 | |
+| A | SWCLK | GP39 | 48 | |
+| B | MISO | GP40 | 49 | SPI1 RX |
+| B | nCS | GP41 | 52 | software chip select |
+| B | SCK | GP42 | 53 | SPI1 SCK |
+| B | MOSI | GP43 | 54 | SPI1 TX |
+| B | READY | GP44 | 55 | input |
+| B | RUN | GP30 | 38 | open drain, 10k (R57) to +3.3V |
+| B | SWDIO | GP31 | 39 | |
+| B | SWCLK | GP28 | 36 | |
+| A | VSENSE | GP45 | 56 | ADC5, +5V_A / 2 (R48/R49) |
+| B | VSENSE | GP46 | 57 | ADC6, +5V_B / 2 (R58/R59) |
+| - | RST_SENSE | GP26 | 27 | reads /RESET through R61 10k |
+| - | RST_DRV | GP27 | 28 | Q10 gate (R60 10k pull-down): high pulls /RESET low |
+
+```c
+// rev D ROM link (wifi-floppy/hardware/rev-d/README.md)
+.link_ports = 2,
+.port = {
+  { .spi = 0, .run = 37, .swdio = 38, .swclk = 39, .ready = 36, .miso = 32, .ncs = 33, .sck = 34, .mosi = 35, .vsense = 45 },
+  { .spi = 1, .run = 30, .swdio = 31, .swclk = 28, .ready = 44, .miso = 40, .ncs = 41, .sck = 42, .mosi = 43, .vsense = 46 },
+},
+.amiga_rst_out = 27, .amiga_rst_in = 26,
+```
+
+## What is on the board (sheet `rom-link.kicad_sch`)
+
+| Ref | Part | |
+|---|---|---|
+| J10, J11 | Jushuo AFC01-S14FCA-00 (LCSC C262663), footprint copied from `wifi-rom/hardware/lib/wifirom.pretty` | ROM A / ROM B. Pinout as the main board's J1/J2: 1 GND, 2 +5V_x, 3 GND, 4 RUN, 5 SWDIO, 6 SWCLK, 7 READY, 8 nCS, 9 MISO, 10 MOSI, 11 SCK, 12 GND, 13 +5V_x, 14 GND, MP GND. On F.Cu at 90 degrees, cable openings facing east: the same footprint on the same side as the main board (which uses -90 facing west), so the contact side and pin order seen from the cable are the same; same-side-contact cables as now |
+| R40-R46, R50-R56 | 33R 0402 (C25105) | in series on SWDIO, SWCLK, READY, nCS, MISO, MOSI, SCK, at the MCU end of the connector run (a column 3.5 mm from the connector; the U1-to-column run is the long part, see below) |
+| R47, R57 | 10k (C25744) | RUN_x pull-up to +3.3V; RUN_x is direct (no 33R) |
+| R48/R49, R58/R59 | 10k/10k | VSENSE_x = +5V_x halved |
+| C35, C36 | 10uF 0402 (C15525, as the main board) | on +5V_x |
+| D6, D7 | PMEG40T30ER, SOD-123F (as D3) | +5V_A / +5V_B into VSYS (power from either side, below) |
+| J12 | JST PH B2B-PH-K vertical (C131337) | RESET: 1 AMIGA_nRST, 2 GND |
+| Q10 | BSS138 (C78284) | drain /RESET, source GND, gate RST_DRV with R60 10k pull-down |
+| R61 | 10k | AMIGA_nRST -> RST_SENSE |
+
+Symbols are KiCad's own (Conn_01x14_MountingPin added to `rev-d-lib.kicad_sym`; R/C/BSS138/D_Schottky/Conn_01x02 as rev C has them). J7 gets the LCSC field C160389 (as on rev C, sheet and board).
+
+## Power from either side (operator 2026-12-02)
+
+The board must run from a ROM socket alone, from the floppy power header alone, or both (and from USB). Rev C already
+feeds its logic through a diode-OR: +5V -> D1 (SS14) -> VSYS, VBUS -> D3 (PMEG40T30ER) -> VSYS, VSYS -> U5 (NCP1117-3.3) -> +3.3V.
+Rev D adds one diode per ROM port into the same VSYS:
+
+| Source | Path into VSYS | Can it back-feed? |
+|---|---|---|
+| ROM socket A (adapter's pin 22, via FFC pins 2+13) | +5V_A -> D6 -> VSYS | D6 blocks VSYS -> +5V_A: socket B, the floppy side or USB never reach socket A |
+| ROM socket B | +5V_B -> D7 -> VSYS | likewise |
+| Floppy power J2 | +5V_IN -> F1 -> +5V -> D1 -> VSYS | D1 blocks VSYS -> +5V: the ROM sockets never reach the floppy side |
+| USB | VBUS -> D3 -> VSYS | as rev C |
+
+Every rail, and why it is where it is:
+
+| Load | Rail | Why |
+|---|---|---|
+| RP2350, flash, PSRAM, RM2 (VDDBAT), U2 74LVC541, U6/U7/U8, OLED/NFC headers J3/J4, R47/R57, link pull-ups | +3.3V (from VSYS, any source) | all of the logic must work from a ROM socket alone. Unchanged from rev C: U2/U6/U7/U8 and J3/J4 were already on +3.3V |
+| Floppy bus pull-ups R1-R8 (1k), R35, R39 | +5V (floppy only) | they are the Amiga drive's 5 V terminations. On ROM power alone they sit at 0 V: nothing on the board can drive a floppy line high (Q1-Q6, Q9 are open drain to GND; U2 is an input buffer, LVC with I_off), so the board cannot back-power the Amiga through the ribbon |
+| Buzzer (R12 22R -> BZ1) | +5V (floppy only) | unchanged; it is silent on ROM or USB power alone. Moving it to VSYS means re-routing rev C copper 16 mm across the board: not done, say if wanted |
+| J8 DRV PWR (external drive) | +5V through F2 | only from the floppy power input, never from a ROM socket (F2's input is +5V, which only J2/F1 feed) |
+| D5 TVS | +5V | protects the floppy-side power input, unchanged |
+| VSENSE_x | +5V_x, anode side | still measures that socket's own 5 V; with the diodes it reads 0 V for an absent adapter even when the board is powered |
+
+**Floppy lines on ROM power alone.** With no floppy power the bus pull-ups are unpowered, so U2's inputs read every
+host line low, i.e. "asserted" (SEL0, SEL1, MTR, ...). Safe (nothing is driven), but the firmware must not take it as
+a host: it has no way to see the floppy 5 V today. Suggested (not done): a divider from +5V to U8's free IO2
+(PCA9536, inputs 5 V tolerant), read at power-on with DRV_DET.
+
+**Numbers** (datasheet typicals, not measured):
+
+- Diode drop at the board's load: PMEG40T30ER, a 3 A Schottky, about 0.3-0.35 V at 0.3 A (B5819W, the main board's part, about 0.4-0.45 V; that is why D3's part was used). Check against the Nexperia curve before ordering.
+- U5 NCP1117-3.3: dropout about 1.0 V typical at a few hundred mA, 1.2 V maximum at 800 mA. From a socket at 4.75 V (the Amiga's lower limit): VSYS = 4.75 - 0.35 = 4.40 V, headroom 1.10 V: just above typical dropout at Wi-Fi peaks, inside the worst-case limit only at light load. At 5.0 V: 1.35 V headroom. Rev C's floppy path (SS14, about 0.45 V) is no better: this margin is the same one rev C already has. **Measure VSYS and +3.3V at a Wi-Fi transmit with the Amiga's 5 V at its low end.** A lower-dropout regulator for U5 (not the core regulator) would remove the question.
+- Current through the FFC: the whole board's 3.3 V load (RP2350, RM2 transmit peaks, flash, PSRAM, OLED) is about 250-350 mA peak, all through one socket's pin 22 when that is the only source (the adapter's own load comes from the same pin). FFC pins 2 and 13 carry it in parallel: about 0.15-0.2 A each. 0.5 mm FFC contacts are rated about 0.5 A each in Jushuo's catalogue: **confirm AFC01's rating on the datasheet.**
+- Copper: +5V_x is 0.3 mm (the width of the FFC pad) from both pins to the diode and on the back between pins 2 and 13 (about 0.9 A for 10 C rise, IPC-2221 outer 35 um); VSYS 0.5 mm, as rev C's.
+
+## Layout
+
+- **Outline** 88.3 x 56.1 mm (rev C 74.55 x 56.1): the east edge moves from x 162.40 to 176.20 between the top edge (y 102.2) and y 136.60, then steps back to x 162.40. Below y 136.6 the outline is rev C's, so the RM2 corner, its antenna and its keep-out are unchanged; the widening's bottom edge is 12.4 mm above the antenna's keep-out. The whole-board pours and planes cover the widening.
+- **J11 ROM B** (centre y 112.2) above **J10 ROM A** (y 124.6), each in front of the band where its lines can arrive; the front of each connector at the edge (as on the main board). **J12 RESET** at the bottom right of the widening, Q10 beside it, R60/R61 just west in rev C's free corner (silk "RESET" there). D7 above J11, D6 below J10.
+- **Column at x 164.4**: per port, the seven 33R top to bottom in pin order, then RUN pull-up, divider, 10uF. Fan-in: each 33R's pin 2 runs east, one 45-degree diagonal (all ending at x 166.9) and straight into its pin; 0.077 mm spare is the tightest.
+- **Silkscreen**: ROM B, ROM A beside the connectors (1.6 mm, 0.25 mm stroke, as EXT DRV), RESET (1.2 mm); back: "J11 ROM B", "J10 ROM A", "J12 RESET". New parts' references hidden, as rev C's. The board name moved to the widening's top corner.
+
+### Rev C copper changed (minimal, each to let lines out of U1)
+
+1. **RUN / TP1.** RUN ran inside U1's pad row under pins 36-40 and east along y 127 to TP1 under C16, boxing in GPIO28-32. Its four segments are gone; TP1 moved to just below pin 35 on a straight 1.05 mm stub. TP1's 2 mm courtyard then overlaps U1's and C15's: **`rev-d.kicad_dru` allows that for TP1 only** (a bare probe pad, nothing fitted). Say if you would rather have TP1 elsewhere.
+2. **BOOT_R**: the via joining SW1's pin-1 track to the back moved from (158.66, 120.79) onto the track at y 120.125; the jog and the track along y 120.79 under SW1 are gone (frees the band under SW1).
+3. **VSYS**: its back-layer run down the east side moved 0.72 mm east (x 156.88 -> 157.60, same diagonal), its via straight below D3's cathode. VSYS also gains a 0.5 mm top-layer branch from that via east to the widening (D6/D7).
+
+Nothing else of rev C's copper moved; the regulator and antenna keep-out are untouched (`verify_reg.py` 0).
+
+## What is left: the 20 lines from U1 (not routed)
+
+DRC's 22 unconnected items: SWDIO/SWCLK/READY/nCS/MISO/MOSI/SCK_x_MCU (U1 -> 33R), RUN_A/RUN_B (U1 -> pull-up and pin 4),
+VSENSE_A/B (U1 -> divider), RST_SENSE/RST_DRV (U1 -> R61/R60).
+
+**Why it is not done.** All 20 have to leave U1's east and south-east side and get past three things that sit right there:
+the four IOVDD decoupling caps C16-C19 and their plane vias (a column at x 153.1-154.4), SW1 (BOOTSEL), and VSYS/VBUS-sense
+on the back (a wall from D3 down to the regulator). Counting every gap at the decap column (centre-line spacing 0.277 mm
+for 0.15 mm tracks at 0.127 mm):
+
+| Passage at x 153.4-154.1 | Layer | Lines |
+|---|---|---|
+| between ADC_AVDD's back track and C18's GND via | B.Cu | 3 |
+| between C18's and C17's GND vias | B.Cu | 5 |
+| between C17's two vias | B.Cu | 1 |
+| between C17's +3.3V pad and C16's GND pad | F.Cu | 3 |
+| between C17's +3.3V via and C16's GND via | B.Cu | 4 |
+| between C16's two vias | B.Cu | 1 |
+| below C16, above WL_CLK (needs the RUN change) | F.Cu | 3 |
+
+20 passages for 20 lines, with nothing to spare, and every back-layer line then needs a via up to the top layer in the
+1.5-2.3 mm between the decap vias and VSYS before it can cross VSYS. Freerouting 2.5.0 (45-degree mode, existing copper fixed,
+GND/+3.3V left to the planes) routes all 20 only when allowed to detour round U1 (through the QSPI area, past J6, 40-75 mm
+lines, 0.075 mm necks, a clearance error at D3); kept to the corridor (keep-outs) it leaves 4-8 unrouted every time,
+including with the reset lines removed; with the widening's copper in place and fixed it still leaves 8-13 of the 20. So it is not a routing job that comes out clean as things stand; one of these is needed
+(my order of preference):
+
+1. **Move C16-C18's plane vias** (or C16 itself, 0.8 mm south): each via pair removed from the column frees 2-3 passages. Costs decoupling path length on IOVDD pins 41/50 and DVDD 51.
+2. **Move WL_CLK (and WL_CS) 0.43 mm south** under U1's south-east corner: frees 2 more top-layer passages and lets GPIO28-32 escape outward.
+3. **Put RST_DRV/RST_SENSE on U8's spare IO2/IO3** (PCA9536 on the I2C bus): two lines fewer from U1, J12 then fed from the west strip. Changes the combo spec's GPIO /RST.
+4. A person hand-routing the escape (as for rev C's re-route), with 1-2 as needed.
+
+`.bench/rev-d/` (gitignored) holds every script used: `gen_sch.py`, `place.py`, `edits.py`, `silk.py`, `route_ext.py`,
+`frprep2.py`/`sesimport.py`/`dejog.py` (Freerouting in and out, jog removal), `geom.py` (the ralice checker on new vs rev C copper).
+
+## Owed before a fab order
+
+- The U1 escape above, then DRC 0 unconnected, check45, trackgeom on all new copper, `hw:verify rev-d`.
+- The power numbers above measured on a board (VSYS and +3.3V at Wi-Fi transmit from a socket at 4.75 V).
+- AFC01's contact current rating from the datasheet.
+- Firmware: the rev D board table (above), and a floppy-5V sense if the floppy side must know it is unpowered.
+- No gerbers or JLC files yet (as asked). Rev C's owed list below still applies.
 
 ## Rev C (copied): on-board RP2350, schematic and routed board
 
