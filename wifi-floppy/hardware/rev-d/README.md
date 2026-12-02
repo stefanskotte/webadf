@@ -18,8 +18,8 @@ items for those 20 lines; everything else is routed): see "What is left". Everyt
 | `verify_pins.py rev-d.kicad_pcb` | 310 of 310: firmware/SDK/datasheet pins, the ROM-link GPIO map, SPI functions, ADC pins, J10/J11 pin by pin against the wifirom main board's `parts.json`, 33R per link line, pull-ups, dividers, OR diodes, J8 fed only from +5V |
 | `verify_reg.py` | 0 differences (Raspberry Pi's core-regulator pattern untouched) |
 | `check45.py` | PASS (2 accepted QSPI steps at U1 pins 71/73, the regulator's own 10 flags) |
-| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1079 segments, 243 vias: 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 22 jogs and 13 90-degree bends left (rev C had 27 and 26), see "45-degree rules" |
-| ralice `trackgeom.py`, copper new since rev C | 185 segments, 40 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
+| ralice `trackgeom.py`, whole board (`.bench/rev-d/geom.py`) | 1084 segments, 241 vias: 0 acute, 0 hairpins; 5 off-45 and 3 kinks, all inside the core regulator's pattern (fixed); 22 jogs and 13 90-degree bends left (rev C had 27 and 26), see "45-degree rules" |
+| ralice `trackgeom.py`, copper new since rev C | 192 segments, 38 vias: 0 off-45, 0 acute, 0 kinks, 0 hairpins, 0 jogs, 0 90-degree bends |
 | `pnpm hw:verify rev-d` | fails only on the 22 unconnected items |
 
 ## ROM link pin map (paste into the firmware's rev D board table)
@@ -134,20 +134,20 @@ goes high, start the floppy side as at power-on.
 
 ## Layout
 
-- **Outline** 88.3 x 56.1 mm: x 87.9-176.2, y 98-154, with the east widening (x 162.4-176.2) from the top edge down to y 136.6, where the edge steps back to x 162.4 so the RM2 corner, its antenna and its keep-out are clear (the widening's bottom is 12.4 mm above the keep-out).
-- **East edge**: J11 ROM B (centre y 112.2) above J10 ROM A (y 124.6), fronts at the edge, cable openings out, the main board's contact side; J12 RESET bottom right, Q10 beside it, R60/R61 just west; D7 above J11, D6 below J10.
-- **Resistor column at x 164.4**: per port the seven 33R in pin order, the RUN pull-up, the divider and the 10uF. Fan-in from each 33R by one 45-degree diagonal into its pin.
-- **Silkscreen**: ROM B, ROM A, RESET on the front; "J11 ROM B", "J10 ROM A", "J12 RESET" on the back.
-
+- **Outline** 88.3 x 56.1 mm: x 87.9-176.2, y 98-154. The east widening (x 162.4-176.2) runs from y 98 (the top edge's height; the top edge west of it is unchanged, so J6's USB-C keeps its notch-free edge at y 102.2) down to y 137.3, where the edge steps back to x 162.4: the RM2 corner, its antenna and its keep-out are unchanged.
+- **East edge**: J11 ROM B (centre y 118.0) above J10 ROM A (y 130.4), fronts at the edge, cable openings out, the main board's contact side. **SW1 BOOTSEL** in the widening's top right corner at the edge (silk "BOOTSEL"), clear of everything around it.
+- **Resistor column at x 164.4**: port B's divider and 10uF (R58/R59/C36) above its seven 33R; between the two groups the RUN pull-ups (R57, R47) and port A's divider and 10uF (R48/R49/C35); port A's seven 33R below. Fan-in from each 33R by one 45-degree diagonal into its pin.
+- **Power**: D7 (port B) above J11 and D6 (port A) between the groups, their cathodes joined on the back and to VSYS at D3 by a 0.5 mm run north of every ROM-link line (top layer at y 113.95 from D3's cathode, back layer east of x 162). +5V_x 0.3 mm from pins 2 and 13 to each diode's anode.
+- **Reset**: J12 in the free corner east of the RM2's lines (x 156.6-162.1, y 127-134.4), Q10, R60, R61 at the bottom of the widening.
+- **Silkscreen**: ROM B, ROM A, BOOTSEL, RESET on the front; "J11 ROM B", "J10 ROM A", "J12 RESET" on the back; the board name in the widening's top left corner.
 ### Around U1's east side (redone 2026-12-02; rev C superseded)
 
 | Change | Why |
 |---|---|
-| C18 (DVDD pin 51) and C17 (IOVDD pin 50) turned level and stacked at y 121.6 / 122.6, their GND pads sharing one plane via (154.8, 122.1); C17's +3.3V plane via moved to pin 50's inner side under U1 | the back is clear of decap vias from y 119.3 to 125.1 but for that one via (rev C had five there). **Pin to cap: C18 1.62 -> 1.22 mm, C17 2.24 -> 1.31 mm.** C16 and C19 unchanged |
-| SW1 0.2 mm east; its left GND via removed (the pad joins GND through the top pour; the right pad keeps a via) | the level caps' courtyards fit between U1's and SW1's |
-| RUN's track (under pins 36-40, east to TP1) removed; TP1 directly below pin 35 on a 1.05 mm stub | it boxed in GPIO28-32. TP1's courtyard overlaps U1's and C15's: `rev-d.kicad_dru` allows that for TP1 only (bare probe pad, nothing fitted) |
-| BOOT_R's via onto SW1's pin-1 track | the 0.67 mm jog under SW1 goes |
-| VSYS's back-layer run 0.72 mm east (x 157.6), its via below D3's cathode, plus a 0.5 mm top-layer branch east to D6/D7 | room west of it; the OR diodes |
+| C18 (DVDD pin 51) and C17 (IOVDD pin 50) level and stacked at y 121.6 / 122.6, their GND pads sharing one plane via (154.8, 122.1); C17's +3.3V plane via on pin 50's inner side under U1 | the back is clear of decap vias from y 119.3 to 125.1 but for that one via. **Pin to cap: C18 1.62 -> 1.22 mm, C17 2.24 -> 1.31 mm.** C16 and C19 unchanged |
+| SW1 (BOOTSEL) to the widening's top right corner; BOOT_R to it on the back (18 mm, 1 via) from where it used to turn south; its run down the east side, via and the top-layer track under SW1 gone | out of the corridor east of U1 |
+| RUN's track (under pins 36-40, east to TP1) removed; TP1 directly below pin 35 on a 1.05 mm stub | it boxed in GPIO28-32. TP1's courtyard overlaps U1's and C15's: `rev-d.kicad_dru` allows that for TP1 only (bare probe pad, nothing fitted); no clean spot has freed up |
+| VSYS's back-layer run 0.72 mm east (x 157.6), its via below D3's cathode; the branch to D6/D7 north of the corridor | room for the up-vias west of it |
 
 ## 45-degree rules (operator; ralice trackgeom)
 
@@ -161,18 +161,20 @@ the chamfer keeps its clearance, `.bench/rev-d/dejog.py ALL=1`): see the checks 
 
 ## What is left: the 20 lines from U1 (not routed)
 
-SWDIO/SWCLK/READY/nCS/MISO/MOSI/SCK_x_MCU (U1 -> 33R), RUN_A/RUN_B, VSENSE_A/B, RST_SENSE/RST_DRV. With the decoupling
-re-laid there is room past the caps on the back, and Freerouting (45-degree mode, everything else fixed) now routes all 20 when
-left free, but not cleanly: it sends MISO_B/MOSI_B over the USB/QSPI area and SWDIO_A round the chip (40-50 mm, up to 8 vias),
-and a corridor-only run still leaves lines unrouted. The cause is three walls on the back east of U1 (VSYS 0.5 mm, the VBUS
-sense line, BOOT_R) plus SW1 and the VSYS branch on the top: every line has to come up to the top before VSYS, and the port B
-lines must then climb past R27/D3 to rows at y 109-115. A clean layout needs, in order:
+SWDIO/SWCLK/READY/nCS/MISO/MOSI/SCK_x_MCU (U1 -> 33R), RUN_A/RUN_B, VSENSE_A/B, RST_SENSE/RST_DRV. The north-east quadrant is
+re-laid for them (SW1 out of the corridor, BOOT_R off the back east of U1, the VSYS branch north of the corridor, both
+connectors in front of their corridors), so from x 157 east the top layer is free from y 116.5 to 128 and the lines only
+have to cross VSYS's back-layer run on the top. What remains is the escape from U1 itself, and the plan for it is:
 
-1. Re-route the VBUS sense line (only a 0.2 mm sense track) and BOOT_R off the back east of U1, so the walls shrink to VSYS alone.
-2. Move SW1 (BOOTSEL) out of the corridor (e.g. into the widening's top corner, extending it to y 98).
-3. Move J11 down to y ~118 and J10 to ~130 so each connector's rows sit in front of the corridor its lines arrive in.
-4. Then hand-route the 20 lines as two bundles (port B above C17/C18's via, port A, RUN_B and the reset lines below), one via down under U1 and one up before VSYS each.
+| Group | Lines (U1 pad) | Path |
+|---|---|---|
+| upper (port B, both VSENSE) | 57, 56, 55, 54, 53, 52 (outer and under-U1 vias), 49, 48, 47 (under-U1 vias) | back-layer lanes between the ADC line (y 119.03) and C17/C18's shared via (154.8, 122.1): 9 lanes at 0.277 mm; each lane fans out to its own up-via in two staggered columns (x 156.10 / 156.53, y 117.9-121.55, 0.43 mm apart), then the top layer east to its row; the three top lines climb to rows 112.75-115.75 just west of the column |
+| lower, straight | 46, 45, 44, 43 | top layer straight east through the gap between C17 and C16 (y 123.12-125.34 once C16 is 0.5 mm lower, which keeps pin 41 -> C16 within +0.5 mm) |
+| lower, south corner | 40, 39, 38 | top layer under U1's south-east corner: pad 40 east from its side, 39/38 outward then east, between C16 and WL_CLK. Needs option 2: WL_CLK 0.43 mm south (y 127.72 -> 128.15; +0.29 mm length, 0.15 mm from WL_CS) |
+| lower, back | 42, 36, 28, 27 | the four that are left: back-layer lanes under C16's vias and an up-via each south of the straight lanes; this is the tightest spot (two via sites by count): if it does not fit, C16 turns level as C17/C18 did, with pin 41's plane via under U1 |
 
+Freerouting cannot do it cleanly (it detours over USB/QSPI and round the chip; kept to the corridor it leaves lines
+unrouted), so it is a hand job with the scripts in `.bench/rev-d/`.
 ## Owed before a fab order
 
 - The U1 escape above, then DRC 0 unconnected, check45, trackgeom, `hw:verify rev-d`.
@@ -299,5 +301,6 @@ From the ISSI datasheet and `hardware_psram/psram.c`: same pinout and commands a
 
 Rev C (`../rev-c`) was rev B with the PIM726 module's parts on the board, the original-drive connector and keyed power
 headers; its README records the 2026-11-11 copper review and the 2026-11-16 routing-rule pass. Rev D's scripts are in
-`.bench/rev-d/` (gitignored): `gen_sch.py` (ROM-link sheet, pin map from `pinmap.json`), `place.py`, `edits.py` / `edits2.py`
-(the changes around U1), `silk.py`, `route_ext.py` (the widening), `route_sense.py`, `dejog.py`, `geom.py`.
+`.bench/rev-d/` (gitignored): `gen_sch.py` (ROM-link sheet, pin map from `pinmap.json`), and `build.sh`, which rebuilds the board from rev C's in order:
+`place.py`, `edits.py` / `edits2.py` (around U1), `ne.py` (SW1, BOOT_R, VSYS branch), `silk.py`, `route_ext.py` (the widening),
+`route_sense.py`, `dejog.py`; `geom.py` is the trackgeom report.
