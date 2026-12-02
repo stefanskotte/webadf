@@ -9,7 +9,7 @@ import { isDefaultDeviceName } from '@/lib/device-name';
 import { XFER_FW } from '@/lib/send-limits';
 import { orderTargets, type Rx, type SendTarget } from '@/lib/send-ui';
 import { isLocal } from '@/lib/remote-hidden';
-import { asDeviceKind, hasRom, DEVICE_KINDS } from '@/lib/device-kind';
+import { asDeviceKind, isRomOnly, DEVICE_KINDS } from '@/lib/device-kind';
 
 const asRx = (v: string | null): Rx | null => (v === 'c' || v === 'r' || v === 'u' || v === '-' ? v : null);
 
@@ -17,8 +17,8 @@ const asRx = (v: string | null): Rx | null => (v === 'c' || v === 'r' || v === '
  * The boards a person may send to (spec §4, D11; R1): this org's, online first. A floppy on XFER_FW or newer; a wifirom
  * main board (kind 'rom', romnet spec phase 5) once it has reported Transfer's state (sendRxAt: only firmware that
  * serves Transfer over romnet sends rx). Its network is always on: romnet is its one way to the Amiga. A combined board
- * (kind 'combo', spec 2026-12-02) qualifies like a wifirom (by reporting Transfer's state: its own firmware line's
- * versions say nothing about the floppy's XFER_FW), and is on the network (romnet, or PaulaNET when romnet is down).
+ * (kind 'combo', spec 2026-12-02) is the floppy firmware and reports the floppy's own semver, so it follows the floppy's
+ * rules (review 2026-12-02 LOW 9b, 9c): XFER_FW or newer, and on the network when its DF1 says so.
  */
 export async function listSendTargets(db: Db, orgId: string, now = Date.now()): Promise<SendTarget[]> {
   const rows = await db.select({
@@ -28,7 +28,7 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
     kind: devices.kind, sameAmigaAs: devices.sameAmigaAs, linkPrefer: devices.linkPrefer,
   }).from(devices).where(and(eq(devices.orgId, orgId), inArray(devices.kind, [...DEVICE_KINDS])))
     .orderBy(asc(devices.name), asc(devices.id));
-  const can = (r: (typeof rows)[number]) => (hasRom(r.kind) ? r.sendRxAt !== null : firmwareAtLeast(r.firmwareVersion, XFER_FW));
+  const can = (r: (typeof rows)[number]) => (isRomOnly(r.kind) ? r.sendRxAt !== null : firmwareAtLeast(r.firmwareVersion, XFER_FW));
   // One Amiga, two boards (romnet spec phase 5, rule 2): of a linked pair only the serving board is a target (NET:
   // shows the Amiga once; sends, browsing and writing go through it); it says the other stands by.
   const targets = rows.filter(can);
@@ -47,7 +47,7 @@ export async function listSendTargets(db: Db, orgId: string, now = Date.now()): 
   return orderTargets(targets.filter((r) => !gone.has(r.id)).map((r) => ({
     id: r.id, name: r.name, macAddress: r.macAddress, defaultName: isDefaultDeviceName(r.name, r.macAddress),
     online: isOnline(r.lastSeenAt, now), lastSeenAt: r.lastSeenAt?.getTime() ?? null,
-    network: hasRom(r.kind) || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
+    network: isRomOnly(r.kind) || r.secondDriveReported === 'net', rx: asRx(r.sendRx), rxAt: r.sendRxAt?.getTime() ?? null,
     firmwareVersion: r.firmwareVersion, rxProto: r.rxProto, browseOn: r.browseOn, writeOn: r.writeOn,
     kind: asDeviceKind(r.kind),
     linkNote: note.get(r.id) ?? null,

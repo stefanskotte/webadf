@@ -398,11 +398,13 @@ function publishToGithub(r: GithubReleaseInput): void {
   const gh = (a: string[]) => execFileSync('gh', a, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   let exists = true;
   try { gh(['release', 'view', plan.tag]); } catch { exists = false; }
+  // A combined board's release never becomes the repo's "Latest" (plan.latest): that is the floppy's download.
+  const latest = plan.latest ? [] : ['--latest=false'];
   if (exists) {
-    gh(['release', 'edit', plan.tag, '--title', plan.title, '--notes', plan.body]);
+    gh(['release', 'edit', plan.tag, '--title', plan.title, '--notes', plan.body, ...latest]);
     gh(['release', 'upload', plan.tag, ...assets, '--clobber']);
   } else {
-    gh(['release', 'create', plan.tag, ...assets, '--target', commit, '--title', plan.title, '--notes', plan.body]);
+    gh(['release', 'create', plan.tag, ...assets, '--target', commit, '--title', plan.title, '--notes', plan.body, ...latest]);
   }
   console.log(`GitHub release ${plan.tag} ${exists ? 'updated' : 'created'} with the published files.`);
 }

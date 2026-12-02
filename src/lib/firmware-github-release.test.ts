@@ -116,12 +116,15 @@ describe('the GitHub release for a combined board version', () => {
     expect(p.installAsset).toBe('wifi-floppy-rom-install-1.8.1.uf2');
     expect(p.manifest).toMatchObject({ file: 'wifi_floppy.bin', sequence: 50 });
     expect(p.body).toMatch(/^wifi-floppy firmware 1\.8\.1\+g1f343d5 \(sequence 50\)\./);
+    // review 2026-12-02 LOW 9d: never the repo's "Latest" (the floppy's download)
+    expect(p.latest).toBe(false);
   });
 
   it('the floppy line is unchanged by default', () => {
     expect(installAssetName('1.8.1')).toBe('wifi-floppy-install-1.8.1.uf2');
     const p = githubReleasePlan(base);
     expect(p.publish && p.tag).toBe('fw-1.8.1');
+    expect(p.publish && p.latest).toBe(true);
   });
 
   it('never publishes a combined TEST build either', () => {

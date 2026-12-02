@@ -65,6 +65,18 @@ describe('writing', () => {
   });
 });
 
+// Review 2026-12-02 LOW 9c: the combined board is the floppy firmware and reports the floppy's own semver.
+describe('a combined board (kind combo) meets the floppy\'s firmware minimums by its version, like a floppy', () => {
+  it('floppyFwAtLeast and the gates', () => {
+    expect(floppyFwAtLeast('combo', '1.21.1+gabc', '1.22.0')).toBe(false);
+    expect(floppyFwAtLeast('combo', '1.26.0+gabc', '1.22.0')).toBe(true);
+    expect(floppyFwAtLeast('combo', null, '1.22.0')).toBe(false);
+    const combo = { online: true, firmware: '1.21.1+gabc', rx: 'c', rxProto: 5, browseOn: true, name: 'Combo', offlineWords: 'offline', kind: 'combo' };
+    expect(browseBlock(combo)).toBe('Firmware 1.22 or newer is needed');
+    expect(browseBlock({ ...combo, firmware: '1.26.0+gabc' })).toBeNull();
+  });
+});
+
 describe('a wifirom main board (kind rom, romnet phase 5): the floppy\'s firmware minimums are the floppy\'s', () => {
   // Bench 2026-11-30: NET: said "needs firmware 1.22" of a main board on 0.2.2 that serves Transfer over romnet.
   const rom = { online: true, firmware: '0.2.2+g922269c', rx: 'c', rxProto: 5, browseOn: true, name: 'wifirom', offlineWords: 'offline', kind: 'rom' };

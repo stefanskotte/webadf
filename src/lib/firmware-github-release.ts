@@ -24,6 +24,12 @@ export type GithubReleasePlan =
       publish: true; tag: string; title: string; body: string; manifest: Record<string, unknown>;
       /** The release asset name of the single drag-and-drop first-install UF2. */
       installAsset: string;
+      /**
+       * Whether GitHub may make it the repo's "Latest" release (gh's default, by date and version). Never a combined
+       * board's (review 2026-12-02 LOW 9d): the repo's latest is what a WiFiFloppy owner downloads, and a combo image
+       * there would take the place of the floppy's. The publish script passes --latest=false then.
+       */
+      latest: boolean;
     };
 
 /**
@@ -73,6 +79,7 @@ export function githubReleasePlan(r: GithubReleaseInput, product: 'floppy' | 'co
     title: product === 'combo' ? `${productLabel('combo')} firmware ${r.semver}` : `Firmware ${r.semver}`,
     body,
     installAsset,
+    latest: product !== 'combo',
     manifest: {
       version: r.version,
       semver: r.semver,

@@ -65,6 +65,20 @@ describe('send targets', () => {
     expect(await S.findSendTarget(getDb(), 'org-a', 't-04', NOW)).toBeNull();
   });
 
+  // Review 2026-12-02 LOW 9b, 9c: a combined board reports the floppy's own semver and follows the floppy's rules.
+  it('a combined board: XFER_FW or newer like a floppy, on the network only when its DF1 says so', async () => {
+    await board('t-08', 'org-c', { name: 'Combo', kind: 'combo', firmwareVersion: '1.26.0+gc1', lastSeenAt: new Date(NOW),
+      sendRx: 'c', sendRxAt: new Date(NOW) });
+    await board('t-09', 'org-c', { name: 'Old combo', kind: 'combo', firmwareVersion: '1.14.0+gc0', lastSeenAt: new Date(NOW),
+      sendRx: 'c', sendRxAt: new Date(NOW) });
+    await board('t-10', 'org-c', { name: 'Combo net', kind: 'combo', firmwareVersion: '1.26.0+gc1', lastSeenAt: new Date(NOW),
+      secondDriveReported: 'net' });
+    const ts = await S.listSendTargets(getDb(), 'org-c', NOW);
+    expect(ts.map((t) => t.id).sort()).toEqual(['t-08', 't-10']);
+    expect(ts.find((t) => t.id === 't-08')).toMatchObject({ kind: 'combo', network: false });
+    expect(ts.find((t) => t.id === 't-10')).toMatchObject({ kind: 'combo', network: true });
+  });
+
   it('loadSendDisk reads a disk through this org\'s entitlement only', async () => {
     const sha = 'e'.repeat(64);
     await getDb().insert(blobs).values({ sha256: sha, sizeBytes: 901120, storageKey: `adf/${sha}` });

@@ -2,7 +2,7 @@
 // 2026-10-31 §4.1-4.2): when it can be written to, and the words for each refusal of a write. Pure, CLIENT-SAFE.
 import { firmwareAtLeast } from '@/lib/firmware-version';
 import { BROWSE_FW, BROWSE_PROTO, WRITE_FW, WRITE_PROTO } from './remote-limits';
-import { hasRom } from '@/lib/device-kind';
+import { isRomOnly } from '@/lib/device-kind';
 
 // Transfer says browsing is off both when Read is unticked and when it doesn't trust this board (another board's key):
 // the words name both, and the older Transfer's limit (romnet spec phase 5: one Amiga, two boards).
@@ -35,11 +35,11 @@ export const oneOrMany = (names: string[], what = 'files') => (names.length === 
  * Whether a board's firmware meets one of the WiFiFloppy's minimums (BROWSE_FW, WRITE_FW, UPLOAD_FW...). Those versions
  * are the floppy's line: a wifirom main board (kind 'rom', romnet spec phase 5) runs the floppy's Transfer code compiled
  * in, under its own version scheme, so its version says nothing here. It qualifies by what it reports instead (Transfer
- * running, its protocol, its switches: the gates after this one). A combined board (kind 'combo') is on its own line too
- * (firmware-product.ts) and is treated the same.
+ * running, its protocol, its switches: the gates after this one). A combined board (kind 'combo') is the floppy firmware
+ * built with the ROM host and reports the floppy's own semver (review 2026-12-02 LOW 9c): the minimums apply to it.
  */
 export function floppyFwAtLeast(kind: string | null | undefined, firmware: string | null, min: string): boolean {
-  return hasRom(kind) || firmwareAtLeast(firmware, min);
+  return isRomOnly(kind) || firmwareAtLeast(firmware, min);
 }
 
 export type BrowseInput = {
