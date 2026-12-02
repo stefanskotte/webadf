@@ -49,6 +49,7 @@
 #include "rom_client.h"
 #include "rom_host.h"
 #include "rom_jobs.h"
+#include "rom_psram.h"
 #include "rom_report.h"
 #include "secure_zero.h"
 #include "sntp_time.h"
@@ -119,9 +120,7 @@ static const uint8_t *au_rec_read(void *ctx) {
 }
 static bool au_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
     _Static_assert(AU_REC_BYTES == FLASH_PAGE_SIZE, "the record is one page");
-    static uint8_t buf[FLASH_PAGE_SIZE];   // (flash_safe_execute's argument: off the stack)
-    memcpy(buf, page, sizeof buf);
-    return flash_safe_execute(au_rec_program, buf, 1000) == PICO_OK;
+    return flash_safe_execute(au_rec_program, (void *)page, 1000) == PICO_OK;   // (rom_host's own static page)
 }
 
 static provisioning_t prov;
@@ -308,7 +307,7 @@ static bool watch_hook(void *ctx) {
 }
 
 static rc_result_t report_status(rom_client_t *c, const char *token) {
-    static char json[RC_STATUS_MAX];
+    static ROM_PSRAM("status") char json[RC_STATUS_MAX];   // (PSRAM, not zeroed: snprintf below writes it whole)
     static char fw_tail[512];
     const char *rom = rom_host_status_json();   // (the first one looks at the adapters first)
     if (rom_fw_status_tail(fw_tail, sizeof fw_tail, &s_fw, &s_fwu) < 0) fw_tail[0] = 0;
@@ -497,7 +496,7 @@ static void __attribute__((noreturn)) trial_run(rom_client_t *c, const char *tok
 
 void net_fw_boot(void) {
     // The ROM host first (the adapter update's record read back, its failures that stand logged).
-    static rom_host_env_t env;
+    rom_host_env_t env;   // (copied by rom_host_init)
     memset(&env, 0, sizeof env);
     rom_host_rc_env(&env, &s_rc);
     env.status_now = host_status_now;
@@ -568,7 +567,7 @@ static void poll_loop(rom_client_t *c, const char *token) {
     uint32_t since = 0;               // 0 on every cold boot (the device contract)
     uint32_t backoff = 1000, last_status = 0;
     bool owe_status = true;
-    static rc_job_t job;
+    static ROM_PSRAM("romjob") rc_job_t job;   // (PSRAM, not zeroed: rc_poll clears it first)
     transport_t *t = tls_transport();
     for (;;) {
         net_reboot_service();

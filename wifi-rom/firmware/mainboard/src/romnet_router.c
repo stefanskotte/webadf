@@ -1,5 +1,6 @@
 // romnet phase 4's router on the main board: see romnet_router.h, and net_nat.h for the translation.
 #include "romnet_router.h"
+#include "rom_psram.h"
 
 #include <string.h>
 #include "lwip/dns.h"
@@ -21,7 +22,11 @@ static uint16_t s_len[RING];
 static uint8_t s_head, s_n;
 static critical_section_t s_cs;
 static bool s_cs_up, s_on;
-static nat_t s_nat;
+// The translation table: PSRAM (not zeroed: nat_ready clears it before its first use; read in lwIP's input hook only
+// while s_on, which is set after it). Off every timing path (the link's pump is core1's, the hook is the network's).
+static ROM_PSRAM("rnnat") nat_t s_nat;
+static bool s_nat_ready;
+static void nat_ready(void) { if (!s_nat_ready) { nat_init(&s_nat); s_nat_ready = true; } }
 static uint32_t s_ring_drops, s_too_big, s_no_pbuf, s_sent;
 static uint8_t s_buf[RN_MTU];   // core1's datagram being translated (the lwIP lock held)
 static tcp_watch_t s_tw;
@@ -83,6 +88,7 @@ static bool put(const uint8_t *d, size_t n) {
 void romnet_router_set(bool on) {
     if (!s_cs_up) { critical_section_init(&s_cs); s_cs_up = true; }
     cyw43_arch_lwip_begin();
+    nat_ready();
     if (on && !s_on) { nat_init(&s_nat); s_head = s_n = 0; tw_reset(&s_tw); }
     if (on && !s_rn0_up) {
         ip4_addr_t a, m, g;
@@ -178,6 +184,7 @@ int romnet_ip4_input(struct pbuf *p, struct netif *inp) {
 
 void romnet_router_stats(romnet_router_stats_t *s) {
     cyw43_arch_lwip_begin();
+    nat_ready();
     s->nat = s_nat;
     s->live = nat_live(&s_nat, now_ms());
     cyw43_arch_lwip_end();

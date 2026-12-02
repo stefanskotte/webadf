@@ -1,5 +1,6 @@
 // The webadf client for the `rom` device kind: see rom_client.h.
 #include "rom_client.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,11 +23,11 @@ typedef struct {
     bool answered;      // a byte of the response has been read (rc_answer_started)
 } body_t;
 
-static body_t s_body;
+static ROM_PSRAM("rcbody") body_t s_body;   // (PSRAM, not zeroed: rc_init and every exchange clear it)
 // A header the request in progress wants to see (rc_get_rom_ref: X-Rom-Sha256), installed on every attempt.
 static void (*s_on_header)(void *ctx, const char *name, const char *val, int vlen);
 static void *s_on_header_ctx;
-static char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body
+static ROM_PSRAM("rcreq") char s_req[RC_STATUS_MAX + 512];   // headers + the largest status body (PSRAM: built before each use)
 static bool s_no_retry;   // the request in progress is not sent again on a fresh connection (the server acts on it)
 static http_resp_t s_resp;
 
@@ -44,6 +45,9 @@ void rc_init(rom_client_t *c, transport_t *t, const char *host, uint16_t port, c
     c->host = host;
     c->port = port;
     c->host_header = host_header;
+    s_body.len = 0;   // (s_body is in PSRAM, not zeroed: nothing answered yet, rc_answer_started)
+    s_body.truncated = s_body.interrupted = s_body.answered = false;
+    s_body.buf[0] = 0;
 }
 
 // Writes all n bytes: a TLS write may take fewer than asked (one record at a time, transport_tls.c).
@@ -145,7 +149,7 @@ static rc_result_t common_status(int status, const char *body) {
 
 void rc_take_job(char *body, rc_job_t *job) {
     memset(job, 0, sizeof *job);
-    static char obj[BODY_MAX + 1];
+    static ROM_PSRAM("rcjob") char obj[BODY_MAX + 1];   // (PSRAM, not zeroed: read only where json_object filled it)
     if (json_has(body, "romJob") && !json_is_null(body, "romJob")) {
         uint32_t seq;
         if (!json_object(body, "romJob", obj, sizeof obj, true) || !json_u32_strict(obj, "seq", &seq) ||

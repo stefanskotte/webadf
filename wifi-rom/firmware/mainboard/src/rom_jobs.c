@@ -1,5 +1,6 @@
 // Runs webadf's ROM jobs on the adapters: see rom_jobs.h.
 #include "rom_jobs.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -323,7 +324,7 @@ bool rom_job_parse(const char *kind, const char *args, rom_job_args_t *a) {
     if (!strcmp(kind, "menu")) {
         a->kind = RJ_MENU;
         // Built once here as the check (a character the blob can't hold, say), and again by job_menu to write.
-        static uint8_t scratch[MENU_BUF_SIZE];
+        static ROM_PSRAM("rjscratch") uint8_t scratch[MENU_BUF_SIZE];   // (PSRAM: an output only)
         return parse_menu(args, &a->cfg) && menu_config_build(&a->cfg, scratch, sizeof scratch) > 0;
     }
     if (!strcmp(kind, "arrange")) { a->kind = RJ_ARRANGE; return parse_arrange(args, a); }
@@ -610,7 +611,7 @@ static const char *job_restart(const rom_job_args_t *a, int bus, int port) {
 // The settings to every adapter of the board (both of a pair: they must answer alike). A pair is written A then B;
 // if B fails A already has the new settings: the job fails and the web asks again (the write is idempotent).
 static const char *job_menu(const rom_job_args_t *a, const rom_job_env_t *env, int n, const int *ports) {
-    static uint8_t blob[MENU_BUF_SIZE];
+    static ROM_PSRAM("rjblob") uint8_t blob[MENU_BUF_SIZE];   // (PSRAM: an output only)
     uint32_t len = menu_config_build(&a->cfg, blob, sizeof blob);
     if (!len) return ERR_MENU_FIT;
     for (int k = 0; k < n; k++) {
@@ -709,7 +710,7 @@ const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env) {
     if (!env->download_ref) return ERR_DOWNLOAD;
     if (!rom_size(want.size)) return ERR_BAD_IMAGE;
     // as a boot job of this ROM would be: a once image, 16-bit, its crc known
-    static rom_job_args_t a;
+    static ROM_PSRAM("rjfetch") rom_job_args_t a;   // (PSRAM, not zeroed: cleared below)
     memset(&a, 0, sizeof a);
     a.kind = RJ_BOOT;
     a.size = want.size;
@@ -739,7 +740,7 @@ const char *rom_fetch_run(link_ref_t want, const rom_job_env_t *env) {
 }
 
 rc_job_result_t rom_job_run(const rc_job_t *j, const rom_job_env_t *env) {
-    static rom_job_args_t a;
+    static ROM_PSRAM("rjargs") rom_job_args_t a;   // (PSRAM, not zeroed: rom_job_parse clears it first)
     rc_job_result_t r;
     memset(&r, 0, sizeof r);
     r.seq = j->seq > 0 ? (uint32_t)j->seq : 0;

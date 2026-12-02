@@ -30,6 +30,7 @@
  * adapter is asked HELLO first thing (rom_host_boot_hello): one on trial keeps its new firmware.
  */
 #include "rom_host.h"
+#include "rom_psram.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -63,9 +64,9 @@ static uint32_t s_boot_id;            // random per boot, sent as romBoot on eve
 static rc_job_result_t s_job_res;     // its result, reported with every status from then on (settling is idempotent)
 static bool s_have_res;
 // The `rom` object as last built (worst case ~2440 bytes with adapterFw and adapterFwState, test_report.c), and as
-// last sent in a status (rom_host_init empties both).
-static char s_rom_json[2816];
-static char s_rom_sent[sizeof s_rom_json];
+// last sent in a status. PSRAM (ROM_PSRAM: not zeroed; rom_host_init empties both).
+static ROM_PSRAM("romjson") char s_rom_json[2816];
+static ROM_PSRAM("romsent") char s_rom_sent[sizeof s_rom_json];
 
 // The adapters' own firmware (adapter_update.h): their states, and the failures that stand (env->rec_*).
 static au_t s_au;

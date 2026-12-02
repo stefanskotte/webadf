@@ -69,7 +69,8 @@ typedef struct {
     uint8_t *(*image)(void *ctx, uint32_t *cap);
     void (*image_done)(void *ctx);
     // The adapter update's record (adapter_update.h au_rec_t, AU_REC_BYTES): rec_read the page as stored (NULL: none),
-    // rec_write a new one (rarely: a failure for good, or one cleared). Both may be NULL: nothing kept over a reboot.
+    // rec_write a new one (rarely: a failure for good, or one cleared; page is the host's own static buffer, so it can
+    // go straight to flash_safe_execute). Both may be NULL: nothing kept over a reboot.
     const uint8_t *(*rec_read)(void *ctx);
     bool (*rec_write)(void *ctx, const uint8_t page[AU_REC_BYTES]);
     void *ctx;
