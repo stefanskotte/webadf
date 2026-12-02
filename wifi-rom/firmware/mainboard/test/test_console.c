@@ -51,6 +51,17 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
     (void)port; (void)ms; (void)max;
     lt_calls++;
     *got = 0;
+    if (n >= 2 && req[0] == RN_LINK_CMD && req[1] == RN_LINK_STATS) {   // the whole answer, as adapter link.c builds it
+        uint8_t a[84 + 2 * RN_INFO_MAX + 4 + 8];
+        memset(a, 0, sizeof a);
+        wr32(a + 4, 2);                               // sessions
+        wr32(a + 84 + 2 * RN_INFO_MAX + 4, 7);        // ref_badsum
+        wr32(a + 84 + 2 * RN_INFO_MAX + 8, 9);        // ref_aborted
+        size_t k = sizeof a < max ? sizeof a : max;   // (the link clips an answer to the caller's buffer)
+        memcpy(out, a, k);
+        *got = k;
+        return LINK_OK;
+    }
     if (n >= 2 && req[0] == RN_LINK_CMD) { net_polls++; held_up = false; memset(out, 0, 4); *got = 4; return LINK_OK; }
     if (n < 2 || req[0] != 0x18) return LINK_E_UNKNOWN;
     if (req[1] == 0) { lt_expected = lt_bytes = 0; return LINK_OK; }
@@ -388,6 +399,16 @@ static void test_netecho(void) {
     CHECK_HAS(out, "usage: rom [a|b] netecho on|off|stats");
 }
 
+// rom xfer stats: the adapter's whole STATS answer (164 bytes) is read, so its last two refusals are shown (it was read
+// into 160 bytes: clipped, they always read 0).
+static void test_xfer_stats(void) {
+    setup();
+    hello_proto = 9;
+    run("rom xfer stats");
+    CHECK_HAS(out, "rom A: sessions: 2");
+    CHECK_HAS(out, "7 the Amiga's check, 9 read when its session ended without a LOCK");
+}
+
 static void test_net(void) {
     setup();
     hello_proto = 9;
@@ -504,6 +525,7 @@ int main(void) {
     test_netspike();
     test_linkspeed();
     test_netecho();
+    test_xfer_stats();
     test_net();
     test_net_saved();
     test_net_web();

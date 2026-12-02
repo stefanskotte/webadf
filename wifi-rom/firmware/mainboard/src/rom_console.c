@@ -310,7 +310,11 @@ static void cmd_xfer(int port) {
                (unsigned long)(s_poll_n ? s_poll_us_sum / s_poll_n : 0), (unsigned long)s_poll_us_max);
         s_poll_t0 = now; s_poll_n = s_poll_us_sum = s_poll_us_max = 0;
     }
-    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[160];
+    // The whole answer (adapter link.c RN_LINK_STATS): 84 bytes of counters, the driver's INFO (RN_INFO_MAX words), its
+    // count, then the two refusals ref_badsum and ref_aborted: 164 bytes. (It was read into 160: the answer clipped, the
+    // last two never shown, and the read of them past the buffer only kept out by the length check: -Warray-bounds.)
+#define STATS_ANSWER (84 + 2 * RN_INFO_MAX + 4 + 8)
+    uint8_t q[2] = {RN_LINK_CMD, RN_LINK_STATS}, a[STATS_ANSWER];
     size_t got;
     link_status_t s = link_call_ms(port, q, 2, a, sizeof a, &got, NETECHO_POLL_MS);
     if (s || got < 34 + 48) {
@@ -324,9 +328,12 @@ static void cmd_xfer(int port) {
                (unsigned long)(n ? v[2] * 10 / n % 10 : 0), (unsigned long)v[3]);
         printf("rom %c: gaps between sessions: %lu under 6 ms (follow-on turns), %lu under 25 (a VBL), %lu under 110, %lu more\n",
                'A' + port, (unsigned long)v[4], (unsigned long)v[5], (unsigned long)v[6], (unsigned long)v[7]);
-        const uint8_t *e = a + 84 + 2 * RN_INFO_MAX + 4;   // (after the driver's INFO: the rest of the refusals)
-        uint32_t badsum = got >= (size_t)(e + 8 - a) ? (e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24) : 0;
-        uint32_t aborted = got >= (size_t)(e + 8 - a) ? (e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24) : 0;
+        const size_t eo = 84 + 2 * RN_INFO_MAX + 4;   // (after the driver's INFO: the rest of the refusals)
+        _Static_assert(84 + 2 * RN_INFO_MAX + 4 + 8 <= STATS_ANSWER, "the refusals after the INFO fit the buffer");
+        const uint8_t *e = a + eo;
+        const bool tail = got >= eo + 8;   // (an older adapter's answer ends before them)
+        uint32_t badsum = tail ? (e[0] | e[1] << 8 | e[2] << 16 | (uint32_t)e[3] << 24) : 0;
+        uint32_t aborted = tail ? (e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24) : 0;
         printf("rom %c: DOWNs refused: %lu no session, %lu another in, %lu late (held, no session came), %lu the link's CRC, "
                "%lu the Amiga's check, %lu read when its session ended without a LOCK\n", 'A' + port, (unsigned long)v[8],
                (unsigned long)v[9], (unsigned long)v[10], (unsigned long)v[11], (unsigned long)badsum, (unsigned long)aborted);
