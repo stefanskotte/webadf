@@ -317,6 +317,23 @@ static bool page_due(rom_page_want_t *want) {
     return !s_page_look && !rom_page_active() && rom_page_due(&s_page_gate, &s_board, now_ms(), want);
 }
 
+static bool run_due(rom_need_t *need);
+// A job waiting on a timer (BUSY: the boot menu or banner holds the adapter, link_retry.h) with nothing of its own on
+// the link: the watch's look goes on meanwhile, a step at a time, so the menu's ROM: folder keeps getting its pages --
+// a page sent is cleared by the next look (s_page_look), and without one only the first page went until the job's end
+// (review 2026-12-02 item 9). Not while a rescue holds a port; the job's next step sets the look aside (run_step).
+static bool run_waiting(void) {
+    if (s_run != RUN_JOB || s_rescue_port >= 0 || s_run_look || rom_run_link_busy() || rom_page_active()) return false;
+    rom_need_t need;
+    return !run_due(&need) && need == ROM_NEED_WAIT;
+}
+// That look's step, when due. True when a look completed (*changed: the `rom` object differs from the last sent).
+static bool run_wait_look(bool *changed) {
+    *changed = false;
+    if (!run_waiting()) return false;
+    return watch_poll(now_ms() - s_watch_at >= watch_period_ms(), changed);
+}
+
 /*
  * The poll's interrupted() hook: the watch, when due; the hold ends when the adapters changed. But never once the
  * answer has started to arrive: the server marks a job sent as it answers. Two parts narrow that window:
@@ -361,7 +378,16 @@ bool rom_host_hold_hook(void) {
         // (the poll loop takes it); its end, or a status it owes (progress), ends it at the NEXT call (an answer that
         // came meanwhile is read first). The watch waits for the run's end (the run looks for itself).
         rom_need_t need;
-        if (!run_due(&need)) return false;
+        if (!run_due(&need)) {
+            // Waiting on a timer: the look goes on (run_waiting); a page the menu wants ends the hold, as below.
+            bool changed;
+            if (run_wait_look(&changed)) {
+                rom_page_want_t pw;
+                s_hold_end |= changed;
+                s_page_end = page_due(&pw);
+            }
+            return false;
+        }
         if (need == ROM_NEED_NET) { s_run_end = true; return true; }
         if (run_step()) s_hold_end = true;
         if (s_owe) s_hold_end = true;
@@ -403,6 +429,11 @@ bool rom_host_sleep(uint32_t ms) {
             // the run's steps on the link and its timers go on (its network steps wait for the loop)
             rom_need_t need;
             if (run_due(&need) && need != ROM_NEED_NET) { changed |= run_step(); stepped = true; }
+            else {
+                bool ch;
+                if (run_wait_look(&ch)) changed |= ch;
+                stepped = W.on;
+            }
         } else {
             bool ch;
             if (watch_poll(now_ms() - s_watch_at >= watch_period_ms(), &ch)) changed |= ch;
@@ -715,6 +746,7 @@ static bool run_step(void) {
         run_end();
         return true;
     }
+    if (W.on && !W.force) watch_abort();   // a look taken while it waited (run_waiting): the run's turn on the link
     if (s_run == RUN_STAGE) {
         au_env_t e = au_env();
         const char *why = NULL;
@@ -920,6 +952,9 @@ bool rom_host_between_polls(void) {
                  !rom_run_link_busy() && page_due(&page)) {
             start_page(page);
             (void)page_some();
+        } else {
+            bool ch;   // the look while the job waits (run_waiting): the next page's want comes from it
+            if (run_wait_look(&ch)) owe |= ch;
         }
     } else {
         link_ref_t want;

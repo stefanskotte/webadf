@@ -56,6 +56,7 @@ static int s_count;
 static uint8_t s_phase;            // the banner / the menu: store commands BUSY until s_phase_until
 static bool s_want_page;           // the menu's ROM: folder wants a page (HELLO's kind-2 want, proto 5)
 static uint32_t s_want_offset;
+static int s_pages_more;           // after a page is taken: the menu wants the next one (offset + 20), this many times
 static int s_lib_frames;           // LIB_PAGE frames that came
 static uint32_t s_phase_until;
 static int s_lock, s_seq, s_exchanges, s_in_hook_exchanges;
@@ -120,6 +121,7 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
         s_lib_frames++;
         if (!s_want_page || le32(req + 5) != s_want_offset) return LINK_E_BUSY;
         s_want_page = false;
+        if (s_pages_more > 0) { s_pages_more--; s_want_page = true; s_want_offset += 20; }   // the person pages on
         return LINK_OK;
     case 0x05:
         if (req[1] >= s_count) return LINK_E_ARGS;
@@ -567,6 +569,45 @@ static void test_page_through_the_loop(void) {
     s_x_pend = 0;
 }
 
+// Review 2026-12-02 item 9: a job waiting for the boot menu to close (BUSY, its timer) while the person pages through
+// the menu's ROM: folder: every page is served while the job waits -- not just the first (the look that clears a page
+// sent used to come only from the watch, which waits for the run's end) -- and the job carries on when the menu closes.
+static void test_pages_while_a_job_waits(void) {
+    char args[160];
+    for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
+    s_count = 1;
+    s_imgs[0] = (img_t){0x55667788u, 524288, malloc(1)};
+    snprintf(args, sizeof args, "{\"crc\":\"%08lx\",\"size\":524288}", (unsigned long)s_imgs[0].crc);
+    s_phase = 6;
+    s_phase_until = s_clock + 1000000;
+    s_want_page = true;
+    s_want_offset = 20;
+    s_pages_more = 3;                  // four pages in all: 20, 40, 60, 80
+    s_lib_gets = s_lib_in_hook = s_lib_frames = 0;
+    s_clock += ROM_HOST_WATCH_MS;
+    rom_host_sleep(50);                // the watch sees the want
+    s_phase_until = s_clock + 10000;   // the menu up for 10 s more (the job waits up to LINK_BUSY_WAIT_MS for it)
+    job(30, "remove", args);
+    CHECK(rom_host_run_job(&s_job));
+    const uint32_t t0 = s_clock;
+    uint32_t t_pages = 0;
+    bool result = false;
+    for (int pass = 0; pass < 400 && !result; pass++) {
+        rom_host_between_polls();
+        if (rom_host_take_result()) { result = true; break; }
+        bool owe = false;
+        if (rom_host_instead_of_poll(&owe)) continue;
+        bool ended = held_poll();
+        rom_host_hold_end(ended);
+        if (!s_want_page && s_pages_more == 0 && !t_pages) t_pages = s_clock;
+    }
+    CHECK(!s_want_page && s_pages_more == 0);           // every page went ...
+    CHECK(t_pages && t_pages - t0 < 10000);             // ... while the menu was up and the job waited
+    CHECK(s_lib_gets == 4 && s_lib_in_hook == 0);       // one request each, never inside a held poll
+    CHECK(result && s_count == 0 && strstr(rom_host_status_json(), "\"ok\":true"));   // and the job carried on
+    s_phase = 0;
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -579,6 +620,7 @@ int main(void) {
     test_add_link_pending();
     test_watch_pending_in_hook();
     test_page_through_the_loop();
+    test_pages_while_a_job_waits();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);
     if (failures) { printf("test_host: %d FAILED\n", failures); return 1; }
