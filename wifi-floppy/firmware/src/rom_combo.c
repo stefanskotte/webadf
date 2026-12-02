@@ -568,12 +568,13 @@ static void hook_take_body(void *ctx, char *body) {
 }
 static const char *hook_status_json(void *ctx) { (void)ctx; return rom_host_status_json(); }
 static void hook_status_sent(void *ctx) { (void)ctx; rom_host_status_sent(); }
+static void hook_status_heard(void *ctx) { (void)ctx; rom_host_status_heard(); }
 static uint32_t hook_net_ack(void *ctx) { (void)ctx; return rom_host_net_ack(); }
 static const char *hook_board(void *ctx) { (void)ctx; return combo_board_hw(); }
 static const dc_rom_hooks_t s_hooks = {
     hook_poll_params, hook_take_body, hook_status_json, hook_status_sent, NULL,
     s_poll_body, (int)sizeof s_poll_body, s_status_body, (int)sizeof s_status_body, s_status_req, (int)sizeof s_status_req,
-    hook_net_ack, hook_board,
+    hook_net_ack, hook_board, hook_status_heard,
 };
 _Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 22 + 17 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
 

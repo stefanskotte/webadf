@@ -2190,6 +2190,9 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
     if (accepted && fail_sent) c->_nfc_fail_owed = false;   // core1 only: nothing set a newer one meanwhile
     if (accepted && key_sent) c->_up_key_owed = false;
     if (accepted && wifi_sent) c->_wifi_owed = false;   // core1 only: nothing owed it again meanwhile
+#if WF_ROM_HOST
+    if (accepted && c->_rom && c->_rom->status_heard) c->_rom->status_heard(c->_rom->ctx);
+#endif
     if (accepted) {
         c->_net_sent_valid = true;
         c->_net_sent_on = net_sent.on;

@@ -73,6 +73,9 @@ export const romStateSchema = z.object({
   // A job waiting for the board's image buffer (the combined board's rev B trial lends its firmware update's stage: an
   // update or a quick boot store holds it for now). Left out otherwise, and by older boards; a malformed one is dropped.
   jobWait: z.object({ seq: z.number().int().positive(), why: z.string().max(32) }).optional().catch(undefined),
+  // That job taken now its wait is over (a Boot once: the board starts it only once a report carrying this has been
+  // accepted, so the server knows it may no longer send it again to a rebooted board: jobs.ts nextRomJob).
+  jobGo: z.object({ seq: z.number().int().positive() }).optional().catch(undefined),
   jobAck: z.number().int().nonnegative(),
   job: z.object({
     seq: z.number().int().nonnegative(),

@@ -58,6 +58,13 @@ describe('romStateSchema', () => {
     expect(bad.jobWait).toBeUndefined();
     expect(bad.bus).toBe(good.bus);
   });
+  it('takes a job the board takes after its wait (jobGo), drops a malformed one and keeps the rest', () => {
+    expect(romStateSchema.parse({ ...good, jobGo: { seq: 7 } }).jobGo).toEqual({ seq: 7 });
+    expect(romStateSchema.parse(good).jobGo).toBeUndefined();
+    const bad = romStateSchema.parse({ ...good, jobGo: { seq: 0 } });
+    expect(bad.jobGo).toBeUndefined();
+    expect(bad.bus).toBe(good.bus);
+  });
   it('accepts no job', () => {
     expect(romStateSchema.parse({ ...good, job: null }).job).toBeNull();
   });

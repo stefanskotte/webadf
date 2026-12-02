@@ -227,6 +227,18 @@ static void test_job_result(void) {
                       "\"index\":null}}") != NULL);
 }
 
+// jobGo (review 2026-12-02 round 2 item 4a): a Boot once taken after its wait; never beside jobWait.
+static void test_job_go(void) {
+    rom_board_t b;
+    memset(&b, 0, sizeof b);
+    b.job_go_seq = 52;
+    int n = rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(n > 0 && strstr(out, ",\"jobGo\":{\"seq\":52},\"jobAck\":0") != NULL && !strstr(out, "jobWait"));
+    b.job_go_seq = 0;
+    rom_report_json(out, sizeof out, &b, 0, NULL);
+    CHECK(!strstr(out, "jobGo") && !strstr(out, "jobWait"));
+}
+
 static void test_full_board_fits_and_overflow(void) {
     rom_board_t b;
     memset(&b, 0, sizeof b);
@@ -246,8 +258,11 @@ static void test_full_board_fits_and_overflow(void) {
     memset(f.error, 'x', sizeof f.error - 1);
     f.error[sizeof f.error - 1] = 0;
     b.net = (rom_net_state_t){.known = true, .on = true, .live = false, .port = 1, .ack = 4294967295u};   // romnet's "net"
+    b.job_wait_seq = 4000000000u;   // (the longer of jobWait and jobGo, which never come together)
+    b.job_go_seq = 4000000000u;
     int n = rom_report_json(out, sizeof out, &b, 4000000000u, &f);
-    CHECK(strstr(out, ",\"net\":{\"on\":true,\"port\":\"B\",\"ack\":4294967295,\"live\":false},\"jobAck\"") != NULL);
+    CHECK(strstr(out, ",\"jobWait\":{\"seq\":4000000000,\"why\":\"memory\"},\"jobAck\"") != NULL && !strstr(out, "jobGo"));
+    CHECK(strstr(out, ",\"net\":{\"on\":true,\"port\":\"B\",\"ack\":4294967295,\"live\":false},\"jobWait\"") != NULL);
     CHECK(strstr(out, "\"adapterFw\":[\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\",\"0.2.0+g1a2b3c4d5e6f7a8b9c0d1e-d\"]") != NULL);
     CHECK(strstr(out, "\"adapterFwState\":[\"\\\"\\\"") != NULL);
     CHECK(n > 0 && n < 2816);   // net_main's s_rom_json has room for the worst case
@@ -440,6 +455,7 @@ int main(void) {
     test_job_result();
     test_adapter_fw();
     test_full_board_fits_and_overflow();
+    test_job_go();
     test_net_state();
     test_diag();
     test_kick_short();

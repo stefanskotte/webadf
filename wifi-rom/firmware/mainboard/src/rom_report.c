@@ -179,6 +179,7 @@ int rom_report_json(char *out, int cap, const rom_board_t *b, uint32_t job_ack, 
         put(&o, ",\"net\":{\"on\":%s,\"port\":\"%c\",\"ack\":%lu,\"live\":%s}", b->net.on ? "true" : "false",
             b->net.port == 1 ? 'B' : 'A', (unsigned long)b->net.ack, b->net.live ? "true" : "false");
     if (b->job_wait_seq) put(&o, ",\"jobWait\":{\"seq\":%lu,\"why\":\"memory\"}", (unsigned long)b->job_wait_seq);
+    else if (b->job_go_seq) put(&o, ",\"jobGo\":{\"seq\":%lu}", (unsigned long)b->job_go_seq);
     put(&o, ",\"jobAck\":%lu,\"job\":", (unsigned long)job_ack);
     if (!res) {
         put(&o, "null");

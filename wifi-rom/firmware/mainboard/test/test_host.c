@@ -63,6 +63,8 @@ static int s_lock, s_seq, s_exchanges, s_in_hook_exchanges;
 static uint8_t *s_up;
 static uint32_t s_up_size, s_up_pos;
 static bool s_up_open;
+static int s_write_begins;   // WRITE_BEGINs that came (an add's or a Boot once's upload begun)
+static int s_restarts;       // RESTARTs (the Amiga restarted)
 
 bool link_lock(uint32_t ms) { (void)ms; s_lock++; return true; }
 void link_unlock(void) { s_lock--; }
@@ -132,6 +134,7 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
         s_count--;
         return LINK_OK;
     case 0x10:
+        s_write_begins++;
         free(s_up);
         s_up_size = le32(req + 1);
         s_up = malloc(s_up_size);
@@ -152,6 +155,9 @@ link_status_t link_call_ms(int port, const uint8_t *req, size_t n, uint8_t *out,
         if (max) out[0] = (uint8_t)s_count;
         if (got) *got = 1;
         s_count++;
+        return LINK_OK;
+    case 0x07:   // RESTART (a Boot once's end)
+        s_restarts++;
         return LINK_OK;
     }
     return LINK_E_UNKNOWN;
@@ -702,6 +708,76 @@ static void test_add_waits_for_the_buffer(void) {
     s_buffer_busy = false;
 }
 
+// Review 2026-12-02 round 2 item 4a: a Boot once that waited for the buffer starts only once the server has heard a
+// report without its "jobWait" (rom_host_status_heard after a report built once the buffer came): the server sends a
+// job the board last said it waits for again to a rebooted board, so a start the server hasn't heard of must never be.
+// Never heard within the cap: "no memory", never run.
+static void test_boot_waits_until_heard(void) {
+    serve();
+    char args[160];
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", s_sha);
+    for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
+    s_count = 0;
+    s_phase = 0;
+    s_buffer_busy = true;
+    const int taken = s_taken, given = s_given, wb = s_write_begins, rs = s_restarts;
+    job(50, "boot", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_waiting_memory());
+    CHECK(strstr(rom_host_status_json(), "\"jobWait\":{\"seq\":50,\"why\":\"memory\"}") != NULL);
+    rom_host_status_sent();    // a report built while it waits, accepted: no go in it
+    rom_host_status_heard();
+    s_buffer_busy = false;     // the update is over
+    bool result = false;
+    for (int pass = 0; pass < 10 && !result; pass++) {   // five seconds, no report
+        rom_host_between_polls();
+        result = rom_host_take_result();
+        rom_host_sleep(500);
+    }
+    CHECK(!result && s_write_begins == wb && s_restarts == rs && s_taken == taken + 1);   // the buffer held, nothing begun
+    CHECK(!rom_host_job_waiting_memory() && rom_host_job_busy());      // (a run holding the buffer: the updater waits)
+    CHECK(!strstr(rom_host_status_json(), "jobWait") &&                 // the report owed takes the wait back
+          strstr(rom_host_status_json(), "\"jobGo\":{\"seq\":50}"));
+    rom_host_status_sent();    // built ...
+    for (int pass = 0; pass < 4 && !result; pass++) {   // ... not yet accepted (a failed report): still nothing
+        rom_host_between_polls();
+        result = rom_host_take_result();
+        rom_host_sleep(500);
+    }
+    CHECK(!result && s_write_begins == wb);
+    rom_host_status_sent();    // built again, and accepted: now
+    rom_host_status_heard();
+    for (int pass = 0; pass < 200 && !result; pass++) {
+        rom_host_between_polls();
+        if (rom_host_take_result()) { result = true; break; }
+        bool owe = false;
+        if (rom_host_instead_of_poll(&owe)) continue;
+        rom_host_sleep(500);
+    }
+    CHECK(result && s_write_begins > wb && s_restarts == rs + 1 && s_given == given + 1);
+    CHECK(strstr(rom_host_status_json(), "\"seq\":50,\"ok\":true") != NULL);
+    CHECK(!strstr(rom_host_status_json(), "jobGo") && !strstr(rom_host_status_json(), "jobWait"));
+    // never heard: the buffer given back at the cap, "no memory", never begun
+    const int wb1 = s_write_begins, taken1 = s_taken, given1 = s_given;
+    s_buffer_busy = true;
+    job(51, "boot", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_waiting_memory());
+    s_buffer_busy = false;
+    const uint32_t t1 = s_clock;
+    result = false;
+    for (int pass = 0; pass < 2000 && !result; pass++) {
+        rom_host_between_polls();
+        rom_host_status_json();
+        rom_host_status_sent();   // reports built, none accepted (the server out of reach)
+        if (rom_host_take_result()) { result = true; break; }
+        rom_host_sleep(500);
+    }
+    CHECK(result && s_clock - t1 >= ROM_HOST_IMAGE_WAIT_MS && s_clock - t1 < ROM_HOST_IMAGE_WAIT_MS + 5000);
+    CHECK(strstr(rom_host_status_json(), "\"seq\":51,\"ok\":false,\"error\":\"no memory\"") != NULL);
+    CHECK(s_write_begins == wb1 && s_restarts == rs + 1 && s_taken == taken1 + 1 && s_given == given1 + 1 &&
+          !rom_host_job_busy());
+    // an add waits for no go (the server sends it again to a rebooted board anyway): it starts when the buffer comes
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -717,6 +793,7 @@ int main(void) {
     test_pages_while_a_job_waits();
     test_job_skip_quiets_the_ack();
     test_add_waits_for_the_buffer();
+    test_boot_waits_until_heard();
     test_first_look_in_steps();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);

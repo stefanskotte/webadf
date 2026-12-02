@@ -323,6 +323,7 @@ static rc_result_t report_status(rom_client_t *c, const char *token) {
     // Counted as sent even if it fails: the retry comes after the next poll, not from the watch ending each hold.
     rom_host_status_sent();
     rc_result_t r = rc_status(c, token, json);
+    if (r == RC_OK) rom_host_status_heard();
     if (r != RC_OK) wf_logf(WF_WARN, "status: not sent (%d, HTTP %lu)", (int)r, (unsigned long)c->http_status);
     return r;
 }

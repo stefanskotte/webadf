@@ -1167,6 +1167,8 @@ typedef struct dc_rom_hooks {
     // The board under the firmware, for the server's per-board firmware line (2026-12-02: "pim726" the rev B trial,
     // "revd"), sent as "board":"..." beside "kind":"combo". NULL: not sent (the server takes the trial's line).
     const char *(*board)(void *ctx);
+    // The report that carried the last status_sent was accepted (2xx; rom_host_status_heard). NULL: not told.
+    void (*status_heard)(void *ctx);
 } dc_rom_hooks_t;
 // After dc_init (which zeroes it); h must outlive the client. Every status report from then on that names its firmware
 // also says "kind":"combo" (the server moves the row floppy <-> combo by it: spec section 6, Ruling 3).

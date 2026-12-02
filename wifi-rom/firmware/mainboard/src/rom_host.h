@@ -194,6 +194,9 @@ bool rom_host_sleep(uint32_t ms);
 #define ROM_HOST_STATUS_JSON_MAX (ROM_HOST_ROM_JSON_MAX + ROM_DIAG_JSON_MAX)
 const char *rom_host_status_json(void);
 void rom_host_status_sent(void);
+// The report built last was accepted by the server (2xx): a Boot once that waited for the image buffer starts only once
+// a report without its "jobWait" has been (rom_host.c s_mem_go; round 2 item 4a). Only the combined board waits.
+void rom_host_status_heard(void);
 // The status report's upKey: the board key's first four hex digits (Transfer over romnet); NULL while off.
 const char *rom_host_up_key(void);
 

@@ -51,6 +51,10 @@ typedef struct {
     // A job waiting for the image buffer (the combined board's trial: a firmware update or a quick boot store holds the
     // stage it borrows): reported as "jobWait":{"seq":N,"why":"memory"} while it waits; left out otherwise.
     uint32_t job_wait_seq;   // 0: none
+    // A Boot once whose wait for the buffer is over, taken now: "jobGo":{"seq":N} until it starts (never with jobWait).
+    // The server takes back the job's "waiting" by it (rom/board.ts), and the board starts it only once a report with it
+    // was accepted (rom_host.c s_mem_go; review 2026-12-02 round 2 item 4a).
+    uint32_t job_go_seq;     // 0: none
 } rom_board_t;
 
 /*
