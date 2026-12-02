@@ -76,53 +76,140 @@ bool net_setting_service(void) { return false; }
 #define NET_SETTING_DEFAULT_ON 0
 #endif
 
-// The wanted setting, and its generation: a want is owed while s_want_gen differs from s_done_gen. The service takes a
-// want by its generation (s_done_gen = the one it read), so a want that arrives while it reads, or while the flash is
-// written, keeps a newer generation and is written at the next service -- never dropped (review 2026-12-02 item 13: a
-// plain owed flag cleared after the read lost a web change that landed in between).
+// The wanted setting behind a seqlock (review 2026-12-02 round 2 item 3): s_want_gen is even while the fields are
+// whole; a writer makes it odd (taken by compare-and-swap, so two writers on two cores never interleave: the second
+// waits for the first's even), writes the fields, then makes it even again, two past where it started. A reader takes
+// the generation (retrying or deferring while odd), the fields, then the generation again: changed, the read may be
+// torn: retried (net_setting_on, net_setting_ack) or left for the next pass (net_setting_service). __dmb() between the
+// generation and the fields on both sides: core0 and core1 see each other's stores in program order only past a
+// barrier. A want is owed while s_want_gen differs from s_done_gen; the service takes a want by its generation
+// (s_done_gen = the one it read), so a want that lands while it reads or writes the flash keeps a newer generation and
+// is written at the next service, never dropped (review 2026-12-02 item 13).
+#include "hardware/sync.h"   // __dmb
+#define NS_DMB() __dmb()
+#ifndef NET_SETTING_TEST_TORN
+#define NET_SETTING_TEST_TORN(where) ((void)0)
+#endif
 static volatile bool s_want_on;
 static volatile int s_want_port;
 static volatile uint32_t s_want_seq;
 static volatile uint32_t s_want_gen, s_done_gen;
 static bool owed(void) { return s_want_gen != s_done_gen; }
 
+typedef struct { bool on; int port; uint32_t seq; } ns_view_t;
+
+// A seqlock's writer side: the generation from even g to odd g + 1 (compare-and-swap: one writer at a time, any core;
+// from_zero: only if nothing was ever written), then seq_end to g + 2.
+static bool seq_begin(volatile uint32_t *gen, uint32_t *g, bool from_zero) {
+    uint32_t v = 0;
+    if (from_zero) {   // (anything there but 0: someone writes or wrote first)
+        if (!__atomic_compare_exchange_n(gen, &v, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+    } else {
+        v = __atomic_load_n(gen, __ATOMIC_RELAXED);
+        for (;;) {
+            if (v & 1) {   // another core's writer inside: wait for its even
+                v = __atomic_load_n(gen, __ATOMIC_RELAXED);
+                continue;
+            }
+            if (__atomic_compare_exchange_n(gen, &v, v + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
+        }
+    }
+    *g = v;
+    NS_DMB();   // odd seen before any field moves
+    return true;
+}
+static void seq_end(volatile uint32_t *gen, uint32_t g) {
+    NS_DMB();   // the fields whole before the generation is even again
+    __atomic_store_n(gen, g + 2, __ATOMIC_RELEASE);
+}
+
+// One read of the want under its seqlock: false (nothing read) while a writer is inside or one came in meanwhile.
+static bool want_read(ns_view_t *v, uint32_t *gen) {
+    uint32_t g = __atomic_load_n(&s_want_gen, __ATOMIC_ACQUIRE);
+    if (g & 1) return false;
+    NS_DMB();
+    v->on = s_want_on;
+    NET_SETTING_TEST_TORN(2);   // (test_net_setting: another core's want lands mid-read)
+    v->port = s_want_port;
+    v->seq = s_want_seq;
+    NS_DMB();
+    if (__atomic_load_n(&s_want_gen, __ATOMIC_ACQUIRE) != g) return false;
+    *gen = g;
+    return true;
+}
+
 // Read once and kept (the console asks every pass; a flash read under core0's flash write would stall it). NOTRANSLATE:
 // from a partitioned (A/B) boot XIP_BASE is the running partition, and the top of flash past it faults (bench 6af5bcd8
 // and 939892eb: core1 hard-faulted at its first idle pass, the USB console dead; key_store.c's note).
-static bool s_read, s_on;
-static int s_port;
-static uint32_t s_seq;
+// The kept view has a seqlock of its own (s_kept_gen), read by any core; written by the service, and once by the first
+// stored_read (from_zero: a second core's late first read never puts the flash's record over a newer kept view).
+static volatile bool s_read, s_on;
+static volatile int s_port;
+static volatile uint32_t s_seq;
+static volatile uint32_t s_kept_gen;
+static void kept_write_if(bool on, int port, uint32_t seq, bool from_zero) {
+    uint32_t g;
+    if (!seq_begin(&s_kept_gen, &g, from_zero)) return;
+    s_on = on; s_port = port; s_seq = seq;
+    seq_end(&s_kept_gen, g);
+}
+static void kept_write(bool on, int port, uint32_t seq) { kept_write_if(on, port, seq, false); }
+static void kept_read(ns_view_t *v) {
+    for (;;) {
+        uint32_t g = __atomic_load_n(&s_kept_gen, __ATOMIC_ACQUIRE);
+        NS_DMB();
+        v->on = s_on; v->port = s_port; v->seq = s_seq;
+        NS_DMB();
+        if (!(g & 1) && __atomic_load_n(&s_kept_gen, __ATOMIC_ACQUIRE) == g) return;
+    }
+}
 static void stored_read(void) {
     if (s_read) return;
     bool on = false;
     int p = 0;
     uint32_t q = 0;
-    if (net_setting_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + NS_FLASH_OFFSET), &on, &p, &q)) {
-        s_on = on; s_port = p; s_seq = q;
-    } else if (NET_SETTING_DEFAULT_ON) {
-        s_on = true; s_port = 0; s_seq = 0;
-    }
+    if (net_setting_decode((const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + NS_FLASH_OFFSET), &on, &p, &q))
+        kept_write_if(on, p, q, true);
+    else if (NET_SETTING_DEFAULT_ON)
+        kept_write_if(true, 0, 0, true);
     s_read = true;
 }
 
-// A wanted setting counts at once (the router follows it now); the flash catches up at the next service, which on the
-// combined board waits for an idle drive.
-bool net_setting_on(int *port) {
+// The setting as it counts now: a wanted one at once (the router follows it now; the flash catches up at the next
+// service, which on the combined board waits for an idle drive), else the kept one. A want being written meanwhile:
+// read again (a writer is a handful of stores; the bound only guards a writer stopped mid-way: then the kept view).
+static void current(ns_view_t *v) {
     stored_read();
-    if (owed()) { *port = s_want_port; return s_want_on; }
-    *port = s_port;
-    return s_on;
+    for (int tries = 0; tries < 1000; tries++) {
+        uint32_t g;
+        if (!want_read(v, &g)) continue;
+        if (g != s_done_gen) return;   // owed: the want counts
+        break;
+    }
+    kept_read(v);
+}
+
+bool net_setting_on(int *port) {
+    ns_view_t v;
+    current(&v);
+    *port = v.port;
+    return v.on;
 }
 
 uint32_t net_setting_ack(void) {
-    stored_read();
-    return owed() ? s_want_seq : s_seq;
+    ns_view_t v;
+    current(&v);
+    return v.seq;
 }
 
 void net_setting_want_seq(bool on, int port, uint32_t seq) {
-    s_want_on = on; s_want_port = port; s_want_seq = seq;
-    __sync_synchronize();   // the want whole before its generation moves (the service reads them in that order)
-    s_want_gen++;
+    uint32_t g;
+    (void)seq_begin(&s_want_gen, &g, false);
+    s_want_on = on;
+    NET_SETTING_TEST_TORN(1);   // (test_net_setting: another core reads mid-write)
+    s_want_port = port;
+    s_want_seq = seq;
+    seq_end(&s_want_gen, g);
 }
 void net_setting_want(bool on, int port) { net_setting_want_seq(on, port, net_setting_ack()); }
 
@@ -134,35 +221,27 @@ static void program(void *page) {
 bool net_setting_service(void) {
     if (!owed()) return false;
     stored_read();
-    // The latest want, read whole: its generation before and after (a want written meanwhile: read again).
+    // The latest want, read whole under its seqlock; a writer inside or one meanwhile: left for the next pass (owed
+    // stays: its generation is not taken).
+    ns_view_t w;
     uint32_t gen;
-    bool on;
-    int port;
-    uint32_t seq;
-    do {
-        gen = s_want_gen;
-        __sync_synchronize();
-        on = s_want_on;
-        port = s_want_port;
-        seq = s_want_seq;
-        __sync_synchronize();
-    } while (gen != s_want_gen);
+    if (!want_read(&w, &gen)) return false;
 #ifdef NET_SETTING_TEST_WINDOW
     NET_SETTING_TEST_WINDOW();   // (test_net_setting: another core's want lands here, after the read)
 #endif
-    const bool was_on = s_on;
-    const int was_port = s_port;
-    const uint32_t was_seq = s_seq;
-    // The kept view moves first, then the flag: a reader on the other core sees the new setting throughout (never the
-    // old one for the length of the write, which would switch the router off and on again).
-    s_on = on; s_port = port; s_seq = seq;
+    ns_view_t was;
+    kept_read(&was);
+    // The kept view moves first, then the generation taken: a reader on the other core sees the new setting throughout
+    // (never the old one for the length of the write, which would switch the router off and on again).
+    kept_write(w.on, w.port, w.seq);
+    NS_DMB();
     s_done_gen = gen;   // (a want after gen stays owed: written at the next service)
-    if (on == was_on && (!on || port == was_port) && seq == was_seq) return false;   // (already so: no write)
+    if (w.on == was.on && (!w.on || w.port == was.port) && w.seq == was.seq) return false;   // (already so: no write)
     static uint8_t page[FLASH_PAGE_SIZE];
     memset(page, 0xFF, sizeof page);
-    net_setting_encode(on, port, seq, page);
+    net_setting_encode(w.on, w.port, w.seq, page);
     // A failed write: back to the stored record, the switch and the ack too, so the server's next body asks again.
-    if (flash_safe_execute(program, page, 1000) != PICO_OK) { s_on = was_on; s_port = was_port; s_seq = was_seq; }
+    if (flash_safe_execute(program, page, 1000) != PICO_OK) kept_write(was.on, was.port, was.seq);
     return true;
 }
 #endif

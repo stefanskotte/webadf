@@ -11,8 +11,8 @@ uint8_t ns_flash[PICO_FLASH_SIZE_BYTES] = {1};
 int ns_writes, ns_fail_next;
 void (*ns_during_write)(void);
 
-static int fails;
-#define CHECK(c) do { if (!(c)) { fails++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+static int fails, checks;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 static bool stored(bool *on, int *port, uint32_t *seq) {
     return net_setting_decode(ns_flash + PICO_FLASH_SIZE_BYTES - 7 * FLASH_SECTOR_SIZE, on, port, seq);
@@ -24,6 +24,56 @@ static void web_turns_it_off(void) { CHECK(net_setting_web(8, false, 1)); }
 static void (*s_window)(void);
 void ns_window(void) { if (s_window) { void (*h)(void) = s_window; s_window = NULL; h(); } }
 static void web_port_b_seq_11(void) { CHECK(net_setting_web(11, true, 1)); }
+
+// Review 2026-12-02 round 2 item 3: the want is a real seqlock. ns_torn runs "the other core" inside its windows.
+static void (*s_torn[3])(void);
+void ns_torn(int where) {
+    if (where > 0 && where < 3 && s_torn[where]) { void (*h)(void) = s_torn[where]; s_torn[where] = NULL; h(); }
+}
+static int torn_checks;
+// Another core, while a want (on, port B, seq 21) is half written (on stored, port and seq not yet): the service
+// defers (no write, nothing taken), and the readers see the last whole setting (off, port A, seq 20), never a mix.
+static void read_mid_write(void) {
+    int writes = ns_writes, port = -1;
+    CHECK(!net_setting_service() && ns_writes == writes);
+    bool on = net_setting_on(&port);
+    CHECK(!on && port == 0);
+    CHECK(net_setting_ack() == 20);
+    torn_checks += 3;
+}
+// Another core's want (off, port A, seq 31) lands while a reader is between the fields of the last one (on, B, 30).
+static void want_mid_read(void) { net_setting_want_seq(false, 0, 31); }
+
+static void test_torn(void) {
+    bool on;
+    int port;
+    uint32_t seq;
+    // the last whole setting: off, A, 20, written
+    net_setting_want_seq(false, 0, 20);
+    while (net_setting_service()) {}
+    CHECK(stored(&on, &port, &seq) && !on && port == 0 && seq == 20);
+    // 1. a reader inside the writer's window
+    s_torn[1] = read_mid_write;
+    net_setting_want_seq(true, 1, 21);
+    CHECK(s_torn[1] == NULL);   // (the window ran)
+    CHECK(net_setting_on(&port) && port == 1 && net_setting_ack() == 21);   // whole once the writer is out
+    CHECK(net_setting_service() && stored(&on, &port, &seq) && on && port == 1 && seq == 21);
+    // 2. a want landing inside the service's read: that read is not taken (it may be torn); the next one is, whole
+    net_setting_want_seq(true, 1, 30);
+    int writes = ns_writes;
+    s_torn[2] = want_mid_read;
+    CHECK(!net_setting_service() && ns_writes == writes);   // deferred: nothing written, nothing taken
+    CHECK(net_setting_service() && stored(&on, &port, &seq) && !on && port == 0 && seq == 31);
+    CHECK(!net_setting_service());
+    // 2b. the same inside a reader (net_setting_on): read again, the new want whole
+    net_setting_want_seq(true, 1, 40);
+    s_torn[2] = want_mid_read;   // lands as off, A, 31
+    on = net_setting_on(&port);
+    CHECK(!on && port == 0 && net_setting_ack() == 31);
+    while (net_setting_service()) {}
+    CHECK(stored(&on, &port, &seq) && !on && port == 0 && seq == 31);
+    printf("  torn-read windows: %d checks from inside them\n", torn_checks);
+}
 
 int main(void) {
     memset(ns_flash, 0xFF, sizeof ns_flash);
@@ -68,7 +118,8 @@ int main(void) {
     CHECK(net_setting_service() && stored(&on, &port, &seq) && on && port == 1 && seq == 11);
     CHECK(!net_setting_service());
 
+    test_torn();
     if (fails) { printf("test_net_setting: %d FAILED\n", fails); return 1; }
-    printf("test_net_setting: all passed\n");
+    printf("test_net_setting: all %d checks passed\n", checks);
     return 0;
 }

@@ -94,8 +94,8 @@ test_link_x: test_link_x.c $(LINKX) $(SRC)/adapter_link.h include_link/sdk_fake.
 	$(CC) $(CFLAGS) -Iinclude_link -o $@ $< $(LINKX)
 
 # test_net_setting: net_setting.c's device half (the record in flash, net_setting_service) on a flash in memory.
-test_net_setting: test_net_setting.c $(SRC)/net_setting.c $(SRC)/net_setting.h include_ns/ns_fake.h
-	$(CC) $(CFLAGS) -Iinclude_ns "-DNET_SETTING_TEST_WINDOW=ns_window" -include include_ns/ns_window.h -o $@ $< $(SRC)/net_setting.c
+test_net_setting: test_net_setting.c $(SRC)/net_setting.c $(SRC)/net_setting.h include_ns/ns_fake.h include_ns/ns_window.h include_ns/hardware/sync.h
+	$(CC) $(CFLAGS) -Iinclude_ns "-DNET_SETTING_TEST_WINDOW=ns_window" "-DNET_SETTING_TEST_TORN=ns_torn" -include include_ns/ns_window.h -o $@ $< $(SRC)/net_setting.c
 
 test_fwver: test_fwver.c $(SRC)/fw_version.c $(SRC)/fw_version.h
 	$(CC) $(CFLAGS) -o $@ $< $(SRC)/fw_version.c
