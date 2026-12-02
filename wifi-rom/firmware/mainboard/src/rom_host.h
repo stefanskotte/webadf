@@ -52,6 +52,8 @@
 #define ROM_HOST_WATCH_MS      5000    // the adapter watch's period
 #define ROM_HOST_WATCH_MENU_MS 1000    // ... while an adapter of proto 5 shows its boot menu (its folder pages)
 #define ROM_HOST_JOB_PACE_MS   5000    // after a job that can't be run or acked (no readable seq): wait before polling
+#define ROM_HOST_IMAGE_WAIT_MS 120000  // a job's wait for a busy image buffer (env->image_busy): then "no memory" -- well
+                                       // inside the web's 5-minute job expiry; the holder (an update) is never held up
 
 typedef struct {
     // --- the network (rom_host_rc_env: a rom_client's requests); req_ctx is theirs ---
@@ -77,6 +79,11 @@ typedef struct {
     // passes; image_done (may be NULL) when it is over, whichever way (rom_host_cancel too).
     uint8_t *(*image)(void *ctx, uint32_t *cap);
     void (*image_done)(void *ctx);
+    // image gave NULL for now only (may be NULL: never): the buffer is held by something that lets it go (the
+    // combined board's trial: a firmware update or a quick boot store holds the stage it borrows). A job that needs it
+    // then waits for it (ROM_HOST_IMAGE_WAIT_MS at most, asked again every second; "jobWait" in the `rom` object
+    // meanwhile) instead of failing "no memory" at once (spec section 3).
+    bool (*image_busy)(void *ctx);
     // The adapter update's record (adapter_update.h au_rec_t, AU_REC_BYTES): rec_read the page as stored (NULL: none),
     // rec_write a new one (rarely: a failure for good, or one cleared; page is the host's own static buffer, so it can
     // go straight to flash_safe_execute). Both may be NULL: nothing kept over a reboot.
@@ -168,7 +175,10 @@ void rom_host_take_body(char *body);
 // set, the adapters as they are now; the caller reports a status until it is in, before polling again.
 bool rom_host_run_job(const rc_job_t *job);
 bool rom_host_take_result(void);
-bool rom_host_job_busy(void);   // a run (job, fetch, staging) under way
+bool rom_host_job_busy(void);
+// A job waiting for the image buffer (env->image_busy): a run, but one that holds nothing yet -- the firmware updater,
+// which holds the stage it waits for, must not wait for it in turn (rom_combo.c combo_run_busy).
+bool rom_host_job_waiting_memory(void);   // a run (job, fetch, staging) under way
 // A re-pairing: the run under way given up (the link let go, the image buffer back, no result: its job isn't acked).
 void rom_host_cancel(void);
 

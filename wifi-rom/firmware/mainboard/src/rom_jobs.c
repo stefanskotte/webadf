@@ -1059,10 +1059,14 @@ static void start(void) {
 }
 
 void rom_job_start(const rc_job_t *j, const rom_job_env_t *env) {
+    rom_job_start_args(j->seq, j->kind, j->args, j->args_too_big, env);
+}
+
+void rom_job_start_args(int seq, const char *kind, const char *args, bool args_too_big, const rom_job_env_t *env) {
     start();
-    R.seq = j->seq;
-    if (j->args_too_big && !strcmp(j->kind, "menu")) { finish(ERR_MENU_FIT); return; }   // more than a valid menu can be
-    if (!j->kind[0] || !rom_job_parse(j->kind, j->args, &A)) { finish(ERR_BAD_JOB); return; }
+    R.seq = seq;
+    if (args_too_big && !strcmp(kind, "menu")) { finish(ERR_MENU_FIT); return; }   // more than a valid menu can be
+    if (!kind[0] || !rom_job_parse(kind, args, &A)) { finish(ERR_BAD_JOB); return; }
     switch (A.kind) {
     case RJ_ADD: case RJ_BOOT:
         // add (flags 0) and boot (LINK_UPLOAD_ONCE): a first look (so a job that can't be done isn't downloaded for

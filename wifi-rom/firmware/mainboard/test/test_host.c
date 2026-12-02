@@ -188,8 +188,10 @@ static const char *library(void *ctx, uint32_t offset, uint8_t limit) {
     return "{\"total\":22,\"items\":[{\"c\":\"1a2b3c4d\",\"s\":524288,\"n\":\"Kickstart\"}]}";
 }
 static uint32_t now(void *ctx) { return s_clock; }
+static bool s_buffer_busy;   // an update or a quick boot store holds the stage for now (env->image_busy)
+static bool image_busy(void *ctx) { return s_buffer_busy; }
 static uint8_t *image(void *ctx, uint32_t *cap) {
-    if (s_no_buffer) return NULL;
+    if (s_no_buffer || s_buffer_busy) return NULL;
     s_taken++;
     *cap = sizeof s_buf;
     return s_buf;
@@ -309,6 +311,7 @@ static void init_host_steps(bool first_look_in_steps) {
     env.now_ms = now;
     env.image = image;
     env.image_done = image_done;
+    env.image_busy = image_busy;
     env.rescue_begin = rsc_begin;
     env.rescue_step = rsc_step;
     env.rescue_cancel = rsc_cancel;
@@ -651,6 +654,54 @@ static void test_job_skip_quiets_the_ack(void) {
     CHECK(ack == before);
 }
 
+// Review 2026-12-02 item 19: an add while the image buffer is held for now (the trial's stage: an update or a quick
+// boot store) waits for it -- "jobWait" in the rom object, the polls going on without romAck, a run that holds nothing
+// (rom_host_job_waiting_memory) -- and then runs; one whose buffer never comes fails "no memory" after the cap.
+static void test_add_waits_for_the_buffer(void) {
+    serve();
+    char args[160];
+    snprintf(args, sizeof args, "{\"sha256\":\"%s\",\"size\":524288,\"bus\":16}", s_sha);
+    for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
+    s_count = 0;
+    s_phase = 0;
+    s_buffer_busy = true;
+    const int taken = s_taken, given = s_given;
+    job(40, "add", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_busy() && rom_host_job_waiting_memory());
+    CHECK(strstr(rom_host_status_json(), "\"jobWait\":{\"seq\":40,\"why\":\"memory\"}") != NULL);
+    uint32_t ack, boot;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(&ack, &boot, &x);
+    CHECK(ack == ROM_ACK_NONE);
+    const uint32_t t0 = s_clock;
+    bool result = false;
+    for (int pass = 0; pass < 200 && !result; pass++) {
+        if (s_clock - t0 >= 3000) s_buffer_busy = false;   // the update is over: the stage free
+        rom_host_between_polls();
+        if (rom_host_take_result()) { result = true; break; }
+        bool owe = false;
+        if (rom_host_instead_of_poll(&owe)) continue;
+        rom_host_sleep(500);
+    }
+    CHECK(result && s_count == 1 && s_taken == taken + 1 && s_given == given + 1);
+    CHECK(strstr(rom_host_status_json(), "\"ok\":true") && !strstr(rom_host_status_json(), "jobWait"));
+    // never free: "no memory" once the cap is reached, not before
+    s_buffer_busy = true;
+    job(41, "add", args);
+    CHECK(rom_host_run_job(&s_job) && rom_host_job_waiting_memory());
+    const uint32_t t1 = s_clock;
+    result = false;
+    for (int pass = 0; pass < 2000 && !result; pass++) {
+        rom_host_between_polls();
+        if (rom_host_take_result()) { result = true; break; }
+        rom_host_sleep(500);
+    }
+    CHECK(result && s_clock - t1 >= ROM_HOST_IMAGE_WAIT_MS && s_clock - t1 < ROM_HOST_IMAGE_WAIT_MS + 5000);
+    CHECK(strstr(rom_host_status_json(), "\"seq\":41,\"ok\":false,\"error\":\"no memory\"") != NULL);
+    CHECK(!rom_host_job_busy() && s_taken == taken + 1);
+    s_buffer_busy = false;
+}
+
 int main(void) {
     init_host();
     test_add_through_the_loop();
@@ -665,6 +716,7 @@ int main(void) {
     test_page_through_the_loop();
     test_pages_while_a_job_waits();
     test_job_skip_quiets_the_ack();
+    test_add_waits_for_the_buffer();
     test_first_look_in_steps();
     for (int i = 0; i < s_count; i++) free(s_imgs[i].bytes);
     free(s_up);

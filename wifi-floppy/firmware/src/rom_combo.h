@@ -25,6 +25,9 @@ typedef struct {
     // back, whichever way the run ends (a re-pairing too).
     uint8_t *(*image)(uint32_t *cap);
     void (*image_done)(void);
+    // image gave NULL for now only: a firmware update or a quick boot store holds the stage and will let it go (a ROM
+    // job then waits for it: rom_host.h env->image_busy). NULL: never.
+    bool (*image_busy)(void);
 } combo_board_t;
 
 // core0, at boot (main.c, after PSRAM and the floppy's board_check, before core1): is this the board the build's link

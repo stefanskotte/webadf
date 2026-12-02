@@ -160,6 +160,8 @@ int rom_list_find(const link_list_t *l, link_ref_t r);
 // Abandoned (rom_run_cancel: a re-pairing), the sequence is let go; an adapter's upload left open is dropped by its next
 // WRITE_BEGIN (adapter link.c). The image buffer (env->buf) is the caller's to lend and take back: the run only uses it.
 void rom_job_start(const rc_job_t *j, const rom_job_env_t *env);   // j->seq > 0; "" kind: refused ("bad job")
+// The same from its parts (rom_host.c: a job started after waiting for the image buffer, from its own copy).
+void rom_job_start_args(int seq, const char *kind, const char *args, bool args_too_big, const rom_job_env_t *env);
 void rom_fetch_start(link_ref_t want, const rom_job_env_t *env);
 rom_need_t rom_run_step(const rom_job_env_t *env);
 // What the next step needs; *at its time for ROM_NEED_WAIT (may be NULL).

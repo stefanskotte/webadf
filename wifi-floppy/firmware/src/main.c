@@ -2676,7 +2676,8 @@ static void __attribute__((noinline)) qb_core0_step(bool other_write) {
 // keeps it for a whole run (a job, a fetch: many passes of this loop, rom_host.h) and gives it back at the run's end,
 // whichever way it ends (image_done; a re-pairing too): meanwhile the updater is not stepped (an update that comes waits
 // for the run, as one waits for a store) and no quick boot store starts (qb_may_fetch) -- never two owners. When the
-// stage is not free the job answers "no memory" (rom_jobs.c) and the web may ask again.
+// stage is not free the job waits for it (combo_image_busy; two minutes at most, then "no memory"), and the updater is
+// not held up by a job that is only waiting (combo_run_busy).
 static const fwu_t *g_combo_fwu;          // the updater, once core1_main has one
 static device_client_t *g_combo_dc;       // the poll loop's client (an adapter update's progress reports)
 static bool g_combo_img_lent;
@@ -2695,11 +2696,18 @@ static uint8_t *combo_image(uint32_t *cap) {
     return g_fw_stage;
 }
 static void combo_image_done(void) { g_combo_img_lent = false; }
+// The stage held for now by something that lets it go (an update under way, a quick boot store): a ROM job waits for
+// it (rom_host.h env->image_busy) instead of failing "no memory" (spec section 3; review 2026-12-02 item 19).
+static bool combo_image_busy(void) {
+    return g_fw_stage_ok && (!g_combo_fwu || (g_qbx.active && !g_qbx.erase_only) ||
+                             (g_combo_fwu->phase != FWU_IDLE && g_combo_fwu->phase != FWU_FAILED));
+}
 static bool combo_status_now(void) {
     return g_combo_dc && dc_report_status(g_combo_dc, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION);
 }
 static void combo_tick(void) { bt_hw_tick(1); }
-static const combo_board_t g_combo_board = { combo_status_now, combo_tick, combo_image, combo_image_done };
+static const combo_board_t g_combo_board = { combo_status_now, combo_tick, combo_image, combo_image_done,
+                                              combo_image_busy };
 #endif
 
 // fwu_ops_t (fw_update.h). All of these run on core1, from fwu_step in

@@ -332,6 +332,14 @@ static uint8_t *env_image(void *ctx, uint32_t *cap) {
     *cap = ROM_WROM_MAX;   // (the stage is larger: an answer is never taken past what a ROM can be)
     return buf;
 }
+static bool env_image_busy(void *ctx) {
+    (void)ctx;
+#if WF_BOARD_REVD
+    return false;   // (its own buffer: never held by anything else)
+#else
+    return s_b.image_busy && s_b.image_busy();
+#endif
+}
 static void env_image_done(void *ctx) {
     (void)ctx;
 #if !WF_BOARD_REVD   // (rev D: its own buffer, nothing borrowed)
@@ -513,6 +521,7 @@ void combo_init(const combo_board_t *b) {
     env.now_ms = env_now;
     env.image = env_image;
     env.image_done = env_image_done;
+    env.image_busy = env_image_busy;
     env.rec_read = env_rec_read;
     env.rec_write = env_rec_write;
     env.net_diag = env_net_diag;
@@ -602,7 +611,9 @@ bool combo_between_polls(void) {
 
 bool combo_take_result(void) { return rom_host_take_result(); }
 
-bool combo_run_busy(void) { return rom_host_job_busy(); }
+// A run that holds nothing yet (a job waiting for the stage the updater holds) does not hold the updater up in turn:
+// else each would wait for the other until the job's cap (review 2026-12-02 item 19).
+bool combo_run_busy(void) { return rom_host_job_busy() && !rom_host_job_waiting_memory(); }
 
 // (The pump may run anywhere between two of a run's steps: a step is whole when it returns, and the pump is only ever
 // called from the loop, from env_service between steps, and from tls_read's idle -- never inside a link exchange.)

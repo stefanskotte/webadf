@@ -48,6 +48,9 @@ typedef struct {
     int last_bus;   // 16 or 32 as last seen from the adapters' roles, 0 unknown: the bus while none answers
     char fw_state[LINK_PORTS][ROM_FW_STATE_MAX];   // reported as adapterFwState (rom_report_json), per slot
     rom_net_state_t net;   // (added last: every positional use above keeps its place)
+    // A job waiting for the image buffer (the combined board's trial: a firmware update or a quick boot store holds the
+    // stage it borrows): reported as "jobWait":{"seq":N,"why":"memory"} while it waits; left out otherwise.
+    uint32_t job_wait_seq;   // 0: none
 } rom_board_t;
 
 /*

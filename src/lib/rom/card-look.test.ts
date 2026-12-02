@@ -79,6 +79,12 @@ describe('jobs', () => {
     expect(jobDoing(job(1, 'restart', { menu: true }), LIB)).toBe('Opening the boot menu on the Amiga…');
     expect(jobDoing(job(1, 'menu', { t: 'x', c: 10, k: 1, i: [] }), LIB)).toBe('Saving the boot menu to the adapter…');
     expect(jobDoing(job(1, 'rescue', { port: 'b' }), LIB)).toBe('Rescuing adapter B…');
+    // the board's image buffer busy for now (review 2026-12-02 item 19): that job says it waits, no other does
+    const add = job(1, 'add', { sha256: LIB[1].sha256, size: 524288, bus: 16 });
+    expect(jobDoing(add, LIB, { seq: 1, why: 'memory' }))
+      .toBe("Adding Lib d: waiting for the board's memory (a firmware update or quick boot has it)…");
+    expect(jobDoing(add, LIB, { seq: 2, why: 'memory' })).toBe('Adding Lib d…');
+    expect(jobDoing(add, LIB, null)).toBe('Adding Lib d…');
   });
   it('a failed rescue says which adapter and why', () => {
     const failed = job(5, 'rescue', { port: 'a' }, { state: 'failed', error: 'adapter not powered' });

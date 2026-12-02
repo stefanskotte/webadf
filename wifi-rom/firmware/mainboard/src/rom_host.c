@@ -91,6 +91,12 @@ static bool s_fw_job;             // the job is fwadapter: s_aur is its run
 static bool s_result_new;         // a job's result is in s_job_res, not yet taken (rom_host_take_result)
 static bool s_owe;                // a status is owed (progress, a fetch's or a staging's end): the next report
 static uint8_t *s_img;            // the image buffer lent (NULL none)
+// A job waiting for the image buffer (env->image_busy): its own copy (the poll's job buffer is reused), asked again
+// every second for ROM_HOST_IMAGE_WAIT_MS at most. Only add, boot and fetch wait, whose args are short (a sha256 or a
+// crc, a size, a bus): longer args don't wait (they fail as before).
+static bool s_mem_wait;
+static uint32_t s_mem_since, s_mem_next;
+static struct { int seq; char kind[16]; char args[384]; } s_mem_job;
 static uint32_t s_img_cap;
 static uint32_t s_run_t0;
 static link_ref_t s_want;         // the fetch's
@@ -258,6 +264,7 @@ static bool rom_rebuild(void) {
     s_board.net.on = net_setting_on(&s_board.net.port);
     s_board.net.ack = net_setting_ack();
     s_board.net.live = romnet_router_on();
+    s_board.job_wait_seq = s_run == RUN_JOB && s_mem_wait && s_mem_job.seq > 0 ? (uint32_t)s_mem_job.seq : 0;
     if (rom_report_json(s_rom_json, sizeof s_rom_json, &s_board, s_rom_ack, s_have_res ? &s_job_res : NULL) < 0)
         s_rom_json[0] = 0;
     return strcmp(s_rom_json, s_rom_sent) != 0;
@@ -701,6 +708,10 @@ static void run_over(void) {
 static bool run_due(rom_need_t *need) {
     uint32_t at = 0;
     if (s_run_look) { *need = ROM_NEED_LOCAL; return true; }
+    if (s_mem_wait) {   // the image buffer asked for again once a second (run_step)
+        *need = ROM_NEED_WAIT;
+        return (int32_t)(now_ms() - s_mem_next) >= 0;
+    }
     if (s_run == RUN_STAGE) {
         *need = au_run_wait(&s_aur, &at) ? ROM_NEED_WAIT : ROM_NEED_LOCAL;
     } else if (s_run == RUN_RESCUE) {
@@ -753,6 +764,25 @@ static bool run_step(void) {
         return true;
     }
     if (W.on && !W.force) watch_abort();   // a look taken while it waited (run_waiting): the run's turn on the link
+    if (s_mem_wait) {
+        // The image buffer again: taken, or its holder no longer one that lets go, or the wait's cap reached -- the job
+        // starts (without a buffer it fails "no memory", as it would have at once); else again in a second.
+        image_take();
+        const bool busy = !s_img && s_env.image_busy && s_env.image_busy(s_env.ctx);
+        if (busy && now_ms() - s_mem_since < ROM_HOST_IMAGE_WAIT_MS) {
+            s_mem_next = now_ms() + 1000u;
+            return false;
+        }
+        s_mem_wait = false;
+        s_owe = true;   // ("jobWait" gone from the `rom` object)
+        wf_logf(s_img ? WF_INFO : WF_WARN, "job %d: %s after %lu ms waiting for the image buffer", s_mem_job.seq,
+                s_img ? "the buffer free" : "still not free", (unsigned long)(now_ms() - s_mem_since));
+        rom_job_env_t env = job_env();
+        env.library = NULL;
+        rom_job_start_args(s_mem_job.seq, s_mem_job.kind, s_mem_job.args, false, &env);
+        if (!rom_run_active()) run_over();
+        return false;
+    }
     if (s_run == RUN_STAGE) {
         au_env_t e = au_env();
         const char *why = NULL;
@@ -808,7 +838,22 @@ bool rom_host_run_job(const rc_job_t *job) {
     s_run_look = false;
     s_run_t0 = now_ms();
     // the image buffer for the kinds that use it (an add, a Boot once, a copy back), lent until the job's end
-    if (!strcmp(job->kind, "add") || !strcmp(job->kind, "boot") || !strcmp(job->kind, "fetch")) image_take();
+    if (!strcmp(job->kind, "add") || !strcmp(job->kind, "boot") || !strcmp(job->kind, "fetch")) {
+        image_take();
+        // Held for now by something that lets it go (an update, a quick boot store): the job waits for it, a run
+        // holding nothing yet (rom_host_job_waiting_memory), stepped by run_due/run_step (review 2026-12-02 item 19).
+        if (!s_img && s_env.image_busy && s_env.image_busy(s_env.ctx) && strlen(job->args) < sizeof s_mem_job.args) {
+            s_mem_job.seq = job->seq;
+            snprintf(s_mem_job.kind, sizeof s_mem_job.kind, "%s", job->kind);
+            memcpy(s_mem_job.args, job->args, strlen(job->args) + 1);
+            s_mem_wait = true;
+            s_mem_since = now_ms();
+            s_mem_next = s_mem_since + 1000u;
+            s_owe = true;   // "jobWait" in the `rom` object
+            wf_logf(WF_INFO, "job %d: waiting for the image buffer (held by an update or a quick boot store)", job->seq);
+            return true;
+        }
+    }
     rom_job_env_t env = job_env();
     env.library = NULL;   // (a job asks for no folder pages)
     rom_job_start(job, &env);
@@ -824,6 +869,8 @@ bool rom_host_take_result(void) {
 
 bool rom_host_job_busy(void) { return s_run != RUN_NONE; }
 
+bool rom_host_job_waiting_memory(void) { return s_run == RUN_JOB && s_mem_wait; }
+
 void rom_host_cancel(void) {
     if (s_run == RUN_NONE) return;
     wf_logf(WF_WARN, "rom: the run under way given up (pairing again)");
@@ -835,7 +882,8 @@ void rom_host_cancel(void) {
         s_fw_job = false;
     }
     if (s_run == RUN_RESCUE) rescue_cancel();
-    if (s_run != RUN_STAGE && s_run != RUN_RESCUE) {
+    if (s_mem_wait) s_mem_wait = false;   // (nothing started: nothing to cancel in the runner)
+    else if (s_run != RUN_STAGE && s_run != RUN_RESCUE) {
         rom_job_env_t env = job_env();
         rom_run_cancel(&env);   // (a rescue job's: env->rescue_cancel)
     }

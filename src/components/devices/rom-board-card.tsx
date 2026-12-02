@@ -217,7 +217,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
   const onBoard = new Set(st.images.map(key));
   for (const j of active) {
     const im = jobImage(j, library);
-    if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library));
+    if (im && j.kind !== 'add') doing.set(key(im), jobDoing(j, library, st.jobWait));
   }
   // A row of its own for an add, and for a Boot once of a ROM the board does not hold yet (it arrives as a once image).
   const adding = active.filter((j) => {
@@ -458,7 +458,7 @@ function RomList({ device, st, online, now }: { device: DeviceListItem; st: RomS
               <tr key={j.id} data-testid="rom-row-adding">
                 {arranging && <td className={cell} style={cellStyle} />}
                 <td className={cell} style={{ ...cellStyle, color: 'var(--muted-2)' }}>·</td>
-                <td colSpan={4} className={cell} style={{ ...cellStyle, color: 'var(--muted)' }}>{jobDoing(j, library)}</td>
+                <td colSpan={4} className={cell} style={{ ...cellStyle, color: 'var(--muted)' }}>{jobDoing(j, library, st.jobWait)}</td>
               </tr>
             ))}
             {rows.length === 0 && adding.length === 0 && (

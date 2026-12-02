@@ -70,6 +70,9 @@ export const romStateSchema = z.object({
   // Each is left out by an older board; a malformed one is dropped, never the whole report.
   net: romNetReportSchema.optional().catch(undefined),
   diag: romDiagSchema.optional().catch(undefined),
+  // A job waiting for the board's image buffer (the combined board's rev B trial lends its firmware update's stage: an
+  // update or a quick boot store holds it for now). Left out otherwise, and by older boards; a malformed one is dropped.
+  jobWait: z.object({ seq: z.number().int().positive(), why: z.string().max(32) }).optional().catch(undefined),
   jobAck: z.number().int().nonnegative(),
   job: z.object({
     seq: z.number().int().nonnegative(),
