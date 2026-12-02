@@ -95,6 +95,9 @@
 #endif
 #endif
 #endif
+#if WF_ROM_HOST
+#include "rom_combo.h"       // the combined board: the ROM host on core1 (spec 2026-12-02-combined-board-design.md)
+#endif
 
 #if WF_PNET_L2
 // PaulaNET Phase 4's queue text and chunk buffers: in PSRAM, not SRAM, where they would come out of the heap
@@ -1213,6 +1216,12 @@ static bool poll_wake_pending(void *ctx) {
     // Quick boot: core0 has finished its part of a store (the body is in flash and wants core1's read-back, or the
     // header is written) -- without this the job would sit for up to a 25 s poll between each step.
     if (g_poll_held && qb_core1_due(&g_qbx)) return true;
+#if WF_ROM_HOST
+    // The combined board's ROM host (rom_host_hold_hook): the adapter watch when due, and the hold ended when the
+    // adapters changed, the boot menu waits for a ROM or a page, or Transfer over romnet should connect -- never once
+    // the answer has started to arrive (combo_hold_hook asks dc_answer_started).
+    if (g_poll_held && combo_hold_hook()) return true;
+#endif
     return poll_should_yield(nfc_event_pending(ctx), g_write_last_ms, g_poll_write_mark);
 }
 
@@ -2640,6 +2649,39 @@ static void __attribute__((noinline)) qb_core0_step(bool other_write) {
     }
 }
 
+#if WF_ROM_HOST
+// ---- the combined board: what the floppy lends the ROM host (rom_combo.h combo_board_t), all core1
+// The ROM image buffer (an add, a Boot once, a menu fetch: 512 KB) is the firmware update's stage, borrowed under quick
+// boot's rule (spec 2026-12-02 section 3): only while the updater is idle or failed (FAILED waits to download again from
+// the start) and no quick boot store holds the stage as its ring (core0 reads it then: qb_core0_step). The ROM host
+// uses it inside one call on this core (a job, a fetch) and gives it back before returning (image_done), so the
+// updater, which runs on this core too, can never find it lent; an update that comes meanwhile waits for that call, as
+// one waits for a store. When the stage is not free the job answers "no memory" (rom_jobs.c) and the web may ask again.
+static const fwu_t *g_combo_fwu;          // the updater, once core1_main has one
+static device_client_t *g_combo_dc;       // the poll loop's client (an adapter update's progress reports)
+static bool g_combo_img_lent;
+static uint8_t *combo_image(uint32_t *cap) {
+    const char *busy = !g_fw_stage_ok ? "no PSRAM stage"
+                     : !g_combo_fwu ? "not yet"
+                     : (g_qbx.active && !g_qbx.erase_only) ? "a quick boot store holds the update stage"
+                     : (g_combo_fwu->phase != FWU_IDLE && g_combo_fwu->phase != FWU_FAILED)
+                         ? "a firmware update holds the update stage" : NULL;
+    if (busy) {
+        wf_logf(WF_INFO, "rom: no image buffer now (%s)", busy);
+        return NULL;
+    }
+    g_combo_img_lent = true;
+    *cap = FW_MAX_IMAGE_BYTES;
+    return g_fw_stage;
+}
+static void combo_image_done(void) { g_combo_img_lent = false; }
+static bool combo_status_now(void) {
+    return g_combo_dc && dc_report_status(g_combo_dc, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION);
+}
+static void combo_tick(void) { bt_hw_tick(1); }
+static const combo_board_t g_combo_board = { combo_status_now, combo_tick, combo_image, combo_image_done };
+#endif
+
 // fwu_ops_t (fw_update.h). All of these run on core1, from fwu_step in
 // core1_main's poll loop -- fw_apply_image in particular takes seconds and
 // may never run on core0, which feeds the 8 s watchdog (fw_apply.h).
@@ -2790,6 +2832,12 @@ static void core1_main(void) {
     // own writes. Before the radio: nothing on this core may write flash
     // before it, and nothing on core0 does until a layout arrives.
     flash_safe_execute_core_init();
+#if WF_ROM_HOST
+    // The combined board's ROM host, first (spec section 1): its link (the trial's port A), its record, and HELLO to
+    // every adapter before the radio -- an adapter that took a staged update at this power-on keeps it on its first
+    // HELLO answered. At most 5 s, here on core1: core0 started the floppy before launching this core.
+    combo_init(&g_combo_board);
+#endif
     if (net_radio_init()) {
         // This loop never exits, but core0 is what drains the log, so this
         // line does get out -- which is the whole reason the drain lives
@@ -3272,6 +3320,20 @@ static void core1_main(void) {
             }
         }
 #endif
+#if WF_ROM_HOST
+        // The combined board: the ROM host's requests on this transport and server, its fields in c's poll and status
+        // report (dc_set_rom: "kind":"combo" and "rom" from the first report on, the trial's included), and Transfer over
+        // romnet on PaulaNET's key and TCP line ring (one board key; amiga_tcp.c holds one connection).
+        {
+            static const char *token_p;
+            token_p = token;
+            g_combo_dc = &c;
+            combo_attach(&c, g_server.host, g_server.port, g_server_hdr, &token_p, g_board_key.ok ? g_board_key.hex : NULL,
+                         g_tcp_ring);
+        }
+        bool rom_owed = true;          // the `rom` object owes a report (the adapters changed, a job ran, ...)
+        bool rom_result_owed = false;  // a job's result must be in before the next poll acks it (romAck)
+#endif
         dc_set_hold(&c, swap_holds, &up);
         // A waiting tap -- or a write landed since the poll began (HANDOFF
         // 3av) -- cuts a held poll short (spec §4.2 amendment). Set on
@@ -3377,6 +3439,9 @@ static void core1_main(void) {
                     fw_rom_booted_partition());
         }
         fwu_ops = (fwu_ops_t){ fwu_fetch, fwu_apply, fwu_save, fwu_reboot, &c };
+#if WF_ROM_HOST
+        g_combo_fwu = &fwu;   // (the ROM image buffer is lent only while it is idle or failed: combo_image)
+#endif
         dc_set_fw_report(&c, &fw_report);
         bool fw_report_owed = true;
         // The reader's presence as last put on the status report (g_nfc_reader),
@@ -3473,6 +3538,12 @@ static void core1_main(void) {
             wifi_portal_step(&up);
             // No connection for a while: another saved network (wifi_fallback_step).
             wifi_fallback_step(&c, &up, fwu.phase != FWU_IDLE && fwu.phase != FWU_FAILED);
+#if WF_ROM_HOST
+            // The combined board: romnet's pump (and its saved setting acted on), then the ROM host's work between polls --
+            // the boot menu's fetch, the adapters' own firmware, the ROM: folder's pages -- before the status and the poll.
+            combo_pump(true);
+            if (c.state != DC_HALTED && c.state != DC_UNPROVISIONED && combo_between_polls()) rom_owed = true;
+#endif
             {
                 const int r = g_nfc_reader;
                 if (r != nfc_reader_seen) {
@@ -3513,11 +3584,20 @@ static void core1_main(void) {
                 const uint32_t seen = g_pnet_status_last_ms;
                 as_set_amiga_live(&g_send, seen != 0 && clock_ms() - seen < 10000u);
             }
+#if WF_ROM_HOST
+            // The combined board: one Amiga, two engines -- romnet's serves while its link is up, this one otherwise
+            // (combo_paulanet_standby), and the poll then carries romnet's Transfer parameters (combo_poll_xfer).
+            as_set_standby(&g_send, c.send_standby || combo_paulanet_standby(&g_send));
+#else
             as_set_standby(&g_send, c.send_standby);   // one Amiga, two boards: the wifirom serves it (romnet spec phase 5)
+#endif
             as_tick(&g_send);
             dc_set_send(&c, as_acked_version(&g_send), as_rx(&g_send));
             if (as_req_capable(&g_send))
                 dc_set_req(&c, as_req_acked(&g_send), as_rx_proto(&g_send), as_browse(&g_send), as_write(&g_send));
+#if WF_ROM_HOST
+            combo_poll_xfer(&c);
+#endif
 #if WF_A2B_DISCARD
             {   // Increment 0: one line every 2 s while a copy runs, and the totals once it ends.
                 static uint32_t a2b_log_ms, a2b_logged;
@@ -3583,6 +3663,9 @@ static void core1_main(void) {
             if (report_owed && c.state != DC_HALTED) {
                 if (dc_report_status(&c, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION)) {
                     last_status_ms = clock_ms();
+#if WF_ROM_HOST
+                    rom_owed = rom_result_owed = false;   // ...and the `rom` object
+#endif
                     fw_report_owed = false;   // the same report carries the fw fields
                     nfc_report_owed = false;  // ...and nfcReader
                     preload_report_owed = false;  // ...and preload
@@ -3640,15 +3723,30 @@ static void core1_main(void) {
                 if (!as_step(&g_send)) sleep_ms(20);
                 s = c.state;
 #endif
+#if WF_ROM_HOST
+            } else if (rom_result_owed) {
+                // A ROM job ran and its result has not reached the server: no poll (its romAck would settle the job
+                // without it). Item 4 below sends it; the pass sleeps a second if that fails.
+                s = c.state;
+            } else if (combo_instead_of_poll(&rom_owed)) {
+                // Transfer over romnet moves a file (or owes a reply): one step of it instead of the long poll.
+                s = c.state;
+#endif
             } else {
                 // This pass's write mark (taken at the top): a write applied
                 // since then cuts the poll short.
                 g_poll_write_mark = pass_write_mark;
                 if (g_qb_ready_ms) dc_set_qb_first(&c, g_qb_first_ms);   // qbT's second number, once the Amiga looked
+#if WF_ROM_HOST
+                combo_hold_begin();
+#endif
                 g_poll_held = true;
                 s = dc_step(&c);
                 g_poll_held = false;
                 polled = true;
+#if WF_ROM_HOST
+                if (combo_hold_end(c.poll_interrupted)) rom_owed = true;
+#endif
             }
             // Task 10's contract: a poll cut short by a waiting tap -- or a
             // write that landed during it (HANDOFF 3av) -- decided NOTHING,
@@ -3914,7 +4012,11 @@ static void core1_main(void) {
                 // An erase job (the server said null) never touches the stage, so the updater runs beside it. The
                 // other way round holds as before: a store starts only while the updater is IDLE or FAILED
                 // (qb_may_fetch), never while it is queued, downloading, staged or applying.
-                if ((!g_qbx.active || g_qbx.erase_only) && fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
+                if ((!g_qbx.active || g_qbx.erase_only) &&
+#if WF_ROM_HOST
+                    !g_combo_img_lent &&   // (never: the ROM host gives the stage back within its call; the rule kept)
+#endif
+                    fwu_step(&fwu, &fwu_ops, &fst, idle, clock_ms())) {
                     const char *st = fwu_state_text(&fwu);
                     const char *er = fwu_error_text(&fwu);
                     // STAGED reports "queued" to the server (fwu_state_text),
@@ -4067,10 +4169,16 @@ static void core1_main(void) {
             if (!report_retry && s != DC_HALTED && (disk_changed || version_changed || fw_report_owed ||
                                     dc_sel1_owed(&c) || dc_drive_report_owed(&c) || dc_orig_report_owed(&c) || dc_net_owed(&c) || nfc_report_owed || display_report_owed ||
                                     dc_wifi_owed(&c) ||
+#if WF_ROM_HOST
+                                    rom_owed ||
+#endif
                                     (preload_report_owed && !nfc_event_pending(NULL)) ||
                                     (now - last_status_ms) >= DC_STATUS_PERIOD_MS)) {
                 if (dc_report_status(&c, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION)) {
                     last_status_ms = now;
+#if WF_ROM_HOST
+                    rom_owed = rom_result_owed = false;
+#endif
                     fw_report_owed = false;
                     nfc_report_owed = false;
                     preload_report_owed = false;   // every report carries `preload`
@@ -4139,6 +4247,30 @@ static void core1_main(void) {
                 qb_core1_step(&c, qb_may_fetch, fwu.phase == FWU_QUEUED);
                 if (c.state == DC_HALTED) s = DC_HALTED;   // a 401 on the fetch halts, as everywhere
             }
+#if WF_ROM_HOST
+            // The combined board: a romJob the poll brought, run now -- after WPROT and the panel (Item 3) and the mount's
+            // report (Item 4) are current for anything the same poll changed -- its result then reported before the next
+            // poll (rom_result_owed). One that can't be run or acked: a pause before polling again (rom_host.h).
+            if (polled && s != DC_HALTED && c.state != DC_HALTED) {
+                const int job = combo_job_due();
+                if (job > 0) {
+                    combo_run_job();
+                    rom_owed = rom_result_owed = true;
+                } else if (job < 0) {
+                    if (combo_sleep(COMBO_JOB_PACE_MS)) rom_owed = true;
+                }
+            }
+            // The ROM side's flash records (the adapters' update record, romnet's setting), only while the drive is idle by
+            // the rule core0's own settings writes follow (drive_store_idle), and never beside a quick boot store's writes.
+            {
+                const bool motor = g_motor_on;
+                combo_flash_service(!g_qbx.active &&
+                                    drive_store_idle(clock_ms(), motor, !gpio_get(PIN_WGATE),
+                                                     swap_gate_last_activity(g_write_last_ms, g_wgate_last_ms, motor,
+                                                                             g_motor_on_ms),
+                                                     g_up_holds));
+            }
+#endif
             // ...and say so at once, unless a tap is waiting (it goes first;
             // Item 4 carries the owed report on a later pass). Not after a
             // failed preload that had nothing to drop: nothing reported moved.
@@ -4146,6 +4278,9 @@ static void core1_main(void) {
                 !nfc_event_pending(NULL)) {
                 if (dc_report_status(&c, psram_free_estimate(), wifi_rssi(), NULL, WF_FIRMWARE_VERSION)) {
                     last_status_ms = clock_ms();
+#if WF_ROM_HOST
+                    rom_owed = rom_result_owed = false;
+#endif
                     fw_report_owed = false;
                     nfc_report_owed = false;
                     preload_report_owed = false;
@@ -4200,6 +4335,12 @@ static void core1_main(void) {
                 // DC_HALTED from that same report (a 401) is handled on the
                 // next pass, exactly as the old `continue` left it.
                 sleep_ms(1000);
+#if WF_ROM_HOST
+            } else if (rom_result_owed && !polled && s != DC_HALTED) {
+                // A ROM job's result that Item 4 could not get in: a second's beat before the next try (the watch and the
+                // pump kept going).
+                if (combo_sleep(1000)) rom_owed = true;
+#endif
             } else if (polled && s == DC_BACKOFF) {
                 uint32_t remaining = c.backoff_ms;
                 // A tap ends the sleep too: it is answered now ("Tag: offline"
@@ -4214,6 +4355,9 @@ static void core1_main(void) {
                     // A deliberate wait of up to DC_BACKOFF_CAP_MS (60 s): core1 is alive, so it ticks (at most
                     // once a second, bt_hw_tick's own pace) -- a server outage must never read as a core1 stall.
                     bt_hw_tick(1);
+#if WF_ROM_HOST
+                    combo_pump(false);   // romnet's frames keep moving through a server outage's backoff
+#endif
                     sleep_ms(step);
                     remaining -= step;
                     slept += step;

@@ -1,0 +1,340 @@
+// The combined board's side of the ROM host: see rom_combo.h. WF_ROM_HOST builds only (CMakeLists.txt).
+#include "rom_combo.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "hardware/address_mapped.h"   // XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#include "hardware/flash.h"
+#include "pico/flash.h"
+#include "pico/time.h"
+#include "adapter_link.h"
+#include "net_echo.h"
+#include "net_setting.h"
+#include "rom_client.h"
+#include "rom_host.h"
+#include "rom_jobs.h"    // ROM_WROM_MAX
+#include "rom_psram.h"
+#include "rom_xfer.h"
+#include "romnet_router.h"
+#include "transport.h"
+#include "wf_log.h"
+
+// transport_tls.c's (no header of its own: main.c declares them the same way)
+transport_t *tls_transport(void);
+void tls_set_idle(void (*fn)(void));
+
+// ---------------------------------------------------------------- the trial's link pins (spec section 2, Ruling 7)
+// Rev B (the PIM726 on the WiFiFloppy PCB), one adapter on port A on the module's spare edge pins: READY GP17, nCS GP20,
+// SCK GP26 (SPI1 SCK), MOSI GP27 (SPI1 TX), MISO GP28 (SPI1 RX). The rev B netlist leaves GP14-17, GP20 and GP26-28
+// unconnected (wifi-floppy/hardware/wifi_floppy.kicad_sch: U1 pads 19-22, 26, 31, 32, 34 on unconnected-(...) nets; GP21
+// is the buzzer, not used here), and nothing in the floppy firmware drives them (board.c: GP0-13, 18, 19, 22; the radio
+// 23-25, 29). The PIM726 ties GP26/27/28 to GP40/41/42 through 1k on the module: those stay Hi-Z, no pulls. No RUN or
+// SWD (the combined board updates the adapter over the link: adapter_update.h; adapter_link.c never drives them), no
+// 5 V sense (the port counts as powered while the adapter answers HELLO), no Amiga /RST (restarts use the adapter's
+// software trap). Port B is not fitted.
+static const link_board_t BOARD_PIM726_ROMTRIAL = {
+    .ports = 1,
+    .port = {
+        {.spi = 1, .run = -1, .swdio = -1, .swclk = -1, .ready = 17, .miso = 28, .ncs = 20, .sck = 26, .mosi = 27,
+         .vsense = -1},
+        {.spi = 0, .run = -1, .swdio = -1, .swclk = -1, .ready = -1, .miso = -1, .ncs = -1, .sck = -1, .mosi = -1,
+         .vsense = -1},
+    },
+    .reset_out = -1,
+    .reset_in = -1,
+    .hiz = {40, 41, 42, -1, -1, -1},
+};
+
+// ---------------------------------------------------------------- the flash map
+// The floppy's settings sectors, each one 4 KB sector counted down from the top of the 16 MB part: -1 token, -2 config,
+// -3 fw_state, -4 display, -5 drive_store, -6 override, -7 the boot trail, -8 the board key (qb_store.h); quick boot's
+// region is 8224K..10784K, above partition B (partitions.json: A 32K+4096K, B 4128K+4096K). The ROM side takes the two
+// sectors below the eight, far above quick boot's, and outside both partitions:
+//   -9  romnet's on/off setting (net_setting.c, NET_SETTING_SECTOR_FROM_TOP=9 from CMakeLists.txt) -- on the main board
+//       the seventh, which is the floppy's boot trail here;
+//   -10 the adapters' firmware update record (rom_host.h env->rec_*) -- on the main board the fourth, the floppy's
+//       display store here.
+// The install UF2 writes neither (make_install_uf2.py: nothing past partition B's end).
+#define RC_NET_SECTOR 9
+#define RC_AU_SECTOR  10
+#define RC_AU_FLASH_OFFSET (PICO_FLASH_SIZE_BYTES - RC_AU_SECTOR * FLASH_SECTOR_SIZE)
+_Static_assert(NET_SETTING_SECTOR_FROM_TOP == RC_NET_SECTOR, "romnet's setting is the ninth sector from the top");
+_Static_assert(RC_AU_FLASH_OFFSET >= 10784u * 1024u, "the ROM records sit above quick boot's region");
+_Static_assert(AU_REC_BYTES == FLASH_PAGE_SIZE, "the record is one page");
+_Static_assert(COMBO_JOB_PACE_MS == ROM_HOST_JOB_PACE_MS, "the job pace is rom_host.h's");
+
+// ---------------------------------------------------------------- state
+
+static combo_board_t s_b;
+static device_client_t *s_dc;
+static rom_client_t s_client;
+static const char *const *s_token;
+static rom_host_rc_t s_rc;
+// The poll body (a romJob beside the floppy's fields), the status report's body and request (the `rom` object), the job
+// a poll brought: PSRAM (device_client.h DC_*_COMBO_BYTES; not zeroed: device_client clears or fills each first, and
+// s_job is cleared by rc_take_job before each read).
+static __uninitialized_psram("rcpoll") char s_poll_body[DC_POLL_BODY_COMBO_BYTES];
+static __uninitialized_psram("rcsbody") char s_status_body[DC_STATUS_BODY_COMBO_BYTES];
+static __uninitialized_psram("rcsreq") char s_status_req[DC_STATUS_REQ_COMBO_BYTES];
+static __uninitialized_psram("rcjob") rc_job_t s_job;
+static bool s_job_taken;   // a 200 body was read since the last combo_job_due (s_job holds its romJob, or seq 0)
+
+// romnet's link pump: the main board's console runs it (rom_console.c rom_console_idle, net_enable); here core1 runs
+// it from the poll loop's top, from every millisecond a TLS read or write waits (tls_set_idle), and from the ROM host's
+// waits -- never while the ROM host is inside a sequence of link calls of its own (s_pump_ok false around those).
+static __uninitialized_psram("rcecho") net_echo_t s_echo;   // (combo_init clears it)
+static bool s_pump_ok, s_in_pump;
+static uint32_t s_pump_rest_until, s_enable_at;
+#define PUMP_POLL_MS   200     // a NET POLL's wait for READY (rom_console.c NETECHO_POLL_MS)
+#define PUMP_REST_MS   1000    // after a failed NET POLL (no adapter answering): no pumping for this long
+#define ENABLE_RETRY_MS 10000  // the saved setting's router: tried again this often until the adapter takes it
+
+// The adapters' update record (rom_host.h env->rec_*): a write is kept here (SRAM: flash_safe_execute programs from
+// it) and goes to flash once the drive is idle (combo_flash_service).
+static uint8_t s_au_page[AU_REC_BYTES];
+static bool s_au_owed, s_au_have;
+
+static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+
+// ---------------------------------------------------------------- the pump
+
+static link_status_t echo_xfer(void *ctx, const uint8_t *req, size_t n, uint8_t *out, size_t max, size_t *got) {
+    return link_call_ms(*(const int *)ctx, req, n, out, max, got, PUMP_POLL_MS);
+}
+static bool drop_up(void *ctx, const uint8_t *d, size_t n) { (void)ctx; (void)d; (void)n; return true; }
+
+// The router on for the adapter on port (rom_console.c net_enable, quiet, with quick waits: a port with no adapter on
+// it must not hold core1 -- the console's own waits are LINK_WAIT_LONG).
+static bool net_enable(int port) {
+    if (!link_powered(port)) return false;
+    link_hello_t h;
+    link_status_t s = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+    for (int k = 0; (s == LINK_E_BUSY || s == LINK_E_BUSY_MENU) && k < 3; k++) {   // an UP held for a NET POLL: drained
+        net_echo_reset(&s_echo, port);
+        s_echo.up_fn = drop_up;
+        (void)net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+        s = link_hello_ms(port, &h, LINK_WAIT_QUICK);
+    }
+    if (s || h.proto < LINK_PROTO_NET) return false;
+    net_echo_reset(&s_echo, port);
+    s_echo.up_fn = romnet_router_up;
+    s_echo.down_fn = romnet_router_down;
+    romnet_router_set(true);
+    s_echo.on = true;
+    wf_logf(WF_INFO, "romnet: on, adapter %c: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1", 'A' + port);
+    return true;
+}
+
+void combo_pump(bool may_enable) {
+    if (!s_pump_ok || s_in_pump) return;
+    const uint32_t t = now_ms();
+    if ((int32_t)(t - s_pump_rest_until) < 0) return;
+    s_in_pump = true;
+    if (!s_echo.on) {
+        int port;
+        if (may_enable && (int32_t)(t - s_enable_at) >= 0 && net_setting_on(&port)) {
+            s_enable_at = t + ENABLE_RETRY_MS;
+            (void)net_enable(port);
+        }
+    } else {
+        link_status_t st = net_echo_step(&s_echo, echo_xfer, &s_echo.port);
+        if (st != LINK_OK) s_pump_rest_until = now_ms() + PUMP_REST_MS;
+        // A session open: romnet.device runs on the Amiga (Transfer's engine takes the driver as live: rom_xfer.c).
+        if (s_echo.down_fn && s_echo.open) romnet_router_driver_seen();
+    }
+    s_in_pump = false;
+}
+
+static void tls_idle(void) { combo_pump(false); }
+
+// ---------------------------------------------------------------- the ROM host's env
+
+static void env_tick(void *ctx) { (void)ctx; if (s_b.tick) s_b.tick(); }
+static void env_service(void *ctx) { env_tick(ctx); combo_pump(false); }
+static uint32_t env_now(void *ctx) { (void)ctx; return now_ms(); }
+static bool env_status_now(void *ctx) { (void)ctx; return s_b.status_now && s_b.status_now(); }
+static uint8_t *env_image(void *ctx, uint32_t *cap) {
+    (void)ctx;
+    uint32_t c = 0;
+    uint8_t *buf = s_b.image ? s_b.image(&c) : NULL;
+    if (!buf || c < ROM_WROM_MAX) return NULL;
+    *cap = ROM_WROM_MAX;   // (the stage is larger: an answer is never taken past what a ROM can be)
+    return buf;
+}
+static void env_image_done(void *ctx) { (void)ctx; if (s_b.image_done) s_b.image_done(); }
+static const uint8_t *env_rec_read(void *ctx) {
+    (void)ctx;
+    return s_au_have ? s_au_page : (const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + RC_AU_FLASH_OFFSET);
+}
+static bool env_rec_write(void *ctx, const uint8_t page[AU_REC_BYTES]) {
+    (void)ctx;
+    memcpy(s_au_page, page, AU_REC_BYTES);
+    s_au_have = true;
+    s_au_owed = true;   // flash: once the drive is idle (combo_flash_service)
+    return true;
+}
+static void link_wait_tick(int port, uint32_t waited_ms) { (void)port; (void)waited_ms; env_tick(NULL); }
+
+void combo_init(const combo_board_t *b) {
+    s_b = *b;
+    memset(&s_echo, 0, sizeof s_echo);
+    link_set_board(&BOARD_PIM726_ROMTRIAL);
+    link_init();
+    rom_host_env_t env;   // (copied by rom_host_init)
+    memset(&env, 0, sizeof env);
+    s_rc.c = &s_client;
+    s_rc.token = NULL;   // (combo_attach: no request is made before it)
+    rom_host_rc_env(&env, &s_rc);
+    env.status_now = env_status_now;
+    env.service = env_service;
+    env.tick = env_tick;
+    env.now_ms = env_now;
+    env.image = env_image;
+    env.image_done = env_image_done;
+    env.rec_read = env_rec_read;
+    env.rec_write = env_rec_write;
+    rom_host_init(&env);
+    // Right at boot, before the radio: an adapter that took a staged update at this power-on keeps it on its first
+    // HELLO answered (rom_host.h). At most 5 s, on core1: core0 has long been serving the floppy by now.
+    const uint32_t t0 = now_ms();
+    rom_host_boot_hello();
+    wf_logf(WF_INFO, "rom: link port A (trial pins), HELLO at boot %lu ms", (unsigned long)(now_ms() - t0));
+}
+
+// ---------------------------------------------------------------- the poll and the status report
+
+static void hook_poll_params(void *ctx, uint32_t *rom_ack, uint32_t *rom_boot) {
+    (void)ctx;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(rom_ack, rom_boot, &x);   // (Transfer's: combo_poll_xfer, into the floppy's own parameters)
+}
+static void hook_take_body(void *ctx, char *body) {
+    (void)ctx;
+    rom_host_take_job(body, &s_job);   // the romJob out and blanked: its args are never read as the floppy's keys
+    rom_host_take_body(body);          // Transfer over romnet's cursors (xfer.v, req.v; read, not blanked)
+    s_job_taken = true;
+}
+static const char *hook_status_json(void *ctx) { (void)ctx; return rom_host_status_json(); }
+static void hook_status_sent(void *ctx) { (void)ctx; rom_host_status_sent(); }
+static const dc_rom_hooks_t s_hooks = {
+    hook_poll_params, hook_take_body, hook_status_json, hook_status_sent, NULL,
+    s_poll_body, (int)sizeof s_poll_body, s_status_body, (int)sizeof s_status_body, s_status_req, (int)sizeof s_status_req,
+};
+
+void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
+               const char *key_hex, uint8_t *tcp_ring) {
+    s_dc = c;
+    s_token = token;
+    s_rc.token = s_token;
+    rc_init(&s_client, tls_transport(), host, (uint16_t)port, host_header);
+    dc_set_rom(c, &s_hooks);
+    s_job.seq = 0;
+    s_job_taken = false;
+    static bool xfer_tried;
+    if (!xfer_tried) {
+        xfer_tried = true;
+        if (rom_xfer_init_combo(&s_client, s_token, key_hex, tcp_ring))
+            wf_logf(WF_INFO, "rom: Transfer over romnet ready (it serves while romnet's link is up, PaulaNET otherwise)");
+    }
+    tls_set_idle(tls_idle);
+    s_pump_ok = true;
+}
+
+bool combo_between_polls(void) {
+    // The ROM host's own link sequences (a fetch's upload, an adapter's firmware, the folder's pages): no pump in them.
+    s_pump_ok = false;
+    link_set_wait_note(link_wait_tick);   // a wait for the boot menu ticks core1's heartbeat (5 min inside an upload)
+    bool owe = rom_host_between_polls();
+    link_set_wait_note(NULL);
+    s_pump_ok = true;
+    return owe;
+}
+
+bool combo_instead_of_poll(bool *owe) {
+    // (the pump runs on: a file moving to or from the Amiga is romnet's frames; the HTTPS half waits in tls_read)
+    return rom_host_instead_of_poll(owe);
+}
+
+static bool s_rom_ended;   // this hold was ended by the ROM host's hook (not by one of the floppy's wakes)
+
+void combo_hold_begin(void) {
+    s_rom_ended = false;
+    rom_host_hold_begin();
+}
+
+bool combo_hold_hook(void) {
+    // Never once any byte of the answer has been read: the server may have marked a job in it sent.
+    if (dc_answer_started()) return false;
+    s_pump_ok = false;   // (the watch's link calls)
+    bool end = rom_host_hold_hook();
+    s_pump_ok = true;
+    if (end) s_rom_ended = true;
+    return end;
+}
+
+// A poll the floppy cut short (a tap, a write landed) is no news for the ROM side: only one its own hook ended counts as
+// interrupted to rom_host_hold_end (which owes a status for that), and the watch's own change, however it ended.
+bool combo_hold_end(bool interrupted) { return rom_host_hold_end(interrupted && s_rom_ended); }
+
+int combo_job_due(void) {
+    if (!s_job_taken) return 0;
+    s_job_taken = false;
+    if (s_job.seq == 0) return 0;
+    if (s_job.seq < 0 || (uint32_t)s_job.seq == rom_host_ack()) return -1;
+    return 1;
+}
+
+void combo_run_job(void) {
+    s_pump_ok = false;
+    rom_host_run_job(&s_job);
+    s_pump_ok = true;
+    s_job.seq = 0;
+}
+
+bool combo_sleep(uint32_t ms) { return rom_host_sleep(ms); }
+
+// ---------------------------------------------------------------- Transfer: one Amiga, two engines
+
+// romnet's link is up: its router on and the Amiga's driver heard lately.
+static bool romnet_serves(void) { return rom_xfer_driver_live(); }
+
+bool combo_paulanet_standby(const amiga_send_t *paulanet) {
+    const bool rn = romnet_serves();
+    // romnet's engine takes the socket only once PaulaNET's has let it go, and the other way round (amiga_tcp.c holds
+    // one connection: a standing-by engine drops its own when idle, as_set_standby).
+    rom_xfer_set_local_standby(!rn || paulanet->phase != AS_IDLE);
+    static int logged = -1;
+    if ((int)rn != logged) {
+        logged = (int)rn;
+        wf_logf(WF_INFO, "transfer: %s serves the Amiga", rn ? "romnet" : "PaulaNET");
+    }
+    return rn || !rom_xfer_idle();
+}
+
+void combo_poll_xfer(device_client_t *c) {
+    if (!romnet_serves()) return;
+    uint32_t ack, boot;
+    const rom_poll_xfer_t *x;
+    rom_host_poll_params(&ack, &boot, &x);
+    if (!x) return;
+    dc_set_send(c, x->xfer_ack, x->rx);
+    if (x->req_on) dc_set_req(c, x->req_ack, (int)x->proto, x->browse, x->write);
+}
+
+// ---------------------------------------------------------------- flash
+
+static void au_program(void *page) {
+    flash_range_erase(RC_AU_FLASH_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(RC_AU_FLASH_OFFSET, (const uint8_t *)page, FLASH_PAGE_SIZE);
+}
+
+void combo_flash_service(bool idle) {
+    if (!idle) return;
+    if (s_au_owed) {
+        s_au_owed = false;
+        const bool ok = flash_safe_execute(au_program, s_au_page, 1000) == PICO_OK;
+        wf_logf(ok ? WF_INFO : WF_ERR, "adapter fw: record %s", ok ? "saved" : "NOT saved");
+        if (!ok) s_au_owed = true;
+    }
+    net_setting_service();   // (`net on|off` to flash, if asked: nothing asks on this board yet -- no rom console)
+}

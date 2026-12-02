@@ -43,6 +43,8 @@ fail=0
 #   pnet_bridge.c     - PaulaNET Phase 1's lwIP/radio glue; its decisions are pnet_sort.c and pnet_ring.c
 #   amiga_tcp.c       - PaulaNET Phase 4's lwIP TCP to Receive; its decisions are amiga_send.c, its ring and acks amiga_rxring.c
 #   boot_trail_hw.c   - the boot trail's POWMAN/watchdog registers; its decisions are boot_trail.c
+#   rom_combo.c       - the combined board's (WF_ROM_HOST) seam to the ROM host: SDK, link and flash calls; the ROM
+#                       host's decisions are host-tested with it (wifi-rom/firmware/mainboard/test)
 #   a2b_discard.c     - increment 0's lwIP discard service (TEST builds); it decides nothing
 # image_loader.c used to be excluded here too: it called http_get_stream(),
 # which only existed in http_fetch.c/.h (device-only, lwIP-backed), so
@@ -97,7 +99,7 @@ for t in "${tests[@]}"; do
   # which is exactly why nothing caught it until a second toolchain did.
   cc -std=c11 -D_DEFAULT_SOURCE -g -O1 -pthread -Wall -Wextra -Werror -DWFMF_HOST_TEST=1 -DWF_DF1_DEFAULT=0 \
      -o "$out" "$t" transport_fake.c si512_fake.c pn532_fake.c \
-     $(ls ../src/*.c | grep -vE 'net_radio_cyw43\.c|main\.c|transport_tls\.c|sntp_time\.c|portal_net\.c|dskchg\.c|activity_led\.c|i2c_probe\.c|nfc_bus_i2c\.c|ssd1306\.c|flux_capture\.c|bus_out\.c|pnet_bridge\.c|fw_rom\.c|amiga_tcp\.c|boot_trail_hw\.c|a2b_discard\.c') \
+     $(ls ../src/*.c | grep -vE 'net_radio_cyw43\.c|main\.c|transport_tls\.c|sntp_time\.c|portal_net\.c|dskchg\.c|activity_led\.c|i2c_probe\.c|nfc_bus_i2c\.c|ssd1306\.c|flux_capture\.c|bus_out\.c|pnet_bridge\.c|fw_rom\.c|amiga_tcp\.c|boot_trail_hw\.c|a2b_discard\.c|rom_combo\.c') \
      .build/monocypher.o .build/monocypher-ed25519.o -I../src/vendor/monocypher $extra \
      || { echo "COMPILE FAIL: $t"; fail=1; continue; }
   if ! "$out"; then
