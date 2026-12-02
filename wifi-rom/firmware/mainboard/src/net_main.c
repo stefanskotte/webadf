@@ -426,6 +426,11 @@ static bool fw_instruction(void) {
 // the state must be in before a flash write). True when it moved: a report is owed, and the loop goes round again
 // at once instead of polling.
 static bool fw_pass(rom_client_t *c, const char *token, bool owed) {
+    // A ROM run under way (a job, the boot menu's fetch, an adapter's firmware, a rescue): the updater and its reboot
+    // wait for its end, as on the combined board (main.c: !combo_run_busy()) -- a reboot would cut it mid-run (an upload
+    // to an adapter, a menu fetch the Amiga is waiting on). Runs are bounded; the update goes on at the run's end.
+    // (review 2026-12-02 item 8)
+    if (rom_host_job_busy()) return false;
     if (s_fw_reboot_owed && (!owed || now_ms() - s_fw_reboot_since >= FW_REBOOT_WAIT_MS)) {
         wf_logf(WF_INFO, "fw: rebooting into the new firmware %s on trial", s_fwu.offer.version);
         leave_network("firmware update", 1000);
