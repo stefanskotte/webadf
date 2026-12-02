@@ -282,7 +282,7 @@ export const HELP_TOPICS = {
   },
 
   // romnet from the web app and the ROM link details (2026-12-02). Sources: rom-net-setting.tsx + src/lib/rom/net.ts
-  // (On | Off, ROM_NET_HINT, romNetStatus words, shown only when the board reports the switch, applied at once, the
+  // (On | Off, the Adapter port A | B only when diag reports two fitted ports, ROM_NET_HINT, romNetStatus words, shown only when the board reports the switch, applied at once, the
   // console's `rom net on|off` still works on the main board and stands until the next save here); wifi-rom mainboard
   // net_setting.h (the seq kept with the switch; a combined board starts on); rom-link-details.tsx + link-details.ts
   // (per port: power, hello / list, missed in a row, link clock fast / slow / fell back, bus reads / late / switches,
@@ -297,7 +297,8 @@ export const HELP_TOPICS = {
         <p>
           <strong>romnet.</strong> With romnet <em>On</em>, the Amiga&apos;s romnet.device reaches your network through
           the ROM adapter: the Amiga is 10.42.0.2, its gateway and DNS 10.42.0.1, and Transfer can use it. Switch it in{' '}
-          <em>Board settings</em> › <em>romnet</em> and <em>Save to board</em>; the board switches at once, no restart.
+          <em>Board settings</em> › <em>romnet</em> (a board with two adapter ports also asks which one) and{' '}
+          <em>Save to board</em>; the board switches at once, no restart.
           The line under it says what the board does now: <em>On: the Amiga is on the network</em>, <em>On, waiting for
           adapter A to answer</em>, or <em>Off</em>, with <em>Waiting for the board</em> until it has taken your change.
         </p>
@@ -307,9 +308,9 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>ROM link details</strong>, folded at the foot of <em>Board settings</em>, shows each adapter port as the
-          board last reported it: power, whether it answered, answers missed in a row, the link speed (fast, slow, or fell
-          back after errors), the Amiga&apos;s ROM reads, the adapter&apos;s firmware, then romnet&apos;s frames and
-          connections. It updates at least once a minute while the board is online.
+          board last reported it: power, answers and misses, the link speed (fast, slow, or fell back after errors), the
+          Amiga&apos;s ROM reads, the adapter&apos;s firmware, then romnet&apos;s traffic. It updates at least once a
+          minute while the board is online.
         </p>
         <p>
           <strong>The ROM page.</strong> On a board that is both a floppy and a ROM board, the display editor&apos;s{' '}

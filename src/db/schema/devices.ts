@@ -341,6 +341,8 @@ export const devices = pgTable('devices', {
    * ack and what it does now come back in rom_state.net.
    */
   romNetVersion: integer('rom_net_version').notNull().default(0),
+  /** The adapter port romnet runs on ('A' | 'B'), saved with romNet; a one-port board only ever has 'A'. */
+  romNetPort: text('rom_net_port').notNull().default('A'),
 
   // --- Wi-Fi networks from the web app (2026-11-15, migration 0060; src/lib/wifi-networks.ts) ---
   /**

@@ -1,5 +1,5 @@
 {
-  "id": "00b5c42a-dc10-4bbb-bc98-129baab177a4",
+  "id": "ff6db161-d10f-4533-bd26-06e6904084c9",
   "prevId": "e749d98c-0b04-4714-b220-3d4a3ea6f487",
   "version": "7",
   "dialect": "postgresql",
@@ -3020,6 +3020,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
+        },
+        "rom_net_port": {
+          "name": "rom_net_port",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'A'"
         },
         "wifi_nets": {
           "name": "wifi_nets",

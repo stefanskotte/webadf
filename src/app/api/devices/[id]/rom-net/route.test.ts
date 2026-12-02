@@ -4,9 +4,9 @@ vi.mock('@/lib/session', () => ({
   requireOrg: () => Promise.resolve({ orgId: 'org-1', userId: 'user-1', email: 'a@b.test' }),
 }));
 type Saved = { version: number } | 'not_found' | 'not_capable';
-const saveRomNet = vi.fn<(o: string, i: string, on: boolean) => Promise<Saved>>();
+const saveRomNet = vi.fn<(o: string, i: string, on: boolean, port?: string) => Promise<Saved>>();
 vi.mock('@/lib/rom/net-store', () => ({
-  saveRomNet: (o: string, i: string, on: boolean) => saveRomNet(o, i, on),
+  saveRomNet: (...a: [string, string, boolean, string?]) => saveRomNet(...a),
 }));
 
 const req = (body: unknown) => new Request('http://test/api/devices/dev-1/rom-net', {
@@ -24,6 +24,13 @@ describe('PATCH /api/devices/[id]/rom-net', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ version: 4 });
     expect(saveRomNet).toHaveBeenCalledWith('org-1', 'dev-1', false);
+  });
+  it('takes a port with the switch, and refuses one that is not A or B', async () => {
+    const { PATCH } = await import('./route');
+    saveRomNet.mockResolvedValue({ version: 5 });
+    expect((await PATCH(req({ on: true, port: 'B' }), ctx('dev-1'))).status).toBe(200);
+    expect(saveRomNet).toHaveBeenCalledWith('org-1', 'dev-1', true, 'B');
+    expect((await PATCH(req({ on: true, port: 'C' }), ctx('dev-1'))).status).toBe(400);
   });
   it('refuses a board without ROM adapters, and says why', async () => {
     const { PATCH } = await import('./route');

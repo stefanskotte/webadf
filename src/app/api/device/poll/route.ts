@@ -422,9 +422,9 @@ export async function GET(request: Request) {
           ...(wifiAck !== null ? { wifi: { v: tick.wifiSeq } } : {}),
           // Quick boot (spec 2026-12-01): {version, sha256 | null, diskId, title, label}, title and label bounded.
           ...(quickBoot ? { quickBoot } : {}),
-          // romnet from the web app: inline, on every body to a board that sent romNetAck (the board acts on a seq
+          // romnet from the web app (on, and the adapter port it runs on): inline, on every body to a board that sent romNetAck (the board acts on a seq
           // other than its ack; seq 0: never chosen here, the board keeps its own and resets its ack).
-          ...(romNetAck !== null ? { romNet: { seq: tick.romNetVersion, on: tick.romNet } } : {}),
+          ...(romNetAck !== null ? { romNet: { seq: tick.romNetVersion, on: tick.romNet, port: tick.romNetPort } } : {}),
           // The job a ROM board should do next (one at a time); the key is absent when none waits.
           ...(romJob ? { romJob: buildRomJob(romJob) } : {}),
           ...(nfc

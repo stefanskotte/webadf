@@ -142,8 +142,10 @@ void combo_pump(bool may_enable) {
     if ((int32_t)(t - s_pump_rest_until) < 0) return;
     s_in_pump = true;
     int net_port;
-    if (s_echo.on && s_echo.down_fn == romnet_router_down && !net_setting_on(&net_port)) {
-        // The web app's switch off (net_setting.h): the router stops, as the main board's `rom net off` stops it.
+    if (s_echo.on && s_echo.down_fn == romnet_router_down && (!net_setting_on(&net_port) || net_port != s_echo.port)) {
+        // The web app's switch off (net_setting.h): the router stops, as the main board's `rom net off` stops it; or
+        // another port: stopped here, and on again on that port at the next enable.
+        s_enable_at = t;
         s_echo.on = false;
         romnet_router_set(false);
         wf_logf(WF_INFO, "romnet: off (the web app's setting)");

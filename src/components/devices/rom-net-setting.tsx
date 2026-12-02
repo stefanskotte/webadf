@@ -1,14 +1,16 @@
 'use client';
 import type { KeyboardEvent } from 'react';
 import type { DeviceListItem } from '@/lib/queries';
-import { ROM_NET_HINT, ROM_NET_OPTIONS, romNetCapable, romNetPending, romNetStatus } from '@/lib/rom/net';
+import {
+  ROM_NET_HINT, ROM_NET_OPTIONS, romNetCapable, romNetPending, romNetStatus, romNetTwoPorts, type RomNetChoice,
+} from '@/lib/rom/net';
 import { HelpTip } from '@/components/help/help-tip';
 
 /** romnet (src/lib/rom/net.ts): On | Off, for a board that hosts ROM adapters and reports the switch. A controlled section
  *  of the Board settings modal, as Original drive is: it edits a draft and the modal's Save sends it. The board applies
  *  it at once (no restart); the status line says what it does now. */
-export function RomNetSetting({ device, value, onChange, error, busy = false }: {
-  device: DeviceListItem; value: boolean; onChange: (v: boolean) => void;
+export function RomNetSetting({ device, value: choice, onChange: onChoice, error, busy = false }: {
+  device: DeviceListItem; value: RomNetChoice; onChange: (v: RomNetChoice) => void;
   /** A refused save, in words (rom-net-error-<id>). */
   error: string | null;
   busy?: boolean;
@@ -16,6 +18,10 @@ export function RomNetSetting({ device, value, onChange, error, busy = false }: 
   const id = device.id;
   if (!romNetCapable(device)) return null;
   const pending = romNetPending(device);
+  const value = choice.on;
+  const onChange = (on: boolean) => onChoice({ ...choice, on });
+  // A port to choose only on a board with both fitted (the main board, rev D); a one-port board shows on/off alone.
+  const twoPorts = romNetTwoPorts(device);
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
@@ -46,6 +52,18 @@ export function RomNetSetting({ device, value, onChange, error, busy = false }: 
           </button>
         ))}
       </div>
+      {twoPorts && (
+        <label className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
+          Adapter port
+          <select value={choice.port} disabled={busy} data-testid={`rom-net-port-${id}`}
+                  onChange={(e) => onChoice({ ...choice, port: e.target.value === 'B' ? 'B' : 'A' })}
+                  className="min-h-[38px] rounded-[10px] border px-3 text-[13px] disabled:opacity-50"
+                  style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }}>
+            <option value="A">A</option>
+            <option value="B">B</option>
+          </select>
+        </label>
+      )}
       <span className="text-[12px]" style={{ color: 'var(--muted-2)' }} data-testid={`rom-net-hint-${id}`}>
         {ROM_NET_HINT[value ? 'on' : 'off']}
       </span>

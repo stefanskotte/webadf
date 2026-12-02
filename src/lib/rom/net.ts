@@ -4,13 +4,16 @@
 // net-store.ts.
 //
 // The wire (THE CONTRACT; wifi-rom mainboard net_setting.h): the board polls with ?romNetAck=<seq it holds>; every body
-// to such a poll carries "romNet":{"seq":N,"on":B}; a seq other than its ack is applied and kept with the switch, so a
+// to such a poll carries "romNet":{"seq":N,"on":B,"port":"A"|"B"}; a seq other than its ack is applied and kept with
+// the switch and the port (a port the board hasn't fitted is ignored: it keeps its own), so a
 // later console word stands until the next save here. seq 0 means never saved here: the board keeps its own switch (on
 // on a combined board, off on a main board until the console or this turns it on) and only resets its ack. The board
 // reports {"on","port","ack","live"} as the `rom` object's `net` (rom_state.net).
 import type { RomState } from './state';
 
-export type RomNetDevice = { romNet: boolean; romNetVersion: number; romState: RomState | null };
+export type RomNetPort = 'A' | 'B';
+export type RomNetDevice = { romNet: boolean; romNetVersion: number; romNetPort?: string; romState: RomState | null };
+export type RomNetChoice = { on: boolean; port: RomNetPort };
 
 /** The board can take the switch from here: its report carries `net` (firmware with the web app's switch). */
 export function romNetCapable(d: { romState: RomState | null }): boolean {
@@ -20,6 +23,17 @@ export function romNetCapable(d: { romState: RomState | null }): boolean {
 /** What the control starts from: the last save here, or the board's own switch while nothing was saved here. */
 export function romNetValue(d: RomNetDevice): boolean {
   return d.romNetVersion > 0 ? d.romNet : d.romState?.net?.on ?? false;
+}
+
+/** The port the control starts from: the last save here, else the board's own. */
+export function romNetPortValue(d: RomNetDevice): RomNetPort {
+  const p = d.romNetVersion > 0 ? d.romNetPort : d.romState?.net?.port;
+  return p === 'B' ? 'B' : 'A';
+}
+
+/** The board has two adapter ports fitted (its diag says so): only then is there a port to choose. */
+export function romNetTwoPorts(d: { romState: RomState | null }): boolean {
+  return (d.romState?.diag?.ports.filter((p) => p.fit).length ?? 0) >= 2;
 }
 
 /** A save the board has not taken yet: its reported ack is not the saved cursor. */

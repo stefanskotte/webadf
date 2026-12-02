@@ -31,14 +31,15 @@ bool net_setting_decode(const uint8_t in[NET_SETTING_BYTES], bool *on, int *port
     return true;
 }
 
-bool net_setting_web(uint32_t seq, bool on) {
+bool net_setting_web(uint32_t seq, bool on, int want_port) {
     int port;
     const bool cur = net_setting_on(&port);
     const uint32_t ack = net_setting_ack();
     if (seq == ack) return false;   // handled (or never chosen in the web app, and nothing to reset)
     // seq 0: the web app has never chosen (a re-paired board carrying the old row's ack): the ack is reset, the switch
     // stays as the board has it (its default, or the console's word).
-    net_setting_want_seq(seq ? on : cur, port, seq);
+    // A port named (0 A, 1 B) is taken with the switch; -1 (none named) keeps the record's.
+    net_setting_want_seq(seq ? on : cur, seq && (want_port == 0 || want_port == 1) ? want_port : port, seq);
     return true;
 }
 

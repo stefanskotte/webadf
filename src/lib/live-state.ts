@@ -25,7 +25,7 @@ export interface LiveStateRow {
   /** A ROM board's last report (rom boards): the ROM card renders it, so a change refreshes the page. */
   romState?: RomState | null;
   /** romnet from the web app (Board settings reads both): a save moves the fingerprint at once. */
-  romNet?: boolean; romNetVersion?: number;
+  romNet?: boolean; romNetVersion?: number; romNetPort?: string;
   /** 'floppy' | 'rom' | 'combo' (device-kind.ts): a ROM board has no drive chip in the header (drive-chips.ts). */
   kind?: string;
   // Board server override (fw 1.13.0): page inputs (the device-server line), so in the fingerprint.
@@ -191,7 +191,7 @@ export function liveFingerprint(
         // Not its diag (ROM link details): counters that move with every status, and ruling 18 moves the fingerprint
         // on state transitions only. The details show what the page holds.
         r.romState ? JSON.stringify({ ...r.romState, diag: undefined }) : '',
-        r.romNet ? '1' : '0', r.romNetVersion ?? 0,
+        r.romNet ? '1' : '0', r.romNetVersion ?? 0, r.romNetPort ?? '',
         // Every offline card, not just 'stale' -- see the doc comment above.
         isOnline(r.lastSeenAt, now) ? '' : relative(r.lastSeenAt, now),
       ].join('|');
@@ -285,6 +285,7 @@ export async function liveStateRows(db: ReturnType<typeof getDb>, orgId: string)
       romState: devices.romState,
       romNet: devices.romNet,
       romNetVersion: devices.romNetVersion,
+      romNetPort: devices.romNetPort,
       kind: devices.kind,
     })
     .from(devices)

@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import { romNetCapable, romNetPending, romNetStatus, romNetValue } from './net';
+import { romNetCapable, romNetPending, romNetPortValue, romNetStatus, romNetTwoPorts, romNetValue } from './net';
 import type { RomState } from './state';
 
 const base: RomState = { bus: 16, adapters: ['ok'], free: 0, running: -1, default: -1, images: [], jobAck: 0, job: null };
@@ -20,6 +20,14 @@ describe('romnet switch rules', () => {
     expect(romNetValue({ romNet: false, romNetVersion: 0, romState: st })).toBe(true);
     expect(romNetValue({ romNet: false, romNetVersion: 2, romState: st })).toBe(false);
     expect(romNetValue({ romNet: false, romNetVersion: 0, romState: null })).toBe(false);
+  });
+  it('the port: the save here, else the board\'s; a choice only with two fitted ports', () => {
+    const st = withNet({ on: true, port: 'B', ack: 0, live: true });
+    expect(romNetPortValue({ romNet: true, romNetVersion: 0, romNetPort: 'A', romState: st })).toBe('B');
+    expect(romNetPortValue({ romNet: true, romNetVersion: 2, romNetPort: 'A', romState: st })).toBe('A');
+    expect(romNetTwoPorts({ romState: st })).toBe(false);
+    expect(romNetTwoPorts({ romState: { ...st, diag: { ports: [{ fit: true }, { fit: false }] } } })).toBe(false);
+    expect(romNetTwoPorts({ romState: { ...st, diag: { ports: [{ fit: true }, { fit: true }] } } })).toBe(true);
   });
   it('is pending until the board reports the saved cursor as its ack', () => {
     expect(romNetPending({ romNet: true, romNetVersion: 0, romState: withNet({ on: true, port: 'A', ack: 0, live: true }) })).toBe(false);
@@ -60,10 +68,16 @@ describe('saveRomNet', () => {
     updates = [[{ version: 5 }]];
     expect(await saveRomNet('org-1', 'dev-1', true)).toEqual({ version: 5 });
     expect(sets[0].romNet).toBe(true);
+    expect('romNetPort' in sets[0]).toBe(false);   // no port named: the saved one stays
     expect(render(sets[0].romNetVersion).sql).toContain('"rom_net_version" + 1');
     const w = render(wheres[0]);
     expect(w.sql).toContain('"kind" in');
     expect(w.params).toEqual(expect.arrayContaining(['dev-1', 'org-1', 'rom', 'combo']));
+  });
+  it('stores a port named with the switch', async () => {
+    updates = [[{ version: 6 }]];
+    await saveRomNet('org-1', 'dev-1', true, 'B');
+    expect(sets[0].romNetPort).toBe('B');
   });
   it('says not_capable for a floppy board, not_found for none', async () => {
     updates = [[]]; selects = [[{ kind: 'floppy' }]];

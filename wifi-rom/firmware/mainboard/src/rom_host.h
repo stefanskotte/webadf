@@ -153,7 +153,7 @@ void rom_host_ports_line(char *out, int cap);
 void rom_host_adapter_fw_state(int port, char *out, size_t cap);
 
 // The web app's romnet switch (net_setting.h, 2026-12-02): the poll's &romNetAck= (net_setting_ack), and a 200 body's
-// "romNet":{"seq":N,"on":B} lifted out and blanked by rom_host_take_body, applied when its seq is not the ack (the
+// "romNet":{"seq":N,"on":B,"port":"A"|"B"} lifted out and blanked by rom_host_take_body, applied when its seq is not the ack (the
 // router follows at once: the main board's console pump, the combined board's combo_pump). The `rom` object's "net"
 // reports the switch, the ack and whether the router runs.
 uint32_t rom_host_net_ack(void);

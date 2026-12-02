@@ -407,7 +407,8 @@ void rom_console_idle(void) {
     // Off from elsewhere (the web app's romnet switch, net_setting.h): the router stops here, as `rom net off` stops it.
     // Only the router's pump: `rom netecho` (no down_fn) is the bench's and stays.
     int net_port;
-    if (s_echo.on && s_echo.down_fn == romnet_router_down && !net_setting_on(&net_port)) {
+    if (s_echo.on && s_echo.down_fn == romnet_router_down && (!net_setting_on(&net_port) || net_port != s_echo.port)) {
+        // (another port: off here, and on again on the new one below, from the next pass)
         s_echo.on = false;
         romnet_router_set(false);
         printf("rom %c: net off (the web app's setting)\n", 'A' + s_echo.port);

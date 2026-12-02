@@ -308,7 +308,13 @@ bool rom_host_take_net(char *body) {
     uint32_t seq;
     bool on;
     if (!json_u32_strict(obj, "seq", &seq) || !json_bool(obj, "on", &on)) return false;
-    if (!net_setting_web(seq, on)) return false;
+    // The port, when named and fitted on this board (a port past the board's ports keeps the record's: the combined
+    // board's trial has port A only).
+    char p[4];
+    int want = -1;
+    if (json_str(obj, "port", p, sizeof p) && (p[0] == 'A' || p[0] == 'B') && !p[1] && p[0] - 'A' < link_get_board()->ports)
+        want = p[0] - 'A';
+    if (!net_setting_web(seq, on, want)) return false;
     s_hold_end = true;   // reported after this poll (rom_host_hold_end), the switch in its "net"
     int port;
     const bool now_on = net_setting_on(&port);
