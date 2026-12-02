@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client } from 'pg';
 
 const base = process.env.TEST_DATABASE_URL!;
@@ -7,6 +7,14 @@ const url = new URL(base); url.pathname = `/${DB}`; process.env.DATABASE_URL = u
 process.env.STORAGE_DIR ??= (await import('node:fs')).mkdtempSync('/tmp/webadf-rom-dev-');
 process.env.BLOB_READ_WRITE_TOKEN = '';
 async function admin(stmt: string) { const c = new Client({ connectionString: base }); await c.connect(); try { await c.query(stmt); } finally { await c.end(); } }
+
+// The staged-bytes cap lowered so a test reaches it with two half-sent containers (the real one fits two whole ones).
+const realStagedMax = vi.hoisted(() => ({ v: 0 }));
+vi.mock('@/lib/rom/upload-sessions', async (importOriginal) => {
+  const m = await importOriginal<typeof import('@/lib/rom/upload-sessions')>();
+  realStagedMax.v = m.ROM_UPLOAD_STAGED_MAX;
+  return { ...m, ROM_UPLOAD_STAGED_MAX: 600_000 };
+});
 
 const { getDb, closeDb } = await import('@/db');
 const { migrate } = await import('drizzle-orm/node-postgres/migrator');
@@ -294,6 +302,63 @@ describe('POST /api/device/rom-upload in parts (?offset=&total=&sha256=)', () =>
     expect((await part('t-b1', big, 0, 70000)).status).toBe(413);                          // over 64 KB
     expect((await part('t-f1', w, 0, 65536)).status).toBe(404);
     expect((await part('t-b2', w, 0, 65536)).status).toBe(200);   // another org's board: its own session
+  });
+});
+
+describe('POST /api/device/rom-upload in parts: bounded per board', () => {
+  const part = (tok: string, w: Uint8Array, off: number, len: number, shaHex = sha(w), total = w.length) =>
+    POST(new Request(`http://x/api/device/rom-upload?offset=${off}&total=${total}&sha256=${shaHex}`, {
+      method: 'POST', headers: { authorization: `Bearer ${tok}` }, body: w.slice(off, off + len) as unknown as BodyInit }));
+  const U = () => import('./upload-sessions');
+  const S = async () => (await import('@/db/schema/roms')).romUploadSessions;
+  const P = async () => (await import('@/db/schema/roms')).romUploadParts;
+  beforeAll(async () => {
+    await getDb().insert(devices).values([
+      { id: 'bu', orgId: 'd1', name: 'Bounded', tokenHash: hashDeviceToken('t-bu'), kind: 'rom' },
+      { id: 'bx', orgId: 'd1', name: 'Staged', tokenHash: hashDeviceToken('t-bx'), kind: 'combo' },
+    ]);
+  });
+  it('two whole containers fit the real staged cap; a total over one container is refused', async () => {
+    const { ROM_UPLOAD_OPEN_MAX, ROM_UPLOAD_TOTAL_MAX } = await U();
+    expect(ROM_UPLOAD_OPEN_MAX * ROM_UPLOAD_TOTAL_MAX).toBeLessThanOrEqual(realStagedMax.v);
+    const w = encodeWrom(makeTestRom({ ver: 40, rev: 70, size: 524288 }));
+    expect(w.length).toBe(ROM_UPLOAD_TOTAL_MAX);
+    expect((await part('t-bu', w, 0, 100, sha(w), ROM_UPLOAD_TOTAL_MAX + 1)).status).toBe(400);
+    expect((await getDb().select().from(await S()).where(eq((await S()).deviceId, 'bu'))).length).toBe(0);
+  });
+  it('a third session opened drops the oldest open one and its parts; the others carry on', async () => {
+    const [wa, wb, wc] = [71, 72, 73].map((rev) => encodeWrom(makeTestRom({ ver: 40, rev, size: 262144 })));
+    for (const w of [wa, wb, wc]) expect((await part('t-bu', w, 0, 32768)).status).toBe(200);
+    const sessions = await getDb().select().from(await S()).where(eq((await S()).deviceId, 'bu'));
+    expect(sessions.map((x) => x.sha256).sort()).toEqual([sha(wb), sha(wc)].sort());
+    const parts = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bu'));
+    expect(parts.map((x) => x.sha256).sort()).toEqual([sha(wb), sha(wc)].sort());
+    let last: Response | undefined;
+    for (let o = 32768; o < wb.length; o += 32768) last = await part('t-bu', wb, o, Math.min(32768, wb.length - o));
+    expect(last!.status).toBe(200);
+    expect((await last!.json()).existed).toBe(false);
+  });
+  it('staged bytes past the cap: 413; a part replacing one already staged is still taken', async () => {
+    const [wa, wb] = [74, 75].map((rev) => encodeWrom(makeTestRom({ ver: 40, rev, size: 524288 })));
+    for (let o = 0; o < 9 * 32768; o += 32768) {
+      expect((await part('t-bx', wa, o, 32768)).status).toBe(200);
+      expect((await part('t-bx', wb, o, 32768)).status).toBe(200);
+    }
+    const over = await part('t-bx', wa, 9 * 32768, 32768);   // 589,824 staged + 32,768 > 600,000
+    expect(over.status).toBe(413);
+    expect(await over.json()).toEqual({ error: 'staged_too_large' });
+    expect((await part('t-bx', wa, 32768, 32768)).status).toBe(200);
+  });
+  it('the sweep drops sessions past their 24 h and their parts', async () => {
+    const { expireRomUploads } = await U();
+    const before = await getDb().select().from(await P()).where(eq((await P()).deviceId, 'bx'));
+    expect(before.length).toBeGreaterThan(0);
+    expect(await expireRomUploads(getDb(), new Date())).toEqual({ sessions: 0, parts: 0 });
+    const r = await expireRomUploads(getDb(), new Date(Date.now() + 25 * 3600 * 1000));
+    expect(r.sessions).toBeGreaterThanOrEqual(3);
+    expect(r.parts).toBeGreaterThanOrEqual(before.length);
+    expect((await getDb().select().from(await P())).length).toBe(0);
+    expect((await getDb().select().from(await S())).filter((x) => x.romId === null).length).toBe(0);
   });
 });
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, not, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { getDb } from '@/db';
 import { devices } from '@/db/schema/devices';
@@ -9,12 +9,11 @@ import { registerRom, RomRegisterError } from '@/lib/rom/library';
 import { RomLayoutError } from '@/lib/rom/layout';
 import { readCapped, ROM_BODY_MAX } from '@/lib/rom/read-capped';
 import { hasRom } from '@/lib/device-kind';
+import { expireRomUploads, ROM_UPLOAD_OPEN_MAX, ROM_UPLOAD_STAGED_MAX, ROM_UPLOAD_TOTAL_MAX } from '@/lib/rom/upload-sessions';
 
 const MAX_BODY = ROM_BODY_MAX;
 /** A part's most (the board sends 32 KB). */
 const ROM_UPLOAD_PART_MAX = 64 * 1024;
-/** A session not committed within this is dropped (at the next session opened). */
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 type Dev = { kind: string; name: string; romState: { bus?: number } | null };
 type DeviceRef = { deviceId: string; orgId: string };
@@ -68,10 +67,12 @@ const int = (v: string | null) => (v !== null && /^\d{1,9}$/.test(v) ? Number(v)
 // A part of a container (?offset=&total=&sha256=): staged; the one that ends it commits the whole. Idempotent per offset
 // (the same offset again replaces it); a part arriving after the commit gets the commit's answer (a retry of the last
 // part, its answer lost). Offset 0 of a committed container starts it over (the same ROM copied back again).
+// Bounded per board: a total of at most one WROM container, at most ROM_UPLOAD_OPEN_MAX sessions open (opening one more
+// drops the oldest), at most ROM_UPLOAD_STAGED_MAX bytes staged; expired sessions are swept at every part.
 async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSearchParams): Promise<Response> {
   const offset = int(q.get('offset')), total = int(q.get('total'));
   const sha256 = q.get('sha256') ?? '';
-  if (!Number.isFinite(offset) || !Number.isFinite(total) || total < 1 || total > MAX_BODY || !/^[0-9a-f]{64}$/.test(sha256)) {
+  if (!Number.isFinite(offset) || !Number.isFinite(total) || total < 1 || total > ROM_UPLOAD_TOTAL_MAX || !/^[0-9a-f]{64}$/.test(sha256)) {
     return Response.json({ error: 'bad_part' }, { status: 400 });
   }
   const read = await readCapped(request, ROM_UPLOAD_PART_MAX);
@@ -80,6 +81,7 @@ async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSea
   if (data.length === 0 || offset + data.length > total) return Response.json({ error: 'bad_part' }, { status: 400 });
 
   const db = getDb();
+  await expireRomUploads(db);
   const key = and(eq(romUploadSessions.deviceId, device.deviceId), eq(romUploadSessions.sha256, sha256));
   const partsKey = and(eq(romUploadParts.deviceId, device.deviceId), eq(romUploadParts.sha256, sha256));
   let [s]: (typeof romUploadSessions.$inferSelect | undefined)[] = await db.select().from(romUploadSessions).where(key).limit(1);
@@ -94,10 +96,22 @@ async function postPart(request: Request, device: DeviceRef, dev: Dev, q: URLSea
     s = undefined;
   }
   if (!s) {
-    await db.delete(romUploadSessions).where(lt(romUploadSessions.createdAt, new Date(Date.now() - SESSION_TTL_MS)));
-    await db.delete(romUploadParts).where(sql`(${romUploadParts.deviceId}, ${romUploadParts.sha256}) not in (select device_id, sha256 from rom_upload_sessions)`);
+    // At most ROM_UPLOAD_OPEN_MAX open: the oldest uncommitted ones beyond go (an abandoned copy; a board sends one at a time).
+    const open = await db.select({ sha256: romUploadSessions.sha256 }).from(romUploadSessions)
+      .where(and(eq(romUploadSessions.deviceId, device.deviceId), isNull(romUploadSessions.romId)))
+      .orderBy(asc(romUploadSessions.createdAt));
+    for (const o of open.slice(0, Math.max(0, open.length - (ROM_UPLOAD_OPEN_MAX - 1)))) {
+      await db.delete(romUploadParts).where(and(eq(romUploadParts.deviceId, device.deviceId), eq(romUploadParts.sha256, o.sha256)));
+      await db.delete(romUploadSessions).where(and(eq(romUploadSessions.deviceId, device.deviceId), eq(romUploadSessions.sha256, o.sha256)));
+    }
     await db.insert(romUploadSessions).values({ deviceId: device.deviceId, sha256, total }).onConflictDoNothing();
   }
+  // What this board has staged, but for the part this one replaces: never past ROM_UPLOAD_STAGED_MAX.
+  const [staged] = await db.select({ n: sql<number>`coalesce(sum(octet_length(${romUploadParts.data})), 0)::int` })
+    .from(romUploadParts)
+    .where(and(eq(romUploadParts.deviceId, device.deviceId),
+      not(and(eq(romUploadParts.sha256, sha256), eq(romUploadParts.offset, offset))!)));
+  if (Number(staged?.n ?? 0) + data.length > ROM_UPLOAD_STAGED_MAX) return Response.json({ error: 'staged_too_large' }, { status: 413 });
   await db.insert(romUploadParts).values({ deviceId: device.deviceId, sha256, offset, data })
     .onConflictDoUpdate({ target: [romUploadParts.deviceId, romUploadParts.sha256, romUploadParts.offset], set: { data } });
   if (!last) return Response.json({ ok: true, offset, length: data.length });
