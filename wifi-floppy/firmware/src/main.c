@@ -96,8 +96,8 @@
 #endif
 #endif
 #include "floppy_power.h"      // rev D: the floppy side's power, from U8's IO2 (pure half; acted on below)
-#if WF_BOARD_REVD
-#include "flash_qe.h"        // rev D: the flash's QE bit before PSRAM (wifi-rom/firmware/adapter/src, compiled in place)
+#if WF_ROM_HOST
+#include "flash_qe.h"        // the combined board: the flash's QE bit before PSRAM (wifi-rom/firmware/adapter/src, in place)
 #endif
 #if WF_ROM_HOST
 #include "rom_combo.h"       // the combined board: the ROM host on core1 (spec 2026-12-02-combined-board-design.md)
@@ -5378,12 +5378,17 @@ int main(void) {
     fw_rom_boot_early(WF_FIRMWARE_VERSION);
     // The flash half of the trail (boot_trail.h): read only here (an XIP read); written from PSRAM on.
     ut_hw_capture(fw_rom_bought_this_boot());
-#if WF_BOARD_REVD
-    // Rev D's flash (W25Q128JVSIQ) shares the QSPI lines with the PSRAM (CS1), and the -IQ part ships with QE = 0: its
-    // IO2/IO3 are then /WP and /HOLD, and every quad PSRAM transfer would make the NEXT flash read return zeros (the
-    // wifirom adapter's GD25Q128 did exactly that in bring-up, 2026-11-25: zeros in the XIP cache, a hard fault). So QE
-    // is set before PSRAM comes up: SR2 read first (0x35), written (0x31, non-volatile) only when the bit is 0, from
-    // RAM (the adapter's flash_qe.c, compiled in place). IRQs off: XIP is down while it runs.
+#if WF_ROM_HOST
+    // The flash shares the QSPI lines with the PSRAM (CS1). With QE = 0 its IO2/IO3 are /WP and /HOLD, and every quad
+    // PSRAM transfer would make the NEXT flash read return zeros (the wifirom adapter's GD25Q128 did exactly that in
+    // bring-up, 2026-11-25: zeros in the XIP cache, a hard fault). So QE is made sure of before PSRAM comes up: SR2 read
+    // first (0x35), written (0x31, non-volatile) only when the bit is 0, from RAM (the adapter's flash_qe.c, compiled in
+    // place). IRQs off: XIP is down while it runs. On BOTH combined images (review 2026-12-02 item 15): a trial image
+    // that lands on a rev D board must not fault on PSRAM before combo_board_check can refuse it.
+    // Winbond's W25Q128JV datasheet (Rev M, 2024-12-24, section 7.1.4) says the opposite of what this note first
+    // assumed: QE is 1, "factory fixed default", for the -IQ/-IN and -JQ ordering options (rev D's W25Q128JVSIQ), and 0
+    // only for -IM/-JM. So on the fitted part the read finds QE set and nothing is written; the write stays for an
+    // -IM/-JM or second-source part (GD25Q128: 0 from the factory).
     bool qe_set;
     {
         uint32_t irq = save_and_disable_interrupts();
@@ -5431,7 +5436,7 @@ int main(void) {
             }
         }
         wf_logf(WF_INFO, "board: %s", g_board->name);
-#if WF_BOARD_REVD
+#if WF_ROM_HOST
         if (qe_set) wf_logf(WF_WARN, "flash: QE was 0: set in SR2 (non-volatile), before PSRAM");
 #endif
 #if WF_ROM_HOST

@@ -72,8 +72,8 @@ table from the board instead of its `PORTS[]` constant (the main board's table b
   against the RP2350's pull-down; GP30-39 are unreached on the PIM726 and rev C; RUN_A GP28 is not used, being the
   trial's own MISO on the PIM726, which a fitted adapter may hold high); a trial image refuses to drive its pins where
   the strap reads (its GP27 is rev D's RST_DRV). On a mismatch
-  the ROM link stays off; an OTA trial halts so it reverts. Rev D sets the flash's QE bit before PSRAM (W25Q128JV-IQ
-  ships QE=0), reads U8 IO2 (floppy +5V) at power-on, and rescues adapters over SWD (`mainboard/src/adapter_rescue.h`).
+  the ROM link stays off; an OTA trial halts so it reverts. Both combined images make sure of the flash's QE bit before PSRAM (read SR2, write only if 0; the W25Q128JV-IQ
+  ships QE=1 per its datasheet Rev M section 7.1.4, -IM/-JM and second sources QE=0). Rev D reads U8 IO2 (floppy +5V) at power-on, and rescues adapters over SWD (`mainboard/src/adapter_rescue.h`).
   A rescue (the web's `rescue` job, or the automatic blank check) is a run in the ROM host's one slot like any job: a
   step machine whose every step is bounded (at most 1 KB of SWD writes or reads, one ROM-table lookup, or one look at a
   boot ROM flash call under way; the longest step in the host test is 14,310 SWD clock cycles, ~15 ms), so the

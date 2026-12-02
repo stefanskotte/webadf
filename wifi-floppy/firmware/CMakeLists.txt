@@ -221,6 +221,7 @@ if (WF_ROM_HOST)
     ${WFROM_MB}/romnet_router.c ${WFROM_MB}/rom_stream.c ${WFROM_ROMNET}/rn_stream.c
     ${WFROM_MB}/rom_xfer.c ${WFROM_MB}/rom_xfer_ops.c
     ${WFROM_ADAPTER_SRC}/crc32.c ${WFROM_ADAPTER_SRC}/menu_config.c
+    ${WFROM_ADAPTER_SRC}/flash_qe.c   # the flash's QE bit before PSRAM, on both boards (main.c; review 2026-12-02 item 15)
     ${WFROM_ADAPTER_FW_C})
   list(APPEND WFMF_COMMON_DEFS
     WF_ROMNET_NAT=1                 # romnet's router: its lwIP input hook (lwipopts.h: combo_lwip_hooks.h with PaulaNET's)
@@ -242,10 +243,10 @@ if (WF_ROM_HOST)
     add_custom_target(adapter_rescue_fw DEPENDS ${WFROM_RESCUE_C})
     add_dependencies(adapter_rescue_fw adapter_build)
     # Rev D: the SWD rescue (the adapter's flash written by this board when it is blank, or on the web's "Rescue"), the
-    # flash's QE bit before PSRAM (the adapter's own flash_qe.c), the 16 MB PSRAM (wf_firmware_target).
+    # 16 MB PSRAM (wf_firmware_target).
     # (floppy_power.c too: rev D's floppy +5V sense. Only here: an unused object in the link still moves the linker's
     # veneers, and every other image must stay as it was.)
-    list(APPEND WFMF_FIRMWARE_SOURCES src/floppy_power.c ${WFROM_ADAPTER_SRC}/flash_qe.c
+    list(APPEND WFMF_FIRMWARE_SOURCES src/floppy_power.c
       ${WFROM_MB}/swd_wire.c ${WFROM_MB}/swd_rp2350.c ${WFROM_MB}/adapter_rescue.c ${WFROM_MB}/swd_pico.c
       ${WFROM_RESCUE_C})
     list(APPEND WFMF_COMMON_DEFS WF_BOARD_REVD=1
