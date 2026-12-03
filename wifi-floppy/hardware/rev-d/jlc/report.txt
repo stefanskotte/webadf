@@ -1,95 +1,66 @@
 Gerbers: 16 files, 4 copper layers -> rev-d-gerbers.zip
-BOM: 47 parts on 15 lines
+BOM: 120 parts on 46 lines
 Left out on purpose (12): BZ1 (Buzzer): excluded from BOM, excluded from position files; FID1 (Fiducial_1mm_Mask2mm): excluded from BOM; FID2 (Fiducial_1mm_Mask2mm): excluded from BOM; FID3 (Fiducial_1mm_Mask2mm): excluded from BOM; J1 (Conn_02x17_Odd_Even): excluded from BOM, excluded from position files; J2 (PWR IN): excluded from BOM, excluded from position files; J3 (Conn_01x04): excluded from BOM, excluded from position files; J4 (Conn_01x04): excluded from BOM, excluded from position files; J5 (EXT DRV): excluded from BOM, excluded from position files; J8 (DRV PWR): excluded from BOM, excluded from position files; J9 (SEL2): excluded from BOM, excluded from position files; TP1 (RUN): excluded from BOM, excluded from position files
-NOT PLACED, no usable LCSC number (75):
-  C1 (100nF, C_1206_3216Metric_Pad1.33x1.80mm_HandSolder): no LCSC number
-  C3 (10uF, C_1206_3216Metric_Pad1.33x1.80mm_HandSolder): no LCSC number
-  C10 (100nF, C_0402_1005Metric): no LCSC number
-  C11 (100nF, C_0402_1005Metric): no LCSC number
-  C12 (100nF, C_0402_1005Metric): no LCSC number
-  C13 (100nF, C_0402_1005Metric): no LCSC number
-  C14 (100nF, C_0402_1005Metric): no LCSC number
-  C15 (4.7uF, C_0402_1005Metric): no LCSC number
-  C16 (100nF, C_0402_1005Metric): no LCSC number
-  C17 (100nF, C_0402_1005Metric): no LCSC number
-  C18 (100nF, C_0402_1005Metric): no LCSC number
-  C19 (100nF, C_0402_1005Metric): no LCSC number
-  C20 (100nF, C_0402_1005Metric): no LCSC number
-  C21 (4.7uF, C_0402_1005Metric_RP_wide): no LCSC number
-  C22 (4.7uF, C_0402_1005Metric): no LCSC number
-  C23 (4.7uF, C_0402_1005Metric_RP_wide): no LCSC number
-  C24 (2.2uF, C_0603_1608Metric): no LCSC number
-  C25 (15pF, C_0402_1005Metric): no LCSC number
-  C26 (15pF, C_0402_1005Metric): no LCSC number
-  C27 (100nF, C_0402_1005Metric): no LCSC number
-  C28 (2.2uF, C_0603_1608Metric): no LCSC number
-  C29 (10uF, C_0603_1608Metric): no LCSC number
-  C30 (10uF, C_0603_1608Metric): no LCSC number
-  C31 (10uF, C_0603_1608Metric): no LCSC number
-  C32 (100n, C_0402_1005Metric): no LCSC number
-  C33 (100n, C_0402_1005Metric): no LCSC number
-  C34 (100n, C_0402_1005Metric): no LCSC number
-  D1 (SS14, D_SMA_Handsoldering): no LCSC number
-  D3 (PMEG40T30ER, D_SOD-123F): no LCSC number
-  D4 (green, LED_0603_1608Metric): no LCSC number
-  D6 (PMEG40T30ER, D_SOD-123F): no LCSC number
-  D7 (PMEG40T30ER, D_SOD-123F): no LCSC number
-  J6 (USB-C, USB_C_Receptacle_HRO_TYPE-C-31-M-12): no LCSC number
-  L1 (AOTA-B201610S3R3-101-T, L_Abracon_AOTA-B201610S3R3-101-T): no LCSC number
-  L2 (BLM18EG471SN1D, L_0603_1608Metric): no LCSC number
+NOT PLACED, no usable LCSC number (2):
   M1 (RM2, Raspberry_Pi_RM2): no LCSC number
-  Q1 (BSS138, SOT-23): no LCSC number
-  Q2 (BSS138, SOT-23): no LCSC number
-  Q3 (BSS138, SOT-23): no LCSC number
-  Q4 (BSS138, SOT-23): no LCSC number
-  Q5 (BSS138, SOT-23): no LCSC number
-  Q6 (BSS138, SOT-23): no LCSC number
-  Q7 (BSS138, SOT-23): no LCSC number
-  Q8 (BSS138, SOT-23): no LCSC number
-  Q9 (BSS138, SOT-23): no LCSC number
-  R20 (33, R_0402_1005Metric): no LCSC number
-  R21 (220, R_0402_1005Metric): no LCSC number
-  R22 (1k, R_0402_1005Metric): no LCSC number
-  R23 (3k3, R_0402_1005Metric): no LCSC number
-  R24 (100k, R_0402_1005Metric): no LCSC number
-  R25 (27.4, R_0402_1005Metric): no LCSC number
-  R26 (27.4, R_0402_1005Metric): no LCSC number
-  R27 (5k1, R_0402_1005Metric): no LCSC number
-  R28 (5k1, R_0402_1005Metric): no LCSC number
-  R29 (1k, R_0402_1005Metric): no LCSC number
-  R30 (470, R_0402_1005Metric): no LCSC number
-  R31 (10k, R_0402_1005Metric): no LCSC number
-  R32 (470, R_0402_1005Metric): no LCSC number
-  R33 (10k, R_0402_1005Metric): no LCSC number
-  R34 (10k, R_0402_1005Metric): no LCSC number
-  R35 (1k, R_0402_1005Metric): no LCSC number
-  R36 (10k, R_0402_1005Metric): no LCSC number
-  R37 (10k, R_0402_1005Metric): no LCSC number
-  R38 (1k, R_0402_1005Metric): no LCSC number
-  R39 (1k, R_0402_1005Metric): no LCSC number
-  SW1 (BOOTSEL, SW_Push_1P1T_XKB_TS-1187A): no LCSC number
-  U1 (RP2350B, QFN-80-1EP_10x10mm_P0.4mm_EP3.4x3.4mm_ThermalVias): no LCSC number
-  U2 (74LVC541A, SOIC-20W_7.5x15.4mm_P1.27mm): LCSC field "DNP"
-  U3 (W25Q128JVSIQ, SOIC-8_5.3x5.3mm_P1.27mm): no LCSC number
   U4 (IS66WVS16M8FBLL-104NLI, SOIC-8_3.9x4.9mm_P1.27mm): no LCSC number
-  U5 (NCP1117ST33T3G, SOT-223-3_TabPin2): no LCSC number
-  U6 (74LVC1G02, SOT-23-5): no LCSC number
-  U7 (74LVC1G97, SOT-23-6): no LCSC number
-  U8 (PCA9536DGK, MSOP-8_3x3mm_P0.65mm): no LCSC number
-  Y1 (ABM8-272-T3, Crystal_SMD_3225-4Pin_3.2x2.5mm): no LCSC number
-CPL: 47 placements
+CPL: 120 placements
 
 Rotation fit against the EasyEDA footprint of each LCSC part:
+C1   C24497     C1206                                        pads   2 angle error  0.0 deg  residual 0.03 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C3   C13585     C1206                                        pads   2 angle error  0.0 deg  residual 0.03 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C10  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C11  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C12  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C13  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C14  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C15  C368809    C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C16  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C17  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C18  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C19  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C20  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C21  C368809    C0402                                        pads   2 angle error  0.0 deg  residual 0.10 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C22  C368809    C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C23  C368809    C0402                                        pads   2 angle error  0.0 deg  residual 0.10 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C24  C23630     C0603                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C25  C1548      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C26  C1548      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C27  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C28  C23630     C0603                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C29  C19702     C0603                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C30  C19702     C0603                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C31  C19702     C0603                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C32  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C33  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C34  C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
 C35  C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
 C36  C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+D1   C2480      SMA_L4.2-W2.6-LS5.0-RD_1                     pads   2 angle error  0.0 deg  residual 0.54 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
 D2   C49018     LED1206-R-RD_RED                             pads   2 angle error  0.0 deg  residual 0.01 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 2)
+D3   C552920    SOD-123W_L2.8-W1.8-LS3.7-RD                  pads   2 angle error  0.0 deg  residual 0.30 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
+D4   C12624     LED0603-RD                                   pads   2 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
 D5   C2758488   SOD-123FL_L2.7-W1.8-LS3.7-RD                 pads   2 angle error  0.0 deg  residual 0.33 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
+D6   C552920    SOD-123W_L2.8-W1.8-LS3.7-RD                  pads   2 angle error  0.0 deg  residual 0.30 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
+D7   C552920    SOD-123W_L2.8-W1.8-LS3.7-RD                  pads   2 angle error  0.0 deg  residual 0.30 mm  correction   0  centre shift 0.00 mm  (cathode = KiCad pad 1 = EasyEDA pad 1)
 F1   C22379952  F1206                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
 F2   C22379952  F1206                                        pads   2 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)
-J7   C160389    CONN-SMD-3P-P1.00_BM03B-SRSS-TB-LF-SN        pads   3 angle error  0.0 deg  residual 0.00 mm  correction 180  centre shift 0.06 mm  (by pad number)
-J10  C262663    FPC-SMD_AFC01-S14FCA-00                      pads  14 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by pad number)
-J11  C262663    FPC-SMD_AFC01-S14FCA-00                      pads  14 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by pad number)
+J6   C165948    USB-C_SMD-TYPE-C-31-M-12_1                   pads   8 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 1.57 mm  (by pad number)
+J7   C160389    CONN-SMD-3P-P1.00_BM03B-SRSS-TB-LF-SN        pads   5 angle error  0.0 deg  residual 0.00 mm  correction 180  centre shift 0.06 mm  (by shape (repeated pad numbers))
+J10  C262663    FPC-SMD_AFC01-S14FCA-00                      pads  16 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by shape (repeated pad numbers))
+J11  C262663    FPC-SMD_AFC01-S14FCA-00                      pads  16 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by shape (repeated pad numbers))
 J12  C131337    CONN-TH_B2B-PH-K-S                           pads   2 angle error  0.0 deg  residual 0.00 mm  correction 180  centre shift 1.00 mm  (by pad number)
+L1   C42411119  IND-SMD_L2.0-W1.6_AOTA-B201610S3R3-101-T     pads   2 angle error  0.0 deg  residual 0.30 mm  correction   0  centre shift 0.00 mm  (by pad number)
+L2   C337880    L0603                                        pads   2 angle error  0.0 deg  residual 0.09 mm  correction   0  centre shift 0.00 mm  (by pad number)
+Q1   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q2   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q3   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q4   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q5   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q6   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q7   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q8   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
+Q9   C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
 Q10  C78284     SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR            pads   3 angle error  0.0 deg  residual 0.06 mm  correction 180  centre shift 0.02 mm  (by pad number)
 R1   C1469      R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R2   C1469      R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
@@ -102,7 +73,27 @@ R8   C1469      R1206                                        pads   2 angle erro
 R9   C1469      R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R10  C1489      R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R11  C1469      R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
-R12  C2925020   NO EasyEDA FOOTPRINT: KiCad centre and rotation used  <-- CHECK the LCSC number and the JLC preview
+R12  C2933647   R1206                                        pads   2 angle error  0.0 deg  residual 0.07 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R20  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R21  C25091     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R22  C11702     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R23  C25890     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R24  C25741     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R25  C31439     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R26  C31439     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R27  C25905     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R28  C25905     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R29  C11702     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R30  C25117     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R31  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R32  C25117     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R33  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R34  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R35  C11702     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R36  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R37  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R38  C11702     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+R39  C11702     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R40  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R41  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R42  C25105     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
@@ -127,3 +118,12 @@ R60  C25744     R0402                                        pads   2 angle erro
 R61  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R62  C25900     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
 R63  C25744     R0402                                        pads   2 angle error  0.0 deg  residual 0.08 mm  correction   0  centre shift 0.00 mm  (by pad number)
+SW1  C318884    SW-SMD_4P-L5.1-W5.1-P3.70-LS6.5-TL_H1.5      pads   4 angle error  0.0 deg  residual 0.03 mm  correction   0  centre shift 0.00 mm  (by shape (repeated pad numbers))
+U1   C42415655  QFN-80_L10.0-W10.0-P0.40-TL-EP3.4            pads  81 angle error  0.0 deg  residual 0.04 mm  correction   0  centre shift 0.00 mm  (by pad number)
+U2   C2652110   SOIC-20_L12.8-W7.5-P1.27-LS10.3-BL           pads  20 angle error  0.0 deg  residual 0.08 mm  correction 270  centre shift 0.00 mm  (by pad number)
+U3   C97521     SOIC-8_L5.3-W5.3-P1.27-LS8.0-BL              pads   8 angle error  0.0 deg  residual 0.06 mm  correction 270  centre shift 0.00 mm  (by pad number)
+U5   C26537     SOT-223-3_L6.5-W3.4-P2.30-LS7.0-BR           pads   4 angle error  0.0 deg  residual 0.16 mm  correction 180  centre shift 0.09 mm  (by shape (repeated pad numbers))
+U6   C41348122  SOT-23-5_L2.9-W1.6-P0.95-LS2.9-BL            pads   5 angle error  0.0 deg  residual 0.04 mm  correction 270  centre shift 0.01 mm  (by pad number)
+U7   C128411    SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR            pads   6 angle error  0.0 deg  residual 0.21 mm  correction 180  centre shift 0.00 mm  (by pad number)
+U8   C2649389   VSSOP-8_L3.0-W3.0-P0.65-LS4.9-BL             pads   8 angle error  0.0 deg  residual 0.09 mm  correction 270  centre shift 0.00 mm  (by pad number)
+Y1   C20625731  CRYSTAL-SMD_4P-L3.2-W2.5-BL                  pads   4 angle error  0.0 deg  residual 0.00 mm  correction   0  centre shift 0.00 mm  (by pad number)

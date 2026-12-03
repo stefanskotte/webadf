@@ -436,18 +436,33 @@ but KiCad 10's CLI honoured only 3 of the 8, so they are left as visible warning
 - VSYS and +3.3V measured at Wi-Fi transmit from a socket at 4.75 V (U5 headroom, see "Power from either side").
 - A person reading the schematic and the copper (as for rev C).
 - Footprints against samples: RM2, USB-C, buttons, AFC01.
-- **LCSC numbers for 75 parts** that JLC should place but whose sheet field is empty (or "DNP" for U2): every part
-  carried over from rev C apart from R1-R12, D2, D5, F1/F2 and J7, i.e. C1, C3, C10-C34, D1, D3, D4, D6, D7, J6, L1, L2,
-  M1, Q1-Q9, R20-R39, SW1, U1-U8, Y1. Until they are filled in, `jlc/rev-d-bom.csv` places 47 parts only. The README
-  already names L1 (C42411119) and Y1 (C20625731); SOURCING.md (rev B) names U2 (C2652110). Decide whether M1 (RM2)
-  and U1 go on JLC's BOM or are fitted by hand.
-- **R12's LCSC number is wrong:** C2925020 is a TLC F12T10, a 10 A 1206 *fuse*, not a 22 ohm resistor (it has no
-  EasyEDA footprint either; `jlc/report.txt` flags it). SOURCING.md's 22 ohm 1206 is C2933647 (FOJAN FRC1206F22R0TS,
-  1.5 M in stock 2026-12-03). The error dates from rev B's "Add the 22 ohms resistor for the buzzer".
-- J12 (JST PH, through-hole) has an LCSC number and is not marked hand-fitted, so it is on JLC's BOM (through-hole
-  assembly); mark it like J1-J9 if it should be hand-fitted.
-- Stock (LCSC, 2026-12-03): R12's C2925020 762 (and the wrong part, above); every other number on the sheets 2,280 or
-  more (D5 SMF5.0A C2758488 is the lowest).
+- **M1 (RM2) and U4 (16 MB PSRAM) have no JLC source** (2026-12-03): JLC lists the RM2 only as an unstocked
+  customer part, and the ISSI IS66WVS16M8FBLL-104NLI at 0 (it never had stock). Both stay unplaced in `jlc/` until the
+  operator decides: send them to JLC, order them through JLC's global sourcing, or fit them by hand. The 8 MB
+  APS6404L-3SQR-SN (C5333729, 976 at JLC) fits U4's pads, but the combo firmware's ROM buffer counts on 16 MB.
+
+## Sourcing (2026-12-03)
+
+The operator: JLC fits every SMD part, as on the wifirom order. Every part JLC places now has its LCSC number and its
+manufacturer part in their own fields on the sheet (LCSC, MPN), and `BOM.csv` lists them in the wifirom layout
+(Designator, Qty, Value, Footprint, MPN, LCSC, Fit). The numbers were taken, in order of preference, from the wifirom
+boards' BOMs (`wifi-rom/hardware/*/BOM.csv`: RP2350B C42415655, W25Q128JVSIQ C97521, ABM8-272-T3 C20625731, the 0402
+passives, AFC01, the inductor, the BOOTSEL switch, USB-C), from rev B's `SOURCING.md` (C1, C3, D1, Q1-Q9, U2
+SN74LVC541ADWR C2652110, and R12's 22 ohm, now C2933647 in place of rev B's wrong C2925020, a 10 A fuse), and from
+JLC's own parts search for the rest. Stock is JLC's assembly stock on 2026-12-03, all at least 30 times what one board
+needs; the thinnest: L2 BLM18EG471SN1D C337880 999, D3/D6/D7 PMEG40T30ERX C552920 1,564 (Nexperia's SOD-123W; the
+board's SOD-123F pads fit it, residual 0.30 mm), U6 74LVC1G02GV C41348122 2,372, L1 2,726, U2 3,176. Choices made
+where the sheet named no maker: D4 green KT-0603G C12624 (same family as the red D2; JLC's basic green C72043 is at 0),
+R25/R26 27.4 ohm C31439, U7 SN74LVC1G97DBVR C128411, U8 PCA9536DGKR C2649389, 0603 10 uF C19702 and 2.2 uF C23630
+(both basic).
+
+J12 (JST PH RESET, C131337) stays on JLC's BOM: JLC fitted the same header on the wifirom main board.
+
+**Placement fix in `gen_jlc.py`:** footprints that repeat a pad number (SW1's switch pads 1,1,2,2; U5's SOT-223 tab
+sharing pin 2's number; J7's, J10's and J11's mounting pads) are now fitted by shape, every pad against every pad for
+each quarter turn, not by pad number. By number SW1 came out turned 90 degrees and 1.85 mm off (its EasyEDA pads are
+numbered 1-4), and U5 0.87 mm off; now SW1 0 degrees residual 0.03 mm, U5 residual 0.16 mm. Every part's angle error
+is 0.0.
 
 ## Fab files (JLCPCB, 2026-12-03)
 
@@ -461,12 +476,14 @@ but KiCad 10's CLI honoured only 3 of the 8, so they are left as visible warning
 - **`rev-d-bom.csv`** (Comment, Designator, Footprint, LCSC Part #) and **`rev-d-cpl.csv`** (Designator, Val, Package,
   Mid X, Mid Y, Rotation, Layer): every footprint with an LCSC number in its sheet field, less those marked "exclude
   from BOM", "exclude from position files" or DNP. Left out that way: the hand-fitted headers J1, J2, J3, J4, J5, J8,
-  J9 and BZ1, the test pad TP1 and the fiducials FID1-FID3. 47 parts on 15 lines today (see "Owed before a fab order").
+  J9 and BZ1, the test pad TP1 and the fiducials FID1-FID3. 120 parts on 46 lines; M1 and U4 not placed (no number).
 - **`report.txt`:** what was left out, and for each placed part the rotation fitted against the EasyEDA footprint of its
-  LCSC number (`easyeda_cache/`): all 0.0 degrees of angle error; J7, J12 and Q10 need a 180-degree correction, which
-  the CPL carries. R12 has no EasyEDA footprint (wrong number, above).
+  LCSC number (`easyeda_cache/`): all 0.0 degrees of angle error; the CPL carries each correction (SOIC/SOT-23-5/MSOP
+  270, SOT-23/SOT-23-6/SOT-223/J7/J12 180).
+- **`BOM.csv`** (`gen_bom.py`, KiCad's Python): every part with MPN, LCSC and who fits it (JLC, hand, test pad, no LCSC).
 
-Check the placement preview on JLC's site before paying, as for wifirom: especially L1 (polarity) once it has a number.
+Check the placement preview on JLC's site before paying, as for wifirom: especially the diodes and LEDs (polarity), L1,
+SW1 and U5 (fitted by shape, above), J6 and J12.
 
 ## Original drive connector (since rev C, 2026-11-17)
 

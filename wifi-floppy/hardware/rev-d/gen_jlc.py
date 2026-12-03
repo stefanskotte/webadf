@@ -137,7 +137,8 @@ def easyeda(lcsc):
             num = seg[0].split('~')[3]
             label = seg[3].split('~')[4] if len(seg) > 3 and len(seg[3].split('~')) > 4 else ''
             names[num] = label.strip().upper()
-    return pkg['title'], pads, names
+    raw = [q for v in pts.values() for q in v]
+    return pkg['title'], pads, names, raw
 
 
 def centroid(v):
@@ -188,7 +189,7 @@ for ref in sorted(placed, key=natural):
                     f'{-pcbnew.ToMM(fp.GetPosition().y):.4f}', f'{fp.GetOrientationDegrees() % 360:g}', 'bottom' if fp.IsFlipped() else 'top'])
         notes.append(f'{ref:4} {lcsc:10} NO EasyEDA FOOTPRINT: KiCad centre and rotation used  <-- CHECK the LCSC number and the JLC preview')
         continue
-    title, jpads, jnames = got
+    title, jpads, jnames, jraw = got
     pairing = 'by pad number'
     cath = [k for k, n in jnames.items() if n in CATHODE_NAMES]
     if ref[0] == 'D' and len(local) == 2 and len(cath) == 1:
@@ -197,6 +198,27 @@ for ref in sorted(placed, key=natural):
         jpads = {'1': jpads[cath[0]], '2': jpads[other]}
         pairing = f'cathode = KiCad pad 1 = EasyEDA pad {cath[0]}'
     fit = kabsch(local, jpads)
+    allk = [q for v in pts.values() for q in v]
+    if any(len(v) > 1 for v in pts.values()) and len(allk) == len(jraw):
+        # repeated KiCad pad numbers (a switch's joined pads 1,1,2,2; a SOT-223 tab sharing pin 2's number): the
+        # numbers cannot pair the pads, so fit the shapes instead, each quarter turn against every pad, nearest pad
+        # to nearest pad (2026-12-03: by number SW1 came out turned 90 degrees and U5 0.87 mm off)
+        best = None
+        for snap in (0, 90, 180, 270):
+            r = math.radians(snap); c, s = math.cos(r), math.sin(r)
+            ra = [(x * c - y * s, x * s + y * c) for x, y in allk]
+            ca = centroid(ra); cb = centroid(jraw)
+            tx, ty = cb[0] - ca[0], cb[1] - ca[1]
+            used, sq = set(), 0.0
+            for x, y in ra:
+                j = min((i for i in range(len(jraw)) if i not in used),
+                        key=lambda i: (x + tx - jraw[i][0]) ** 2 + (y + ty - jraw[i][1]) ** 2)
+                used.add(j); sq += (x + tx - jraw[j][0]) ** 2 + (y + ty - jraw[j][1]) ** 2
+            res_g = math.sqrt(sq / len(ra))
+            if best is None or res_g < best[2] - 1e-6:
+                best = (snap, (tx, ty), res_g, len(ra), 0.0)
+        fit = best
+        pairing = 'by shape (repeated pad numbers)'
     if fit is None:
         corr, origin_local, res, n, err = 0, (0.0, 0.0), float('nan'), 0, 180
     else:

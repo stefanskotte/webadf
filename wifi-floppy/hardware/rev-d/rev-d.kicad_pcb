@@ -145,6 +145,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ff1efc7c-5679-480b-9ab9-85e07dee388f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3d168882-777d-433e-bd49-cbb0b4108c5d")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(property ki_fp_filters "SOT?23*")
 		(path "/d5f8ea31-fce6-4fa8-8290-4264f5313d20")
 		(sheetname "Root")
@@ -690,6 +712,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "91517686-8566-41aa-bc03-298b53e5a9d0")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ae92fc34-85c9-4891-ab20-28eddf3b29e4")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/672e394f-a26b-480d-9c2c-c73013368bbf")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -1006,6 +1050,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C552920"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3acc6518-55fc-496e-a395-7f07596d6e40")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000004/3ac7d646-637d-5dd1-a7b7-28f64ed8eb98")
 		(sheetname "ROM link")
 		(sheetfile "rom-link.kicad_sch")
@@ -1294,6 +1349,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "f6e4fb29-60ae-48f7-8cb1-a5a0d161fc91")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5d201772-f7e4-4921-b8d7-2c4ebbb7c056")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/6bf88001-c1ed-4664-ab70-1750930b8890")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -1445,6 +1522,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3f3f2745-e22f-4ae7-a9cf-2817394fffc6")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "630877f0-ab64-402e-b3b1-b1b91126d88e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/86c7a376-9490-5955-ba6d-8698b6189f8c")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -1593,6 +1692,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25117"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c705ef67-31c6-49ca-8120-7bdf4ea32171")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF4700TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "6ad134a3-a8c8-4094-9d3b-8801d53d4194")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -1919,6 +2040,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "32d8cfd3-d840-4018-a65e-2ce29cc0c30e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "cad33774-bb18-4652-8724-6c4befea59a6")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/1eee1ed4-1153-51c4-8c22-313a8a0c6c35")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -2069,6 +2212,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a632255c-97d2-4db4-aadf-0811276da3e9")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b9b61a77-07b1-433e-acaf-5591883902be")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/28773dd3-202e-44d4-b1a2-6e3aa76498d0")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -2216,6 +2381,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9a540960-035b-49c7-a2ac-9d33c525265e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "91fca295-22ea-48c3-91d9-8535706bad07")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -2740,6 +2927,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25905"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1cedbecd-3577-426c-b4fa-1071cc89bae0")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF5101TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "15d7dc95-4daa-4b58-847f-32bcbff7a5cb")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -3970,6 +4179,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C368809"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9a3845b0-1528-4594-9dd8-f6d1c32a3d52")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05A475KP5NRNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "95db0eb0-3a0f-4cd2-981c-cc2525cf226f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/88e19367-06ae-5d3a-8961-d180956e6194")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -4074,6 +4305,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "37d45fab-0fe1-43c0-9f00-58dcc76cc116")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "0540aec4-ab95-4675-9a77-2409fc27be3c")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -4390,6 +4643,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C23630"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5053538c-6a07-491c-8266-bb2ee1a05171")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL10A225KO8NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "748c0b39-8404-44f6-8104-aeabe9b6dd6a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/3cc6c0c4-2ad2-5321-b547-9ea05de05192")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -4542,6 +4817,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C26537"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "80d64ac5-87d8-44db-b387-271dee75e2a7")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -4809,6 +5095,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25105"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9927a07a-be36-4a3b-90c5-f5ef20121a87")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF330JTCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9ace6713-6fd3-438c-b6c8-f523e2f35672")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -5125,6 +5433,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C552920"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1807d788-7bf6-4926-bfcb-297c500e1a73")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -6088,6 +6407,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25117"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5d9c9651-d189-4b87-99f1-5ac2292391fc")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF4700TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c6fa3a09-5f45-4f79-9b3f-a64011008e07")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/2452b1aa-b788-5ce1-85d0-dbde1396dad0")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -6519,6 +6860,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "10b7631b-88c7-4db4-b808-bc99b8669cf3")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e6ea3ed1-535c-45be-aaf8-1d5d63f16558")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/3f981f9f-c30b-41d9-91a4-4e905d741849")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -6666,6 +7029,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C2649389"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "19dcd3bc-447b-41a7-8b5c-83f9b6cd0612")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "PCA9536DGKR"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2b47fea6-ab70-4b09-b612-a4cbb5b0ed82")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -7012,6 +7397,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C337880"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "bdd7c7e6-1c8c-4a2d-8b33-3127171bf2b3")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/9379b79a-401c-56a7-8b6e-ec82e868ea5c")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -7163,6 +7559,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1548"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2a9356ba-65ab-44d7-8bdd-8ce3dad03e68")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402CG150J500NT"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "889a1946-f4c1-4567-8245-97a33fe27f03")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/c7eb99e7-2b29-50e4-ab00-6859afdca2ac")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -7311,6 +7729,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25741"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e1880408-f104-4574-a0c5-e066d7175e47")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1003TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "bd33fa1d-440a-4c23-b2de-6d2b31fa3ffa")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -7796,6 +8236,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C11702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "45e99947-b2c5-4e61-a6ac-344d0172c2f2")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "39a4e019-0314-4721-959c-adfdfb126793")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -8288,6 +8750,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C165948"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2881574a-be87-4467-86b2-f44dccccec2f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/b034d2e8-e8d9-574b-85e3-ce539ecddc7b")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -8679,6 +9152,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "d8622fd3-d6a0-4bfd-a167-2bca75c46b96")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1ad5efe4-3607-4af0-bbd9-b07f64279e9d")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -9337,6 +9832,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C19702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3e7aba37-cc98-4a23-8eb7-e75e457d6ca6")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL10A106KP8NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c2d9c33e-756a-4af9-a1d6-6b421660965b")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/3aa2d05d-12fa-5eaa-abad-fd3ede11a3fa")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -9484,6 +10001,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e92cbe8f-2980-4206-af4b-c6984e24c145")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "610ad1b5-4475-4821-a96e-418d9b776193")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -10238,6 +10777,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "32f06194-428d-45dc-885b-4d2919c5e0ea")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "83f0b57a-9cce-4e35-9ffb-362ca40f063a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/872e480b-d49c-5dfc-a9bb-26524f5d3631")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -10386,6 +10947,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e1eb6ede-2dab-47a7-b8e7-cb3beac3ac6b")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5a0ca641-f001-4fe7-af96-35da2352ced0")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -10702,6 +11285,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1548"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "d6c83f9b-92a2-40af-8f0f-325c3775dcf5")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402CG150J500NT"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "dfb047af-0771-4af4-92df-5c20908c59a5")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/6dc16ff9-3f65-5bf4-8edd-13356d9a694d")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -10849,6 +11454,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "93979037-76f8-4526-9faf-a2e34d755829")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a4325115-4b82-4f95-8ea0-fe39c01250ca")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -11397,6 +12024,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C128411"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b617a745-0e0f-4dc4-aaa9-acc48b77b263")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SN74LVC1G97DBVR"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2a981968-7c57-4e5d-9304-62d8fd6f16fe")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/fe63a754-73e0-4ac8-8fc9-39a11dad7cdd")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -11709,6 +12358,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C368809"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "efadcc82-1535-46b3-87a2-4ec8cdd386de")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05A475KP5NRNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "0c7ae5e1-6091-49ba-adfe-ada09a9f2cae")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -12132,6 +12803,28 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C2480"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a45670dc-0ecf-4f0a-83ab-c484ef25d5aa")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SS14"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b9df1725-b967-43cd-99e5-86920d7ddf90")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -12758,7 +13451,7 @@
 				)
 			)
 		)
-		(property "LCSC" "DNP"
+		(property "LCSC" "C2652110"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -12768,6 +13461,17 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "SN74LVC541ADWR"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "41dd5407-83c9-4c11-893e-b8a36ae0e20a")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -13539,6 +14243,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C42411119"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "f6774109-35bf-461f-a184-8d80a65e858c")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/ed0e7b61-2859-517e-a326-1614ca6cdf2e")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -13665,6 +14380,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C23630"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1f15c540-0165-4903-82fc-1e14ed4c3514")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL10A225KO8NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "522a7633-c0e9-4e20-9d87-73cba73e6afa")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -13828,6 +14565,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C42415655"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "26c509a2-2018-4d01-8fa9-85920991670c")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -15176,6 +15924,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C31439"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5d635ea9-ee1f-4eee-a3f5-14a7a194f72e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF274JTCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "cb23f23c-879e-470c-9860-01a8077c281c")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/e52e9a7e-0f46-575c-a0d8-375c2ed02daf")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -15508,6 +16278,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C97521"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1d76b635-cdf6-465a-ba1d-51c14189805c")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -15868,6 +16649,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "637a7b3c-bed7-4b9e-8804-87703371bf46")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ebfe0ea5-c73c-4509-9c4b-a763922ead55")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -16871,6 +17674,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C368809"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "506683fb-8e49-46f1-bb95-270ea40e5c2f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05A475KP5NRNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "54dc1fa8-f1d1-4d27-b2fc-aafa90bac6fa")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/271249ad-2727-5cfd-bccf-92da503695fb")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -17194,6 +18019,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "0378162b-d28f-427e-a298-d744eeb8a0eb")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "83b5d4a5-e011-4075-b5df-e4f21061120c")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/5d0aa443-fa78-56e0-88e9-87543b4ae346")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -17341,6 +18188,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "67703066-f3c6-47d8-b905-50dd41bcadae")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a6a36550-7c08-4765-8419-1f9a0401984d")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -18283,6 +19152,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7075c94c-a679-491c-b569-5ea6552adbd3")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "82445246-089d-453b-b56f-e730bf950c11")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/c0d9ebb4-65e6-53b0-b73c-92ab60651d90")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -18435,6 +19326,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C318884"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3b93aa15-90f0-47ed-bba2-8da07dc31db7")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -18926,6 +19828,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5a5a3e93-a3df-4c34-b605-21e087ede8de")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5ce46593-f765-4def-9f5d-902589551f52")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/d0136ff7-b6c1-54c3-8b94-b738d1b79ef6")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -19077,6 +20001,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e1f8023c-39c1-4f61-84a1-24e5ebf2f1f9")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1b7f45db-af78-4ab9-b088-3fd1c10aaa45")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/1dd14e71-15ef-51ea-93a3-c4522744821f")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -19225,6 +20171,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25091"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ee053421-cd5b-4047-9167-01b9c51e2186")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF2200TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "f9e2cb76-70e5-491d-a197-4e9067231116")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -19967,6 +20935,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3cb3a0cd-ff86-43cc-9549-d2df06ccc8b1")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c3c53149-5d73-4fbd-bb54-b357ca4b7c6d")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/80c861db-1d1c-51b9-a743-b6e490cc550f")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -20118,6 +21108,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25905"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "4c394dce-d9c8-4ba7-b202-a8b2526b97b1")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF5101TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3b313670-af0e-40f9-9fa6-f3f628807446")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/f841223e-9029-5c1d-9c60-e16114bbbd6f")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -20265,6 +21277,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C13585"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "252e096a-b541-4487-a727-35dea9f37519")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL31A106KBHNNNE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7ce3a100-98e0-4ebe-9c10-d2dd4517d9e6")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -20428,6 +21462,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C19702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "718ed054-2765-4f45-ae78-1894c301d1d5")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL10A106KP8NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ce976f50-bd9a-45b3-b7e9-13d99ece8b7b")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/9edf63dc-ff81-5b2b-93d7-4c226cf738c0")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -20560,6 +21616,28 @@
 			(layer "F.Fab")
 			(hide yes)
 			(uuid "9c5bfe48-8592-4e33-9447-cef693e20fd1")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C368809"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1053c160-e60a-4609-9d77-3456fe0e5a2a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05A475KP5NRNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e47aa581-b34b-4eaa-9155-7cf57f82e68e")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -20940,6 +22018,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "53734207-fe7e-4ad2-9c23-16a2b9e6169f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2ef0a8ff-6cde-479f-b8c2-846c681b4fa9")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -21810,6 +22910,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1ad5656f-0bd7-4b5f-8262-c9774431b7a7")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "840b6eb3-511e-42e5-842b-b4a8efc0c7d8")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(property ki_fp_filters "SOT?23*")
 		(path "/765cbf85-a85a-4274-bb0b-fafb79cbedaf")
 		(sheetname "Root")
@@ -22190,6 +23312,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C24497"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1001405f-1278-4139-a19b-82c6071eb499")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL31B104KBCNNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9959bea3-6040-4f2a-b872-c020bc5e1322")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -22725,6 +23869,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "33435b24-b0f6-432c-baa3-5d875d8d98fe")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "8be11d14-acea-4101-885b-3faa45f4f0f9")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/edb9e879-f8be-55d0-8cf4-086fa0970be5")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -23217,6 +24383,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C31439"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "d599e613-6eac-426c-b068-224a6a6729e7")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF274JTCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "01fff092-bd97-498a-a014-9f22cfb33dfa")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -23931,6 +25119,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "91580019-8cda-4bfa-8bd7-29b77145c000")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "688d22ec-163d-4871-9350-223c3bed71b2")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/6051beb9-bc7d-5db5-9230-8d228c3312a4")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -24079,6 +25289,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "32fb2b3b-6c52-473f-a93e-9c0020e64fde")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7ac46a9b-9072-465c-8719-04e64bd20519")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -24394,6 +25626,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C20625731"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3bb54be7-3b2b-437c-bd20-32b8dc5d736f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "ABM8-272-T3"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "8176d496-8d7c-4816-9ee9-fe9766ca75e6")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/b535fb83-7904-5dd2-b79f-4803d31e2b1f")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -24561,7 +25815,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2925020"
+		(property "LCSC" "C2933647"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -24571,6 +25825,17 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "FRC1206F22R0TS"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c8b4d9ee-411c-4d9c-890b-0709fd35cdc3")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -24730,6 +25995,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "61679fea-177f-4a6e-aca9-6fea5ed78c4a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5474a5c2-b12a-42b3-8d54-2978d63d1f0a")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -25278,6 +26565,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "5b99a751-74b2-4782-a8bd-aa3d3e45bc32")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "db0efcce-9d65-45c0-975a-99bbf67563e1")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/1afc5bb5-16d6-4e6d-ace7-5c8842d50a29")
 		(sheetname "Root")
 		(sheetfile "rev-d.kicad_sch")
@@ -25429,6 +26738,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a6dcc6c1-cb07-496a-8c1a-bac964a137d5")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7b4e10dd-1707-4718-b949-24b54949398e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/c88aa917-0a87-5605-acc5-ac4b648e7959")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -25577,6 +26908,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C12624"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "137bc872-3684-45d9-952b-8e394d90bb27")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "KT-0603G"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "dd1aafd5-b52d-473c-a657-12ccc4c3c530")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -25776,6 +27129,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "4031f308-c548-45ca-9cbc-41dd6e0547a8")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "fb4d0978-838b-4daa-aa81-b06892bbbe75")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -26335,6 +27710,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C19702"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "7c372625-cc20-4427-a5c8-d0f5ce67f9c9")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL10A106KP8NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "55bb3be4-ad36-4322-aa08-100be1544a4a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/61cdaf06-5cd6-54d9-9062-ab697c6bad14")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -26644,6 +28041,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "13adbbb1-2790-437f-adc7-e3e73a0f959b")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b75130f6-0823-4cb5-ab80-51bd7b3c9b96")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -26999,6 +28418,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25890"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "290db3a9-a5c6-438a-9a03-3882ca0a0adf")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF3301TCE"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "6f2837af-ccfb-4f3d-999b-246717c321fc")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/364f9be4-bd93-58f4-b13f-92c95c5c41cb")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
@@ -27150,6 +28591,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "42c577be-5480-4409-a67b-0c3cca20d421")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ddd46d03-d789-4c2f-924a-44d86d8db609")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000002/51ecfbf5-4465-5f27-bf5a-1a6c779fffd4")
 		(sheetname "MCU")
 		(sheetfile "mcu.kicad_sch")
@@ -27297,6 +28760,28 @@
 				(font
 					(size 1 1)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C41348122"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "9bc9ab14-34cf-4fb6-993d-9538dfe56c13")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "74LVC1G02GV"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c177b273-17ce-421b-9ebf-276164a22e73")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)
@@ -29485,6 +30970,17 @@
 				(font
 					(size 1.27 1.27)
 					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C552920"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "d0033738-a1b8-438d-9bc9-a8fafb6f61b2")
+			(effects
+				(font
+					(size 1.27 1.27)
 				)
 			)
 		)

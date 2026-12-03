@@ -8996,6 +8996,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 87.503 125.7878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 87.503 125.7878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "fa5fc0d9-a3a2-446a-bbff-79595ad29f07")
 		)
@@ -9153,6 +9175,28 @@
 		)
 		(property "Description" "50V Vds, 0.22A Id, N-Channel MOSFET, SOT-23"
 			(at 173.99 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 168.783 125.7878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 168.783 125.7878 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9592,6 +9636,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 129.413 148.6478 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 129.413 148.6478 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "7e1a9007-3873-4933-992c-65b5c5747cee")
 		)
@@ -9833,6 +9899,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C24497"
+			(at 103.9241 48.3241 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL31B104KBCNNNC"
+			(at 103.9241 48.3241 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "53dc6fa5-a485-411a-b38f-746e31175c4b")
 		)
@@ -9987,6 +10075,28 @@
 		)
 		(property "Description" "50V Vds, 0.22A Id, N-Channel MOSFET, SOT-23"
 			(at 134.62 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 129.413 125.7878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 129.413 125.7878 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -10416,6 +10526,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 129.413 170.2378 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 129.413 170.2378 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "58b6234f-8301-432f-95e4-ce6006b4c368")
 		)
@@ -10739,6 +10871,28 @@
 		)
 		(property "Description" "Schottky diode"
 			(at 45.72 31.75 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C2480"
+			(at 45.4025 26.3355 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SS14"
+			(at 45.4025 26.3355 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11562,6 +11716,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 178.943 113.0878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 178.943 113.0878 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "97676cfd-0a79-4720-bb29-25e983887b21")
 		)
@@ -12066,6 +12242,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 87.503 148.6478 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 87.503 148.6478 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "2"
 			(uuid "c676ce49-c917-4a2a-8efa-4b3d2f9867ba")
 		)
@@ -12151,8 +12349,19 @@
 				)
 			)
 		)
-		(property "LCSC" "C2925020"
+		(property "LCSC" "C2933647"
 			(at 171.45 105.41 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "FRC1206F22R0TS"
+			(at 172.9486 104.1978 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12244,8 +12453,19 @@
 				)
 			)
 		)
-		(property "LCSC" "DNP"
+		(property "LCSC" "C2652110"
 			(at 116.84 80.01 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SN74LVC541ADWR"
+			(at 118.9833 60.6255 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12553,6 +12773,28 @@
 		)
 		(property "Description" "Unpolarized capacitor, small symbol"
 			(at 53.34 36.83 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C13585"
+			(at 55.6641 35.6241 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL31A106KBHNNNE"
+			(at 55.6641 35.6241 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13067,6 +13309,28 @@
 		)
 		(property "Description" "50V Vds, 0.22A Id, N-Channel MOSFET, SOT-23"
 			(at 92.71 171.45 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C78284"
+			(at 87.503 170.2378 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 87.503 170.2378 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15509,6 +15773,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C41348122"
+			(at 383.54 44.449999999999996 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "74LVC1G02GV"
+			(at 383.54 44.449999999999996 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "3fd036e5-a4bb-4aad-9228-c77333820223")
 		)
@@ -15825,6 +16111,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C78284"
+			(at 414.02000000000004 44.449999999999996 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "BSS138"
+			(at 414.02000000000004 44.449999999999996 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "8ce6f452-dabb-4286-8b71-022bd12cd4b7")
 		)
@@ -16025,6 +16333,28 @@
 		)
 		(property "Description" "2:1 mux: U2 reads SEL0 (DRV_EN_N high) or SEL2 (DRV_EN_N low, original drive on as DF0)"
 			(at 381.0 76.2 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C128411"
+			(at 383.54 74.93 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "SN74LVC1G97DBVR"
+			(at 383.54 74.93 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16368,6 +16698,28 @@
 		)
 		(property "Description" "I2C IO port at 0x41: IO0 reads the drive sense, IO1 drives DRV_EN_N"
 			(at 381.0 106.68 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C2649389"
+			(at 383.54 105.41000000000001 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "PCA9536DGKR"
+			(at 383.54 105.41000000000001 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16730,6 +17082,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 358.14000000000004 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 358.14000000000004 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "5bb8ca42-9aca-4ac5-a8cc-7601ffda12fc")
 		)
@@ -16903,6 +17277,28 @@
 		)
 		(property "Description" "Resistor, small symbol"
 			(at 370.84 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C25744"
+			(at 373.38 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 373.38 135.89 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -17094,6 +17490,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C25744"
+			(at 388.62 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1002TCE"
+			(at 388.62 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "cf491ab6-b153-4342-a100-eeb34b129fa3")
 		)
@@ -17276,6 +17694,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C11702"
+			(at 403.86 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 403.86 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "b895fae4-c5f9-479a-8aeb-fec28dbe331a")
 		)
@@ -17396,6 +17836,28 @@
 		)
 		(property "Description" "Resistor, small symbol"
 			(at 416.56 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C11702"
+			(at 419.1 135.89 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "0402WGF1001TCE"
+			(at 419.1 135.89 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -17578,6 +18040,28 @@
 		)
 		(property "Description" "Unpolarized capacitor, small symbol"
 			(at 355.6 157.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 358.14000000000004 156.20999999999998 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 358.14000000000004 156.20999999999998 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -17822,6 +18306,28 @@
 				)
 			)
 		)
+		(property "LCSC" "C1525"
+			(at 373.38 156.20999999999998 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 373.38 156.20999999999998 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "138187bd-114f-42cb-96c4-f34d58b8cca8")
 		)
@@ -18048,6 +18554,28 @@
 		)
 		(property "Description" "Unpolarized capacitor, small symbol"
 			(at 386.08 157.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "LCSC" "C1525"
+			(at 388.62 156.20999999999998 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "CL05B104KO5NNNC"
+			(at 388.62 156.20999999999998 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
