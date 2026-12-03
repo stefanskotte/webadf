@@ -470,6 +470,11 @@ line fits the tab between its west edge (x 162.4) and SW1 (x 168.6) only with na
 
 ## Fab files (JLCPCB, 2026-12-03)
 
+**Always run `./fab.sh` after any change to the board or the sheets** (operator 2026-12-03: the fab files and the KiCad
+project must always be in sync). It writes the schematic PDF, `jlc/` (`gen_jlc.py`), `BOM.csv` (`gen_bom.py`) and
+`rev-d-kicad-project.zip` (`package.sh`, which now carries `jlc/` and `BOM.csv` too) from the same files, then checks
+that the zip's board, sheets, PDF and fab files are byte-identical to the ones on disk, and fails if not.
+
 `gen_jlc.py` (run with KiCad's Python; adapted from `wifi-rom/hardware/tools/gen_jlc.py`) writes `jlc/`:
 
 - **`rev-d-gerbers.zip`:** upload as the PCB. 4 copper layers (F.Cu, In1.Cu, In2.Cu, B.Cu), both masks, pastes and
