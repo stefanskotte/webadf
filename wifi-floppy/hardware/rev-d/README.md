@@ -468,6 +468,15 @@ is 0.0.
 line fits the tab between its west edge (x 162.4) and SW1 (x 168.6) only with narrower letters: 0.8 mm high as before,
 0.56 mm wide (was 0.7), centre moved 0.65 mm east to x 165.55. DRC unchanged (8 `lib_footprint_mismatch` warnings).
 
+**Vias at 0.3 mm (operator 2026-12-03, "just go with 0.3mm vias"):** JLC charges extra for via holes under 0.3 mm, and
+252 vias had 0.2 or 0.25 mm. Every hole is now 0.3 mm or more, with no re-route: the drills grew inside the existing copper.
+195 vias have 0.5 mm pads (0.1 mm ring); 57 keep 0.45 mm (0.075 mm ring, inside JLC's 0.3 / 0.45 mm standard tier) where a
+0.5 mm pad would break clearance (listed in `.bench/rev-d/vias03-045.json`); 8 are 0.35 / 0.7 and 5 0.3 / 0.6 as before.
+U1's nine exposed-pad holes are 0.3 mm (were 0.2). One via moved: C35's ground via, 0.22 mm east along its straight leg to
+(165.75, 125.75), because at 0.3 mm its hole came 0.18 mm from R49's ground via's (rule 0.25). Board rules now: minimum
+through hole 0.3 mm, via ring 0.075 mm, net-class vias 0.3 mm drill. `vias03.py` is the last step of `build.sh`.
+On the JLC order choose the standard via option (0.3 mm hole); no small-via surcharge applies.
+
 ## Fab files (JLCPCB, 2026-12-03)
 
 **Always run `./fab.sh` after any change to the board or the sheets** (operator 2026-12-03: the fab files and the KiCad
