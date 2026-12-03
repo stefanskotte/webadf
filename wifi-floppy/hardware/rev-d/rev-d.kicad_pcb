@@ -31309,13 +31309,13 @@
 		(layer "Edge.Cuts")
 		(uuid "0c8ab93b-d825-4b5f-b09f-0db05bdc9d49")
 	)
-	(gr_text "WIFI\nFLOPPY\nREV D"
-		(at 164.9 101.2 0)
+	(gr_text "WIFI\nFLOPPY/ROM\nREV D"
+		(at 165.55 101.2 0)
 		(layer "F.SilkS")
 		(uuid "9be95ef4-6441-4d6e-b5ad-972cac5b9f47")
 		(effects
 			(font
-				(size 0.8 0.7)
+				(size 0.8 0.56)
 				(thickness 0.15)
 			)
 		)

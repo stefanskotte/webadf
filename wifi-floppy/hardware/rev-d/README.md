@@ -464,6 +464,10 @@ each quarter turn, not by pad number. By number SW1 came out turned 90 degrees a
 numbered 1-4), and U5 0.87 mm off; now SW1 0 degrees residual 0.03 mm, U5 residual 0.16 mm. Every part's angle error
 is 0.0.
 
+**Board title (operator 2026-12-03):** "WIFI / FLOPPY/ROM / REV D" in place of "WIFI / FLOPPY / REV D". The longer
+line fits the tab between its west edge (x 162.4) and SW1 (x 168.6) only with narrower letters: 0.8 mm high as before,
+0.56 mm wide (was 0.7), centre moved 0.65 mm east to x 165.55. DRC unchanged (8 `lib_footprint_mismatch` warnings).
+
 ## Fab files (JLCPCB, 2026-12-03)
 
 `gen_jlc.py` (run with KiCad's Python; adapted from `wifi-rom/hardware/tools/gen_jlc.py`) writes `jlc/`:
