@@ -1349,7 +1349,7 @@ static void dc_take_quick_boot(device_client_t *c, char *json) {
     }
     c->qb_known = true;
     c->qb_version = v;
-    snprintf(c->qb_sha256, sizeof c->qb_sha256, "%s", null_sha ? "" : sha);
+    snprintf(c->qb_sha256, sizeof c->qb_sha256, "%.64s", null_sha ? "" : sha);   // 64: dc_is_sha256_hex checked it (GCC: format-truncation)
     // Best effort, as desired's: the header keeps them for the panel, and a missing one never stops a store.
     c->qb_disk_id[0] = c->qb_title[0] = c->qb_label[0] = '\0';
     json_str(obj, "diskId", c->qb_disk_id, sizeof c->qb_disk_id);
