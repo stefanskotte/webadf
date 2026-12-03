@@ -105,7 +105,7 @@ static int f_req_post(void *c, const char *rid, const char *json, int n) {
     F.req_posts++;
     return F.req_post_status ? F.req_post_status : 204;   // -1: a transport failure
 }
-static const as_ops_t OPS = { NULL, f_connect, f_state, f_send, f_recv, f_close, f_queue, f_chunk, f_post, f_now, f_up_open, f_up_chunk, f_up_close, f_raw_arm, f_req_fetch, f_req_post };
+static const as_ops_t OPS = { NULL, f_connect, f_state, f_send, f_recv, f_close, f_queue, f_chunk, f_post, f_now, f_up_open, f_up_chunk, f_up_close, f_raw_arm, NULL /* board_checks: Transfer checks */, f_req_fetch, f_req_post };
 
 static void reply(const char *l) { snprintf(F.in[F.in_tail], AS_LINE_MAX + 1, "%s", l); F.in_tail = (F.in_tail + 1) % 16; }
 static char QBUF[AS_QUEUE_BYTES + 1];
