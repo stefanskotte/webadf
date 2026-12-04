@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>LWB+ Breadboard Wiring</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Print version of https://claude.ai/artifact/LJKB9UGcKhJBzcmfo6HXXm: A4 landscape, two pages (drawing; checklist). */
+@page { size: A4 landscape; margin: 10mm; }
+:root {
+  --bg: #ffffff; --panel: #ffffff; --fg: #1d2420; --muted: #5b665f; --line: #c9d1cb;
+  --pcb: #2f6b4a; --pcb-fg: #eaf4ee; --mod: #3d4a56; --mod-fg: #eef2f6;
+  --w-pwr: #d23a2c; --w-gnd: #22282b; --w-reg: #b8860b; --w-data: #1f6fd1; --w-cs: #1c9a5a; --w-clk: #c4570f; --w-lpo: #7a3cff;
+  --strip: #e6ebe5;
+  --display: "Barlow", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+* { -webkit-print-color-adjust: exact; print-color-adjust: exact; box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--display); font-size: 13px; line-height: 1.45; }
+.page { page-break-after: always; break-after: page; }
+.page:last-child { page-break-after: auto; break-after: auto; }
+h1 { font-size: 1.7rem; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 1.1rem; font-weight: 600; margin: 0 0 8px; }
+.sub { color: var(--muted); margin: 2px 0 10px; }
+.fig { border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.fig svg { display: block; width: 100%; height: 150mm; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .9rem; color: var(--muted); margin-top: 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 22px; height: 4px; border-radius: 2px; display: inline-block; }
+.cols { display: grid; grid-template-columns: 1.25fr 1fr; gap: 24px; }
+table { border-collapse: collapse; width: 100%; font-size: 1rem; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+td.m { font-family: var(--mono); font-size: .92rem; white-space: nowrap; }
+td.tick { width: 22px; }
+td.tick span { display: inline-block; width: 13px; height: 13px; border: 1.5px solid var(--fg); border-radius: 2px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+ol, ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; font-size: 1rem; }
+code { font-family: var(--mono); font-size: .9em; }
+.warn { border-left: 3px solid var(--w-pwr); padding: 6px 12px; }
+.foot { color: var(--muted); font-size: .8rem; margin-top: 14px; }
+</style>
+</head>
+<body>
+
+<section class="page">
+  <h1>LWB+ on a Pico 2: breadboard wiring</h1>
+  <p class="sub">Ezurio Sterling-LWB+ 453-00084R talking gSPI to a plain Pico 2 (not the W), for the <code>lwbtest</code> firmware in <code>wifi-floppy/hardware/rev-c-lwb-bringup/</code>. Pico shown from above, USB at the top, so pin 1 is top left.</p>
+  <div class="fig">
+    <svg viewBox="0 0 1060 650" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" font-family="JetBrains Mono, Menlo, monospace">
+      <line x1="20" y1="40" x2="1040" y2="40" stroke="var(--w-pwr)" stroke-width="5"/>
+      <text x="460" y="28" font-size="13" fill="var(--w-pwr)">+ rail: 3V3 from Pico pin 36</text>
+      <line x1="20" y1="620" x2="1040" y2="620" stroke="var(--w-gnd)" stroke-width="5"/>
+      <text x="460" y="642" font-size="13" fill="var(--fg)">− rail: GND from Pico pin 38</text>
+      <g stroke="var(--fg)" stroke-width="2" fill="none">
+        <line x1="40" y1="40" x2="40" y2="318"/><line x1="26" y1="318" x2="54" y2="318"/>
+        <line x1="26" y1="328" x2="54" y2="328"/><line x1="40" y1="328" x2="40" y2="620"/>
+        <line x1="80" y1="40" x2="80" y2="318"/><line x1="66" y1="318" x2="94" y2="318"/>
+        <line x1="66" y1="328" x2="94" y2="328"/><line x1="80" y1="328" x2="80" y2="620"/>
+      </g>
+      <text x="8" y="352" font-size="12" fill="var(--fg)">10µF</text>
+      <text x="62" y="352" font-size="12" fill="var(--fg)">100nF</text>
+      <circle cx="40" cy="40" r="4.5" fill="var(--w-pwr)"/><circle cx="80" cy="40" r="4.5" fill="var(--w-pwr)"/>
+      <circle cx="40" cy="620" r="4.5" fill="var(--w-gnd)"/><circle cx="80" cy="620" r="4.5" fill="var(--w-gnd)"/>
+      <rect x="120" y="130" width="180" height="440" rx="6" fill="var(--mod)"/>
+      <text x="132" y="156" font-size="15" font-weight="600" fill="var(--mod-fg)" font-family="Barlow, Arial, sans-serif">Sterling-LWB+</text>
+      <text x="132" y="174" font-size="11" fill="var(--mod-fg)" opacity=".8">453-00084R · pad numbers</text>
+      <g font-size="12" fill="var(--mod-fg)" text-anchor="end">
+        <text x="292" y="204">5  VDD_3V3</text>
+        <text x="292" y="228">20  VDD_VIO</text>
+        <text x="292" y="264">12  WL_REG_ON</text>
+        <text x="292" y="304">26  SDIO_CMD</text>
+        <text x="292" y="328">25  SDIO_D2</text>
+        <text x="292" y="352">22  SDIO_D0</text>
+        <text x="292" y="376">23  SDIO_D1</text>
+        <text x="292" y="416">27  SDIO_D3</text>
+        <text x="292" y="440">29  SDIO_CLK</text>
+        <text x="292" y="474">19  32KHZ_IN</text>
+        <text x="292" y="514">1  GND</text>
+        <text x="292" y="538">6  GND</text>
+        <text x="292" y="562">14  GND</text>
+      </g>
+      <rect x="720" y="110" width="180" height="480" rx="6" fill="var(--pcb)"/>
+      <rect x="790" y="94" width="40" height="18" rx="3" fill="var(--muted)"/>
+      <text x="810" y="88" font-size="11" fill="var(--muted)" text-anchor="middle">USB</text>
+      <text x="800" y="500" font-size="16" font-weight="600" fill="var(--pcb-fg)" text-anchor="middle" font-family="Barlow, Arial, sans-serif">Pico 2</text>
+      <text x="800" y="518" font-size="11" fill="var(--pcb-fg)" text-anchor="middle" opacity=".8">top view</text>
+      <g font-size="12" fill="var(--pcb-fg)">
+        <text x="728" y="210">GP2 · 4</text>
+        <text x="728" y="232">GP3 · 5</text>
+        <text x="728" y="254">GP4 · 6</text>
+        <text x="728" y="276">GP5 · 7</text>
+      </g>
+      <g font-size="12" fill="var(--pcb-fg)" text-anchor="end">
+        <text x="892" y="188">38 · GND</text>
+        <text x="892" y="232">36 · 3V3(OUT)</text>
+        <text x="892" y="430">27 · GP21</text>
+      </g>
+      <g fill="var(--pcb-fg)">
+        <circle cx="720" cy="206" r="4"/><circle cx="720" cy="228" r="4"/><circle cx="720" cy="250" r="4"/><circle cx="720" cy="272" r="4"/>
+        <circle cx="900" cy="184" r="4"/><circle cx="900" cy="228" r="4"/><circle cx="900" cy="426" r="4"/>
+      </g>
+      <rect x="508" y="252" width="24" height="134" rx="3" fill="var(--strip)" stroke="var(--line)"/>
+      <text x="520" y="404" font-size="11" fill="var(--muted)" text-anchor="middle">one row</text>
+      <text x="520" y="418" font-size="11" fill="var(--muted)" text-anchor="middle">= GP3</text>
+      <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M300 200 H330 V40" stroke="var(--w-pwr)"/>
+        <path d="M300 224 H350 V40" stroke="var(--w-pwr)"/>
+        <path d="M900 228 H960 V40" stroke="var(--w-pwr)"/>
+        <path d="M300 510 H330 V620" stroke="var(--w-gnd)"/>
+        <path d="M300 534 H350 V620" stroke="var(--w-gnd)"/>
+        <path d="M300 558 H370 V620" stroke="var(--w-gnd)"/>
+        <path d="M900 184 H1000 V620" stroke="var(--w-gnd)"/>
+        <path d="M300 260 H600 V206 H720" stroke="var(--w-reg)"/>
+        <path d="M720 228 H620 V262 H520" stroke="var(--w-data)"/>
+        <path d="M300 300 H520" stroke="var(--w-data)"/>
+        <path d="M300 324 H520" stroke="var(--w-data)"/>
+        <path d="M300 348 H370 M450 348 H520" stroke="var(--w-data)"/>
+        <path d="M300 372 H370 M450 372 H520" stroke="var(--w-data)"/>
+        <path d="M300 412 H660 V250 H720" stroke="var(--w-cs)"/>
+        <path d="M300 436 H690 V272 H720" stroke="var(--w-clk)"/>
+        <path d="M300 470 H700 V604 H940 V426 H900" stroke="var(--w-lpo)"/>
+      </g>
+      <rect x="370" y="340" width="80" height="16" rx="3" fill="var(--panel)" stroke="var(--fg)" stroke-width="2"/>
+      <text x="410" y="352" font-size="11" fill="var(--fg)" text-anchor="middle">470 Ω</text>
+      <rect x="370" y="364" width="80" height="16" rx="3" fill="var(--panel)" stroke="var(--fg)" stroke-width="2"/>
+      <text x="410" y="376" font-size="11" fill="var(--fg)" text-anchor="middle">10 kΩ</text>
+      <text x="390" y="462" font-size="12" fill="var(--w-lpo)">32.768 kHz from GP21 (needed to start)</text>
+      <text x="346" y="584" font-size="12" fill="var(--muted)">+ pads 18, 24, 30 to GND if easy</text>
+      <g fill="var(--w-data)">
+        <circle cx="520" cy="262" r="4.5"/><circle cx="520" cy="300" r="4.5"/><circle cx="520" cy="324" r="4.5"/>
+        <circle cx="520" cy="348" r="4.5"/><circle cx="520" cy="372" r="4.5"/>
+      </g>
+      <g fill="var(--w-pwr)"><circle cx="330" cy="40" r="4.5"/><circle cx="350" cy="40" r="4.5"/><circle cx="960" cy="40" r="4.5"/></g>
+      <g fill="var(--w-gnd)"><circle cx="330" cy="620" r="4.5"/><circle cx="350" cy="620" r="4.5"/><circle cx="370" cy="620" r="4.5"/><circle cx="1000" cy="620" r="4.5"/></g>
+    </svg>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--w-pwr)"></i>3V3</span>
+    <span><i style="background:var(--w-gnd)"></i>GND</span>
+    <span><i style="background:var(--w-reg)"></i>radio on (GP2)</span>
+    <span><i style="background:var(--w-data)"></i>data, all on GP3</span>
+    <span><i style="background:var(--w-cs)"></i>chip select (GP4)</span>
+    <span><i style="background:var(--w-clk)"></i>clock (GP5)</span>
+    <span><i style="background:var(--w-lpo)"></i>32 kHz sleep clock (GP21)</span>
+  </div>
+</section>
+
+<section class="page">
+  <div class="cols">
+    <section>
+      <h2>Connection checklist</h2>
+      <table>
+        <thead><tr><th></th><th>LWB+ pad</th><th>Goes to</th><th>Pico pin</th></tr></thead>
+        <tbody>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-pwr)"></span>5, 20</td><td>+ rail (3V3)</td><td class="m">36</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-gnd)"></span>1, 6, 14</td><td>− rail (GND); 18, 24, 30 too if easy</td><td class="m">38</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-reg)"></span>12</td><td>GP2, direct</td><td class="m">4</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-data)"></span>26</td><td>GP3 row, direct</td><td class="m">5</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-data)"></span>25</td><td>GP3 row, direct</td><td class="m">5</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-data)"></span>22</td><td>GP3 row through 470 Ω</td><td class="m">5</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-data)"></span>23</td><td>GP3 row through 10 kΩ</td><td class="m">5</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-cs)"></span>27</td><td>GP4, direct</td><td class="m">6</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-clk)"></span>29</td><td>GP5, direct</td><td class="m">7</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m"><span class="sw" style="background:var(--w-lpo)"></span>19</td><td>GP21, direct (32.768 kHz)</td><td class="m">27</td></tr>
+          <tr><td class="tick"><span></span></td><td class="m">caps</td><td>10 µF and 100 nF across + and − rails, at the module end (both non-polarised)</td><td class="m">–</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section style="display:grid; gap:18px; align-content:start">
+      <div>
+        <h2>On the bench</h2>
+        <ol>
+          <li>The module is surface-mount: solder short 30 AWG wires to its pads. Check each pad's position against the pad drawing in Ezurio's datasheet before soldering.</li>
+          <li>Keep the module wires short, ideally under 10 cm.</li>
+          <li>Run GP3 to an empty breadboard row first, then put the two direct wires and the two resistors in that row.</li>
+          <li>Wire with USB unplugged. Check 3V3 to GND is not a short before plugging in.</li>
+          <li>Hold BOOTSEL, plug in, copy <code>lwbtest.uf2</code> (in <code>~/Downloads</code>), open the USB serial port.</li>
+        </ol>
+      </div>
+      <div class="warn">
+        <h2>Pass or fail</h2>
+        <ul>
+          <li><strong>Pass:</strong> <code>PASS: radio up, MAC …</code>, then a network list with RSSI every 5 s; the LED blinks once per scan.</li>
+          <li><strong>Fail:</strong> <code>FAIL: cyw43 init</code> and a fast-blinking LED.</li>
+        </ul>
+      </div>
+    </section>
+  </div>
+  <p class="foot">Print version of the LWB+ wiring page (claude.ai artifact LJKB9UGcKhJBzcmfo6HXXm). Source: wifi-floppy/hardware/rev-c-lwb-bringup/wiring.html</p>
+</section>
+
+</body>
+</html>

@@ -16,10 +16,14 @@ Proves the Ezurio Sterling-LWB+ 453-00084 (CYW43439, MHF4) talks to the pico-sdk
 | 25 | SDIO_D2 (mode strap, low = SPI) | GP3, direct |
 | 27 | SDIO_D3 (CS) | GP4 (pin 6) |
 | 29 | SDIO_CLK | GP5 (pin 7) |
-| 19 | 32KHZ_OSC_IN | open (this is what the test checks) |
+| 19 | 32KHZ_OSC_IN | GP21 (pin 27), 32.768 kHz from GPOUT0 |
 
 Same network as the Pico (2) W, per iosoft's PicoWi analysis. Keep the wires short;
 the SPI clock is slowed (CYW43_PIO_CLOCK_DIV_INT=8) for breadboard wiring.
+
+Pad 19 needs 32.768 kHz: datasheet v2.2 section 10 says the module "will not boot" without it (2026-12-04; the first
+plan left it open). The firmware starts GPOUT0 on GP21 from the 12 MHz crystal (divider 366 + 13824/65536) before it
+raises REG_ON. Rev E feeds pad 19 the same way from GP24 (GPOUT2), so a pass here also proves rev E's clock.
 
 ## Build and run
 
