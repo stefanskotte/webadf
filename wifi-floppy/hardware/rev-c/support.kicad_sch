@@ -5877,6 +5877,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C160389"
+			(at 317.5 124.46 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(pin "1"
 			(uuid "e09a8d77-571b-505b-901e-b3ce6f0d4d5b")
 		)

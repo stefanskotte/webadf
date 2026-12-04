@@ -2687,6 +2687,17 @@
 				)
 			)
 		)
+		(property "LCSC" "C160389"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "314579a8-0f0b-44c3-8339-f04244e545ec")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(path "/a1f0c350-2350-4b00-9000-000000000003/5206f670-4318-59b0-b1c8-c36f77bd340b")
 		(sheetname "Support")
 		(sheetfile "support.kicad_sch")
