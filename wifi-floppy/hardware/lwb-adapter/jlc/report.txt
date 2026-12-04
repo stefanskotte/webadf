@@ -1,0 +1,12 @@
+Gerbers: 14 files, 2 copper layers -> lwb-adapter-gerbers.zip
+BOM: 4 parts on 3 lines
+Left out on purpose (1): J1 (RM2 footprint): excluded from BOM, excluded from position files
+NOT PLACED, no usable LCSC number (1):
+  M1 (Sterling-LWB+, Ezurio_LWB+_453-00084): no LCSC number
+CPL: 4 placements
+
+Rotation fit against the EasyEDA footprint of each LCSC part:
+C1   C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C2   C15525     C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+C3   C1525      C0402                                        pads   2 angle error  0.0 deg  residual 0.06 mm  correction   0  centre shift 0.00 mm  (by pad number)
+X1   C454609    OSC-SMD_4P-L3.2-W2.5-BL-1                    pads   4 angle error  0.0 deg  residual 0.05 mm  correction   0  centre shift 0.00 mm  (by pad number)

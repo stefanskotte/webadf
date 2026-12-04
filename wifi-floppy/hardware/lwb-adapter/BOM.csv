@@ -1,0 +1,6 @@
+Designator,Qty,Value,Footprint,MPN,LCSC,Fit
+"C1,C3",2,100nF,C_0402_1005Metric,CL05B104KO5NNNC,C1525,JLC
+C2,1,10uF,C_0402_1005Metric,CL05A106MQ5NUNC,C15525,JLC
+J1,1,RM2 footprint,RM2_Castellated,"castellated pads, no part",,hand
+M1,1,Sterling-LWB+,Ezurio_LWB+_453-00084,453-00084R,,no LCSC
+X1,1,32.768kHz,Crystal_SMD_3225-4Pin_3.2x2.5mm,TFOM32768K4RHKCNT2T,C454609,JLC

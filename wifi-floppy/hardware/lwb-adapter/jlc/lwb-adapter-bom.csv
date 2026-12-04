@@ -1,0 +1,4 @@
+Comment,Designator,Footprint,LCSC Part #
+100nF,"C1,C3",C_0402_1005Metric,C1525
+10uF,C2,C_0402_1005Metric,C15525
+32.768kHz,X1,Crystal_SMD_3225-4Pin_3.2x2.5mm,C454609

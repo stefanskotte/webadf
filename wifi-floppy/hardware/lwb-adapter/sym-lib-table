@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "lwb-adapter-lib") (type "KiCad") (uri "${KIPRJMOD}/lwb-adapter-lib.kicad_sym") (options "") (descr "LWB+ adapter symbols"))
+)

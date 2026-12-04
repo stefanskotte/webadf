@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "lwb-adapter-lib") (type "KiCad") (uri "${KIPRJMOD}/lwb-adapter-lib.pretty") (options "") (descr "LWB+ adapter footprints"))
+)
