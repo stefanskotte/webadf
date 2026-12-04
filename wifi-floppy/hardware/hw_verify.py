@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-fab check for the wifi-floppy board: `pnpm hw:verify`, `pnpm hw:verify rev-c` for rev C, `pnpm hw:verify rev-d` for rev D.
+"""Pre-fab check for the wifi-floppy board: `pnpm hw:verify`, `pnpm hw:verify rev-c` for rev C, `pnpm hw:verify rev-d` for rev D, `pnpm hw:verify rev-e` for rev E.
 
 Runs KiCad's own ERC and DRC (kicad-cli) on the project in this directory, then checks the
 netlist against what the firmware and the recorded design decisions require. Exits non-zero
@@ -20,9 +20,10 @@ import re
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REV_D = 'rev-d' in sys.argv[1:]
+REV_E = 'rev-e' in sys.argv[1:]
+REV_D = 'rev-d' in sys.argv[1:] or REV_E        # rev E is rev D with the Sterling-LWB+ radio: every rev D check applies
 REV_C = 'rev-c' in sys.argv[1:] or REV_D        # rev D is rev C plus the ROM link: every rev C check applies
-REV = 'rev-d' if REV_D else 'rev-c'
+REV = 'rev-e' if REV_E else 'rev-d' if REV_D else 'rev-c'
 SCH = os.path.join(HERE, f'{REV}/{REV}.kicad_sch' if REV_C else 'wifi_floppy.kicad_sch')
 PCB = os.path.join(HERE, f'{REV}/{REV}.kicad_pcb' if REV_C else 'wifi_floppy.kicad_pcb')
 
@@ -141,8 +142,13 @@ if REV_C:
     def qfn(gpio):
         return DS.get(f'GPIO{gpio}') or DS[[k for k in DS if k.startswith(f'GPIO{gpio}_')][0]]
     GP = {1: 0, 2: 1, 4: 2, 5: 3, 6: 4, 7: 5, 9: 6, 10: 7, 11: 8, 12: 9, 14: 10, 15: 11, 16: 12, 17: 13, 24: 18, 25: 19, 27: 21, 29: 22}
+    if REV_E:   # rev E's radio GPIOs re-ordered for the LWB+ (README "Rev E pin map"): BUZZER GP17, ACT_LED GP20
+        GP.update({27: 17, 29: 20})
     PICO = {qfn(GP[pin]): want for pin, want in PICO.items()}
-    PICO.update({qfn(23): 'WL_ON', qfn(24): 'WL_D', qfn(25): 'WL_CS', qfn(29): 'WL_CLK', qfn(47): 'PSRAM_CS'})
+    if REV_E:
+        PICO.update({qfn(21): 'WL_CLK', qfn(22): 'WL_CS', qfn(23): 'WL_D', qfn(24): 'WL_32K', qfn(25): 'WL_ON', qfn(47): 'PSRAM_CS'})
+    else:
+        PICO.update({qfn(23): 'WL_ON', qfn(24): 'WL_D', qfn(25): 'WL_CS', qfn(29): 'WL_CLK', qfn(47): 'PSRAM_CS'})
 for pin, want in PICO.items():
     got = net_of('U1', pin)
     if (got or '').split('/')[-1] != want:
@@ -180,7 +186,7 @@ if missing:
 
 # Activity LED needs a series resistor; the buzzer FET gate needs a pull-down.
 if not any(r.startswith('R') for r, _ in on_net('ACT_LED')):
-    fail('ACT_LED (GP22) drives the LED with no series resistor')
+    fail('ACT_LED drives the LED with no series resistor')
 gate = [n for n, nodes in nets.items() if any(r.startswith('Q') and p == '1' for r, p in nodes)
         and any(r.startswith('R') for r, _ in nodes) and 'BUZZER' not in n]
 if not any(any(comps.get(r) == '10k' for r, _ in nets[g]) for g in gate):
