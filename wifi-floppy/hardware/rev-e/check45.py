@@ -58,7 +58,7 @@ def load(path):
     txt = open(path).read()
     segs, vias, arcs = [], set(), []
     for m in re.finditer(r'\(segment\s+\(start ([-\d.]+) ([-\d.]+)\)\s+\(end ([-\d.]+) ([-\d.]+)\)\s+'
-                         r'\(width ([\d.]+)\)\s+\(layer "([^"]+)"\)\s+\(net "([^"]*)"\)', txt):
+                         r'\(width ([\d.]+)\)\s+(?:\(locked yes\)\s+)?\(layer "([^"]+)"\)\s+\(net "([^"]*)"\)', txt):
         x1, y1, x2, y2, w = map(float, m.group(1, 2, 3, 4, 5))
         segs.append(dict(a=(x1, y1), b=(x2, y2), w=w, layer=m.group(6), net=m.group(7)))
     for m in re.finditer(r'\(via\s+\(at ([-\d.]+) ([-\d.]+)\)', txt):
@@ -88,6 +88,8 @@ def main():
     kink = float(args[args.index('--kink') + 1]) if '--kink' in args else 0.25
     nlist = int(args[args.index('--list') + 1]) if '--list' in args else 30
     segs, vias, arcs = load(path)
+    n = len(re.findall(r'^\s*\(segment\b', open(path).read(), re.M))
+    if n != len(segs): sys.exit(f'FAIL: {path} has {n} tracks but only {len(segs)} could be read')
     if not segs: sys.exit(f'FAIL: {path} has no tracks, so there is nothing to pass')
     flags = []
     exempt_on = '--no-exempt' not in args

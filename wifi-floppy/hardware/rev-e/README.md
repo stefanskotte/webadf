@@ -123,8 +123,9 @@ The board was measured against the pcb-routing standard (operator 2026-12-12), w
 | `verify_reg.py` | 0 differences |
 | `check45.py` | PASS: 0 compact 90s, single 90s, jogs or staircases; the regulator's own 13 flags |
 | `check_ports.py` | PASS: the 34 accepted parts, all as pinned |
-| trackgeom (`.bench/rev-e/geom.py`), whole board | 0 acute, 0 hairpins, 0 90-degree bends; the 5 off-45, 3 kinks and 2 jogs are all inside Raspberry Pi's fixed regulator pattern, as on rev D |
+| trackgeom, whole board | 0 acute, 0 hairpins, 0 90-degree bends; the 5 off-45, 3 kinks and 2 jogs are all inside Raspberry Pi's fixed regulator pattern, as on rev D |
 | `pnpm hw:verify rev-e` | passes, and now runs `check45.py` and `check_ports.py` (rev D and rev C still pass) |
+| `board-build/build.sh` | the rebuilt board is the same as this one: tracks, vias, parts and board text |
 | `fab.sh` | gerbers, JLC BOM/CPL, BOM.csv, schematic PDF and project zip made together and in sync |
 
 ## Owed before an order
@@ -138,8 +139,9 @@ The board was measured against the pcb-routing standard (operator 2026-12-12), w
 
 ## Build
 
-- **Scripts:** `.bench/rev-e/` (gitignored). `build_e.sh` rebuilds this board from rev D's, renamed as `base-e.kicad_pcb`,
-  every step in order:
+- **Scripts:** `board-build/`. `board-build/build.sh` rebuilds this board from `../rev-d/rev-d.kicad_pcb` in a temporary folder and compares
+  copper, placement and board text with the committed board. It never writes to the committed board. It needs KiCad, so CI does
+  not run it. The steps, in order:
   - `e1_module.py` (module, nets, rips, header swap)
   - `e1b_clean.py`
   - `e2_u1.py` (U1's re-ordered pads, BUZZER and ACT_LED)
@@ -149,6 +151,5 @@ The board was measured against the pcb-routing standard (operator 2026-12-12), w
   - `e6_silk.py`
   - `e7_sync.py` (pad nets from the sheets)
   - `e8_corners.py` (compact 90s and staircases; a second run changes nothing)
-  - A rebuild on 2026-12-12 gave this board's copper and placement exactly (1498 of 1498 tracks, vias and parts).
-- **Schematic edits:** `sch_lwb.py`, `sch_gpio.py` and `sch_vio.py`, applied once to rev D's copied sheets.
+- **Schematic edits:** `sch_lwb.py`, `sch_gpio.py` and `sch_vio.py`, applied once to rev D's copied sheets (not in the repo; the sheets are the source now).
 - **After any change:** run `fab.sh`.
