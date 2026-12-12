@@ -296,6 +296,12 @@ if REV_D:
         if net_of('U1', qfn(g)) != net:
             fail(f'U1 GP{g} (pin {qfn(g)}): net {net_of("U1", qfn(g))!r}, expected {net}')
 
+if REV_E:       # the pcb-routing standard (operator 2026-12-12): turns, compact 90s, staircases; pinned connector spacing
+    for script in ('check45.py', 'check_ports.py'):
+        r = subprocess.run([sys.executable, script, 'rev-e.kicad_pcb'], capture_output=True, text=True, cwd=os.path.join(HERE, REV))
+        if r.returncode:
+            fail(f'{script}:\n' + (r.stdout + r.stderr).strip())
+
 # --- report ------------------------------------------------------------------------------
 for n in notes:
     print('note:', n)

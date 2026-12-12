@@ -11,7 +11,7 @@ Rev E is rev D (`../rev-d`, ordered 2026-12-03) with two changes the operator as
 Everything not listed here is rev D's: outline, the ROM link, power, the regulator pattern, sourcing and the JLC order
 settings. See `../rev-d/README.md`.
 
-**Status (2026-12-04): fully routed, every check passes.** Not ordered. Not built.
+**Status (2026-12-12): fully routed, every check passes, and the turns meet the pcb-routing standard.** Not ordered. Not built.
 
 ## The LWB+ (M1)
 
@@ -98,7 +98,21 @@ moves two other lines as well.
   - Pins 1 and 33 of J1 are GND, as before.
 - **Silkscreen:** FROM MB / EXT DRV swapped with the headers.
 
-## Checks (2026-12-04)
+## Corners and connector spacing (2026-12-12)
+
+The board was measured against the pcb-routing standard (operator 2026-12-12), which is stricter than the rules it was routed to.
+
+- **Compact 90s: 41 found, 0 left.** A compact 90 is two 45-degree turns the same way with less than 0.5 mm between them.
+  Most were the 0.424 mm chamfer of a 0.3 mm grid.
+  - 32 were fixed by lengthening the chamfer to 0.502 mm, the tracks on both sides kept on their own lines.
+  - 9 were drawn again by hand, at U1's pins, the USB-C pins, U7 and Q9, and on the motor and buzzer lines.
+- **Staircases: 4 found, 0 left:** SWCLK, DRV_GATE, MTR_B and the buzzer.
+- **Moved to make room:** R28 0.1 mm east, the +5V via by U7 0.03 mm, and DRV_SEL_B's way out of Q9 0.4 mm down. No net changed.
+- **Connector spacing: accepted as it is (operator 2026-12-12).** The standard keeps parts 3 mm clear of a connector's courtyard.
+  34 parts are closer, and `port-clearance-exceptions.json` lists each with its gap. `check_ports.py` fails on a new one, on one
+  that comes closer and on a listed one that is gone. It covers J6, J7, J10, J11 and J12, not the headers J1-J5, J8 and J9.
+
+## Checks (2026-12-12)
 
 | Check | Result |
 |---|---|
@@ -107,9 +121,10 @@ moves two other lines as well.
 | `verify_sch.py` | 123 of 123 nets match |
 | `verify_pins.py rev-e.kicad_pcb` | 325 of 325, including the LWB+ table 13 map, the rev E GPIO map and GP24's GPOUT function from pico-sdk's io_bank0 table |
 | `verify_reg.py` | 0 differences |
-| `check45.py` | PASS; the regulator's own 10 flags |
+| `check45.py` | PASS: 0 compact 90s, single 90s, jogs or staircases; the regulator's own 13 flags |
+| `check_ports.py` | PASS: the 34 accepted parts, all as pinned |
 | trackgeom (`.bench/rev-e/geom.py`), whole board | 0 acute, 0 hairpins, 0 90-degree bends; the 5 off-45, 3 kinks and 2 jogs are all inside Raspberry Pi's fixed regulator pattern, as on rev D |
-| `pnpm hw:verify rev-e` | passes (rev D and rev C still pass) |
+| `pnpm hw:verify rev-e` | passes, and now runs `check45.py` and `check_ports.py` (rev D and rev C still pass) |
 | `fab.sh` | gerbers, JLC BOM/CPL, BOM.csv, schematic PDF and project zip made together and in sync |
 
 ## Owed before an order
@@ -133,5 +148,7 @@ moves two other lines as well.
   - `e5_headers.py`
   - `e6_silk.py`
   - `e7_sync.py` (pad nets from the sheets)
+  - `e8_corners.py` (compact 90s and staircases; a second run changes nothing)
+  - A rebuild on 2026-12-12 gave this board's copper and placement exactly (1498 of 1498 tracks, vias and parts).
 - **Schematic edits:** `sch_lwb.py`, `sch_gpio.py` and `sch_vio.py`, applied once to rev D's copied sheets.
 - **After any change:** run `fab.sh`.

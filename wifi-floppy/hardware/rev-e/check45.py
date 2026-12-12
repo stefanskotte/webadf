@@ -2,7 +2,7 @@
 """check45.py <board.kicad_pcb> [--kink MM] [--list N] [--json] [--no-exempt] [--exceptions FILE]
 
 The rev C routing rule (operator 2026-11-15): every trace runs at a multiple of 45 deg, and each bend turns
-by exactly 45 or 90 deg -- no sharp corners, and no turn built from several small kinks.
+by exactly 45 deg (a corner is two of them) -- no sharp corners, and no turn built from several small kinks.
 
 Checks, over every (segment ...) of the board (arcs are reported too: the rule allows none):
   ANGLE   a segment whose direction is not a multiple of 45 deg (tolerance ANGLE_TOL).
@@ -13,6 +13,12 @@ Checks, over every (segment ...) of the board (arcs are reported too: the rule a
           A leg is a straight run: segments joined in line at plain joints are measured together.
   ODD     a joint that turns by some angle other than 0/45/90/135/180 (follows from ANGLE, listed apart).
   ARC     an (arc ...) track.
+  NINETY  a single 90 deg turn: it must be two 45 deg turns (operator 2026-12-10: "90 deg angles are not allowed").
+  COMPACT a compact 90: two turns the same way with less than 0.5 mm of straight run between them.
+  JOG     a +45/-45 pair with less than 0.5 mm between them.
+  STAIR   a staircase: 3 or more bends in one chain whose straight runs are each under 1 mm.
+The last four are the pcb-routing standard's (2026-12-12). They follow a chain between terminals: a pad, a via of the net, or a
+point where other than two segments meet. Two tracks that meet inside a pad or a via's copper are a joint there, not a turn.
 Collinear joints (0 deg, a straight line split in two) are counted as info only.
 
 Not counted, but listed every run (--no-exempt counts them like the rest):
@@ -28,6 +34,7 @@ import json, math, os, re, sys
 from collections import defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reg_pattern as RP
+import board_sexp
 
 REG_NETS = {RP.DV, RP.AV, RP.LXN, '+3.3V', 'GND'}
 REG_TOP = [RP.abs_(p) for p in RP.CLEAR_TOP]
@@ -44,6 +51,7 @@ def regulator(s):
     return s['layer'] == 'F.Cu' and s['net'] in REG_NETS and inside(s['a'], REG_TOP) and inside(s['b'], REG_TOP)
 
 ANGLE_TOL = 0.05     # deg
+RUN_MIN, STAIR_RUN, STAIR_BENDS = 0.5, 1.0, 3
 POINT_TOL = 0.0005   # mm: endpoints closer than this are one point
 
 def load(path):
@@ -80,6 +88,7 @@ def main():
     kink = float(args[args.index('--kink') + 1]) if '--kink' in args else 0.25
     nlist = int(args[args.index('--list') + 1]) if '--list' in args else 30
     segs, vias, arcs = load(path)
+    if not segs: sys.exit(f'FAIL: {path} has no tracks, so there is nothing to pass')
     flags = []
     exempt_on = '--no-exempt' not in args
     reg = [exempt_on and regulator(s) for s in segs]
@@ -203,6 +212,49 @@ def main():
                  detail=f"{r['total']:.3f} mm between bends of {ta[0]:.0f} and {tb[0]:.0f} deg"
                         + (f" ({len(r['members'])} segments in line)" if len(r['members']) > 1 else ''))
 
+    # Chains between terminals, for the rules on the run between consecutive turns.
+    pads = [p for f in board_sexp.footprints(path) for p in f['pads']]
+    rings = defaultdict(list)                                 # a joint inside a via's own copper is a via joint
+    for m in re.finditer(r'\(via\s+\(at ([-\d.]+) ([-\d.]+)\)\s+\(size ([\d.]+)\).*?\(net "([^"]*)"\)', open(path).read(), re.S):
+        rings[m.group(4)].append(((float(m.group(1)), float(m.group(2))), float(m.group(3)) / 2))
+    def terminal(k):
+        (layer, net, pt) = k
+        if len(ends[k]) != 2 or pt in vias: return True
+        i, e = ends[k][0]
+        if any(math.dist(segs[i][e], c) <= rad + 0.01 for c, rad in rings[net]): return True
+        return any(p['net'] == net and board_sexp.in_pad(p, layer, segs[i][e]) for p in pads)
+    term = {k: terminal(k) for k in ends}
+    node = lambda i, e: (segs[i]['layer'], segs[i]['net'], key(segs[i][e]))
+    used = set()
+    for k0 in [k for k in ends if term[k]]:
+        for i, e in ends[k0]:
+            if i in used: continue
+            chain = []
+            while True:                                       # out along segment i, entered at its end e
+                used.add(i); chain.append((i, segs[i][e], segs[i][other(e)]))
+                k = node(i, other(e))
+                if term[k]: break
+                i, e = next(x for x in ends[k] if x[0] != i)
+                if i in used: break
+            turns, run = [], 0.0                              # (signed turn, straight run since the last turn, place, index)
+            for n, (i, p, q) in enumerate(chain):
+                if n:
+                    t = (direction(p, q) - direction(*chain[n - 1][1:]) + 180.0) % 360.0 - 180.0
+                    if abs(t) > ANGLE_TOL: turns.append((t, run, p, n)); run = 0.0
+                run += math.dist(p, q)
+            put = lambda kind, a, z, detail: flag([chain[m][0] for m in range(a[3] - 1, z[3] + 1)], kind=kind, net=segs[i]['net'],
+                                                  layer=segs[i]['layer'], at=a[2], detail=detail)
+            for t in turns:
+                if abs(abs(t[0]) - 90) <= ANGLE_TOL: put('NINETY', t, t, 'a single 90 deg turn')
+            for a, z in zip(turns, turns[1:]):
+                if z[1] < RUN_MIN - 1e-4:
+                    put('COMPACT' if a[0] * z[0] > 0 else 'JOG', a, z, f'{z[1]:.3f} mm between turns of {a[0]:.0f} and {z[0]:.0f} deg')
+            group = []
+            for t in turns + [None]:
+                if t and group and t[1] < STAIR_RUN - 1e-4: group.append(t); continue
+                if len(group) >= STAIR_BENDS: put('STAIR', group[0], group[-1], f'{len(group)} bends, runs ' + ', '.join(f'{g[1]:.2f}' for g in group[1:]) + ' mm')
+                group = [t]
+
     exempt = [f for f in flags if f['exempt']]
     flags = [f for f in flags if not f['exempt']]
     # Accepted exceptions, each with its reason, from a file beside the board.
@@ -227,7 +279,7 @@ def main():
         def show(f):
             print(f"  {f['kind']:5} {f['layer']:5} {f['net']:20} ({f['at'][0]:.4f}, {f['at'][1]:.4f})  {f['detail']}")
         if not flags:
-            print('PASS: every segment at a multiple of 45 deg, every bend 45 or 90 deg, no kinks'
+            print('PASS: every segment at a multiple of 45 deg, every bend 45 deg and 0.5 mm or more from the next, no staircases'
                   + (f', but for {len(accepted)} accepted and {len(exempt)} regulator flags below' if accepted or exempt else ''))
         else:
             print('FAIL: ' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())))
