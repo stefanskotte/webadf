@@ -148,6 +148,23 @@ describe('readDms', () => {
     if (!r.ok) expect(r.reason).toMatch(/out of order/);
   });
 
+  it('ignores junk after a complete disk, but not inside one', () => {
+    const disk = buildDms(wholeDisk(cylOf));
+    const junk = new Uint8Array(3072).fill(0xea);
+    const tail = new Uint8Array(disk.length + junk.length);
+    tail.set(disk); tail.set(junk, disk.length);
+    const r = readDms(tail);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.adf.length).toBe(901120);
+
+    const short = buildDms(wholeDisk(cylOf).slice(0, 79));
+    const mid = new Uint8Array(short.length + junk.length);
+    mid.set(short); mid.set(junk, short.length);
+    const m = readDms(mid);
+    expect(m.ok).toBe(false);
+    if (!m.ok) expect(m.reason).toMatch(/expected a track header/);
+  });
+
   it('refuses a disk that is not a standard DD image', () => {
     const r = readDms(buildDms(wholeDisk(cylOf).slice(0, 40)));
     expect(r.ok).toBe(false);
