@@ -593,6 +593,9 @@ function decode(src: Uint8Array): DmsResult {
   while (at + THLEN <= src.length) {
     const th = src.subarray(at, at + THLEN);
     if (th[0] !== 0x54 || th[1] !== 0x52) {
+      // Bytes after a complete disk are junk (a transfer or BBS tail); xDMS
+      // stops reading at them too. Before that point they mean damage.
+      if (total === ADF_BYTES) break;
       return { ok: false, reason: `expected a track header at byte ${at}` };
     }
     if (crc16(th, 0, THLEN - 2) !== be16(th, THLEN - 2)) {
