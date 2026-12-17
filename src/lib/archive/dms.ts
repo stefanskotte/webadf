@@ -584,7 +584,7 @@ function decode(src: Uint8Array): DmsResult {
   const b2 = new Uint8Array(TRACK_BUFFER_LEN);
 
   const out: Uint8Array[] = [];
-  const modes: string[] = [];
+  const outModes: number[] = [];
   let fileId: string | undefined;
   let total = 0;
   let expectNumber: number | null = null;
@@ -639,12 +639,15 @@ function decode(src: Uint8Array): DmsResult {
       continue;
     }
 
-    if (!modes.includes(MODE_NAMES[cmode])) modes.push(MODE_NAMES[cmode]);
-
+    // A track that repeats the one just before it replaces it. DmsChecker
+    // (header "DMS!CHK...") puts an uncompressed BBS-advert track 0 in front
+    // of the real track 0 after packing; the header's packed size counts only
+    // the real one. Later wins, so the real track is kept.
+    const repeat = expectNumber !== null && number === expectNumber - 1;
     // Non-sequential tracks would land at the wrong offset, because the
     // stream is assembled in file order (as xDMS does) rather than seeked by
     // track number. Rather than silently produce a scrambled disk, say so.
-    if (expectNumber !== null && number !== expectNumber) {
+    if (expectNumber !== null && number !== expectNumber && !repeat) {
       return { ok: false, reason: `tracks are out of order (expected ${expectNumber}, got ${number})` };
     }
     expectNumber = number + 1;
@@ -671,7 +674,12 @@ function decode(src: Uint8Array): DmsResult {
       return { ok: false, reason: `track ${number} decoded to the wrong checksum` };
     }
 
+    if (repeat) {
+      total -= out.pop()!.length;
+      outModes.pop();
+    }
     out.push(b2.slice(0, unpklen));
+    outModes.push(cmode);
     total += unpklen;
     if (!(flags & 1)) state.reset();
   }
@@ -685,6 +693,8 @@ function decode(src: Uint8Array): DmsResult {
     };
   }
 
+  const modes: string[] = [];
+  for (const m of outModes) if (!modes.includes(MODE_NAMES[m])) modes.push(MODE_NAMES[m]);
   const adf = new Uint8Array(ADF_BYTES);
   let o = 0;
   for (const t of out) { adf.set(t, o); o += t.length; }

@@ -127,6 +127,27 @@ describe('readDms', () => {
     if (!r.ok) expect(r.reason).toMatch(/out of order/);
   });
 
+  it('keeps the later copy of a repeated track (DmsChecker advert track 0)', () => {
+    // DmsChecker puts an uncompressed advert track 0 in front of the real
+    // one; refusing it as "out of order" blocked a real archive.
+    const advert = new Uint8Array(11264).fill(0xaa);
+    const r = readDms(buildDms([{ number: 0, data: advert, flags: 0 }, ...wholeDisk(cylOf)]));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.adf.length).toBe(901120);
+    expect(r.adf[0]).toBe(0);
+    expect(r.adf[11264]).toBe(1);
+    expect(r.info.tracks).toBe(80);
+  });
+
+  it('still refuses a track repeated out of place', () => {
+    const t = wholeDisk(cylOf);
+    t.splice(10, 0, { number: 3, data: cylOf(3) });
+    const r = readDms(buildDms(t));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/out of order/);
+  });
+
   it('refuses a disk that is not a standard DD image', () => {
     const r = readDms(buildDms(wholeDisk(cylOf).slice(0, 40)));
     expect(r.ok).toBe(false);
