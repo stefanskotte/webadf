@@ -5,14 +5,14 @@ import { ChevronDown } from 'lucide-react';
 /**
  * "Needs attention" (operator 2026-11-12): the board's last error and the stuck-start note in one amber strip with a
  * count, closed by default; Details (the second drive's caret style) opens the notes. One strip even for one note.
- * The notes stay in the DOM while closed (`hidden`), keeping device-error-<id> / device-last-boot-<id> and their
+ * Lost disk writes (2026-12-20) are a note too, listed first. The notes stay in the DOM while closed (`hidden`), keeping device-error-<id> / device-last-boot-<id> and their
  * text addressable.
  */
-export function AttentionStrip({ deviceId, error, lastBoot }: {
-  deviceId: string; error: string | null; lastBoot: string | null;
+export function AttentionStrip({ deviceId, error, lastBoot, writeFail = null }: {
+  deviceId: string; error: string | null; lastBoot: string | null; writeFail?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const count = (error ? 1 : 0) + (lastBoot ? 1 : 0);
+  const count = (writeFail ? 1 : 0) + (error ? 1 : 0) + (lastBoot ? 1 : 0);
   if (count === 0) return null;
   const region = `device-attention-notes-${deviceId}`;
   return (
@@ -35,6 +35,7 @@ export function AttentionStrip({ deviceId, error, lastBoot }: {
           whole page horizontal scroll at 390px. */}
       <ul id={region} hidden={!open} className={open ? 'mt-2 flex flex-col gap-1.5 border-t pt-2' : 'hidden'}
           style={{ borderColor: 'var(--line-strong)', overflowWrap: 'anywhere' }}>
+        {writeFail && <li data-testid={`device-write-fail-${deviceId}`}>{writeFail}</li>}
         {error && <li data-testid={`device-error-${deviceId}`}>{error}</li>}
         {lastBoot && <li data-testid={`device-last-boot-${deviceId}`}>{lastBoot}</li>}
       </ul>

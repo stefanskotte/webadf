@@ -1035,10 +1035,8 @@ static void __isr sniff_isr(void) {
 }
 #endif
 
-static volatile int write_track;     // set when WGATE asserts
-// The disk that was mounted when WGATE asserted. A write belongs to that disk
-// and no other; write_back_verdict() rejects it if a swap landed since.
-static volatile int32_t write_token;
+// Disk writes lost since boot (write_back.h write_fail_add): core0 stores it, core1 reports it as "writeFail".
+static volatile uint32_t g_write_fail;
 // WGATE asserted with SEL0 released: another drive being written. Not
 // captured -- capturing it would apply DF1's write to DF0.
 static volatile uint32_t writes_other_drive;
@@ -1568,7 +1566,7 @@ static void __isr gpio_isr(uint gpio, uint32_t events) {
             return;
         }
         // Every other assert ends a standing pre-arm, which no write owns: DF0's write (SEL0) then
-        // arms below exactly as it would without one (arm() would cancel it too), and another
+        // arms below exactly as it would without one (flux_capture_arm would cancel it too), and another
         // drive's write would only put its flux in the ring.
         if (writing && flux_capture_prearm_cancel()) {
             if (!gpio_get(PIN_SEL_OF(0))) g_pnet_pre_df0++; else g_pnet_pre_other++;
@@ -1596,10 +1594,10 @@ static void __isr gpio_isr(uint gpio, uint32_t events) {
         if (writing) {
             // The track under the head NOW. By the time the service loop logs
             // the decode the Amiga may have stepped, which produced a false
-            // "track says 69, head is on 70" on 2026-09-15.
-            write_track = cur_cyl[0] * 2 + cur_side;
-            write_token = psram_active_token();
-            flux_capture_arm();
+            // "track says 69, head is on 70" on 2026-09-15. And the disk mounted
+            // now: a write belongs to it and no other; write_back_verdict()
+            // rejects it if a swap landed since. Both travel with the capture.
+            flux_capture_arm(cur_cyl[0] * 2 + cur_side, psram_active_token());
         } else {
             flux_capture_disarm();
         }
@@ -3266,6 +3264,7 @@ static void core1_main(void) {
         dc_set_plays_hd(&c, WF_DRIVE_ID != 0);
         dc_set_i2c_scan(&c, &g_i2c_scan);   // what answered on i2c1 at boot ("i2c" in every status report)
         dc_set_last_boot(&c, bt_hw_json()); // the previous boot (boot_trail.h), until a report is heard
+        dc_set_write_fail(&c, &g_write_fail);   // disk writes lost since boot, each time the count moves
         // Disk at startup (2026-10-19): this boot's id on every poll and tap, so the server can act on the boot's first
         // request once -- "No disk" empties DF0 then, and never on a reconnect (same id) or an update's own reboot
         // (&ota=1). Chosen once per boot: a re-entry (re-pair) keeps it. After dc_init, which zeroes the struct.
@@ -5055,7 +5054,7 @@ static void pnet_serve_df1(int32_t tok, int *loaded) {
 
 // The loop's half of the pre-arm (pnet_loop.h): once per pass, arm the raw capture ahead of a DF1
 // batch, or let a standing one go. Interrupts off from the reading to the action, so the WGATE ISR
-// cannot claim or cancel in between -- a few register writes at most (arm()).
+// cannot claim or cancel in between -- a few register writes at most (flux_capture_arm_raw).
 static void pnet_prearm_step(void) {
     const uint32_t irq = save_and_disable_interrupts();
     const pnet_prearm_in_t in = {
@@ -5376,6 +5375,38 @@ static inline void fp_release_outputs(void) {}
 // header; normally run before main() by runtime init, which this build skips
 // (PICO_RUNTIME_SKIP_INIT_PSRAM=1 -- see CMakeLists.txt and main() below).
 extern void runtime_init_setup_psram(void);
+
+#if WF_WRITE_DIAG
+// Bench-only (CMake WF_WRITE_DIAG): a rejected write's odd intervals, then its whole bit stream, 64 bytes a line,
+// straight to USB. "wdiag:" lines; tools/write-diag decodes them. Blocks core0 ~0.1 s: a bench build only.
+__attribute__((noinline)) static void write_diag_dump(const flux_capture_result_t *cap, int track) {
+    static char line[200];
+    const flux_odd_t *odd;
+    uint32_t more;
+    const unsigned n = flux_capture_odd(&odd, &more);
+    snprintf(line, sizeof line, "wdiag: begin trk %d words %lu bytes %lu odd %u more %lu lead %lu",
+             track, (unsigned long)cap->intervals, (unsigned long)cap->mfm_bytes, n, (unsigned long)more,
+             (unsigned long)cap->lead_ns);
+    wf_log_raw(line);
+    for (unsigned i = 0; i < n; i++) {
+        snprintf(line, sizeof line, "wdiag: odd %lu: %lu %lu %lu %lu [%lu] %lu %lu %lu %lu", (unsigned long)odd[i].at,
+                 (unsigned long)odd[i].ns[0], (unsigned long)odd[i].ns[1], (unsigned long)odd[i].ns[2],
+                 (unsigned long)odd[i].ns[3], (unsigned long)odd[i].ns[4], (unsigned long)odd[i].ns[5],
+                 (unsigned long)odd[i].ns[6], (unsigned long)odd[i].ns[7], (unsigned long)odd[i].ns[8]);
+        wf_log_raw(line);
+    }
+    static const char hx[] = "0123456789abcdef";
+    for (uint32_t off = 0; off < cap->mfm_bytes; off += 64u) {
+        int p = snprintf(line, sizeof line, "wdiag: %05lx ", (unsigned long)off);
+        for (uint32_t j = off; j < off + 64u && j < cap->mfm_bytes; j++) {
+            line[p++] = hx[cap->mfm[j] >> 4]; line[p++] = hx[cap->mfm[j] & 15u];
+        }
+        line[p] = '\0';
+        wf_log_raw(line);
+    }
+    wf_log_raw("wdiag: end");
+}
+#endif
 
 int main(void) {
     // The boot trail (boot_trail.h): what the previous boot left in POWMAN SCRATCH0/1 and why the chip reset, read
@@ -6529,18 +6560,22 @@ int main(void) {
             // write: a real track is 48,000-54,000 intervals (2026-09-15).
             const uint32_t min_write_intervals = MFM_SECTOR_MFM_BYTES * 8u / 4u;
             const bool took = flux_capture_take(&cap);
-            if (took && cap.intervals < min_write_intervals) {
+            if (took && cap.overrun) {
+                // The ring lapped it before the loop read it (cap_queue.h): a write, lost. Before the
+                // pulse test, which a lapped write (few or no intervals read) would otherwise pass as
+                // "not a write" (review 2026-12-20).
+                wf_logf(WF_WARN, "write: trk %d rejected: %s (lapped before it was read, backlog %lu)",
+                        cap.track, write_back_reason(WB_REJECT_OVERFLOW, write_back_sectors(cap.token)),
+                        (unsigned long)cap.max_backlog);
+                g_write_fail = write_fail_add(g_write_fail, cap.track, WB_REJECT_OVERFLOW);
+            } else if (took && cap.intervals < min_write_intervals) {
                 wf_logf(WF_INFO, "write: WGATE pulse, %u intervals, not a write",
                         (unsigned)cap.intervals);
             } else if (took) {
-                // Snapshot: write_track/write_token are volatile and gpio_isr
-                // rewrites both the instant the Amiga asserts WGATE for the
-                // NEXT track (e.g. the other head, same cylinder). Re-reading
-                // them across this branch could decode/log one track but
-                // apply under another's number. Everything below uses only
-                // wt/wtok, never write_track/write_token directly.
-                const int     wt   = write_track;
-                const int32_t wtok = write_token;
+                // The track and disk of THIS write, taken with it: the Amiga may be
+                // writing the next track (the other head, same cylinder) already.
+                const int     wt   = cap.track;
+                const int32_t wtok = cap.token;
                 // HD writes spec §4.2: the mounted disk's sector count -- the
                 // disk WGATE wrote to (wtok), never what the data looks like.
                 const unsigned nsec = write_back_sectors(wtok);
@@ -6554,11 +6589,9 @@ int main(void) {
                 const uint64_t dec_t0 = time_us_64();
                 mfm_decode_track_n(cap.mfm, cap.mfm_bytes, decoded, &d, nsec);
                 const unsigned long dec_us = (unsigned long)(time_us_64() - dec_t0);
-#if WF_PNET_LOOP
-                // Nothing below reads cap.mfm (decoded[] is its own buffer): a DF1 batch may arm
-                // over mfm_buf again (flux_capture_idle; final review, Important 1).
+                // Nothing below reads cap.mfm (decoded[] is its own buffer): the next write, or a
+                // DF1 batch, may have it.
                 flux_capture_done();
-#endif
                 wf_logf(WF_INFO,
                         "write: trk %d %u iv %u B sec 0x%06lx/%u%s bad %u foreign %u rng %u "
                         "dec %lu us%s",
@@ -6602,6 +6635,10 @@ int main(void) {
                     if (v != WB_APPLY) {
                         wf_logf(WF_WARN, "write: trk %d rejected: %s",
                                 wt, write_back_reason(v, nsec));
+#if WF_WRITE_DIAG
+                        write_diag_dump(&cap, wt);
+#endif
+                        g_write_fail = write_fail_add(g_write_fail, wt, v);
                     } else {
                         // Final review F1: g_write_gen goes odd BEFORE the
                         // store's first byte and even only after the track is
@@ -6625,15 +6662,30 @@ int main(void) {
                                     wt, (unsigned long)us);
                         } else {
                             wf_logf(WF_ERR, "write: trk %d apply failed (PSRAM)", wt);
+                            g_write_fail = write_fail_add(g_write_fail, wt, WB_LOST_STORE);
                         }
                     }
                 }
             }
-#if WF_PNET_LOOP
             // Every other path, the short "WGATE pulse" one included: a take is never left held.
             // (A no-op when nothing was taken or the decode above already released it.)
             flux_capture_done();
-#endif
+
+            // What the queue did (cap_queue.h): a write that had to wait was saved, a refused one is lost.
+            static uint32_t waited_logged, refused_logged;
+            const flux_capture_counts_t qc = flux_capture_counts();
+            if (qc.waited != waited_logged) {
+                waited_logged = qc.waited;
+                wf_logf(WF_WARN, "write: began before the last one was decoded, kept (%lu since boot)",
+                        (unsigned long)qc.waited);
+            }
+            if (qc.refused != refused_logged) {
+                wf_logf(WF_ERR, "write: trk %d LOST, too many writes waiting (%lu since boot)",
+                        qc.refused_track, (unsigned long)qc.refused);
+                // Each one counts, however many refused since the last pass (review 2026-12-20).
+                for (; refused_logged != qc.refused; refused_logged++)
+                    g_write_fail = write_fail_add(g_write_fail, qc.refused_track, WB_LOST_QUEUE);
+            }
         }
 
 #if WF_VERIFY_TRACKS

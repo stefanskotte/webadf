@@ -41,6 +41,8 @@ build-pnet/
 build-pnet1/
 build-pnet2/
 build-offcheck/
+# The rejected-write dump bench build (WF_WRITE_DIAG, 2026-12-20).
+build-wdiag/
 # The combined board (WiFiFloppy + ROM host, WF_ROM_HOST=ON): pnpm combo:build.
 build-combo/
 build-combo-revd/

@@ -1,4 +1,5 @@
 #include "harness.h"
+#include "../src/write_back.h"
 #include "../src/wifi_ctl.h"
 #include "transport_fake.h"
 #include "../src/device_client.h"
@@ -567,6 +568,9 @@ static void test_status_body_fits_at_maximum(void) {
     dc_set_last_boot(&c, worst_boot);
     dc_set_nfc_fail(&c, "bad data:0xFF@FF");
     dc_set_up_key(&c, "ab12cd34ef56ab12cd34ef56ab12cd34");
+    static volatile uint32_t worst_fail;
+    worst_fail = (0xffffu << 16) | (159u << 8) | WB_REJECT_WRONG_TRACK;
+    dc_set_write_fail(&c, &worst_fail);
 
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
     CHECK(dc_report_status(&c, 2147483647, -200, long_err, long_ver),
@@ -599,6 +603,8 @@ static void test_status_body_fits_at_maximum(void) {
     CHECK(strstr(r, worst_boot) != NULL, "the whole lastBoot object survives a maximal body");
     CHECK(strstr(r, ",\"nfcFail\":\"bad data:0xFF@FF\"") != NULL, "and the whole nfcFail reason");
     // upKey does not fit beside every other tail at its maximum: left out, still owed, never the report (ruling P13).
+    CHECK(strstr(r, "\"writeFail\"") == NULL, "so does writeFail");
+    CHECK_EQ_INT(c._write_fail_heard, 0);
     CHECK(strstr(r, "\"upKey\"") == NULL, "upKey waits when the body is full");
     CHECK(dc_up_key_owed(&c), "and stays owed for the next report");
     {
@@ -2005,6 +2011,30 @@ static void status_carries_last_boot_until_heard(void) {
 }
 
 // A failed tag event's reason with the PN532's detail (1.18.2): the newest one rides the reports until heard.
+static void status_carries_lost_writes_until_heard(void) {
+    boot();
+    static volatile uint32_t word;
+    word = 0;
+    dc_set_write_fail(&c, &word);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 0, 0, NULL, "1.0.0"), "sent");
+    CHECK(strstr(fake_last_request(), "writeFail") == NULL, "nothing lost: no key");
+    word = write_fail_add(0, 133, WB_REJECT_PARTIAL);
+    fake_push_response("HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n");
+    dc_report_status(&c, 0, 0, NULL, "1.0.0");
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 0, 0, NULL, "1.0.0"), "sent");
+    CHECK(strstr(fake_last_request(), ",\"writeFail\":{\"n\":1,\"track\":133,\"why\":\"partial\"}") != NULL,
+          "still owed after a failed report");
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_report_status(&c, 0, 0, NULL, "1.0.0");
+    CHECK(strstr(fake_last_request(), "writeFail") == NULL, "heard: not again");
+    word = write_fail_add(word, 133, WB_REJECT_PARTIAL);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    dc_report_status(&c, 0, 0, NULL, "1.0.0");
+    CHECK(strstr(fake_last_request(), "\"writeFail\":{\"n\":2,") != NULL, "one more of the same is news");
+}
+
 static void status_carries_the_newest_nfc_failure_until_heard(void) {
     boot();
     dc_set_nfc_fail(&c, "locked:0x14@60");
@@ -4770,6 +4800,7 @@ int main(void) {
     RUN(status_includes_the_i2c_scan);
     RUN(status_carries_last_boot_until_heard);
     RUN(status_carries_the_newest_nfc_failure_until_heard);
+    RUN(status_carries_lost_writes_until_heard);
 
     // Multi-disk Next disk. Before the free below: these drive real fetches.
     RUN(next_is_lifted_before_desired_is_read);

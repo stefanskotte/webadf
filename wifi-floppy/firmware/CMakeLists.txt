@@ -75,7 +75,7 @@ set(WFMF_FIRMWARE_SOURCES
   src/wf_log.c
   src/activity_led.c src/led_activity.c src/i2c_probe.c src/i2c_scan.c src/boot_trail.c src/boot_trail_hw.c src/core1_wd.c src/ssd1306.c src/oled_cmds.c src/display.c src/display_layout.c src/display_store.c src/drive_store.c src/qb_store.c src/df1_live.c src/nfc_tag.c
   src/nfc_reader.c src/nfc_si512.c src/nfc_pn532.c src/nfc_bus_i2c.c src/nfc_handoff.c src/nfc_ui.c
-  src/flux_capture.c src/flux_bits.c
+  src/flux_capture.c src/flux_bits.c src/cap_queue.c
   src/board.c src/bus_gate.c src/bus_out.c src/orig_drive.c
   src/sha256.c
   src/fw_stage.c
@@ -340,6 +340,13 @@ if (WF_JOIN_TRACE)
   message(WARNING "WF_JOIN_TRACE is ON: a TEST build. Publish it only with --notes starting \"TEST build\".")
 endif ()
 option(WF_BUS_SNIFF "Log every change on the bus inputs, in exact order" OFF)
+# Bench-only (2026-12-20, the A1200 write drop): a rejected DF0 write logs its odd intervals with their neighbours
+# and its whole captured bit stream in hex, so it can be decoded off the board. Stalls the loop ~0.1 s per rejection.
+option(WF_WRITE_DIAG "Bench-only: dump every rejected DF0 write to the USB log" OFF)
+if (WF_WRITE_DIAG)
+  list(APPEND WFMF_COMMON_DEFS WF_WRITE_DIAG=1)
+  message(STATUS "WF_WRITE_DIAG is ON: rejected writes are dumped to the USB log.")
+endif()
 if (WF_BUS_SNIFF)
   list(APPEND WFMF_COMMON_DEFS WF_BUS_SNIFF=1 WF_LOG_SLOTS=512)
   message(STATUS "WF_BUS_SNIFF is ON: every bus input change is logged.")

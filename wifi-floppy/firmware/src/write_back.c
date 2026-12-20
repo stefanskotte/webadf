@@ -49,8 +49,32 @@ const char *write_back_reason(wb_verdict_t v, unsigned nsec) {
     case WB_REJECT_WRONG_TRACK:  return "sectors name another track";
     case WB_REJECT_DENSITY:      return hd ? "sectors numbered 22 or more"
                                            : "sectors numbered 11 or more: an HD track on a DD disk";
+    case WB_LOST_QUEUE:          return "too many writes waiting";
+    case WB_LOST_STORE:          return "the board's memory did not take it";
     }
     return "unknown";
+}
+
+const char *write_back_key(wb_verdict_t v) {
+    switch (v) {
+    case WB_APPLY:               return "none";
+    case WB_REJECT_NO_DISK:      return "no-disk";
+    case WB_REJECT_DISK_CHANGED: return "swapped";
+    case WB_REJECT_OVERFLOW:     return "overflow";
+    case WB_REJECT_PARTIAL:      return "partial";
+    case WB_REJECT_INCONSISTENT: return "headers";
+    case WB_REJECT_WRONG_TRACK:  return "wrong-track";
+    case WB_REJECT_DENSITY:      return "density";
+    case WB_LOST_QUEUE:          return "queue";
+    case WB_LOST_STORE:          return "store";
+    }
+    return "unknown";
+}
+
+uint32_t write_fail_add(uint32_t word, int track, wb_verdict_t v) {
+    uint32_t n = write_fail_count(word);
+    if (n < 0xffffu) n++;
+    return (n << 16) | (((uint32_t)track & 0xffu) << 8) | ((uint32_t)v & 0xffu);
 }
 
 bool write_back_apply(int slot, int track, const uint8_t *adf_track) {

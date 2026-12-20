@@ -491,6 +491,11 @@ export interface DeviceListItem {
   i2cAddrs: number[] | null;
   /** The previous boot as the board last reported it (fw 1.18.2 boot trail); null = never sent. */
   lastBoot: LastBoot | null;
+  /** Disk writes lost (src/lib/write-fail.ts): since the board started, the newest's track and reason, when. */
+  writeFailCount: number | null;
+  writeFailTrack: number | null;
+  writeFailWhy: string | null;
+  writeFailAt: Date | null;
   /** DF1 second drive readings; null = firmware before 1.7.6 (or never reported). */
   sel1Wired: boolean | null;
   df1Seen: boolean | null;
@@ -660,6 +665,10 @@ export async function listDevices(orgId: string, { withRomBoards = false }: { wi
       nfcReader: devices.nfcReader,
       i2cAddrs: devices.i2cAddrs,
       lastBoot: devices.lastBoot,
+      writeFailCount: devices.writeFailCount,
+      writeFailTrack: devices.writeFailTrack,
+      writeFailWhy: devices.writeFailWhy,
+      writeFailAt: devices.writeFailAt,
       sel1Wired: devices.sel1Wired,
       df1Seen: devices.df1Seen,
       secondDrive: devices.secondDrive,

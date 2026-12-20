@@ -19,11 +19,13 @@ void flux_capture_init(PIO pio, uint sm);
 /**
  * Begin or end a capture, called from the WGATE edge ISR.
  *
- * Arming clears the accumulator and starts the state machine; disarming stops
+ * Arming starts the state machine afresh; disarming stops
  * it and leaves whatever was captured for flux_capture_poll() to finish. Both
  * are cheap enough for an ISR: no decoding happens here.
  */
-void flux_capture_arm(void);
+/* `track` and `token` (the disk) travel with the write to its take. An arm never touches an earlier write that has
+ * ended and not been taken, or is being decoded: it waits its turn in the ring (cap_queue.h). */
+void flux_capture_arm(int track, int32_t token);
 void flux_capture_disarm(void);
 
 /**
@@ -75,11 +77,32 @@ typedef struct {
      * lead_ns and excluded from cells, ns_min/ns_max and glitches. */
     uint32_t lead_ns;         /* the capture's first word, as ns */
     uint32_t min_at;          /* 0-based index of ns_min among the capture's words */
+    int      track;           /* under the head when WGATE asserted */
+    int32_t  token;           /* the disk mounted then (psram_active_token) */
+    bool     overrun;         /* the ring lapped it before the loop read it; `overflowed` is set too */
 } flux_capture_result_t;
 
 /** True, once, after a capture ends: the bitstream is ready to decode.
- *  Clears the flag, so a caller that takes it owns it. */
+ *  Oldest first. out->mfm is the caller's until flux_capture_done(). */
 bool flux_capture_take(flux_capture_result_t *out);
+/** The caller of flux_capture_take() is done with out->mfm: call it once the decode is over, on
+ *  every path. Until then no other capture is read into the buffer. Harmless when nothing was taken. */
+void flux_capture_done(void);
+
+typedef struct {
+    uint32_t waited;          /* writes that began behind one not yet decoded: each was a lost track before 2026-12-20 */
+    uint32_t refused;         /* writes lost: every queue slot was taken */
+    int      refused_track;   /* the newest of those */
+} flux_capture_counts_t;
+flux_capture_counts_t flux_capture_counts(void);
+
+#if WF_WRITE_DIAG
+/* An interval outside 3000-9000 ns in the last taken write: its word number and ns[4] it, ns[0..3] the four before,
+ * ns[5..8] the four after (0 where the capture had none). Valid until the next write is read. */
+#define FLUX_ODD_MAX 16u
+typedef struct { uint32_t at; uint32_t ns[9]; } flux_odd_t;
+unsigned flux_capture_odd(const flux_odd_t **out, uint32_t *more);
+#endif
 
 #if WF_PNET_LOOP
 /*
@@ -112,9 +135,6 @@ bool flux_capture_take_raw(flux_capture_raw_t *out);
 /** Nothing armed, nothing finished waiting to be taken, and no taken DF0 capture still being
  *  decoded (flux_capture_done): an arm now destroys no capture. */
 bool flux_capture_idle(void);
-/** The caller of flux_capture_take() is done with out->mfm: call it once the decode is over, on
- *  every path. Until then flux_capture_idle() is false. Harmless when nothing was taken. */
-void flux_capture_done(void);
 
 /*
  * The PRE-ARM (pnet_loop.h, 2026-10-10): a raw capture armed ahead of a DF1 batch, from core0's

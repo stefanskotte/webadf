@@ -69,12 +69,24 @@ static void verdict_rejects_a_write_that_outlived_its_disk(void) {
 }
 
 static void every_verdict_has_a_reason(void) {
-    for (int v = WB_APPLY; v <= WB_REJECT_DENSITY; v++) {
+    for (int v = WB_APPLY; v <= WB_LOST_STORE; v++) {
+        CHECK(strcmp(write_back_key((wb_verdict_t)v), "unknown") != 0, "and a word for the server");
         CHECK(write_back_reason((wb_verdict_t)v, MFM_SECTORS)[0] != '\0', "a log line needs a reason");
         CHECK(write_back_reason((wb_verdict_t)v, MFM_HD_SECTORS)[0] != '\0', "on HD too");
     }
     CHECK(strstr(write_back_reason(WB_REJECT_PARTIAL, MFM_SECTORS), "11") != NULL, "DD names its count");
     CHECK(strstr(write_back_reason(WB_REJECT_PARTIAL, MFM_HD_SECTORS), "22") != NULL, "HD names its count");
+}
+
+static void the_failure_word_counts_and_names_the_newest(void) {
+    uint32_t x = write_fail_add(0, 133, WB_REJECT_PARTIAL);
+    CHECK_EQ_INT(write_fail_count(x), 1); CHECK_EQ_INT(write_fail_track(x), 133);
+    CHECK_EQ_INT(write_fail_verdict(x), WB_REJECT_PARTIAL);
+    x = write_fail_add(x, 0, WB_LOST_QUEUE);
+    CHECK_EQ_INT(write_fail_count(x), 2); CHECK_EQ_INT(write_fail_track(x), 0);
+    CHECK_EQ_INT(write_fail_verdict(x), WB_LOST_QUEUE);
+    x = write_fail_add(0xffffu << 16, 1, WB_LOST_STORE);
+    CHECK_EQ_INT(write_fail_count(x), 0xffff);
 }
 
 // HD writes spec §4.2: the mounted disk's count decides. An HD disk wants all
@@ -330,6 +342,7 @@ int main(void) {
     RUN(verdict_rejects_each_fault);
     RUN(verdict_rejects_a_write_that_outlived_its_disk);
     RUN(every_verdict_has_a_reason);
+    RUN(the_failure_word_counts_and_names_the_newest);
     RUN(apply_stores_dirty_and_the_new_bytes_are_served);
     RUN(capture_shaped_write_applies_and_reads_back);
     RUN(an_hd_disk_wants_all_22_sectors);

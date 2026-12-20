@@ -512,6 +512,13 @@
       "when": 1796222632531,
       "tag": "0072_floppy_power",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797796661837,
+      "tag": "0073_write_fail",
+      "breakpoints": true
     }
   ]
 }

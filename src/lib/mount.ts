@@ -1,6 +1,7 @@
 import { deviceOfferProductSql } from '@/lib/device-product-sql';
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { LastBoot } from '@/lib/last-boot';
+import type { WriteFail } from '@/lib/write-fail';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { DC_TITLE_MAX } from '@/lib/device-limits';
@@ -382,6 +383,8 @@ export async function recordStatus(
     nfcFail?: string;
     /** The board key's first 4 hex digits (fw 1.19.0), until a report carrying them is heard. */
     upKey?: string;
+    /** Disk writes lost since the board started (src/lib/write-fail.ts), sent each time the count moves. */
+    writeFail?: WriteFail;
     /** What the board's idle slot holds (multi-disk spec §3.5). */
     preload?: { sha256: string; state: 'loading' | 'ready' } | null;
     /** The build renders per-board layouts (OLED layouts, 1.7.0+). */
@@ -528,6 +531,14 @@ export async function recordStatus(
   }
   // fw 1.19.0 (spec 2026-10-18 §6): stored when sent, never cleared by a report without it (it rides until heard).
   if (s.upKey !== undefined && /^[0-9a-f]{4}$/.test(s.upKey)) patch.upKey = s.upKey;
+  // Stored when sent, never cleared by a report without it: it rides only when the count moved.
+  if (s.writeFail !== undefined) {
+    patch.writeFailCount = s.writeFail.n;
+    patch.writeFailTrack = s.writeFail.track;
+    patch.writeFailWhy = s.writeFail.why;
+    patch.writeFailAt = new Date();
+    console.warn(`[device ${deviceId}] disk writes lost: ${JSON.stringify(s.writeFail)}`);
+  }
   // Wi-Fi networks (2026-11-15, src/lib/wifi-networks.ts). NOT build-bound the playsHd way: the tail rides only when
   // it changed, so a report without it from the build that last sent it says nothing new. A report naming ANOTHER
   // build without it is a build that cannot (older, or a reverted trial): the list goes, and the section says the

@@ -11,6 +11,7 @@
 // Every dispatch branch below resolves failures towards "touch nothing"
 // rather than towards "clear the mount", specifically because of rule 1.
 #include "device_client.h"
+#include "write_back.h"
 #include "wf_log.h"
 #include "http.h"
 #include "json_scan.h"
@@ -2107,6 +2108,16 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
         if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; fail_sent = true; }
         else body[body_len] = '\0';
     }
+    // Disk writes lost since boot, likewise; before upKey, which can wait longer.
+    const uint32_t wfail = c->_write_fail ? *c->_write_fail : 0u;   // one read: core0 may move it
+    bool wfail_sent = false;
+    if (wfail && wfail != c->_write_fail_heard) {
+        int k = snprintf(body + body_len, DC_SB_CAP - (size_t)body_len,
+                         ",\"writeFail\":{\"n\":%lu,\"track\":%u,\"why\":\"%s\"}", (unsigned long)write_fail_count(wfail),
+                         write_fail_track(wfail), write_back_key(write_fail_verdict(wfail)));
+        if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; wfail_sent = true; }
+        else body[body_len] = '\0';
+    }
     // The board key's first 4 digits (1.19.0), likewise straight into the body, until heard (ruling P13).
     bool key_sent = false;
     if (c->_up_key_owed) {
@@ -2188,6 +2199,7 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
     }
     if (accepted && boot_sent) c->_last_boot_owed = false;
     if (accepted && fail_sent) c->_nfc_fail_owed = false;   // core1 only: nothing set a newer one meanwhile
+    if (accepted && wfail_sent) c->_write_fail_heard = wfail;
     if (accepted && key_sent) c->_up_key_owed = false;
     if (accepted && wifi_sent) c->_wifi_owed = false;   // core1 only: nothing owed it again meanwhile
 #if WF_ROM_HOST
@@ -2773,6 +2785,11 @@ void dc_set_up_key(device_client_t *c, const char *key_hex) {
     c->_up_key_owed = key_hex != NULL && strlen(key_hex) >= 4;
 }
 bool dc_up_key_owed(const device_client_t *c) { return c->_up_key_owed; }
+
+void dc_set_write_fail(device_client_t *c, const volatile uint32_t *word) {
+    c->_write_fail = word;
+    c->_write_fail_heard = 0;
+}
 
 void dc_set_nfc_fail(device_client_t *c, const char *reason) {
     if (!reason || !reason[0]) return;
