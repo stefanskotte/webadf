@@ -576,7 +576,8 @@ static const dc_rom_hooks_t s_hooks = {
     s_poll_body, (int)sizeof s_poll_body, s_status_body, (int)sizeof s_status_body, s_status_req, (int)sizeof s_status_req,
     hook_net_ack, hook_board, hook_status_heard,
 };
-_Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 22 + 17 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
+// + 56: the floppy part's writeFail tail (2026-12-20, device_client.h), which rides before the rom object.
+_Static_assert(ROM_HOST_STATUS_JSON_MAX + 1808 + 56 + 22 + 17 <= DC_STATUS_BODY_COMBO_BYTES, "the rom object with its diag fits");
 
 void combo_attach(device_client_t *c, const char *host, int port, const char *host_header, const char *const *token,
                const char *key_hex, uint8_t *tcp_ring) {

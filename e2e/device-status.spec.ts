@@ -341,6 +341,26 @@ test('reporting a DIFFERENT version leaves the update pending', async ({ page, r
   expect(row.desiredFirmwareVersion).toBe('9.9.9+gfeedface');
 });
 
+// Lost disk writes (2026-12-20, src/lib/write-fail.ts): stored as sent, kept by a report without one (it rides only
+// when the count moves), and a malformed one dropped -- never a 400.
+test('a lost disk write is stored, kept, and a malformed one dropped', async ({ page, request }) => {
+  await signUpFresh(page);
+  const { deviceId, token } = await pairDevice(page, request);
+  const post = (data: object) => request.post('/api/device/status', { headers: authHeader(token), data });
+
+  expect((await post({ mountedSha256: null, writeFail: { n: 2, track: 133, why: 'partial' } })).status()).toBe(204);
+  let row = await deviceRow(deviceId);
+  expect([row.writeFailCount, row.writeFailTrack, row.writeFailWhy]).toEqual([2, 133, 'partial']);
+  expect(row.writeFailAt).not.toBeNull();
+
+  expect((await post({ mountedSha256: null })).status()).toBe(204);
+  expect((await deviceRow(deviceId)).writeFailCount).toBe(2);
+
+  expect((await post({ mountedSha256: null, writeFail: { n: 3, track: 999, why: 'partial' } })).status()).toBe(204);
+  row = await deviceRow(deviceId);
+  expect([row.writeFailCount, row.writeFailTrack]).toEqual([2, 133]);
+});
+
 // The boot I2C scan (fw 1.17.0): stored as sent, dropped -- never a 400 -- when malformed, and cleared by a
 // report from a build that sends none.
 test('the boot I2C scan is stored, a malformed one dropped, and an older build clears it', async ({ page, request }) => {

@@ -154,6 +154,7 @@ export const HELP_TOPICS = {
   // Disk at startup: lib/boot-disk.ts + boot-disk-store.ts (cleared at a new boot's first request; not on the same
   // boot id or an &ota=1 boot), boot-disk-setting.tsx, firmware fw_trial.h (the update-reboot mark), BOOT_DISK_FW.
   // Stuck-start line: lib/last-boot.ts describeLastBoot, attention-strip.tsx; firmware boot_trail.h (fw 1.18.2).
+  // Lost writes: lib/write-fail.ts describeWriteFail (a week), attention-strip.tsx; firmware write_back.h write_fail_add.
   // The card (2026-11-12): get-started.tsx + devices-look needsGetStarted, signalCell (Good/Fair/Weak), device-card.tsx
   // (Update to <version>, Select for update only with 2+ updatable boards: device-list.tsx), board-settings.tsx (This board).
   boards: {
@@ -186,8 +187,8 @@ export const HELP_TOPICS = {
           Wi-Fi drop keeps the disk. Needs firmware 1.18.1.
         </p>
         <p>
-          <strong>Needs attention.</strong> The last error and a stuck start (e.g.{' '}
-          <em>Previous start stopped at: I2C scan</em>, firmware 1.18.2) share one amber strip: press <em>Details</em>.
+          <strong>Needs attention.</strong> The last error, a stuck start (<em>Previous start stopped at</em>,
+          firmware 1.18.2) and a lost write share a strip (<em>Details</em>).
         </p>
         <p>
           <strong>Deleting a board.</strong> <em>Delete device…</em> in <em>Board settings</em> removes it; your disks stay.

@@ -9,6 +9,7 @@ import type { DeviceListItem } from '@/lib/queries';
 import type { NextInfo } from '@/lib/next-disk';
 import { preloadText } from '@/lib/drive-chips';
 import { describeLastBoot } from '@/lib/last-boot';
+import { describeWriteFail } from '@/lib/write-fail';
 import { SecondDriveSetting } from './second-drive-setting';
 import { BoardSettings } from './board-settings';
 import { HelpTip } from '@/components/help/help-tip';
@@ -66,6 +67,9 @@ export function DeviceCard(
   const online = isOnline(device.lastSeenAt, now);
   // The boot trail (fw 1.18.2): only when the previous boot stopped where it should not have; null otherwise.
   const lastBoot = describeLastBoot(device.lastBoot);
+  // Disk writes the board lost (2026-12-20): the Amiga is never told, so this note is the only place it shows.
+  const writeFail = describeWriteFail({ count: device.writeFailCount, track: device.writeFailTrack,
+    why: device.writeFailWhy, at: device.writeFailAt }, now);
 
   // An update in flight REPLACES the firmware line: there is no value in
   // telling someone watching a download that they are two releases behind.
@@ -245,7 +249,7 @@ export function DeviceCard(
       {romOnly && (
         <>
           <RomBoardCard device={device} now={now} floppies={floppies} />
-          <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />
+          <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} />
         </>
       )}
 
@@ -277,7 +281,7 @@ export function DeviceCard(
         <QuickBootRow device={device} />
       </div>
 
-      <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} />
+      <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} />
 
       {/* A standalone Transfer box only when the board does not report Network: otherwise it sits in the DF1 box's
           Network panel (spec §2, §7). */}

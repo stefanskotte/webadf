@@ -204,6 +204,21 @@ test('a board with nothing to report has no Needs attention strip; an error and 
   await expect(page.getByTestId(`device-last-boot-${both}`)).toHaveText('Previous start stopped at: I2C scan (reset: watchdog)');
 });
 
+test('a lost disk write is a note in the strip, with its track and reason', async ({ page, request }) => {
+  await signUpFresh(page);
+  const { deviceId, token } = await pairDevice(page, request, 'Lost Write');
+  expect((await request.post('/api/device/status', {
+    headers: authHeader(token), data: { mountedSha256: null, writeFail: { n: 1, track: 133, why: 'partial' } },
+  })).status()).toBe(204);
+
+  await page.goto('/devices');
+  await expect(page.getByTestId(`device-attention-count-${deviceId}`)).toHaveText('1 note');
+  await hydrated(page, `device-attention-toggle-${deviceId}`);
+  await page.getByTestId(`device-attention-toggle-${deviceId}`).click();
+  await expect(page.getByTestId(`device-write-fail-${deviceId}`)).toHaveText(
+    /^A disk write was lost .* track 133 \(cylinder 66, side 1\): not every sector could be read back\./);
+});
+
 test('clicking eject nulls the desired disk and bumps the version', async ({ page, request }) => {
   const { orgId } = await signUpFresh(page);
   const { deviceId } = await pairDevice(page, request);

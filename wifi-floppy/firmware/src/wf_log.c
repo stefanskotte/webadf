@@ -217,6 +217,14 @@ int wf_log_drain(int max_records) {
     return emitted;
 }
 
+#if WF_WRITE_DIAG
+void wf_log_raw(const char *line) {
+    if (!wf_sink_ready()) return;
+    while (wf_log_drain(64) > 0) {}
+    wf_sink(line);
+}
+#endif
+
 void wf_log_init(void) {
     r_head = r_tail = r_dropped = 0;
 #ifndef WFMF_HOST_TEST

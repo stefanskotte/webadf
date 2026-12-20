@@ -22,6 +22,8 @@ typedef enum {
     WB_REJECT_INCONSISTENT,     // sector headers disagree about the track
     WB_REJECT_WRONG_TRACK,      // a valid track, for a cylinder the head is not on
     WB_REJECT_DENSITY,          // good sectors numbered past the disk's count: the other density's track
+    WB_LOST_QUEUE,              // never decoded: every capture slot was taken (cap_queue.h)
+    WB_LOST_STORE,              // verified, but the board's memory did not take it
 } wb_verdict_t;
 
 // `head_track` is the track (cyl*2+side) sampled when WGATE asserted;
@@ -40,6 +42,19 @@ uint32_t write_back_mask(unsigned nsec);
 
 // Short, log-line sized. `nsec` names the count (spec §4.2).
 const char *write_back_reason(wb_verdict_t v, unsigned nsec);
+
+/** The same as one short word, for the status report's "writeFail" (src/lib/write-fail.ts knows each). */
+const char *write_back_key(wb_verdict_t v);
+
+/*
+ * Disk writes the board lost, for the status report. The Amiga is never told: a floppy drive cannot say a write
+ * failed. One word, so core0 stores it and core1 reads it whole: failures since boot (16 bits, stays at the top),
+ * the newest one's track (8) and verdict (8). 0: none.
+ */
+uint32_t write_fail_add(uint32_t word, int track, wb_verdict_t v);
+static inline uint32_t write_fail_count(uint32_t word) { return word >> 16; }
+static inline unsigned write_fail_track(uint32_t word) { return (word >> 8) & 0xffu; }
+static inline wb_verdict_t write_fail_verdict(uint32_t word) { return (wb_verdict_t)(word & 0xffu); }
 
 // Store a verified track in `slot` as DIRTY. DD (an MFM slot): encode
 // `adf_track` (MFM_TRACK_DATA_BYTES) as a standard track. HD (an ADF_HD slot,

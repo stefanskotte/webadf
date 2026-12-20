@@ -215,6 +215,8 @@ typedef bool (*dc_hold_fn)(void *ctx);
 // (+16 B of .bss), so every tail still fits at its maximum and upKey still waits. The request: ~1854 <= 2048.
 // Rev C's original drive (2026-11-19) adds ,"origDrive":{"mode":"auto","version":4294967295,"present":false,"active":false}
 // -- 81 bytes: the body goes to 1808 (+80 B of .bss; measured 1800 at maximum, upKey still waits). Request ~1935 <= 2048.
+// writeFail (2026-12-20), ,"writeFail":{"n":65535,"track":159,"why":"wrong-track"} at most -- 56 bytes -- rides the
+// same way: until heard, waiting when the body is full. The budget is not raised.
 // test_status_body_fits_at_maximum prints the measured sizes.
 #define DC_STATUS_BODY_BYTES  1808
 #define DC_STATUS_REQ_BYTES   2048
@@ -520,6 +522,9 @@ typedef struct {
     bool     _last_boot_owed;
     char     _nfc_fail[24];
     bool     _nfc_fail_owed;
+    // dc_set_write_fail: main.c's word (write_back.h), and its value in the last report heard.
+    const volatile uint32_t *_write_fail;
+    uint32_t _write_fail_heard;
     // dc_set_up_key (fw 1.19.0): the board key, whose first 4 digits go out as "upKey" until a report is heard.
     const char *_up_key;
     bool     _up_key_owed;
@@ -926,6 +931,9 @@ bool dc_last_boot_owed(const device_client_t *c);
 // The newest failed tag event's reason (nfc_ui_why: "locked:0x14@A2"), sent as "nfcFail" until a report is heard.
 // A newer one replaces an unsent older one. Copied (at most 23 characters).
 void dc_set_nfc_fail(device_client_t *c, const char *reason);
+// Disk writes lost since boot (write_back.h write_fail_add; 0 = none), sent as "writeFail":{"n":2,"track":133,
+// "why":"partial"} in status reports until one carrying the current value is heard. A pointer: core0 keeps writing it.
+void dc_set_write_fail(device_client_t *c, const volatile uint32_t *word);
 // The board key (32 hex digits, key_store.c), whose first 4 digits are sent as "upKey" until a status report carrying
 // them is heard, so the web app can show them beside Receive's "Trusted board AB12" (spec 2026-10-18 §6). A pointer:
 // the string must outlive the client. NULL sends nothing.

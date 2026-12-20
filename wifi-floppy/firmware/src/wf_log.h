@@ -79,6 +79,10 @@ void wf_trace(wf_ev_t ev, uint32_t a, uint32_t b);
 // including the "records dropped" line if one was due. Call from core0.
 // Returns 0 without consuming anything while no terminal is attached.
 int wf_log_drain(int max_records);
+#if WF_WRITE_DIAG
+/** Bench-only (WF_WRITE_DIAG): drains the ring, then writes `line` straight to USB, blocking. core0's loop only. */
+void wf_log_raw(const char *line);
+#endif
 
 // Records lost to a full ring since the last drain reported them.
 uint32_t wf_log_dropped(void);

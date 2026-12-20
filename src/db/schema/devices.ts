@@ -138,6 +138,12 @@ export const devices = pgTable('devices', {
   // The newest failed tag event's reason, with a PN532's status and command (fw 1.18.2): "locked:0x14@A2".
   nfcLastFail: text('nfc_last_fail'),
   nfcLastFailAt: timestamp('nfc_last_fail_at', { withTimezone: true }),
+  // Disk writes the board lost (2026-12-20, migration 0073, src/lib/write-fail.ts): how many since it last started,
+  // the newest one's track and reason, and when it was reported. NULL = none reported.
+  writeFailCount: integer('write_fail_count'),
+  writeFailTrack: integer('write_fail_track'),
+  writeFailWhy: text('write_fail_why'),
+  writeFailAt: timestamp('write_fail_at', { withTimezone: true }),
   // The write request (spec §5.3): a cursor the board echoes as ?nfcAck=,
   // never a flag -- a cancel and a retry are both just the next seq.
   nfcWriteSeq: integer('nfc_write_seq').notNull().default(0),

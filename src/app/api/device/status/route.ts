@@ -6,6 +6,7 @@ import { updateStateSchema, updateProtocolSchema } from '@/lib/firmware-update-s
 import { i2cAddrsSchema } from '@/lib/i2c-scan';
 import { lastBootSchema } from '@/lib/last-boot';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
+import { writeFailSchema } from '@/lib/write-fail';
 import { romStateSchema } from '@/lib/rom/state';
 import { recordRomState } from '@/lib/rom/board';
 import { sendMenuAfterAdd } from '@/lib/rom/menu';
@@ -67,7 +68,9 @@ const statusBody = z.object({
   // ("locked:0x14@A2", at most 23 characters on the board). Telemetry: dropped whole when malformed.
   lastBoot: lastBootSchema.optional().catch(undefined),
   nfcFail: z.string().max(32).regex(NFC_FAIL_RE).optional().catch(undefined),
-  upKey: z.string().regex(/^[0-9a-f]{4}$/).optional().catch(undefined),   // fw 1.19.0: the board key's first 4 digits
+  upKey: z.string().regex(/^[0-9a-f]{4}$/).optional().catch(undefined),
+  // Disk writes the board lost since it started (2026-12-20, src/lib/write-fail.ts). Dropped whole when malformed.
+  writeFail: writeFailSchema.optional().catch(undefined),   // fw 1.19.0: the board key's first 4 digits
   // Multi-disk spec §3.5: what the idle slot holds. Telemetry -- dropped, never rejected.
   preload: z.object({ sha256: z.string().regex(SHA256_RE), state: z.enum(['loading', 'ready']) })
     .nullable().optional().catch(undefined),
@@ -203,6 +206,7 @@ export async function POST(request: Request) {
     lastBoot: parsed.data.lastBoot,
     nfcFail: parsed.data.nfcFail,
     upKey: parsed.data.upKey,
+    writeFail: parsed.data.writeFail,
     preload: parsed.data.preload,
     displayLayouts: parsed.data.displayLayouts,
     displayVersion: parsed.data.displayVersion,
