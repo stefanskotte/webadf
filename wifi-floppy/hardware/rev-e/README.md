@@ -164,6 +164,32 @@ The board was measured against the pcb-routing standard (operator 2026-12-12), w
 - **The firmware's rev E board entry:** the pin map above, the 32 kHz clock before REG_ON, BUZZER and ACT_LED moved.
 - **A person has not read the sheets or the board.** Show LIV2 / Shanshe.
 
+## JLC order settings (2026-12-21)
+
+Fixed by the board files:
+
+| Setting | Choose | Why |
+|---|---|---|
+| Base material | FR-4 | |
+| Layers | 4 | F.Cu, In1.Cu, In2.Cu, B.Cu |
+| Size | 88.3 x 56.0 mm | the Edge.Cuts outline |
+| Thickness | 1.6 mm | the board file's setting |
+| Min via hole / diameter | 0.3 mm / 0.4-0.45 mm, JLC's standard option | every hole is 0.3 mm or more, so no small-via surcharge (as rev D) |
+| Min track / spacing | the standard option | rule 0.09 mm, smallest track used 0.15 mm |
+| Castellated holes | no | M1's 12 holes are ordinary plated holes |
+| PCB file | `jlc/rev-e-gerbers.zip` | |
+| Assembly | top side; `jlc/rev-e-bom.csv` + `jlc/rev-e-cpl.csv` | 120 placements on 46 lines; M1 and U4 are not in them (no LCSC number), see above |
+
+Not fixed by the files; recommended:
+
+- **Surface finish: ENIG.** Flat pads; HASL leaves domed pads, and M1 must sit flat.
+- **Copper weight:** JLC's 4-layer default (1 oz outer, 0.5 oz inner).
+- **Stackup:** JLC's default; no line on the board needs controlled impedance.
+- **Via covering:** tented (the default). M1's 12 holes are pads with open mask, so they stay open.
+- **Colour and the order-number position:** the operator's choice.
+
+Before paying, check JLC's placement preview: the diodes and LEDs (polarity), L1, SW1, U5, J6 and J12.
+
 ## Build
 
 - **Scripts:** `board-build/`. `board-build/build.sh` rebuilds this board from `../rev-d/rev-d.kicad_pcb` in a temporary folder and compares
