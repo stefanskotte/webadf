@@ -32,4 +32,14 @@ def free(b):
     i = b - 2
     return (struct.unpack('>I', bm[4 + 4 * (i // 32):8 + 4 * (i // 32)])[0] >> (i % 32)) & 1 == 1
 check(not any(free(b) for b in range(75 * 22, 80 * 22)), 'cylinders 75-79 (blocks 1650-1759) all allocated')
+# Not bootable: Kickstart runs a floppy's boot block only when its checksum is valid, and this disk has no boot code
+# (all zeros), so a valid checksum makes an Amiga with DF0 empty boot DF1 into a Line-F guru (2026-12-21).
+boot = disk[:1024]
+s = 0
+for i in range(0, 1024, 4):
+    if i == 4: continue
+    s += struct.unpack('>I', boot[i:i + 4])[0]
+    if s > 0xffffffff: s = (s & 0xffffffff) + 1
+check(boot[:3] == b'DOS', 'boot block has the DOS signature (the disk mounts)')
+check((~s) & 0xffffffff != struct.unpack('>I', boot[4:8])[0], 'boot checksum NOT valid (Kickstart never boots this disk)')
 sys.exit(fail)

@@ -49,6 +49,11 @@ cp "$here/Install" "$here/ReadMe" "$here/eth0" "$rn/install/romnet0" "$tmp/"
 ( cd "$tmp" && xdf disk.adf delete PaulaNET.device + write PaulaNET.device + write Install + write Install.info + write ReadMe + write ReadMe.info \
                 + write Transfer + write Transfer.info + protect Install srwed + protect Transfer rwed \
                 + write romnet.device + write eth0 + write romnet0 + write NetProbe + protect NetProbe rwed )
+# Not bootable (2026-12-21): Rob's image carries DOS\1 with a VALID boot checksum and all-zero boot code. With DF0
+# empty, Kickstart boots DF1, runs the zeros and gurus 8000000B (Line-F) -- an A1200 with no disk in DF0, traced on
+# the bus. A zero checksum is what a formatted, non-bootable data disk has (xdftool format writes it too); the disk
+# still mounts. check.py fails if the checksum is ever valid again.
+python3 -I -c 'import sys; f=open(sys.argv[1],"r+b"); f.seek(4); f.write(bytes(4)); f.close()' "$tmp/disk.adf"
 xdftool "$tmp/disk.adf" list > "$tmp/list.txt"
 python3 -I "$here/check.py" "$tmp/disk.adf" "$tmp/list.txt"
 xdftool "$tmp/disk.adf" read PaulaNET.device "$tmp/driver"
