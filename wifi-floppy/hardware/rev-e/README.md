@@ -57,7 +57,8 @@ settings. See `../rev-d/README.md`.
 
 The datasheet footprint puts every pad under the module: the edge pads stop 0.37 mm inside its outline and six GND pads
 sit in the middle, so no soldering iron reaches them. The operator has modules to fit by hand, so the footprint was
-changed by `board-build/fp_handsolder.py` (a second run changes nothing):
+changed by `board-build/fp_handsolder.py` (a second run changes nothing). [`lwb-handsolder.png`](lwb-handsolder.png)
+shows the front before and after, and the back after.
 
 - **Long pads, soldered from the edge:** the connected pads with room run further out, so an iron reaches them.
   - North row (1, 5, 6, 12, 14) and west side (19, 20, 21, 24, 25, 26, 27): 0.9 mm longer, 0.53 mm past the module.
