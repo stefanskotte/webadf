@@ -53,6 +53,32 @@ settings. See `../rev-d/README.md`.
   - REG_ON reaches pad 21 by a back-layer jumper under the module.
 - **Vias under the module:** only GND, +3.3V (pad 20) and the REG_ON jumper. No data line.
 
+## Hand soldering the LWB+ (operator 2026-12-21)
+
+The datasheet footprint puts every pad under the module: the edge pads stop 0.37 mm inside its outline and six GND pads
+sit in the middle, so no soldering iron reaches them. The operator has modules to fit by hand, so the footprint was
+changed by `board-build/fp_handsolder.py` (a second run changes nothing):
+
+- **Long pads, soldered from the edge:** the connected pads with room run further out, so an iron reaches them.
+  - North row (1, 5, 6, 12, 14) and west side (19, 20, 21, 24, 25, 26, 27): 0.9 mm longer, 0.53 mm past the module.
+  - South row (29, 30, 41): 0.67 mm longer, 0.30 mm past the module; the board edge (0.2 mm copper clearance) stops them.
+- **Plated 0.4 mm holes, soldered from the back:** the six centre GND pads (42-47), and the connected edge pads with no room:
+  - 9 and 11 (VBUS_SENSE, LED_WL): R34 and R32 sit at the module edge, on the same nets;
+  - 22 and 23 (WL_DO, WL_IRQ): R30 and R31 sit at the module edge, and WL_D runs through their other ends, so they cannot move.
+    Lengthening these pads into the resistors' pads would leave each 0402 on lopsided pads, which tombstones in reflow;
+  - 18 and 28 (GND): the 32 kHz clock track and the CS/CLK tracks run at the module edge.
+- **Unconnected (NC) pads keep the datasheet's 0.76 mm.** They need no joint.
+- **Courtyard:** the datasheet footprint's own rectangle, plus 0.1 mm round each long pad. A plain rectangle round the long
+  pads overlapped R30-R34, U5 and FID3.
+- **Silkscreen:** corner marks at the keep-out end and the far corners, clear of the long pads; the pad-1 mark moved out past them.
+- **The copper follows:** the build steps route the GND stubs from the pads' centres, so four of them start at the long
+  pads' new centres, and e8_corners chamfers one WL_32K corner differently. `build.sh` still rebuilds this board exactly.
+- **On the bench:** tin the long pads' tips, place the module, then heat each tip and feed solder so it runs under. Solder the
+  twelve holes from the back last, iron on the hole and solder fed in until it shows. GND pads join the pour and need more heat.
+  If JLC fits the board's other parts, its stencil still prints paste on M1's pads; flatten those bumps (wick) before the
+  module goes on, or it will not sit flat.
+- **For a JLC-fitted module** these pads still work in reflow; the holes then hold solder from the front.
+
 ## Rev E pin map (the firmware's rev E board entry must use this)
 
 The LWB+'s pads run the opposite way round from the RM2's, so with rev D's pins every radio line would have crossed the
@@ -151,5 +177,8 @@ The board was measured against the pcb-routing standard (operator 2026-12-12), w
   - `e6_silk.py`
   - `e7_sync.py` (pad nets from the sheets)
   - `e8_corners.py` (compact 90s and staircases; a second run changes nothing)
+- **Footprint:** `fp_handsolder.py` rewrites `rev-e-lib.pretty/Ezurio_LWB+_453-00084.kicad_mod` for hand soldering
+  (run from `rev-e/` with KiCad's Python). Then rebuild with `build.sh --keep`, and carry only M1 and the changed tracks into
+  the committed board, so its UUIDs stay (a rebuild gives every track a new one).
 - **Schematic edits:** `sch_lwb.py`, `sch_gpio.py` and `sch_vio.py`, applied once to rev D's copied sheets (not in the repo; the sheets are the source now).
 - **After any change:** run `fab.sh`.
