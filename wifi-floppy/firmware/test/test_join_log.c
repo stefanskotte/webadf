@@ -44,7 +44,19 @@ static void more_networks_than_the_table(void) {
     CHECK(join_log_json(&l, b, sizeof b) > 0 && strstr(b, "{\"n\":5,") == b, "the count still has all five");
 }
 
+// Reported late: online for three hours in between, which the time to get online leaves out.
+static void time_online_does_not_count(void) {
+    join_log_t l; join_log_clear(&l);
+    char b[512];
+    join_log_failed(&l, "a", NET_JOIN_TIMEOUT, NET_STAGE_AIR, 10000);
+    join_log_joined(&l, 30000);
+    join_log_failed(&l, "a", NET_JOIN_TIMEOUT, NET_STAGE_AIR, 10800000);
+    join_log_joined(&l, 10815000);
+    CHECK(join_log_json(&l, b, sizeof b) > 0 && strstr(b, "{\"n\":2,\"s\":35,") == b, b);
+}
+
 int main(void) {
+    RUN(time_online_does_not_count);
     RUN(nothing_to_say);
     RUN(a_refused_start);
     RUN(more_networks_than_the_table);

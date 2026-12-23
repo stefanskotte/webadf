@@ -106,7 +106,7 @@ describe('POST /api/admin/firmware/[id]/promote', () => {
   });
 
   it('409 with the reason for a bench-marker image, even with "TEST build" removed from the notes', async () => {
-    for (const marker of ['wf-df1-default-on', 'wf-pnet-loop-test', 'wf-a2b-discard-test', 'fwdbg']) {
+    for (const marker of ['wf-df1-default-on', 'wf-pnet-loop-test', 'wf-a2b-discard-test', 'wf-setup-test', 'fwdbg']) {
       const id = await seed({ notes: 'TEST build: bench', bytes: Buffer.from(`image ... ${marker} ...`) });
       const res = await promote(id, { notes: 'Looks like a release.' });
       expect(res.status, marker).toBe(409);

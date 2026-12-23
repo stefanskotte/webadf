@@ -31,6 +31,10 @@ export function refuseImageMarkers(bytes: Buffer, notes: string | null = null): 
   if (bytes.includes(Buffer.from('wf-a2b-discard-test', 'ascii')) && !(notes ?? '').startsWith('TEST build')) {
     return 'image is the A2B discard measurement build (WF_A2B_DISCARD); publish it only as a bench build, with --notes starting "TEST build"';
   }
+  // The setup-page bench build (WF_SETUP_TEST, 2026-12-23): spoils the first joins of every start. Bench only.
+  if (bytes.includes(Buffer.from('wf-setup-test', 'ascii')) && !(notes ?? '').startsWith('TEST build')) {
+    return 'image is the setup-page bench build (WF_SETUP_TEST); publish it only as a bench build, with --notes starting "TEST build"';
+  }
   return null;
 }
 

@@ -26,6 +26,8 @@ void join_log_failed(join_log_t *l, const char *ssid, net_join_t why, net_join_s
     if (why == NET_JOIN_OK) return;
     // Failures after a join that was never reported (the fallback, a server that did not answer): the same list goes on.
     if (l->n == 0) l->first_ms = now_ms;
+    // The time online in between is not time spent getting online.
+    else if (l->online) l->first_ms = now_ms - (l->online_ms - l->first_ms);
     l->online = false;
     if (l->n < UINT16_MAX) l->n++;
     join_log_net_t *e = NULL;

@@ -55,6 +55,12 @@ describe('refuseReleaseImage', () => {
     expect(refuseReleaseImage(realInfo, 533624, a2b, 'a release')).toMatch(/discard/);
     expect(refuseReleaseImage(realInfo, 533624, a2b, 'TEST build -- A2B measurement')).toBeNull();
   });
+  it('refuses the setup-page bench build unless the notes say TEST build', () => {
+    const setup = Buffer.from('xx (wf-setup-test) xx');
+    expect(refuseReleaseImage(realInfo, 533624, setup)).toMatch(/WF_SETUP_TEST/);
+    expect(refuseReleaseImage(realInfo, 533624, setup, 'a release')).toMatch(/WF_SETUP_TEST/);
+    expect(refuseReleaseImage(realInfo, 533624, setup, 'TEST build -- bench')).toBeNull();
+  });
   it('accepts TEST notes on an image with no marker (a TEST build of a release configuration, plan 2026-10-12)', () => {
     const plain = Buffer.from('xx an ordinary 1.11.0 image xx');
     expect(refuseReleaseImage(realInfo, 533624, plain, 'TEST build: PaulaNET Phase 3 bench')).toBeNull();

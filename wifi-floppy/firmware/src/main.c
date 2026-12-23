@@ -1975,7 +1975,7 @@ static net_join_t join_saved(const wifi_net_t *net) {
     static int spoiled;
     if (!fw_rom_trial_boot() && spoiled < WF_SETUP_TEST) {
         spoiled++;
-        wf_logf(WF_WARN, "SETUP TEST: spoiled attempt %d of %d", spoiled, WF_SETUP_TEST);
+        wf_logf(WF_WARN, "SETUP TEST (wf-setup-test): spoiled attempt %d of %d"   /* the marker: firmware-manifest.ts */, spoiled, WF_SETUP_TEST);
         return net_radio_sta_connect("no-such-network-77", net->pass, 15000);
     }
 #endif
@@ -2005,9 +2005,14 @@ static portal_run_result_t __attribute__((noinline)) portal_run_joining(setup_fo
         const net_join_t jr = join_saved(net);
         net_radio_set_join_abort(NULL);
         if (jr == NET_JOIN_OK) {
-            // A Save that landed in the join's last moment wins: the person is there. The station is dropped by the
-            // Save's own join.
-            if (portal_event_pending()) continue;
+            // Somebody arrived in the join's last moment: the page is theirs (a Save, a Remove still waiting for its
+            // page to go out). Off the network again, cleanly, or the station would stay on unnoticed.
+            if (portal_attended()) {
+                net_radio_sta_leave(300);
+                wf_logf(WF_INFO, "portal: joined %s, but somebody is here -- left it again", net->ssid);
+                prov_retry_failed(&retry, started, clock_ms(), /*gave_way=*/true);
+                continue;
+            }
             wf_logf(WF_INFO, "portal: joined %s from the setup page", net->ssid);
             prov_on_page_joined(&prov, idx);
             return PORTAL_RUN_NONE;
