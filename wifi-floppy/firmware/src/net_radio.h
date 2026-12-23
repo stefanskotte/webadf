@@ -30,6 +30,14 @@ typedef enum {
     NET_JOIN_ERROR,       // the driver would not start the join at all
 } net_join_t;
 
+// How far a failed attempt got (join_log.h): what the driver's own join bits showed at any moment of it.
+typedef enum {
+    NET_STAGE_AIR = 0,    // no answer from the network at all
+    NET_STAGE_AUTH,       // it answered, and did not let the board in
+    NET_STAGE_KEYS,       // it let the board in; the key exchange never finished
+    NET_STAGE_ADDRESS,    // on the network; no address came
+} net_join_stage_t;
+
 // Associate with a WPA2-PSK network, waiting up to timeout_ms. Core1 only.
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms);
 // An attempt that ends with the link up and no address yet waits NET_JOIN_DHCP_GRACE_MS more (net_join.h, `grace`).
@@ -39,6 +47,8 @@ net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t ti
 void net_radio_set_join_abort(bool (*fn)(void));
 // The last net_radio_sta_connect: how long it took, and how far into it the link first came up (-1: never).
 void net_radio_last_join(uint32_t *took_ms, int32_t *link_up_ms);
+// The last net_radio_sta_connect: the furthest it got.
+net_join_stage_t net_radio_last_join_stage(void);
 /** Start / stop the WPA2-PSK access point the setup portal serves on. */
 void net_radio_ap_start(const char *ssid, const char *pass);
 void net_radio_ap_stop(void);

@@ -38,6 +38,7 @@
 #include "serial_cmd.h"        //   and the "wf server" console that changes it
 #include "portal_net.h"
 #include "wifi_ctl.h"          // Wi-Fi networks from the web app (2026-11-15)
+#include "join_log.h"          // the joins that failed, for the server (2026-12-23)
 #include "wifi_fallback.h"     // moving to another saved network while running (2026-11-16)
 #include "lwip/netif.h"   // default_route_str(): netif_default, see portal_stop()
 #include <stdio.h>
@@ -1953,6 +1954,71 @@ static void wifi_online_close(const char *why) {
     }
 }
 
+// The joins that failed since the server last heard (join_log.h): core1 only.
+static join_log_t g_join_log;
+static void join_note(const char *ssid, net_join_t why) {
+    const net_join_stage_t at = net_radio_last_join_stage();
+    uint32_t took = 0;
+    net_radio_last_join(&took, NULL);
+    join_log_failed(&g_join_log, ssid, why, at, clock_ms());
+    wf_logf(WF_WARN, "wifi: %s: %s at %s after %lu ms (%u failed)", ssid, join_why_name(why), join_stage_name(at),
+            (unsigned long)took, (unsigned)g_join_log.n);
+}
+
+// Bench only (a CMake option, OFF; never in a release): on a boot that is not an update trial the first WF_SETUP_TEST
+// attempts on saved networks look for a name that does not exist, so the board reaches the setup page by itself.
+#ifndef WF_SETUP_TEST
+#define WF_SETUP_TEST 0
+#endif
+static net_join_t join_saved(const wifi_net_t *net) {
+#if WF_SETUP_TEST
+    static int spoiled;
+    if (!fw_rom_trial_boot() && spoiled < WF_SETUP_TEST) {
+        spoiled++;
+        wf_logf(WF_WARN, "SETUP TEST: spoiled attempt %d of %d", spoiled, WF_SETUP_TEST);
+        return net_radio_sta_connect("no-such-network-77", net->pass, 15000);
+    }
+#endif
+    return net_radio_sta_connect(net->ssid, net->pass, 15000);
+}
+
+// The setup page at power-on, joining meanwhile (operator 2026-12-23; provisioning.h PROV_RETRY_MS): portal_run's
+// wait, and while nobody is on the setup network one saved network at a time, with the AP up. The attempt gives way
+// (net_radio_set_join_abort) as soon as somebody appears. PORTAL_RUN_NONE: joined, `prov` is running on that network
+// and the station holds it; the caller takes the AP down.
+static bool page_wants_radio(void) { return portal_attended(); }
+static portal_run_result_t __attribute__((noinline)) portal_run_joining(setup_form_t *out, const char *err,
+        uint32_t idle_ms, portal_view_t *view, portal_forget_fn forget, void *ctx, bool after_save) {
+    prov_retry_t retry;
+    portal_open(err, view, forget, ctx, /*keep_sta=*/false);
+    prov_retry_start(&retry, clock_ms(), after_save);
+    for (;;) {
+        sleep_ms(5);   // plain, unlocked: see portal_run
+        const portal_run_result_t r = portal_service(out, idle_ms);
+        if (r == PORTAL_RUN_SUBMITTED || r == PORTAL_RUN_IDLE_TIMEOUT) return r;
+        const uint32_t started = clock_ms();
+        const int idx = prov_retry_due(&prov, &retry, started, portal_attended());
+        if (idx < 0) continue;
+        const wifi_net_t *net = &prov.cfg.net[idx];
+        wf_logf(WF_INFO, "portal: nobody here -- trying %s", net->ssid);
+        net_radio_set_join_abort(page_wants_radio);
+        const net_join_t jr = join_saved(net);
+        net_radio_set_join_abort(NULL);
+        if (jr == NET_JOIN_OK) {
+            // A Save that landed in the join's last moment wins: the person is there. The station is dropped by the
+            // Save's own join.
+            if (portal_event_pending()) continue;
+            wf_logf(WF_INFO, "portal: joined %s from the setup page", net->ssid);
+            prov_on_page_joined(&prov, idx);
+            return PORTAL_RUN_NONE;
+        }
+        const bool gave_way = portal_attended();
+        if (gave_way) wf_logf(WF_INFO, "portal: somebody is here -- %s waits", net->ssid);
+        else join_note(net->ssid, jr);
+        prov_retry_failed(&retry, started, clock_ms(), gave_way);
+    }
+}
+
 // One join attempt while online, with the heartbeat either side: a join is up
 // to 15 s (30 s when the link came up and DHCP is slow: net_join.h's grace),
 // and core1 supervision judges the poll loop (core1_wd.h).
@@ -1962,6 +2028,8 @@ static net_join_t online_join(void *ctx, const char *ssid, const char *pass) {
     net_join_t r = net_radio_sta_connect(ssid, pass, 15000);
     bt_hw_tick(1);
     wf_logf(r == NET_JOIN_OK ? WF_INFO : WF_WARN, "wifi: join %s: %d", ssid, (int)r);
+    if (r == NET_JOIN_OK) join_log_joined(&g_join_log, clock_ms());
+    else if (config_find_net(&prov.cfg, ssid) >= 0) join_note(ssid, r);   // a new network being checked is not a fault
     return r;
 }
 
@@ -2923,6 +2991,7 @@ static void core1_main(void) {
     // A fixed message for the form (a rejected pairing code); it wins over
     // `note`. NULL until that happens.
     const char *last_error = NULL;
+    bool page_joined = false;   // the setup page's own joining got a network: the station holds it already
 
     for (;;) {
         // Every pass -- the first, and each return from the poll loop below (DC_HALTED's re-pair breaks out to
@@ -2977,7 +3046,17 @@ static void core1_main(void) {
             uint32_t portal_wait_ms =
                 prov.have_config ? PORTAL_IDLE_TIMEOUT_MS : 0u;
             portal_run_result_t pr =
-                portal_run(&submitted, last_error, portal_wait_ms, view, portal_forget, &pctx);
+                portal_run_joining(&submitted, last_error, portal_wait_ms, view, portal_forget, &pctx,
+                                   note.err == PORTAL_ERR_JOIN || note.err == PORTAL_ERR_SAVE);
+
+            if (pr == PORTAL_RUN_NONE) {
+                portal_stop();   // the default route back to the station, as below
+                wf_logf(WF_INFO, "portal: AP down, default route now %s", default_route_str());
+                memset(&note, 0, sizeof note);
+                last_error = NULL;
+                page_joined = true;
+                continue;
+            }
 
             if (pr == PORTAL_RUN_IDLE_TIMEOUT) {
                 // Same teardown as the submit path below -- an idle
@@ -3065,8 +3144,11 @@ static void core1_main(void) {
         // With the quick boot disk in DF0 the title line keeps its name (NULL: unchanged) -- with Wi-Fi off it is
         // the only thing the panel would say about the disk the Amiga is booting.
         ui_publish(DS_WIFI, qb_df0_from_slot() ? NULL : "Connecting", net->ssid, -1);   // the one being tried
-        net_join_t jr = net_radio_sta_connect(net->ssid, net->pass, 15000);
+        // Joined from the setup page: a second join would first drop it. Checked, since the AP went down in between.
+        net_join_t jr = page_joined && net_radio_sta_up() ? NET_JOIN_OK : join_saved(net);
+        page_joined = false;
         if (jr != NET_JOIN_OK) {
+            join_note(net->ssid, jr);
             // prov_on_join_result(p, failure) is the only call in this
             // loop that may move `state`: three consecutive failed ROUNDS
             // (PROV_MAX_ASSOC_FAILURES) send it back to PROV_PORTAL, and
@@ -3093,6 +3175,7 @@ static void core1_main(void) {
             // own reason (portal_http.c words prov.result[]). Otherwise a no-op.
             if (prov.state == PROV_PORTAL) {
                 memset(&note, 0, sizeof note);
+                join_log_page(&g_join_log);
                 note.err = PORTAL_ERR_ROUND;   // prov.result[] carries each network's reason
                 last_error = NULL;
             }
@@ -3107,6 +3190,7 @@ static void core1_main(void) {
         // makes this network the one tried first for the rest of the session
         // (RAM only, never a flash write: review I2).
         prov_on_join_result(&prov, NET_JOIN_OK);
+        join_log_joined(&g_join_log, clock_ms());
         // Success was previously silent -- only failures logged -- so "did it
         // associate?" could not be answered from the console at all.
         wf_logf(WF_INFO, "associated with %s, default route %s", net->ssid, default_route_str());
@@ -3264,6 +3348,7 @@ static void core1_main(void) {
         dc_set_plays_hd(&c, WF_DRIVE_ID != 0);
         dc_set_i2c_scan(&c, &g_i2c_scan);   // what answered on i2c1 at boot ("i2c" in every status report)
         dc_set_last_boot(&c, bt_hw_json()); // the previous boot (boot_trail.h), until a report is heard
+        dc_set_join_log(&c, &g_join_log);   // the joins that failed before this one, until a report is heard
         dc_set_write_fail(&c, &g_write_fail);   // disk writes lost since boot, each time the count moves
         // Disk at startup (2026-10-19): this boot's id on every poll and tap, so the server can act on the boot's first
         // request once -- "No disk" empties DF0 then, and never on a reconnect (same id) or an update's own reboot

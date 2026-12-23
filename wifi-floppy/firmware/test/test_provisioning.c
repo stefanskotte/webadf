@@ -474,6 +474,67 @@ static void test_secure_zero_clears_every_byte(void) {
     CHECK_EQ_INT(nonzero, 0);
 }
 
+// Two saved networks, the page open after three failed rounds.
+static void two_nets_in_the_portal(provisioning_t *p) {
+    config_store_erase();
+    device_config_t c = mk("wayfart");
+    snprintf(c.net[1].ssid, sizeof c.net[1].ssid, "Skottens");
+    snprintf(c.net[1].pass, sizeof c.net[1].pass, "password");
+    c.n_nets = 2;
+    config_store_save(&c);
+    prov_init(p);
+    for (int i = 0; i < 6; i++) prov_on_join_result(p, NET_JOIN_TIMEOUT);
+    CHECK_EQ_INT(p->state, PROV_PORTAL);
+}
+
+static void test_the_page_keeps_trying_the_saved_networks(void) {
+    provisioning_t p;
+    two_nets_in_the_portal(&p);
+    prov_retry_t r;
+    const uint32_t t0 = 0xFFFFF000u;   // across the clock's wrap
+    prov_retry_start(&r, t0, false);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t0 + PROV_RETRY_MS - 1, false), -1);
+    uint32_t t = t0 + PROV_RETRY_MS;
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t, false), 0);
+    prov_retry_failed(&r, t, t + 15000, false);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + PROV_RETRY_MS - 1, false), -1);
+    t += PROV_RETRY_MS;
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t, false), 1);
+    prov_retry_failed(&r, t, t + 30000, false);         // the DHCP grace: the gap still follows
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + 30000, false), -1);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + 30000 + PROV_RETRY_GAP_MS, false), 0);
+    prov_retry_start(&r, t, true);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + PROV_RETRY_SAVE_MS - 1, false), -1);
+    // Nothing stored: only a person can move this board on.
+    prov_on_pairing_code_rejected(&p);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + PROV_RETRY_SAVE_MS, false), -1);
+}
+
+static void test_the_page_does_not_try_while_somebody_is_there(void) {
+    provisioning_t p;
+    two_nets_in_the_portal(&p);
+    prov_retry_t r;
+    prov_retry_start(&r, 0, false);
+    uint32_t t = PROV_RETRY_MS;
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t, true), -1);
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + 1, false), -1);                    // they have only just left
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + PROV_RETRY_GAP_MS, false), 0);
+    prov_retry_failed(&r, t, t + 3000, true);                                  // cut short: wayfart again, not the next
+    CHECK_EQ_INT(prov_retry_due(&p, &r, t + PROV_RETRY_MS, false), 0);
+}
+
+static void test_a_join_from_the_page_runs_on_that_network(void) {
+    provisioning_t p;
+    two_nets_in_the_portal(&p);
+    prov_on_page_joined(&p, 1);
+    CHECK_EQ_INT(p.state, PROV_RUNNING);
+    CHECK_EQ_INT(prov_next_net(&p), 1);
+    CHECK_EQ_INT(p.assoc_failures, 0);
+    CHECK(p.joined, "it is the network the board is on");
+    CHECK_EQ_INT(prov_on_join_result(&p, NET_JOIN_OK), PROV_RUNNING);
+    CHECK_EQ_INT(p.first, 1);
+}
+
 int main(void) {
     size_t len = (size_t)TRACK_MAX_BYTES * NUM_TRACKS * SLOT_COUNT;
     void *mem = malloc(len);
@@ -504,6 +565,9 @@ int main(void) {
     RUN(test_secure_zero_clears_every_byte);
     RUN(test_remove_without_a_join_this_session_keeps_page_0);
     RUN(test_a_revoked_token_with_no_code_returns_to_setup_needing_a_code);
+    RUN(test_the_page_keeps_trying_the_saved_networks);
+    RUN(test_the_page_does_not_try_while_somebody_is_there);
+    RUN(test_a_join_from_the_page_runs_on_that_network);
     free(mem);
     return REPORT();
 }

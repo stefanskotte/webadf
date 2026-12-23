@@ -8,6 +8,7 @@ import { NET_PICK_FW } from '@/lib/paulanet-disk';
 import type { DeviceListItem } from '@/lib/queries';
 import type { NextInfo } from '@/lib/next-disk';
 import { preloadText } from '@/lib/drive-chips';
+import { describeJoinFail } from '@/lib/join-fail';
 import { describeLastBoot } from '@/lib/last-boot';
 import { describeWriteFail } from '@/lib/write-fail';
 import { SecondDriveSetting } from './second-drive-setting';
@@ -67,6 +68,8 @@ export function DeviceCard(
   const online = isOnline(device.lastSeenAt, now);
   // The boot trail (fw 1.18.2): only when the previous boot stopped where it should not have; null otherwise.
   const lastBoot = describeLastBoot(device.lastBoot);
+  // Wi-Fi joins that failed before the board got online (2026-12-23).
+  const joinFail = describeJoinFail(device.lastBoot?.join, now);
   // Disk writes the board lost (2026-12-20): the Amiga is never told, so this note is the only place it shows.
   const writeFail = describeWriteFail({ count: device.writeFailCount, track: device.writeFailTrack,
     why: device.writeFailWhy, at: device.writeFailAt }, now);
@@ -249,7 +252,7 @@ export function DeviceCard(
       {romOnly && (
         <>
           <RomBoardCard device={device} now={now} floppies={floppies} />
-          <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} />
+          <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} joinFail={joinFail} />
         </>
       )}
 
@@ -281,7 +284,7 @@ export function DeviceCard(
         <QuickBootRow device={device} />
       </div>
 
-      <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} />
+      <AttentionStrip deviceId={device.id} error={device.lastError} lastBoot={lastBoot} writeFail={writeFail} joinFail={joinFail} />
 
       {/* A standalone Transfer box only when the board does not report Network: otherwise it sits in the DF1 box's
           Network panel (spec §2, §7). */}

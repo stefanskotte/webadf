@@ -69,7 +69,7 @@ set(WFMF_FIRMWARE_SOURCES
   src/image_loader.c src/device_client.c src/http.c src/json_scan.c
   src/token_store.c src/config_store.c src/override_store.c src/serial_cmd.c src/fw_state.c src/fw_trial.c src/fw_apply.c src/fw_update.c src/fw_rom.c src/provisioning.c
   src/mfm.c src/adf_mfm.c src/write_back.c src/reinsert.c src/swap_gate.c src/swap_phase.c src/bus_power.c src/dns_server.c src/dhcp_server.c src/portal_http.c
-  src/portal_net.c src/net_radio_cyw43.c src/net_join.c src/wifi_ctl.c src/wifi_fallback.c
+  src/portal_net.c src/net_radio_cyw43.c src/net_join.c src/join_log.c src/wifi_ctl.c src/wifi_fallback.c
   src/transport_tls.c src/sntp_time.c src/tls_mem.c
   ${WFMF_PSA_CRYPTO_RANDOM_SRC}
   src/wf_log.c
@@ -338,6 +338,13 @@ option(WF_JOIN_TRACE "Bench-only: trace every WiFi join step on the serial log" 
 if (WF_JOIN_TRACE)
   list(APPEND WFMF_COMMON_DEFS WF_JOIN_TRACE=1)
   message(WARNING "WF_JOIN_TRACE is ON: a TEST build. Publish it only with --notes starting \"TEST build\".")
+endif ()
+# Bench-only (2026-12-23): the first N joins of saved networks after a start (never in an update trial) look for a name
+# that does not exist, so the board reaches the setup page by itself and the page's own joining can be watched.
+set(WF_SETUP_TEST 0 CACHE STRING "Bench-only: spoil the first N joins after a start")
+if (WF_SETUP_TEST GREATER 0)
+  list(APPEND WFMF_COMMON_DEFS WF_SETUP_TEST=${WF_SETUP_TEST})
+  message(WARNING "WF_SETUP_TEST is ON: a TEST build. Publish it only with --notes starting \"TEST build\".")
 endif ()
 option(WF_BUS_SNIFF "Log every change on the bus inputs, in exact order" OFF)
 # Bench-only (2026-12-20, the A1200 write drop): a rejected DF0 write logs its odd intervals with their neighbours

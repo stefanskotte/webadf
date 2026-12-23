@@ -32,12 +32,15 @@ typedef struct {
     absolute_time_t until;
     absolute_time_t start;
     int32_t         link_up_ms;   // ms into the attempt the link first read up (NOIP or UP); -1: not yet
+    uint32_t        seen_bits;    // every JOIN_BITS_ASSOC bit the driver's join state showed during the attempt
 } join_ctx_t;
 
 static bool (*s_join_abort)(void);
 void net_radio_set_join_abort(bool (*fn)(void)) { s_join_abort = fn; }
 static uint32_t s_last_took_ms;
 static int32_t  s_last_link_up_ms = -1;
+static net_join_stage_t s_last_stage;
+net_join_stage_t net_radio_last_join_stage(void) { return s_last_stage; }
 void net_radio_last_join(uint32_t *took_ms, int32_t *link_up_ms) {
     if (took_ms) *took_ms = s_last_took_ms;
     if (link_up_ms) *link_up_ms = s_last_link_up_ms;
@@ -103,6 +106,7 @@ static void jtrace(const join_ctx_t *c, const char *what) {
 static net_link_t j_status(void *vc) {
     join_ctx_t *c = vc;
     JTRACE(c, NULL);
+    c->seen_bits |= cyw43_state.wifi_join_state & JOIN_BITS_ASSOC;
     const int ls = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
     if (c->link_up_ms < 0 && (ls == CYW43_LINK_NOIP || ls == CYW43_LINK_UP)) c->link_up_ms = join_ms(c);
     switch (ls) {
@@ -326,12 +330,15 @@ static bool j_grace(void *vc) {
 }
 
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms) {
-    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1 };
+    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1, 0 };
     const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle, j_grace };
     JTRACE(&c, "start");
     net_join_t r = net_join_run(&ops);
     s_last_took_ms = (uint32_t)join_ms(&c);
     s_last_link_up_ms = c.link_up_ms;
+    s_last_stage = c.link_up_ms >= 0 ? NET_STAGE_ADDRESS
+                 : c.seen_bits & 0x0400u /* WIFI_JOIN_STATE_LINK */ ? NET_STAGE_KEYS
+                 : c.seen_bits & 0x0200u /* WIFI_JOIN_STATE_AUTH */ ? NET_STAGE_AUTH : NET_STAGE_AIR;
 #if WF_JOIN_TRACE
     jtrace(&c, r == NET_JOIN_OK ? "end ok" : "end fail");
     wf_logf(WF_INFO, "jtrace result %d", (int)r);

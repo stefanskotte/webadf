@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { StoredJoinFail } from '@/lib/join-fail';
 
 /**
  * The boot trail (fw 1.18.2, wifi-floppy/firmware/src/boot_trail.h): on its first status report after a start,
@@ -30,6 +31,8 @@ export const lastBootSchema = z.object({
   i2cHeld: z.literal(true).optional(),
 });
 export type LastBoot = z.infer<typeof lastBootSchema>;
+/** devices.last_boot: the newest boot trail, and beside it the newest failed joins (src/lib/join-fail.ts). */
+export type StoredLastBoot = LastBoot & { join?: StoredJoinFail };
 
 // Where it stopped: the stage it had reached and not left.
 const C0_LABEL: Record<(typeof C0)[number], string> = {
