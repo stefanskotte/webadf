@@ -1507,6 +1507,8 @@ router holding the old association after a power cut); the setup page then stopp
 `devices.last_boot.join` (no migration), shown under Needs attention for a week when the page opened or 3+ failed.
 - **Bench (1.26.0+gcb54dcc3, seq 152, WF_SETUP_TEST=8 spoils the first 8 joins of each start):** 6 failed joins, page up at
   91 s, two more failures, joined by itself at 194 s with the AP up, ~102 s after the page opened.
+- **End to end (1.26.0+g24761619, seq 153, same switch, after the deploy):** joinFail stored in production, n 8, 177 s, page
+  true. Board now on **1.27.0+g24761619 (seq 154, TEST notes, clean, NOT released)**. web-1.4.4 = 6ad84237, OMV updated.
 - **Owed:** a phone joining the setup network during an attempt; a real refused start read back from `last_boot.join`.
 - **Known:** a phone that auto-joins the setup network counts as somebody and holds the retries off (the 5-minute idle
   round still runs if it is silent). `not-found` takes the whole 15 s. A power cut before getting online loses the log.
