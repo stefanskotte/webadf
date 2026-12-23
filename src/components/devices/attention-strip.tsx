@@ -8,11 +8,12 @@ import { ChevronDown } from 'lucide-react';
  * Lost disk writes (2026-12-20) are a note too, listed first. The notes stay in the DOM while closed (`hidden`), keeping device-error-<id> / device-last-boot-<id> and their
  * text addressable.
  */
-export function AttentionStrip({ deviceId, error, lastBoot, writeFail = null }: {
+export function AttentionStrip({ deviceId, error, lastBoot, writeFail = null, joinFail = null }: {
   deviceId: string; error: string | null; lastBoot: string | null; writeFail?: string | null;
+  joinFail?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const count = (writeFail ? 1 : 0) + (error ? 1 : 0) + (lastBoot ? 1 : 0);
+  const count = (writeFail ? 1 : 0) + (error ? 1 : 0) + (lastBoot ? 1 : 0) + (joinFail ? 1 : 0);
   if (count === 0) return null;
   const region = `device-attention-notes-${deviceId}`;
   return (
@@ -37,6 +38,7 @@ export function AttentionStrip({ deviceId, error, lastBoot, writeFail = null }: 
           style={{ borderColor: 'var(--line-strong)', overflowWrap: 'anywhere' }}>
         {writeFail && <li data-testid={`device-write-fail-${deviceId}`}>{writeFail}</li>}
         {error && <li data-testid={`device-error-${deviceId}`}>{error}</li>}
+        {joinFail && <li data-testid={`device-join-fail-${deviceId}`}>{joinFail}</li>}
         {lastBoot && <li data-testid={`device-last-boot-${deviceId}`}>{lastBoot}</li>}
       </ul>
     </div>

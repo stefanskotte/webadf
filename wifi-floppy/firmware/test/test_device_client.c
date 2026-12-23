@@ -3,6 +3,7 @@
 #include "../src/wifi_ctl.h"
 #include "transport_fake.h"
 #include "../src/device_client.h"
+#include "../src/join_log.h"
 #include "../src/psram_image.h"
 #include "../src/image_loader.h"
 #include "../src/token_store.h"
@@ -1983,6 +1984,25 @@ static void tap_write_report_body(void) {
 
 // The boot trail (1.18.2): the previous boot's lastBoot rides the status reports until one is heard (any 2xx),
 // then never again this boot.
+static void status_carries_failed_joins_until_heard(void) {
+    boot();
+    join_log_t l;
+    join_log_clear(&l);
+    dc_set_join_log(&c, &l);
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 1, -40, NULL, "1.0"), "sent");
+    CHECK(strstr(fake_last_request(), "joinFail") == NULL, "no key with nothing to say");
+    join_log_failed(&l, "wayfart", NET_JOIN_TIMEOUT, NET_STAGE_KEYS, 1000);
+    join_log_joined(&l, 91000);
+    fake_push_response("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+    dc_report_status(&c, 1, -40, NULL, "1.0");
+    fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
+    CHECK(dc_report_status(&c, 1, -40, NULL, "1.0"), "sent");
+    CHECK(strstr(fake_last_request(), ",\"joinFail\":{\"n\":1,\"s\":90,\"page\":false,\"nets\":[{\"ssid\":"
+          "\"77617966617274\",\"n\":1,\"why\":\"timeout\",\"at\":\"keys\"}]}") != NULL, "still owed after a 503");
+    CHECK_EQ_INT(l.n, 0);
+}
+
 static void status_carries_last_boot_until_heard(void) {
     boot();
     fake_push_response("HTTP/1.1 204 No Content\r\n\r\n");
@@ -4798,6 +4818,7 @@ int main(void) {
     RUN(tap_write_report_body);
     RUN(status_includes_nfc_reader);
     RUN(status_includes_the_i2c_scan);
+    RUN(status_carries_failed_joins_until_heard);
     RUN(status_carries_last_boot_until_heard);
     RUN(status_carries_the_newest_nfc_failure_until_heard);
     RUN(status_carries_lost_writes_until_heard);

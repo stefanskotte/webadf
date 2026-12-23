@@ -11,6 +11,7 @@
 // Every dispatch branch below resolves failures towards "touch nothing"
 // rather than towards "clear the mount", specifically because of rule 1.
 #include "device_client.h"
+#include "join_log.h"
 #include "write_back.h"
 #include "wf_log.h"
 #include "http.h"
@@ -2118,6 +2119,18 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
         if (k > 0 && body_len + k + 1 < (int)DC_SB_CAP) { body_len += k; wfail_sent = true; }
         else body[body_len] = '\0';
     }
+    // The joins that failed before the board got online, likewise (join_log.h).
+    bool joins_sent = false;
+    if (c->_join_log) {
+        static const char key[] = ",\"joinFail\":";
+        const int room = (int)DC_SB_CAP - body_len - (int)(sizeof key - 1) - 1;   // the closing brace
+        const int k = room > 1 ? join_log_json(c->_join_log, body + body_len + sizeof key - 1, (size_t)room) : 0;
+        if (k > 0) {
+            memcpy(body + body_len, key, sizeof key - 1);
+            body_len += (int)(sizeof key - 1) + k;
+            joins_sent = true;
+        } else body[body_len] = '\0';
+    }
     // The board key's first 4 digits (1.19.0), likewise straight into the body, until heard (ruling P13).
     bool key_sent = false;
     if (c->_up_key_owed) {
@@ -2200,6 +2213,7 @@ bool dc_report_status(device_client_t *c, int psram_free, int rssi, const char *
     if (accepted && boot_sent) c->_last_boot_owed = false;
     if (accepted && fail_sent) c->_nfc_fail_owed = false;   // core1 only: nothing set a newer one meanwhile
     if (accepted && wfail_sent) c->_write_fail_heard = wfail;
+    if (accepted && joins_sent) join_log_clear(c->_join_log);   // core1 only: none was added meanwhile
     if (accepted && key_sent) c->_up_key_owed = false;
     if (accepted && wifi_sent) c->_wifi_owed = false;   // core1 only: nothing owed it again meanwhile
 #if WF_ROM_HOST
@@ -2785,6 +2799,8 @@ void dc_set_up_key(device_client_t *c, const char *key_hex) {
     c->_up_key_owed = key_hex != NULL && strlen(key_hex) >= 4;
 }
 bool dc_up_key_owed(const device_client_t *c) { return c->_up_key_owed; }
+
+void dc_set_join_log(device_client_t *c, struct join_log *log) { c->_join_log = log; }
 
 void dc_set_write_fail(device_client_t *c, const volatile uint32_t *word) {
     c->_write_fail = word;

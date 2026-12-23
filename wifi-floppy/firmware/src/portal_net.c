@@ -265,7 +265,9 @@ static unsigned      g_view_gen;
 // value is a non-event rather than a 49-day hang.
 static volatile uint32_t g_last_activity_ms;
 
+static volatile bool g_client_seen;   // a client's packet since portal_open (whose own call does not count)
 static void note_client_activity(void) {
+    g_client_seen = true;
     g_last_activity_ms = to_ms_since_boot(get_absolute_time());
 }
 
@@ -1073,6 +1075,7 @@ void portal_open(const char *err, portal_view_t *view, portal_forget_fn forget, 
                                // whenever the last portal session saw a
                                // packet -- otherwise a second call could
                                // time out before the AP is even usable.
+    g_client_seen = false;     // that was the portal itself, not a client
 
     setup_dhcp();
     setup_dns();
@@ -1100,6 +1103,22 @@ bool portal_event_pending(void) {
     return now;
 }
 bool portal_busy(void) { return any_http_conn_in_use(); }
+
+#define PORTAL_ATTENDED_MS 60000u
+bool portal_attended(void) {
+    if (!g_dhcp_pcb) return false;
+    if (g_submitted || g_done || g_forget_pending || any_http_conn_in_use()) return true;
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (g_client_seen && (uint32_t)(now - g_last_activity_ms) < PORTAL_ATTENDED_MS) return true;
+    static uint32_t asked_ms;
+    static bool here;
+    if ((uint32_t)(now - asked_ms) >= 500u) {
+        static uint8_t macs[PORTAL_DIAG_MAX][6];
+        asked_ms = now;
+        here = net_radio_ap_stas(macs, PORTAL_DIAG_MAX) > 0;   // an error reads as nobody
+    }
+    return here;
+}
 
 bool portal_view_changed(void (*change)(portal_view_t *view, void *ctx), void *ctx) {
     if (!g_dhcp_pcb || !g_view) return true;

@@ -171,4 +171,23 @@ prov_state_t prov_on_pairing_code_rejected(provisioning_t *p);
 // than bouncing the AP under whoever is filling in the form.
 bool prov_on_portal_idle_timeout(provisioning_t *p);
 
+// Joining while the setup page waits (operator 2026-12-23). The page used to stop all joining for the whole of
+// PORTAL_IDLE_TIMEOUT_MS: a router that refused the board for a minute after a power cut cost five. Now, while nobody is on the setup
+// network, one saved network is tried every PROV_RETRY_MS, in the round's order, with the AP up; the attempt gives
+// way the moment somebody appears (main.c, portal_attended). Never without a stored configuration.
+#define PROV_RETRY_MS       30000u   // from one attempt's start to the next's ...
+#define PROV_RETRY_GAP_MS   10000u   // ... and at least this long after it ended: the AP needs the radio to itself
+#define PROV_RETRY_SAVE_MS 120000u   // after a Save that failed: the person is most likely coming back to the page
+typedef struct {
+    uint32_t next_ms;
+    int      pos;       // position in the round's order (prov_order_at)
+} prov_retry_t;
+void prov_retry_start(prov_retry_t *r, uint32_t now_ms, bool after_save);
+// The cfg.net index to try now, or -1. `attended`: somebody is on the setup network -- not now, and a gap after them.
+int  prov_retry_due(const provisioning_t *p, prov_retry_t *r, uint32_t now_ms, bool attended);
+// The attempt ended without a network. gave_way: it was cut short for somebody, so the same network is next.
+void prov_retry_failed(prov_retry_t *r, uint32_t started_ms, uint32_t now_ms, bool gave_way);
+// The attempt on cfg.net[idx] joined: running, with it the network the next prov_next_net() names.
+void prov_on_page_joined(provisioning_t *p, int idx);
+
 #endif

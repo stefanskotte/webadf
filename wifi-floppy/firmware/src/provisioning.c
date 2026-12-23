@@ -191,3 +191,35 @@ bool prov_on_portal_idle_timeout(provisioning_t *p) {
     p->state = PROV_RUNNING;
     return true;
 }
+
+static bool ms_reached(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }   // wraps with the clock
+
+void prov_retry_start(prov_retry_t *r, uint32_t now_ms, bool after_save) {
+    r->pos = 0;
+    r->next_ms = now_ms + (after_save ? PROV_RETRY_SAVE_MS : PROV_RETRY_MS);
+}
+
+int prov_retry_due(const provisioning_t *p, prov_retry_t *r, uint32_t now_ms, bool attended) {
+    if (!p->have_config) return -1;
+    if (attended) {
+        if (ms_reached(now_ms + PROV_RETRY_GAP_MS, r->next_ms)) r->next_ms = now_ms + PROV_RETRY_GAP_MS;
+        return -1;
+    }
+    if (!ms_reached(now_ms, r->next_ms)) return -1;
+    return prov_order_at(p, r->pos);
+}
+
+void prov_retry_failed(prov_retry_t *r, uint32_t started_ms, uint32_t now_ms, bool gave_way) {
+    if (!gave_way) r->pos = (r->pos + 1) & 0xFFFF;   // order_at takes it modulo the saved count
+    const uint32_t by_start = started_ms + PROV_RETRY_MS, by_end = now_ms + PROV_RETRY_GAP_MS;
+    r->next_ms = ms_reached(by_start, by_end) ? by_start : by_end;
+}
+
+void prov_on_page_joined(provisioning_t *p, int idx) {
+    if (!p->have_config || idx < 0 || idx >= p->cfg.n_nets) return;
+    p->first = idx;
+    p->joined = true;
+    p->assoc_failures = 0;
+    round_reset(p);
+    p->state = PROV_RUNNING;
+}

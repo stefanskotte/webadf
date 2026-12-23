@@ -525,6 +525,8 @@ typedef struct {
     // dc_set_write_fail: main.c's word (write_back.h), and its value in the last report heard.
     const volatile uint32_t *_write_fail;
     uint32_t _write_fail_heard;
+    // dc_set_join_log: main.c's record of the joins that failed since the server last heard (join_log.h).
+    struct join_log *_join_log;
     // dc_set_up_key (fw 1.19.0): the board key, whose first 4 digits go out as "upKey" until a report is heard.
     const char *_up_key;
     bool     _up_key_owed;
@@ -934,6 +936,10 @@ void dc_set_nfc_fail(device_client_t *c, const char *reason);
 // Disk writes lost since boot (write_back.h write_fail_add; 0 = none), sent as "writeFail":{"n":2,"track":133,
 // "why":"partial"} in status reports until one carrying the current value is heard. A pointer: core0 keeps writing it.
 void dc_set_write_fail(device_client_t *c, const volatile uint32_t *word);
+// The failed joins (join_log.h), sent as "joinFail" once the board is online and CLEARED when a report carrying them is
+// heard. A pointer into core1's own record; the reports are core1's too. Left out, and still owed, if it does not fit.
+struct join_log;
+void dc_set_join_log(device_client_t *c, struct join_log *log);
 // The board key (32 hex digits, key_store.c), whose first 4 digits are sent as "upKey" until a status report carrying
 // them is heard, so the web app can show them beside Receive's "Trusted board AB12" (spec 2026-10-18 §6). A pointer:
 // the string must outlive the client. NULL sends nothing.

@@ -134,6 +134,10 @@ bool portal_is_open(void);
 bool portal_event_pending(void);
 // An HTTP connection is in progress: a deadline should wait for it.
 bool portal_busy(void);
+// Somebody is on the setup network, or was within the last minute: a station associated, a request in progress, or a
+// packet since portal_open. The setup page's own joining (provisioning.h PROV_RETRY_MS) waits for them, and an attempt
+// under way gives way. Core1 foreground; cheap to ask often (the chip is asked at most twice a second).
+bool portal_attended(void);
 // Changes the view the page renders from: `change(view, ctx)` runs under the
 // network lock and only while no page is between windows (as a Remove does),
 // so a page never mixes two views. False: a page was mid-send, nothing ran --

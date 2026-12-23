@@ -1,5 +1,5 @@
 import { sql, desc, asc, eq, and, or, inArray, type SQL } from 'drizzle-orm';
-import type { LastBoot } from '@/lib/last-boot';
+import type { StoredLastBoot } from '@/lib/last-boot';
 import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from '@/db';
 import { games, disks, blobs, entitlements } from '@/db/schema/catalog';
@@ -490,7 +490,7 @@ export interface DeviceListItem {
   /** The boot I2C scan (fw 1.17.0+): addresses that answered, [] for none; null = the board sends none. */
   i2cAddrs: number[] | null;
   /** The previous boot as the board last reported it (fw 1.18.2 boot trail); null = never sent. */
-  lastBoot: LastBoot | null;
+  lastBoot: StoredLastBoot | null;
   /** Disk writes lost (src/lib/write-fail.ts): since the board started, the newest's track and reason, when. */
   writeFailCount: number | null;
   writeFailTrack: number | null;

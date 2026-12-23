@@ -52,6 +52,23 @@ describe('devices.last_boot and nfc_last_fail', () => {
     r = await read();
     expect(r.lb).toEqual(lb);                          // sent once a boot: the next report says nothing about it
   });
+  it('keeps the newest failed joins beside the boot trail, whichever arrives', async () => {
+    const joinFail = { n: 3, s: 131, page: true, nets: [{ ssid: '77617966617274', n: 3, why: 'timeout' as const, at: 'keys' as const }] };
+    await recordStatus(ID, { mountedSha256: null, joinFail });                      // alone: the trail stays
+    let r = await read();
+    expect(r.lb).toMatchObject({ reset: 'watchdog', c0: 'i2c', join: joinFail });
+    expect(Date.parse(r.lb!.join!.seenAt)).toBeGreaterThan(Date.now() - 60_000);
+    await recordStatus(ID, { mountedSha256: null, lastBoot: { reset: 'power-on' } });   // the next, good boot
+    r = await read();
+    expect(r.lb).toMatchObject({ reset: 'power-on', join: joinFail });
+    expect(r.lb).not.toHaveProperty('c0');
+    await getDb().update(devices).set({ lastBoot: null }).where(eq(devices.id, ID));
+    await recordStatus(ID, { mountedSha256: null, joinFail, lastBoot: { reset: 'power-on' } });
+    expect((await read()).lb).toMatchObject({ reset: 'power-on', join: joinFail });
+    await getDb().update(devices).set({ lastBoot: null }).where(eq(devices.id, ID));
+    await recordStatus(ID, { mountedSha256: null, lastBoot: { reset: 'power-on' } });   // null || nothing stays plain
+    expect((await read()).lb).toEqual({ reset: 'power-on' });
+  });
   it('stores the newest tag failure', async () => {
     await recordStatus(ID, { mountedSha256: null, nfcFail: 'locked:0x14@A2' });
     const r = await read();

@@ -1,5 +1,5 @@
 import { pgTable, text, timestamp, index, integer, boolean, customType, jsonb } from 'drizzle-orm/pg-core';
-import type { LastBoot } from '@/lib/last-boot';
+import type { StoredLastBoot } from '@/lib/last-boot';
 import type { RomState } from '@/lib/rom/state';
 import type { RomMenuConfig } from '@/lib/rom/menu-config';
 import { disks } from './catalog';
@@ -133,7 +133,7 @@ export const devices = pgTable('devices', {
   i2cAddrs: integer('i2c_addrs').array(),
   // The boot trail (fw 1.18.2, migration 0046): the previous boot's last stage per core, the reset that ended it,
   // and an update restart's flash-trail stage -- sent once per boot (src/lib/last-boot.ts). NULL = never sent.
-  lastBoot: jsonb('last_boot').$type<LastBoot>(),
+  lastBoot: jsonb('last_boot').$type<StoredLastBoot>(),
   lastBootAt: timestamp('last_boot_at', { withTimezone: true }),
   // The newest failed tag event's reason, with a PN532's status and command (fw 1.18.2): "locked:0x14@A2".
   nfcLastFail: text('nfc_last_fail'),

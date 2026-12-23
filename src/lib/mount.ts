@@ -1,5 +1,6 @@
 import { deviceOfferProductSql } from '@/lib/device-product-sql';
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import type { JoinFail } from '@/lib/join-fail';
 import type { LastBoot } from '@/lib/last-boot';
 import type { WriteFail } from '@/lib/write-fail';
 import { NFC_FAIL_RE } from '@/lib/nfc/fail';
@@ -385,6 +386,8 @@ export async function recordStatus(
     upKey?: string;
     /** Disk writes lost since the board started (src/lib/write-fail.ts), sent each time the count moves. */
     writeFail?: WriteFail;
+    /** Wi-Fi joins that failed before the board got online (src/lib/join-fail.ts), until a report is heard. */
+    joinFail?: JoinFail;
     /** What the board's idle slot holds (multi-disk spec §3.5). */
     preload?: { sha256: string; state: 'loading' | 'ready' } | null;
     /** The build renders per-board layouts (OLED layouts, 1.7.0+). */
@@ -518,8 +521,18 @@ export async function recordStatus(
   // Build-bound (the playsHd rule): a report naming its firmware without a scan is a build that does not send
   // one (older, or a reverted trial boot), and the card must not keep a newer build's list.
   // Once-a-boot / once-a-failure telemetry (fw 1.18.2): stored when sent, never cleared by a report without it.
+  // last_boot also carries the newest failed joins under `join`: a new boot trail keeps them, and they keep the trail
+  // (a board whose trail is not stored yet gets 'unknown', which the card says nothing about).
+  if (s.lastBoot !== undefined || s.joinFail !== undefined) {
+    const trail = s.lastBoot !== undefined ? sql`${JSON.stringify(s.lastBoot)}::jsonb`
+      : sql`coalesce(${devices.lastBoot}, '{"reset":"unknown"}'::jsonb)`;
+    const join = s.joinFail !== undefined
+      ? sql`${JSON.stringify({ join: { ...s.joinFail, seenAt: new Date().toISOString() } })}::jsonb`
+      : sql`case when jsonb_exists(${devices.lastBoot}, 'join') then jsonb_build_object('join', ${devices.lastBoot}->'join') else '{}'::jsonb end`;
+    patch.lastBoot = sql`${trail} || ${join}`;
+  }
+  if (s.joinFail !== undefined) console.warn(`[device ${deviceId}] Wi-Fi joins failed: ${JSON.stringify(s.joinFail)}`);
   if (s.lastBoot !== undefined) {
-    patch.lastBoot = s.lastBoot;
     patch.lastBootAt = new Date();
     console.info(`[device ${deviceId}] previous boot: ${JSON.stringify(s.lastBoot)}`);
   }

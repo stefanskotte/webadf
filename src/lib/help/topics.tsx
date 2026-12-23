@@ -477,15 +477,19 @@ export const HELP_TOPICS = {
           and stays online. Join its Wi-Fi <em>wifi-floppy-…</em> (password <em>wififloppy</em>) from a phone; the page
           opens by itself, or go to <em>http://192.168.4.1</em>. Enter the name and password and press <em>Save</em>.
           The board joins the network to check it, so its setup Wi-Fi goes away, usually for under a minute (up to
-          about 3 minutes if no saved network answers, then the board restarts); it then saves it and goes back.
-          Press <em>Done</em> there, or <em>Close setup page</em> here, when finished. Changing a saved
-          network&apos;s password works the same way.
+          about 3 minutes if none answers, then the board restarts); it then saves it and goes back.
+          Press <em>Done</em> there, or <em>Close setup page</em> here, when finished.
+          Change a password the same way.
         </p>
         <p>
           <strong>Moving between them.</strong> If the network in use goes away for 30 seconds, or stays up but
-          the board can&apos;t reach this app for 2 minutes, the board moves to another saved network in range by
-          itself. With nothing else in range it stays and keeps trying. When it is idle (no disk in, DF1 not on Network), it goes
-          back to a network higher in its list once that one is in range again.
+          the board can&apos;t reach this app for 2 minutes, it moves to another saved
+          network in range, or keeps trying. When it is idle (no disk in, DF1 not on Network), it goes back to a
+          network higher in its list once that returns.
+        </p>
+        <p>
+          <strong>No network at power-on.</strong> The board opens its setup page but keeps trying while nobody is on
+          it. The card then says what failed.
         </p>
         <p>
           Add a phone hotspot at home, before you need it: switch on its 2.4 GHz or compatibility mode first.
