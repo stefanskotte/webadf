@@ -1110,3 +1110,21 @@ test('the card says where the previous start stopped, and nothing after a clean 
   await expect(page.getByTestId(`device-last-boot-${held}`))
     .toHaveText('Previous start found the I2C bus held low: display and NFC were off (reset: watchdog)');
 });
+
+// Failed Wi-Fi joins (join_log.h): the card names each network and why, and a later clean start does not wipe it.
+test('the card says which Wi-Fi networks failed before the board got online', async ({ page, request }) => {
+  await signUpFresh(page);
+  const { deviceId, token } = await pairDevice(page, request, 'Lost Board');
+  const { deviceId: once, token: t2 } = await pairDevice(page, request, 'Second Try Board');
+  const report = (tok: string, data: object) =>
+    request.post('/api/device/status', { headers: authHeader(tok), data: { mountedSha256: null, firmwareVersion: '1.27.0+ge2e', ...data } });
+  const net = { ssid: '77617966617274', n: 3, why: 'timeout', at: 'keys' };
+  expect((await report(token, { lastBoot: { reset: 'power-on' }, joinFail: { n: 3, s: 131, page: true, nets: [net] } })).status()).toBe(204);
+  expect((await report(token, { lastBoot: { reset: 'power-on' } })).status()).toBe(204);
+  expect((await report(t2, { joinFail: { n: 1, s: 20, page: false, nets: [{ ...net, n: 1 }] } })).status()).toBe(204);
+  await page.goto('/devices');
+  await expect(page.getByTestId(`device-join-fail-${deviceId}`)).toContainText(
+    'it took the board 2 minutes to get online, and it opened its setup page. wayfart failed 3 times');
+  await expect(page.getByTestId(`device-${once}`)).toBeVisible();
+  await expect(page.getByTestId(`device-join-fail-${once}`)).toHaveCount(0);
+});
