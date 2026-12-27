@@ -1498,8 +1498,8 @@ separately.
 **Quick boot SHIPPED to production 2026-12-01/02 (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md; merge cf3bb2cf; migration 0067 applied):** one disk kept in the board's flash (8224K, 2560K), in DF0 at every power-on before Wi-Fi, read-only, until Remove on the card. Asked for by Pillock (no keyboard, HDD boots before Wi-Fi), approved by him 2026-12-01 21:49. Built as two halves against the spec's Protocol CONTRACT (poll `qb`/`qbAck`/`qbOn`/`qbT`, body `quickBoot`), two review rounds (one critical: a cut-short poll never ran the job's step -> TLS reopened forever and OTA blocked; fixed) plus a review of the fixes. **Firmware is TEST only: seq 149, 1.26.0+g4ad38da3** (semver 1.26.0 because romnet's TEST seq 148 already is), on the bench board. **Bench 2026-12-02 (A500, Kickstart 3.1, board on Amiga power):** Set Workbench 3.1 disk 1 -> stored in ~50 s; DF0 ejected; power-on -> Workbench booted from the slot, **qbT 1320.1949 (disk in DF0 at 1.32 s, Kickstart's first DF0 access at 1.95 s: 0.63 s margin)**, server adopted it read-only, card "Quick boot · read-only" with the switch locked. Remove -> slot erased; Set again -> stored in ~1 min; polls normal (25 s) after both. A power cycle with the board on USB does NOT restart the board (no quick boot) -- unplug its USB for the bench. **Still owed on the bench:** power-on with Wi-Fi blocked; a save to the disk refused; mount another disk + reset boots it, power cycle brings the slot back; Remove + power cycle -> DF0 empty; HD disk as quick boot; OTA with the slot full; Kickstart 1.3 timing (the margin may be smaller). Then a release (bump FIRMWARE_SEMVER past 1.26.0 or ride romnet's 1.26.0). Known items: spec "Known" section. Self-host: master has user-facing commits past the newest web-* tag -- ask the operator about a web release + OMV.
 **Found on that bench, fixed f9860e8e (not quick boot):** a floppy standing by for the wifirom (romnet standby, `xferStandby=1`) fetches no send queue, so its `xferAck` stayed 0 while sendVersion was 7 and the server answered every poll at once (~3 polls a second). The server no longer wakes a standing-by board for the send cursor; the end of standby still wakes it. Affects only firmware with standby (TEST 148/149). One intermittent unit-test failure was seen once in a full run around this push and not reproduced in three runs; which test is unknown.
 
-**The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, NOT merged or released).**
-Online ~2.05 s after start (1.28.0: ~4.5 s). TEST seq 169 = 1.30.1+g8ade2b5d is on the bench board.
+**The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, firmware 1.30.1).**
+Online ~2.05 s after start (1.28.0: ~4.5 s). Released as fw-1.30.1 = 1.30.1+g8ade2b5d (seq 169), merge fe6203b6; OMV imported it.
 
 - **The WPA2 key (`net_pmk.c`).** Measured: the radio chip spent ~2.2 s of every join deriving it. This core does it in
   ~0.3 s and hands over 64 hex digits. Not stored; four networks' keys are kept in RAM. The Wi-Fi ROM main board gets
@@ -1521,7 +1521,7 @@ Online ~2.05 s after start (1.28.0: ~4.5 s). TEST seq 169 = 1.30.1+g8ade2b5d is 
   in, Workbench 3.1 boots from DF0. Restarted together, the A500 looks at DF0 at ~5.5 s, finds it empty and boots its
   SD card: only quick boot is in time for a machine with a hard disk.
 - **Numbers:** 1.28.1..1.30.0 are spikes and TEST builds (seq 162..168): never promote. The server refuses a lower
-  version, so the release is 1.30.1 or higher. Spike branches spike/join-channel, spike/channel-fallback: never merge.
+  version. Spike branches spike/join-channel, spike/channel-fallback: never merge.
 
 **Online sooner after power-on (2026-12-27, feat/faster-join, firmware 1.28.0).** The operator asked for stored TLS session
 tickets; measured first. Start to secure connection on the bench: 13.4 s (median of 7, 1.27 code) -> 6.1 s without
