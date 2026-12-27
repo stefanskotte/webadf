@@ -1,8 +1,13 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
+import { actingIdentity } from '@/lib/acting';
 
 export async function requireOrg(): Promise<{ userId: string; orgId: string; email: string }> {
+  // A connected app's tool call (src/app/mcp/route.ts): its token was verified there, and there is no cookie to read.
+  const app = actingIdentity();
+  if (app) return app;
+
   const result = await auth.api.getSession({ headers: await headers() });
   if (!result) redirect('/sign-in');
 

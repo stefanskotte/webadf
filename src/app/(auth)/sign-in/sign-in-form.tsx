@@ -22,10 +22,13 @@ export function SignInForm({ expired = false, next = '/' }: { expired?: boolean;
     setBusy(true); setError(null);
     // A dropped connection rejects instead of returning an error; the button must come back either way.
     let err: Awaited<ReturnType<typeof signIn.email>>['error'];
-    try { ({ error: err } = await signIn.email({ email, password })); }
+    let data: Awaited<ReturnType<typeof signIn.email>>['data'];
+    try { ({ error: err, data } = await signIn.email({ email, password })); }
     catch { setError('Could not reach the server. Try again.'); return; }
     finally { setBusy(false); }
     if (err) { setError(authErrorText('in', err)); return; }
+    // An app asked for this sign-in (src/lib/mcp/auth-plugins.ts): the auth client is already on its way to /connect.
+    if (data?.redirect && data.url) return;
     // "/" sends the person to their chosen start page (src/app/page.tsx); an expired session goes back where it was.
     router.push(safeReturnPath(next));
   }

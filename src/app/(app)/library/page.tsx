@@ -1,3 +1,6 @@
+import { ConnectAgentCard } from '@/components/agents/connect-agent-card';
+import { listConnectedApps } from '@/lib/mcp/access';
+import { mcpResource } from '@/lib/mcp/resource';
 import { nowMs } from '@/lib/clock';
 import { mainDrive, secondDriveName } from '@/lib/drive-numbers';
 import { requireOrg } from '@/lib/session';
@@ -144,6 +147,11 @@ export default async function LibraryPage(props: PageProps<'/library'>) {
   const upHref = viewMode === prefs.library.view ? '/library' : `/library?view=${viewMode}`;
   const eyebrow = view.kind === 'uncategorized' ? 'Amiga collection' : [{ label: 'Library', href: upHref }];
 
+  // "Connect with your agent": on the Library's front page only, until the person's first agent is connected.
+  // A cue is never worth an error page, so a failed read just leaves it out.
+  const agentAddress = view.kind === 'uncategorized' && paging.page === 1
+    && (await listConnectedApps(userId).then((a) => a.length === 0, () => false)) ? mcpResource() : null;
+
   // Library multi-select (spec 2026-10-26 §1.1, §1.5): the toggle shows only while the grid or table shows titles;
   // the selection belongs to this view and names each title so a dialog can list titles on other pages.
   const canSelect = !showOverview && games.length > 0;
@@ -187,6 +195,7 @@ export default async function LibraryPage(props: PageProps<'/library'>) {
         uncategorizedCount={uncategorizedCount}
       >
         <LibraryDropOverlay />
+        {agentAddress && <ConnectAgentCard address={agentAddress} />}
         {/* Two columns from `md` up, which is what it has always been; below
             that the rail stacks above the grid, because a 224px rail beside a
             390px screen leaves the grid about 66px of it. `items-start` is

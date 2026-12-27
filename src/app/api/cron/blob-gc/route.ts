@@ -1,4 +1,6 @@
 import { runBlobGc } from '@/lib/blob-gc-run';
+import { deleteUnusedClients } from '@/lib/mcp/access';
+import { nowMs } from '@/lib/clock';
 
 export const maxDuration = 300;
 
@@ -22,5 +24,7 @@ export async function GET(request: Request) {
     || new URL(request.url).searchParams.get('dryRun') === '1';
   const result = await runBlobGc({ dryRun });
   console.log('blob-gc:', JSON.stringify(result));
+  // Rides along weekly: apps that introduced themselves and were never allowed in. Its failure is not the store's.
+  if (!dryRun) await deleteUnusedClients(nowMs()).then((n) => console.log(`connected apps: ${n} unused removed`), (e) => console.error('connected apps: clean-up failed', e));
   return Response.json(result);
 }

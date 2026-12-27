@@ -7,6 +7,7 @@ import { asc, eq } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { member, user as userTable, organization as organizationTable } from '@/db/schema/auth';
 import { claimInvite, recordInviteConsumer } from '@/lib/invites';
+import { mcpAuthPlugins } from '@/lib/mcp/auth-plugins';
 
 // The invite code travels as a plain extra property in the sign-up/email
 // request body (accepted because that endpoint's body schema is
@@ -49,7 +50,8 @@ function isAlreadyAMember(err: unknown) {
   return isAPIError(err) && err.body?.code === 'USER_IS_ALREADY_A_MEMBER_OF_THIS_ORGANIZATION';
 }
 
-async function lookupActiveOrgId(db: ReturnType<typeof getDb>, userId: string) {
+/** The library a person's sessions (and their connected apps, src/lib/mcp/access.ts) work in. */
+export async function lookupActiveOrgId(db: ReturnType<typeof getDb>, userId: string) {
   const rows = await db
     .select({ organizationId: member.organizationId })
     .from(member)
@@ -65,6 +67,8 @@ async function lookupActiveOrgId(db: ReturnType<typeof getDb>, userId: string) {
 export const auth = betterAuth({
   database: drizzleAdapter(getDb(), { provider: 'pg', schemaName: 'auth' }),
   emailAndPassword: { enabled: true },
+  // The jwt plugin's own /token hands a session a token directly; connected apps get theirs from /oauth2/token only.
+  disabledPaths: ['/token'],
   databaseHooks: {
     // Verified empirically against better-auth 1.7.1, not just assumed from
     // reading the types: on sign-up, `signUpEmail` wraps its ENTIRE handler
@@ -223,5 +227,5 @@ export const auth = betterAuth({
       },
     },
   },
-  plugins: [organizationPlugin(), nextCookies()], // nextCookies LAST
+  plugins: [organizationPlugin(), ...mcpAuthPlugins(), nextCookies()], // nextCookies LAST
 });

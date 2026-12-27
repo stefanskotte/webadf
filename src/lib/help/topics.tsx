@@ -1209,6 +1209,38 @@ export const HELP_TOPICS = {
       </>
     ),
   },
+  // Sources: src/lib/mcp/* (auth-plugins.ts the sign-in, access.ts the check on every call, server.ts the tools),
+  // app/(auth)/connect, components/prefs/connected-apps.tsx, components/agents/connect-agent-card.tsx.
+  agents: {
+    title: 'Connected agents',
+    short: 'Let Claude, or another agent that speaks MCP, work with your library. You sign it in once, and can disconnect it at any time.',
+    body: (
+      <>
+        <p>
+          <strong>Connecting.</strong> Copy the address under <em>Connected agents</em> in Settings into your agent. In
+          Claude, add it as a custom connector; in Claude Code, run the command shown there. The first time it is used,
+          this site opens: sign in and press <em>Allow</em>.
+        </p>
+        <p>
+          <strong>What it can do.</strong> Find titles, put disks in your drives and eject them, sort collections, read
+          and write files in STASH: and on disks, add disks from a web address, and delete titles, disks and files. It works
+          under the same rules as you: a disk in a drive cannot be edited, for one.
+        </p>
+        <p>
+          <strong>What it cannot do.</strong> See anybody else&apos;s library, or change your password, your account,
+          sharing, pairing or board firmware.
+        </p>
+        <p>
+          <strong>Disconnecting.</strong> <em>Disconnect</em> in Settings works at once. Changing your password
+          does not disconnect an agent.
+        </p>
+        <GoodToKnow items={[
+          'Agents make mistakes. A deleted title is gone for good, so keep your agent asking before it deletes.',
+          'On your own server, the computer the agent runs on must trust the server\u2019s certificate, and an agent that runs in the cloud can only reach a server that is on the internet.',
+        ]} />
+      </>
+    ),
+  },
   // Sources: spec 2026-10-15-about-page-design.md; src/lib/about/*; src/components/prefs/about-server.tsx (C7 spec 2026-10-26 §10).
   about: {
     title: 'About this server',
@@ -1304,7 +1336,7 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
   { id: 'roms', name: 'Kickstart ROMs', topics: ['rom-boards', 'boot-menu', 'boot-menu-look', 'rom-files', 'romnet', 'combo-board'] },
   { id: 'disks', name: 'Library and disks', topics: ['library', 'files', 'write-back', 'disk-sets', 'hd-hfe', 'cover-image'] },
   { id: 'network', name: 'Amiga networking', topics: ['network', 'stash-net', 'amiga-disks', 'send', 'from-amiga'] },
-  { id: 'server', name: 'This server', topics: ['preferences', 'sharing', 'remote', 'own-server', 'about'] },
+  { id: 'server', name: 'This server', topics: ['preferences', 'agents', 'sharing', 'remote', 'own-server', 'about'] },
 ];
 
 export const HELP_ORDER: readonly HelpTopicId[] = HELP_GROUPS.flatMap((g) => g.topics);
