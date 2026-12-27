@@ -54,7 +54,7 @@ if grep -nE "^[0-9a-f]+ <(___(u?(div|mod)|mul)si3|_UtilityBase|___UtilityBase)>:
   echo "romnet.device links libnix's arithmetic (utility.library, never opened in a device): no 32-bit * or / in it" >&2
   exit 1
 fi
-if grep -nE "__attribute__\s*\(\(\s*packed|#pragma\s+pack" "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h" "$here/rn_stream.c" "$here/rn_stream.h"; then
+if grep -nE "__attribute__\s*\(\(\s*packed|#pragma\s+pack" "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h" "$here/rn_link.h" "$here/rn_stream.c" "$here/rn_stream.h"; then
   echo "romnet.device: no packed structures (a misaligned word is an address error on a 68000)" >&2
   exit 1
 fi

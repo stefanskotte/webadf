@@ -76,3 +76,6 @@ clean:
 	rm -rf $(TESTS) menu_png menu_fixtures *.dSYM menu_config_pure.o
 
 .PHONY: test clean fixtures
+
+# romnet.device's pace (rn_link.h is all code: the test must be rebuilt with it)
+test_rn_link: $(RN)/rn_link.h

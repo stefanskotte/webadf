@@ -17,5 +17,6 @@ typedef struct net_ui {             /* the front end's hooks */
     /* Transfer 2.7: 1 while Exchange has Transfer disabled: no connection and no listener; NULL: never */
     int (*off)(void *u);
 } net_ui;
+extern const char *net_listening;    /* the status while it waits for a board: which ways it listens */
 int net_run(net_ui *ui, afs_ctx *ctx, rx_fs *fs, rx_session *s, rx_upq *q); /* returns when asked to quit; 0 ok, -1 no listen */
 #endif

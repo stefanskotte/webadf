@@ -70,6 +70,17 @@ static void drop_stream(net_ui *ui, rx_session *s, LONG *cl) {
 }
 static void drop_any(net_ui *ui, rx_session *s, LONG *cl) { if (*cl == STREAM_CL) drop_stream(ui, s, cl); else drop(ui, s, cl); }
 
+const char *net_listening = "Listening on port 6800";
+/* A wifirom's file channel beside the TCP listener (the board picks: rom_stream.h). 1: it listens there too. Asked again
+   only when the TCP listener is: a wifirom sits in the Kickstart's socket, so it is there from the start or not at all. */
+static int listen_stream(net_ui *ui) {
+    int rc = rs_open();
+    net_listening = rc == 0 ? "Listening on port 6800 and on romnet" : rc == -3 ? "Listening on port 6800 (no Wi-Fi ROM found)" : "Listening on port 6800";
+    ui->on_status(ui->u, net_listening);
+    if (rc == -2) ui->on_status(ui->u, "romnet: this Kickstart has no room for it (TCP only)");
+    return rc == 0;
+}
+
 int net_run(net_ui *ui, afs_ctx *ctx, rx_fs *fs, rx_session *s, rx_upq *q) {
     static unsigned char buf[4096];
     LONG ls, cl = -1;
@@ -80,12 +91,7 @@ int net_run(net_ui *ui, afs_ctx *ctx, rx_fs *fs, rx_session *s, rx_upq *q) {
     o_len = o_off = 0; w_out = 0;
     rx_init(s, fs, relay, NULL);   /* idle until the board connects */
     if ((ls = listen_on()) < 0) return -1;
-    {   /* a wifirom's file channel beside the TCP listener (the board picks: rom_stream.h) */
-        int rc = rs_open();
-        stream = rc == 0;
-        ui->on_status(ui->u, stream ? "Listening on port 6800 and on romnet" : rc == -3 ? "Listening on port 6800 (no Wi-Fi ROM found)" : "Listening on port 6800");
-        if (rc == -2) ui->on_status(ui->u, "romnet: this Kickstart has no room for it (TCP only)");
-    }
+    stream = listen_stream(ui);
     for (;;) {
         fd_set r, w;
         ULONG sigs = SIGBREAKF_CTRL_C | ui->extra_sigs | rs_sigmask();
@@ -99,9 +105,8 @@ int net_run(net_ui *ui, afs_ctx *ctx, rx_fs *fs, rx_session *s, rx_upq *q) {
             if (stream) { rs_close(); stream = 0; }
             said_no_listen = 0;
         } else if (ls < 0) {
-            if ((ls = listen_on()) >= 0) ui->on_status(ui->u, "Listening on port 6800");
+            if ((ls = listen_on()) >= 0) { if (stream) ui->on_status(ui->u, net_listening); else stream = listen_stream(ui); }
             else if (!said_no_listen) { said_no_listen = 1; ui->on_status(ui->u, "Could not listen on port 6800"); }
-            if (!stream) stream = rs_open() == 0;
         }
         maxfd = ls >= 0 ? ls : 0;
         FD_ZERO(&r); FD_ZERO(&w); if (ls >= 0) FD_SET(ls, &r);

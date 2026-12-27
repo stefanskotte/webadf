@@ -334,7 +334,7 @@ static void on_link(void *u, int connected) {
     gui *G = u;
     G->connected = connected;
     G->stalled = 0; G->t_wait = 0; G->old_board = 0;
-    if (!connected) { set_trust_button(G, 0); set_status(G, G->q->n ? "Waiting for the board" : "Listening on port 6800"); }
+    if (!connected) { set_trust_button(G, 0); set_status(G, G->q->n ? "Waiting for the board" : net_listening); }
 }
 /* Spec §8: while the board holds the credit (or the last answer) for over 15 s, the web app is what the file waits for. */
 static int gui_pass(void *u, rx_session *s, int connected) {
