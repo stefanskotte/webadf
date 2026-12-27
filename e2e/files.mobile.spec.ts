@@ -469,12 +469,12 @@ test('at 390: a long History over a short pane scrolls clear of the tab bar -- i
   await noSideways(page);
 });
 
-test('below lg: three device chips at the top of the shown pane, Create ADF… under More, 44 px targets (Files 2 §2.1)', async ({ page }) => {
+test('below lg: four device chips at the top of the shown pane, Create ADF… under More, 44 px targets (Files 2 §2.1)', async ({ page }) => {
   await signUpFresh(page);
   await openFiles(page, 'STASH:', 'LIBRARY:', 'right');
   const pane = page.getByTestId('pane-right');
   const chips = pane.locator('[data-testid^="pane-right-dev-"]');
-  await expect(chips).toHaveText(['STASH:', 'LIBRARY:', 'NET:']);
+  await expect(chips).toHaveText(['STASH:', 'LIBRARY:', 'NET:', 'ROM:']);
   for (const c of await chips.all()) expect((await c.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(page.getByTestId('files-bank')).toBeHidden();
   // The title bar is the source's.

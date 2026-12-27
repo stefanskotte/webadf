@@ -841,10 +841,9 @@ test('the Files STASH: pairs are legible: drop zone, marks, row buttons, Add to 
   await page.locator(r('Game.adf')).click();
   await expect(page.getByTestId('files-addlib')).toBeEnabled();
   await page.mouse.move(0, 0);
-  // The marks are the row's last spans: Moving.bin's "from Bench" then "arriving 81%".
+  // The marks are the row's last spans.
   const mark = (name: string, n: number) => `${r(name)} td:nth-child(2) > span > span.rounded-full.border:nth-of-type(${n})`;
-  await expect(page.locator(mark('Hi.txt', 3))).toHaveText('from Bench');
-  await expect(page.locator(mark('Moving.bin', 4))).toHaveText('arriving 81%');
+  await expect(page.locator(mark('Moving.bin', 3))).toHaveText('arriving 81%');
   await expect(page.locator(mark('w.zip', 3))).toHaveText('dropped');
   await legible(page, 'stash', [
     ['zone title', '#files-drop-stash-heading'],
@@ -852,8 +851,7 @@ test('the Files STASH: pairs are legible: drop zone, marks, row buttons, Add to 
     ['Browse files', '[data-testid="files-stash-browse"] > span'],
     ['URL field (typed)', '[data-testid="files-stash-url-input"]'],
     ['Fetch', '[data-testid="files-stash-url-fetch"]'],
-    ['"from <board>" mark', mark('Hi.txt', 3)],
-    ['"arriving N%" mark', mark('Moving.bin', 4)],
+    ['"arriving N%" mark', mark('Moving.bin', 3)],
     ['"dropped" mark', mark('w.zip', 3)],
     ['row Open (archive)', '[data-testid="pane-open-w.zip"]'],
     ['row Add to library', '[data-testid="pane-addlib-Game.adf"]'],

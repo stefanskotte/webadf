@@ -126,7 +126,7 @@ export function ResetPasswordDialog({ userId, email, isSelf }: { userId: string;
           <div className="flex flex-col gap-3 px-6 py-5 text-[14px]" style={{ color: 'var(--muted)' }}>
             <p>
               Give this password to <strong>{email}</strong>. It is shown only now. They have been signed out
-              everywhere, and can choose their own in Settings › Account.
+              everywhere, their agents were disconnected, and they can choose their own in Settings › Account.
             </p>
             <div className="flex items-center gap-2">
               <output data-testid="reset-password-value"
@@ -145,7 +145,7 @@ export function ResetPasswordDialog({ userId, email, isSelf }: { userId: string;
                 className="flex flex-col gap-3 px-6 py-5 text-[14px]" style={{ color: 'var(--muted)' }}>
             <p>
               A new password is made for <strong>{email}</strong> and shown to you once. Their current password stops
-              working and they are signed out everywhere.
+              working, they are signed out everywhere and their agents are disconnected.
             </p>
             <label htmlFor={`admin-pw-${userId}`} className="text-[13px] font-semibold" style={{ color: 'var(--ink)' }}>
               Your password

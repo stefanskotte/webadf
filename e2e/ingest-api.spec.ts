@@ -19,7 +19,7 @@ test('check reports an unknown hash as missing', async ({ page }) => {
   const res = await page.request.post('/api/ingest/check', { data: { hashes: [sha] } });
 
   expect(res.status()).toBe(200);
-  expect(await res.json()).toEqual({ known: [], missing: [sha] });
+  expect(await res.json()).toEqual({ known: [], missing: [sha], refused: {} });
 });
 
 test('check rejects a malformed hash with 400', async ({ page }) => {
@@ -137,7 +137,7 @@ test('two organizations uploading the same file each get their own game, sharing
   // never needs to presign or re-upload, only to register its own
   // entitlement and game.
   const check2 = await page2.request.post('/api/ingest/check', { data: { hashes: [sha256] } });
-  expect(await check2.json()).toEqual({ known: [sha256], missing: [] });
+  expect(await check2.json()).toEqual({ known: [sha256], missing: [], refused: {} });
 
   const complete2 = await page2.request.post('/api/ingest/complete', {
     data: { files: [{ sha256, sizeBytes, filename }] },

@@ -37,6 +37,16 @@ const nextConfig: NextConfig = {
         { key: 'Referrer-Policy', value: 'no-referrer' },
         { key: 'Cache-Control', value: 'no-store' },
       ],
+    }, {
+      // Allow on /connect gives an app the whole library: no other site may show the page inside its own and steal the
+      // click. Its address carries the app's request, so no Referer either.
+      source: '/connect',
+      headers: [
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        { key: 'X-Frame-Options', value: 'DENY' },
+        { key: 'Referrer-Policy', value: 'no-referrer' },
+        { key: 'Cache-Control', value: 'no-store' },
+      ],
     }];
   },
   // Self-hosting P2: the Docker build sets WEBADF_STANDALONE=1; Vercel's build never does.

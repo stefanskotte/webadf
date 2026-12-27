@@ -577,6 +577,23 @@ test('Up one level by keyboard: Tab reaches it, Enter walks up, and at the root 
   await expect(picked(page, 'right')).toHaveCount(1);
 });
 
+test('the first click on a row of the other pane picks it, however far that list is scrolled', async ({ page }) => {
+  const { orgId } = await signUpFresh(page);
+  const tag = runTag();
+  const names = Array.from({ length: 30 }, (_, i) => `File${String(i).padStart(2, '0')}`);
+  const a = await seedTitle(orgId, `Long-${tag}`, names.map((name) => ({ op: 'add' as const, parentPath: '', name, bytes: enc('x') })));
+  const b = await seedTitle(orgId, `Short-${tag}`);
+  await openFiles(page, b.path, a.path, 'left');
+  // The mouse-down makes the pane the active one. Its cursor row (the first) was then scrolled into view, so the row had
+  // left the pointer by the time the button came up, and nothing was picked.
+  const last = row(page, 'right', 'File29');
+  await last.scrollIntoViewIfNeeded();
+  await last.click();
+  await expect(last).toHaveAttribute('aria-selected', 'true');
+  await expect(last).toBeInViewport();
+  await expect(page.getByTestId('pane-right-title')).toHaveAttribute('data-role', 'source');
+});
+
 test('a disk in a drive is read-only', async ({ page, request }) => {
   const { orgId } = await signUpFresh(page);
   const tag = runTag();

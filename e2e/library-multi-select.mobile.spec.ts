@@ -88,7 +88,8 @@ test('MS-M2 at 390 the table row is four tracks with the box first; a tap ticks;
 
 // Carried from Task 6. The finger lands on whatever is under the box: that element's <label> is the tap area.
 const tapArea = async (page: Page, box: ReturnType<Page['locator']>) => {
-  await box.scrollIntoViewIfNeeded();
+  // To the middle, as a person would: the phone's tab bar is fixed over the page's foot, which counts as in view.
+  await box.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   return box.evaluate((el) => {
   const r = el.getBoundingClientRect();
   const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);

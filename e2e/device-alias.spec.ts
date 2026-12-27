@@ -43,11 +43,12 @@ test('a freshly paired device wears its MAC, and can be given a name', async ({ 
 
   await expect(page.getByTestId(`device-name-${deviceId}`)).toHaveText('Bench drive');
   expect((await deviceRow(deviceId)).name).toBe('Bench drive');
-  // Renaming must not touch the identity: the MAC is a separate column and is
-  // still on the card, which is what keeps a renamed drive identifiable.
+  // Renaming must not touch the identity: the MAC is a separate column, and Board settings still shows it (the simpler
+  // card of 2026-11-12 keeps it there), which is what keeps a renamed drive identifiable.
   expect((await deviceRow(deviceId)).macAddress).toBe(mac);
-  await expect(page.getByTestId(`device-${deviceId}`)).toContainText(mac!);
   await expect(page.getByTestId(`alias-edit-${deviceId}`)).toHaveText('Rename');
+  await page.getByTestId(`board-settings-${deviceId}`).click();
+  await expect(page.getByTestId('board-settings-dialog')).toContainText(mac!);
 });
 
 test('clearing the alias restores the MAC label rather than leaving it blank', async ({ page, request }) => {

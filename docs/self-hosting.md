@@ -283,3 +283,17 @@ served. This is an app-to-app trust only; browsers still need the root imported 
 
 **What the other side can do.** Browse, mount, send to their boards and download the shared disks. When the Amiga saves,
 the result is a copy in their library; your disks are never changed. Revoke in Settings, Library ends access at once.
+
+## 11. Connecting an agent
+
+Claude, or another agent that speaks MCP, can work with your library: Settings, Connected agents shows the address
+(`https://your-server/mcp`) and the Claude Code command. The first time the agent uses it, your browser opens your
+server: sign in and press Allow. Disconnect in Settings ends its access at once.
+
+- **It needs https**, which every install in this guide has. Without it Settings says so and `/mcp` does not answer.
+- **The address must be the one in `WEBADF_URL`** (or `WEBADF_DOMAIN`): the sign-in is issued for that address only.
+- **The certificate must be trusted by the computer the agent runs on.** With `WEBADF_DOMAIN` it already is. With the
+  internal CA, import the root as in section 3. Claude Code is a Node program and may not read the system's store:
+  start it with `NODE_EXTRA_CA_CERTS=/path/to/root.crt`.
+- **Agents that run in the cloud**, such as custom connectors on claude.ai, call your server from the internet. They cannot
+  reach one that is only on your home network; use Claude Code or another agent on your own computer.

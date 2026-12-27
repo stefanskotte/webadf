@@ -7,6 +7,9 @@ import { SideNav, type SideNavGroup } from '@/components/shell/side-nav';
 import { PreferencesForm } from '@/components/prefs/preferences-form';
 import { FilesSettings } from '@/components/prefs/files-settings';
 import { FirmwarePasswordSetting } from '@/components/prefs/firmware-password-setting';
+import { ConnectedApps } from '@/components/prefs/connected-apps';
+import { listConnectedApps } from '@/lib/mcp/access';
+import { mcpResource } from '@/lib/mcp/resource';
 import { AccountSecurity } from '@/components/prefs/account-security';
 import { DeleteAccount } from '@/components/prefs/delete-account';
 import { LegacySettingsHash } from '@/components/prefs/settings-sections';
@@ -22,6 +25,7 @@ const SECTIONS: SideNavGroup[] = [{
     { href: '#prefs', label: 'Preferences', focusId: 'prefs-heading' },
     { href: '#files', label: 'Files', focusId: 'files-heading' },
     { href: '#account', label: 'Sign-in & password', focusId: 'account-heading' },
+    { href: '#agents', label: 'Connected agents', focusId: 'agents-heading' },
     { href: '#firmware', label: 'Firmware updates', focusId: 'firmware-heading' },
     { href: '#danger', label: 'Delete account', focusId: 'danger-heading', tone: 'danger' },
   ],
@@ -29,12 +33,12 @@ const SECTIONS: SideNavGroup[] = [{
 
 /**
  * Settings › Account (A2; layout C5, board InfSettings; tab since 2026-10-28): Preferences, Files, Sign-in & password,
- * Firmware updates, Delete account. All of it belongs to the signed-in user -- not the org, not a board -- and follows
+ * Connected agents, Firmware updates, Delete account. All of it belongs to the signed-in user -- not the org, not a board -- and follows
  * them to any browser. From lg a sticky section list sits beside the cards; below lg the cards stand alone.
  */
 export default async function SettingsPage() {
   const { userId, email } = await requireOrg();
-  const [prefs, sessions] = await Promise.all([
+  const [prefs, sessions, apps] = await Promise.all([
     getUserPrefs(userId),
     // listSessions wants a session younger than Better Auth's freshAge (a day); an older one is still signed in
     // everywhere else, so send it back through sign-in instead of failing the page.
@@ -42,6 +46,7 @@ export default async function SettingsPage() {
       if (isSessionNotFresh(err)) return null;
       throw err;
     }),
+    listConnectedApps(userId),
   ]);
   if (!sessions) redirect(expiredSignInHref('/settings'));
   return (
@@ -54,6 +59,9 @@ export default async function SettingsPage() {
         <PreferencesForm prefs={prefs} />
         <FilesSettings prefs={prefs} />
         <AccountSecurity email={email} sessionCount={sessions.length} />
+        <ConnectedApps address={mcpResource()} apps={apps.map((a) => ({
+          clientId: a.clientId, name: a.name, host: a.host, since: a.connectedAt.toISOString().slice(0, 10),
+        }))} />
         <FirmwarePasswordSetting skipPassword={prefs.firmware.skipPassword} />
         <DeleteAccount />
       </div>

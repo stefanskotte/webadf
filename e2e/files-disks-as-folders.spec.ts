@@ -74,18 +74,19 @@ test('four disks in Monkey: two DSK rows copied into a drawer made here arrive a
     await expect(rowAt(page, 'left', 'Disk 2')).toHaveAttribute('aria-selected', 'true');
     // Copy waits for the drawer's own listing (the test below), then aims there.
     await expect(page.getByTestId('files-copy')).not.toHaveAttribute('aria-disabled', 'true', { timeout: LIVE });
-    const before = await cards(page).count();
+    // Makedir's own card fades once it is done; gone first, so every card counted below is the copy's.
+    await expect(cards(page)).toHaveCount(0, { timeout: 30_000 });
     await page.getByTestId('files-copy').click();
     // From the click: the drawer read fresh, the disks decoded and stored, the pane read again.
     await expect(rowAt(page, 'right', 'Disk 1')).toBeVisible({ timeout: 45_000 });
     await expect(rowAt(page, 'right', 'Disk 2')).toBeVisible({ timeout: LIVE });
     await expect(rowAt(page, 'right', 'Disk 1')).toContainText('Waiting');
-    await expect(cards(page)).toHaveCount(before + 1, { timeout: LIVE });
+    await expect(cards(page)).toHaveCount(1, { timeout: LIVE });
     await expect(cards(page).first()).toContainText('0 of 6 files', { timeout: LIVE });
 
     fakeBoardTiming.queueHeld = false;
     await expect(cards(page).first()).toContainText('Copied 6 to A500', { timeout: 60_000 });
-    await expect(cards(page)).toHaveCount(before + 1);
+    await expect(cards(page)).toHaveCount(1);
     arrivedWhole(fs, 'Work:Monkey/Disk 1');
     arrivedWhole(fs, 'Work:Monkey/Disk 2');
     // Only the two picked, each its own drawer.
