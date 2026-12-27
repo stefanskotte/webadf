@@ -36,6 +36,12 @@
 #define LWIP_ARP                    1
 #define LWIP_ICMP                   1
 #define LWIP_DHCP                   1
+// No address conflict check on a new lease (lwIP's default is on). Its ARP probes and waits (acd.c, RFC 5227) held the
+// address back 7.6 s of a 13.4 s power-on (bench 2026-12-27; 6.1 s without), and this board starts with its Amiga,
+// many times a day. The cost, accepted by the operator 2026-12-27: a device that took the address by hand is not
+// noticed. DHCP servers commonly check an address themselves before handing it out.
+// The Wi-Fi ROM main board compiles with this file too, so its next build also starts without the check.
+#define LWIP_DHCP_DOES_ACD_CHECK    0
 #define LWIP_DNS                    1
 #define LWIP_TCP                    1
 // Address reuse for the setup portal's listeners (portal_net.c sets

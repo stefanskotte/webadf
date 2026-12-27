@@ -296,7 +296,46 @@ static void test_a_declined_grace_is_no_address_now(void) {
     CHECK_EQ_INT(f.waits, 3);
 }
 
+// Bench 2026-12-27: the first DHCP request, sent as the link comes up, is usually lost.
+static void test_the_address_request_is_repeated_early(void) {
+    CHECK_EQ_INT(net_join_dhcp_repeats(0), 0);      // lwIP's own request has just gone
+    CHECK_EQ_INT(net_join_dhcp_repeats(99), 0);
+    CHECK_EQ_INT(net_join_dhcp_repeats(100), 1);
+    CHECK_EQ_INT(net_join_dhcp_repeats(299), 1);
+    CHECK_EQ_INT(net_join_dhcp_repeats(300), 2);
+    CHECK_EQ_INT(net_join_dhcp_repeats(700), 3);
+    CHECK_EQ_INT(net_join_dhcp_repeats(60000), 3);  // then lwIP's own retries, no flood
+}
+
+// The wait must wake for exactly the next one, and stop waking when none is left.
+static void test_the_next_repeat_agrees_with_the_count(void) {
+    int n = 0;
+    for (; net_join_dhcp_next(n) != UINT32_MAX; n++) {
+        const uint32_t at = net_join_dhcp_next(n);
+        CHECK_EQ_INT(net_join_dhcp_repeats(at - 1), n);
+        CHECK_EQ_INT(net_join_dhcp_repeats(at), n + 1);
+        CHECK(n < 10, "the schedule ends");
+        if (n >= 10) break;
+    }
+    CHECK_EQ_INT(n, net_join_dhcp_repeats(UINT32_MAX));
+    CHECK(net_join_dhcp_next(-1) == UINT32_MAX && net_join_dhcp_next(n + 5) == UINT32_MAX, "out of range: none");
+}
+
+// A caller held up (the setup page, a drop) sends one, not one per missed time.
+static void test_a_late_caller_sends_one_request(void) {
+    int held = 0, sent = 0;
+    const uint32_t looks[] = { 50, 450, 460, 900, 910 };
+    for (int i = 0; i < 5; i++) {
+        const int due = net_join_dhcp_repeats(looks[i]);
+        if (due > held) { sent++; held = due; }
+    }
+    CHECK_EQ_INT(sent, 2);   // at 450 (for 100 and 300) and at 900 (for 700)
+}
+
 int main(void) {
+    RUN(test_the_address_request_is_repeated_early);
+    RUN(test_the_next_repeat_agrees_with_the_count);
+    RUN(test_a_late_caller_sends_one_request);
     RUN(test_a_slow_lease_lands_in_the_grace);
     RUN(test_the_grace_is_given_once);
     RUN(test_no_grace_without_the_link);

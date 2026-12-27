@@ -31,6 +31,7 @@
 // Pure C, no SDK include (test/run.sh's radio rule: only net_radio_cyw43.c
 // names the chip).
 #include <stdbool.h>
+#include <stdint.h>
 #include "net_radio.h"   // net_join_t
 
 // The link states, as the driver reports them (net_radio_cyw43.c maps its own).
@@ -68,5 +69,15 @@ typedef struct {
 #define NET_JOIN_DHCP_GRACE_MS 15000u
 
 net_join_t net_join_run(const net_join_ops_t *ops);
+
+// Repeats of the first DHCP request (bench 2026-12-27). The driver reports the link up a moment before the router
+// passes our frames, so the DISCOVER lwIP sends right then is usually lost (7 of 8 starts), and lwIP asks again only
+// ~1.8 s later. So the request is repeated early, at these times after the link came up, while there is no answer:
+// same transaction id, so a slow router's answer to ANY of them counts. After the last one lwIP's own retries go on.
+// How many repeats are due by `since_link_ms`. The caller sends ONE when this exceeds the count it holds, then holds
+// this: a caller that comes late sends one request, never a burst.
+int net_join_dhcp_repeats(uint32_t since_link_ms);
+// When the next one is due, in ms after link up, holding `count`; UINT32_MAX when none is left.
+uint32_t net_join_dhcp_next(int count);
 
 #endif
