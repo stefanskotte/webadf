@@ -731,6 +731,7 @@ static void stop_task(void) {
     struct rnbase *b = RB;
     struct Task *t = b->task;
     if (!t) return;
+    struct Task *it = b->idle_task;   // (read before the first Wait: it may leave during that one, and is ours to free)
     b->closer = FindTask(NULL);
     Forbid();
     b->stop = 1;   // (a task that hasn't run yet has no signal bits: it sees this before its first Wait)
@@ -739,10 +740,9 @@ static void stop_task(void) {
     Permit();
     FreeMem(t, sizeof *t);
     FreeMem(b->stack, 8192);
-    struct Task *it = b->idle_task;
     if (it) {   // (b->stop is set: it leaves at its next loop once it runs, which at -127 it wouldn't while we wait here)
         Forbid();
-        SetTaskPri(it, 127);
+        if (b->idle_task) SetTaskPri(it, 127);
         while (b->idle_task) Wait(SIGF_SINGLE);
         Permit();
         FreeMem(it, sizeof *it);
