@@ -37,7 +37,7 @@
 #define NAME    "romnet.device"
 #define VERSION 1
 #define REVISION 1
-#define IDSTRING "romnet.device 1.1 (27.12.2026) wifirom"
+#define IDSTRING "romnet.device 1.2 (27.12.2026) wifirom"
 
 // The first code in the file: run as a program, it does nothing.
 int __start(void) { return -1; }
@@ -78,6 +78,7 @@ struct rnbase {
     rn_client_t c;
     BOOL have_overlay;
     rnl_t link;         // whether sessions get anywhere, and when the next may be tried (rn_link.h)
+    ULONG none_at;      // the last full look for a wifirom found none: when, in system seconds (0: not so; board_there)
     struct Task *closer;    // who waits in stop_task (SIGF_SINGLE) for the tasks to leave
     BOOL closing;           // the last close is at it
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
@@ -399,31 +400,46 @@ static int st_input(struct rnbase *b, int first, int n) {
 #define PROBE_ROUNDS 5
 #define PROBE_TRIES  2
 #define PROBE_GAP_US 250000
+// None there: remembered this long, and an open meanwhile looks for one round only (no sleep). One AddNetInterface opens
+// us up to 5 times (its spellings of our name), and exec's OpenDevice asks some twice: 8 s on the A500 (2026-12-27).
+#define PROBE_NONE_SECS 10
 static __attribute__((noinline)) BOOL ses_probe(struct rnbase *b) {
     bool none[1];
     int ntried;
     return rnc_turn(&b->c, b->tx, b->txl, 0, none, b->rx, b->rx_len, 0, SESSION_TICKS, &ntried) >= 0;
 }
-// Sleeps, on the calling task (an opener's, or the driver's own). False: no timer, so no sleep.
-static BOOL nap(ULONG us) {
+// One timer.device command on the calling task (an opener's, or the driver's own). False: no timer.
+static BOOL timer_do(UWORD cmd, struct timeval *tv) {
     struct MsgPort *p = CreateMsgPort();
     struct timerequest *r = p ? (struct timerequest *)CreateIORequest(p, sizeof *r) : NULL;
     BOOL ok = r && OpenDevice((STRPTR)TIMERNAME, UNIT_VBLANK, (struct IORequest *)r, 0) == 0;
     if (ok) {
-        r->tr_node.io_Command = TR_ADDREQUEST;
-        r->tr_time.tv_secs = 0;
-        r->tr_time.tv_micro = us;
+        r->tr_node.io_Command = cmd;
+        r->tr_time = *tv;
         DoIO((struct IORequest *)r);
+        *tv = r->tr_time;
         CloseDevice((struct IORequest *)r);
     }
     if (r) DeleteIORequest((struct IORequest *)r);
     if (p) DeleteMsgPort(p);
     return ok;
 }
+static BOOL nap(ULONG us) {
+    struct timeval tv = {0, us};
+    return timer_do(TR_ADDREQUEST, &tv);
+}
+// The system's seconds (0: unknown). Set by the user or a clock program at any time: only a small step forward counts.
+static ULONG now_secs(void) {
+    struct timeval tv = {0, 0};
+    return timer_do(TR_GETSYSTIME, &tv) ? tv.tv_secs : 0;
+}
 // It sleeps between its rounds, which breaks exec's Forbid() around an open: dev_open holds the device open meanwhile.
 static BOOL board_there(struct rnbase *b) {
     if (!b->have_overlay) return FALSE;
-    for (int r = 0; r < PROBE_ROUNDS && !b->link.heard; r++) {
+    if (b->link.heard) return TRUE;
+    ULONG now = b->none_at ? now_secs() : 0;
+    int rounds = now && now - b->none_at < PROBE_NONE_SECS ? 1 : PROBE_ROUNDS;   // (unsigned: a clock set back is not "recent")
+    for (int r = 0; r < rounds && !b->link.heard; r++) {
         if (r && !nap(PROBE_GAP_US)) break;
         for (int i = 0; i < PROBE_TRIES && !b->link.heard; i++) {
             Disable();
@@ -432,6 +448,8 @@ static BOOL board_there(struct rnbase *b) {
             Enable();
         }
     }
+    if (b->link.heard) b->none_at = 0;
+    else if (rounds > 1) b->none_at = now_secs();   // (from the last full look: quick ones don't extend it)
     return b->link.heard;
 }
 
