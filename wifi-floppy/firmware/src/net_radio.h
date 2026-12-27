@@ -45,6 +45,12 @@ net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t ti
 // 100 ms while an attempt waits; true ends the attempt as its deadline would, with no DHCP grace. NULL (the default,
 // the floppy's): none.
 void net_radio_set_join_abort(bool (*fn)(void));
+// The remembered channel (chan_store.h; the operator's rule 2026-12-27: with a fallback). `get`: the 2.4 GHz channel to
+// look on first for this network, 0 for none; `learned`: joined it on this channel, at this signal (dBm). Both called on
+// core1 from net_radio_sta_connect. A network not on that channel any more is searched for in full, within the same
+// attempt. NULL, the default (the wifirom main board's): always the full search.
+void net_radio_set_channel_memory(uint8_t (*get)(const char *ssid),
+                                  void (*learned)(const char *ssid, uint8_t ch, int32_t rssi));
 // The last net_radio_sta_connect: how long it took, and how far into it the link first came up (-1: never).
 void net_radio_last_join(uint32_t *took_ms, int32_t *link_up_ms);
 // The last net_radio_sta_connect: the furthest it got.

@@ -42,6 +42,22 @@ net_join_t net_join_run(const net_join_ops_t *ops) {
     for (;;) {
         net_link_t s = ops->status(ops->ctx);
         if (s == NET_LINK_UP && saw_progress) return NET_JOIN_OK;
+        const net_hint_t h = ops->hint && s != NET_LINK_NOIP ? ops->hint(ops->ctx) : NET_HINT_NONE;
+        if (h != NET_HINT_NONE &&
+            (h == NET_HINT_LATE || s == NET_LINK_NONET || s == NET_LINK_FAIL || s == NET_LINK_BADAUTH)) {
+            // Not on the remembered channel, or not to be had there: the full search, as if this were the start.
+            // No network matched: nothing to undo, the next join goes out at once (as the re-issue below). Still under
+            // way (LATE) or held: dropped, which waits for its DISASSOC. Refused: the one on its way is let land.
+            ops->unhint(ops->ctx);
+            if (s != NET_LINK_NONET) {
+                if (h == NET_HINT_LATE || ops->held(ops->ctx)) ops->drop(ops->ctx);
+                if (ops->settle) ops->settle(ops->ctx);   // after a drop of an idle station too: its event may be late
+            }
+            saw_progress = false;
+            last = NET_LINK_DOWN;
+            if (ops->join(ops->ctx)) return finish(ops, NET_JOIN_ERROR);
+            continue;
+        }
         if (s == NET_LINK_BADAUTH) return finish(ops, NET_JOIN_BAD_AUTH);
         if (s == NET_LINK_FAIL)    return finish(ops, NET_JOIN_FAILED);
         if (s == NET_LINK_NONET) {

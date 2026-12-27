@@ -24,6 +24,10 @@ typedef struct {
     bool       use_settle;         // the ops carry settle (the fix); false models 3bf330b2
     bool       use_grace;          // the ops carry grace (issue #20): grace_waits more waits, once
     int        grace_waits, graces;
+    bool       use_hint;           // the ops carry the channel hint; the first join is a hinted one
+    bool       unhinted;
+    int        hint_waits;         // LATE after this many waits (0: never)
+    int        hinted_joins;
     bool       drop_broken;        // a drop that clears nothing (belt and braces)
     // Bench 2026-11-15: a leave on a station that held nothing still produced
     // a DISASSOC event, processed after the next join had set the join state
@@ -38,7 +42,7 @@ static net_link_t f_status(void *v) {
     if (f->link_up) return NET_LINK_NOIP;
     return f->join_state;
 }
-static int  f_join(void *v)    { fake_t *f = v; f->joins++; f->join_state = NET_LINK_JOIN; return 0; }
+static int  f_join(void *v)    { fake_t *f = v; f->joins++; if (f->use_hint && !f->unhinted) f->hinted_joins++; f->join_state = NET_LINK_JOIN; return 0; }
 // Held = associated (the link) or an address. A join merely under way is not:
 // a scan for an absent network holds nothing to leave.
 static bool f_held(void *v) {
@@ -92,6 +96,13 @@ static bool f_grace(void *v) {
     return true;
 }
 
+static net_hint_t f_hint(void *v) {
+    fake_t *f = v;
+    if (f->unhinted) return NET_HINT_NONE;
+    return f->hint_waits && f->waits >= f->hint_waits ? NET_HINT_LATE : NET_HINT_ON;
+}
+static void f_unhint(void *v) { ((fake_t *)v)->unhinted = true; }
+
 static net_join_t run(fake_t *f, const ev_t *script, int n) {
     memcpy(f->script, script, sizeof(ev_t) * (size_t)n);
     f->n_script = n;
@@ -99,7 +110,8 @@ static net_join_t run(fake_t *f, const ev_t *script, int n) {
     f->waits = 0;
     if (!f->max_waits) f->max_waits = 30;
     const net_join_ops_t ops = { f, f_status, f_join, f_held, f_drop, f_time_up, f_wait,
-                                 f->use_settle ? f_settle : NULL, f->use_grace ? f_grace : NULL };
+                                 f->use_settle ? f_settle : NULL, f->use_grace ? f_grace : NULL,
+                                 f->use_hint ? f_hint : NULL, f->use_hint ? f_unhint : NULL };
     return net_join_run(&ops);
 }
 
@@ -290,7 +302,7 @@ static void test_a_declined_grace_is_no_address_now(void) {
     const ev_t s[] = { EV_ASSOC };
     memcpy(f.script, s, sizeof s);
     f.n_script = 1;
-    const net_join_ops_t ops = { &f, f_status, f_join, f_held, f_drop, f_time_up, f_wait, NULL, f_no_grace };
+    const net_join_ops_t ops = { &f, f_status, f_join, f_held, f_drop, f_time_up, f_wait, NULL, f_no_grace, NULL, NULL };
     CHECK_EQ_INT(net_join_run(&ops), NET_JOIN_NO_ADDRESS);
     CHECK_EQ_INT(f.graces, 1);
     CHECK_EQ_INT(f.waits, 3);
@@ -332,7 +344,68 @@ static void test_a_late_caller_sends_one_request(void) {
     CHECK_EQ_INT(sent, 2);   // at 450 (for 100 and 300) and at 900 (for 700)
 }
 
+static void test_the_remembered_channel_is_right(void) {
+    fake_t f = { .use_hint = true, .hint_waits = 5 };
+    const ev_t s[] = { EV_ASSOC, EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_LEASE };
+    CHECK_EQ_INT(run(&f, s, 6), NET_JOIN_OK);   // LATE no longer counts once the link is up
+    CHECK_EQ_INT(f.joins, 1);
+    CHECK_EQ_INT(f.drops, 0);
+}
+// The router switched channel, or the channel is empty: the full search in the same attempt, at once.
+static void test_the_network_left_the_channel(void) {
+    fake_t f = { .use_hint = true, .hint_waits = 5 };
+    const ev_t s[] = { EV_NONET, EV_ASSOC, EV_LEASE };
+    CHECK_EQ_INT(run(&f, s, 3), NET_JOIN_OK);
+    CHECK_EQ_INT(f.joins, 2);
+    CHECK_EQ_INT(f.hinted_joins, 1);
+    CHECK_EQ_INT(f.drops, 0);
+}
+// Every further search is a full one too, and nothing found is still "not found".
+static void test_the_network_is_gone_altogether(void) {
+    fake_t f = { .use_hint = true, .max_waits = 6 };
+    const ev_t s[] = { EV_NONET, EV_NONET, EV_NONET };
+    CHECK_EQ_INT(run(&f, s, 3), NET_JOIN_NOT_FOUND);
+    CHECK_EQ_INT(f.hinted_joins, 1);
+}
+// "Not on that channel" alone says nothing about the network: the search's own result counts.
+static void test_the_hints_miss_is_not_the_attempts_reason(void) {
+    fake_t f = { .use_hint = true, .max_waits = 6 };
+    const ev_t s[] = { EV_NONET };
+    CHECK_EQ_INT(run(&f, s, 1), NET_JOIN_TIMEOUT);
+}
+// Something on the channel refuses the board: the full search decides, with the refusal's DISASSOC let land first.
+static void test_a_refusal_on_the_channel_is_searched_past(void) {
+    fake_t f = { .use_hint = true, .use_settle = true };
+    const ev_t s[] = { EV_DEAUTH, EV_ASSOC, EV_LEASE };
+    CHECK_EQ_INT(run(&f, s, 3), NET_JOIN_OK);
+    CHECK_EQ_INT(f.settles, 1);
+    fake_t g = { .use_hint = true };
+    const ev_t fail[] = { EV_FAIL, EV_ASSOC, EV_LEASE };
+    CHECK_EQ_INT(run(&g, fail, 3), NET_JOIN_OK);
+    fake_t h = { .use_hint = true, .use_settle = true };
+    const ev_t bad[] = { EV_DEAUTH, EV_DEAUTH };   // a wrong password is still a wrong password
+    CHECK_EQ_INT(run(&h, bad, 2), NET_JOIN_BAD_AUTH);
+}
+// It answers nothing at all: given up when LATE, dropped once, then the full search.
+static void test_a_silent_channel_is_given_up(void) {
+    fake_t f = { .use_hint = true, .hint_waits = 3, .use_settle = true };
+    f.max_waits = 12;
+    const ev_t s[] = { EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_ASSOC, EV_LEASE };
+    f.join_state = NET_LINK_DOWN;
+    const net_join_t r = run(&f, s, 6);
+    CHECK_EQ_INT(f.joins, 2);
+    CHECK_EQ_INT(f.drops, 1);
+    CHECK_EQ_INT(f.hinted_joins, 1);
+    CHECK_EQ_INT(r, NET_JOIN_OK);
+}
+
 int main(void) {
+    RUN(test_the_remembered_channel_is_right);
+    RUN(test_the_network_left_the_channel);
+    RUN(test_the_network_is_gone_altogether);
+    RUN(test_the_hints_miss_is_not_the_attempts_reason);
+    RUN(test_a_refusal_on_the_channel_is_searched_past);
+    RUN(test_a_silent_channel_is_given_up);
     RUN(test_the_address_request_is_repeated_early);
     RUN(test_the_next_repeat_agrees_with_the_count);
     RUN(test_a_late_caller_sends_one_request);

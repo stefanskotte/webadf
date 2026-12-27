@@ -19,6 +19,7 @@
 #include "bus_out.h"
 #include "drive_id.h"
 #include "drive_store.h"
+#include "chan_store.h"      // the remembered Wi-Fi channels
 #include "qb_store.h"          // quick boot: the disk in the board's own flash (spec 2026-12-01)
 #include "sha256.h"            // sha256_hex, sha256_* for quick boot's stream digest and read-back
 #include "df1_live.h"
@@ -1965,6 +1966,18 @@ static void join_note(const char *ssid, net_join_t why) {
             (unsigned long)took, (unsigned)g_join_log.n);
 }
 
+// The remembered Wi-Fi channels (chan_store.h). core0 loads them before core1 starts; from then on only core1 changes
+// them, after a join (chan_learned), and core0 stores the change at an idle moment (the store block in its loop). core0
+// clears g_chan_unsaved BEFORE it copies the record: a change made during the copy sets it again and is stored next.
+static chan_rec_t    g_chan;
+static volatile bool g_chan_unsaved;
+static uint8_t chan_get(const char *ssid) { return chan_rec_get(&g_chan, ssid); }
+static void chan_learned(const char *ssid, uint8_t ch, int32_t rssi) {
+    if (!chan_rec_learn(&g_chan, ssid, ch, rssi)) return;
+    __dmb();
+    g_chan_unsaved = true;
+}
+
 // Bench only (a CMake option, OFF; never in a release): on a boot that is not an update trial the first WF_SETUP_TEST
 // attempts on saved networks look for a name that does not exist, so the board reaches the setup page by itself.
 #ifndef WF_SETUP_TEST
@@ -2938,6 +2951,7 @@ static void core1_main(void) {
     // HELLO answered. At most 5 s, here on core1: core0 started the floppy before launching this core.
     combo_init(&g_combo_board);
 #endif
+    net_radio_set_channel_memory(chan_get, chan_learned);
     if (net_radio_init()) {
         // This loop never exits, but core0 is what drains the log, so this
         // line does get out -- which is the whole reason the drain lives
@@ -5634,6 +5648,9 @@ int main(void) {
                 df1_mode_name(g_df1_mode),
                 drv_loaded ? "stored" : "compiled default");
     }
+    // Nothing stored, or damaged: every channel is searched, as before.
+    if (chan_store_load(&g_chan)) wf_logf(WF_INFO, "wifi: channels remembered: %u %u %u %u",
+                                          g_chan.ch[0], g_chan.ch[1], g_chan.ch[2], g_chan.ch[3]);
 #if WF_PNET_L2
     // The board key (spec 2026-10-18 §5-6, plan ruling P2): loaded, or made now from pico_rand (TRNG-seeded) and
     // stored by the deferred-write rule below, the drive record's. Usable at once: a reboot before it is stored would
@@ -6879,6 +6896,26 @@ int main(void) {
                 drive_save_retry_at = clock_ms() + 5000u;
                 wf_logf(WF_WARN, "df1: storing setting %lu failed -- retry in 5 s",
                         (unsigned long)drive_store_rec.version);
+            }
+        }
+        // The remembered Wi-Fi channels, by the same rule. Before the board key, which gives way to flash_this_pass. A
+        // failed save waits 5 s; power lost during one leaves nothing remembered, which costs one full search.
+        {
+            static uint32_t chan_save_retry_at;
+            static chan_rec_t rec;
+            if (!flash_this_pass && drive_store_should_write(g_chan_unsaved, store_empty, store_idle) &&
+                (int32_t)(clock_ms() - chan_save_retry_at) >= 0) {
+                flash_this_pass = true;
+                g_chan_unsaved = false;
+                __dmb();
+                rec = g_chan;
+                if (chan_store_save(&rec)) {
+                    wf_logf(WF_INFO, "wifi: channels stored: %u %u %u %u", rec.ch[0], rec.ch[1], rec.ch[2], rec.ch[3]);
+                } else {
+                    g_chan_unsaved = true;
+                    chan_save_retry_at = clock_ms() + 5000u;
+                    wf_logf(WF_WARN, "wifi: storing the channels failed -- retry in 5 s");
+                }
             }
         }
 #endif

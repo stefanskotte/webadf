@@ -24,7 +24,7 @@ wifirom_version_header(wifirom_version WIFIROM_FW_VERSION ${WIFIROM_VERSION_HEAD
 
 # The floppy's networking modules this board uses (see the map in net_main.c's header comment).
 set(SHARED_NET
-  ${FLOPPY_SRC}/net_radio_cyw43.c ${FLOPPY_SRC}/net_join.c
+  ${FLOPPY_SRC}/net_radio_cyw43.c ${FLOPPY_SRC}/net_join.c ${FLOPPY_SRC}/net_pmk.c
   ${FLOPPY_SRC}/dns_server.c ${FLOPPY_SRC}/dhcp_server.c ${FLOPPY_SRC}/portal_http.c ${FLOPPY_SRC}/portal_net.c
   ${FLOPPY_SRC}/provisioning.c ${FLOPPY_SRC}/config_store.c ${FLOPPY_SRC}/token_store.c ${FLOPPY_SRC}/override_store.c
   ${FLOPPY_SRC}/serial_cmd.c

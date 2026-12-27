@@ -342,8 +342,8 @@ bool qb_erase_header_if_needed(bool *erased) {
 #include "pico/flash.h"                // flash_safe_execute
 
 // Every floppy build is the Pimoroni Pico Plus 2 W (CMakeLists.txt, PICO_BOARD; CI builds the same): 16 MB.
-_Static_assert(QB_FLASH_OFFSET + QB_REGION_BYTES <= PICO_FLASH_SIZE_BYTES - 8u * FLASH_SECTOR_SIZE,
-               "the region ends below the eight settings sectors at the top of flash");
+_Static_assert(QB_FLASH_OFFSET + QB_REGION_BYTES <= PICO_FLASH_SIZE_BYTES - 11u * FLASH_SECTOR_SIZE,
+               "the region ends below the eleven settings sectors at the top of flash (-11: chan_store.c)");
 _Static_assert(QB_SECTOR_BYTES == FLASH_SECTOR_SIZE && QB_PAGE_BYTES == FLASH_PAGE_SIZE, "the flash geometry");
 
 const uint8_t *qb_region(void) {

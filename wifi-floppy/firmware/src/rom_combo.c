@@ -162,6 +162,7 @@ const char *combo_board_hw(void) { return s_board_revd ? "revd" : "pim726"; }
 //       the seventh, which is the floppy's boot trail here;
 //   -10 the adapters' firmware update record (rom_host.h env->rec_*) -- on the main board the fourth, the floppy's
 //       display store here.
+// -11 is the floppy's again: the remembered Wi-Fi channels (chan_store.c).
 // The install UF2 writes neither (make_install_uf2.py: nothing past partition B's end).
 #define RC_NET_SECTOR 9
 #define RC_AU_SECTOR  10
