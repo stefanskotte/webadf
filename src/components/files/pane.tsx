@@ -40,7 +40,7 @@ export type PaneProps = {
   /** The topic of the header's "?" (paneHelpTopic: stash-net in STASH: and NET:, files in LIBRARY:). */
   help: HelpTopicId;
   filterRef?: Ref<HTMLInputElement>;
-  onActivate(): void; onNavigate(path: string): void; onSort(key: FilesSortKey): void;
+  onActivate(byMouse?: boolean): void; onNavigate(path: string): void; onSort(key: FilesSortKey): void;
   /** Below lg: the one sort button's next order (phoneSortAfter). */
   onSetSort(sort: FilesSort): void;
   /** The header's Select all: every shown row, or (false) none. */
@@ -250,7 +250,7 @@ export function Pane({ filterRef, ...p }: PaneProps) {
   return (
     <section ref={sectionRef} data-testid={`pane-${side}`} data-active={p.active ? 'true' : 'false'}
              aria-label={side === 'left' ? 'Left pane' : 'Right pane'}
-             onMouseDown={p.onActivate} onFocus={p.onActivate}
+             onMouseDown={() => p.onActivate(true)} onFocus={() => p.onActivate()}
              onClickCapture={holdSecondClick} onDoubleClickCapture={holdSecondClick}
              // Only a writable folder inside a disk or in STASH:, a board's queue, or LIBRARY: and a collection (where
              // titles and disk images are filed) take a drop; anywhere else the browser shows no-drop.

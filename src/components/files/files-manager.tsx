@@ -559,8 +559,12 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
   }
 
   /** Idempotent: the panes call this on every mousedown and focus inside them. */
-  function activate(side: Side) {
+  // Set by a mouse-down that made a pane the active one: the effect that keeps the cursor row on screen then holds still.
+  // Scrolling between the mouse-down and the click takes the row from under the pointer, and the click picks nothing.
+  const activatedByMouse = useRef(false);
+  function activate(side: Side, byMouse = false) {
     if (active === side) return;
+    activatedByMouse.current = byMouse;
     setActive(side);
     window.history.replaceState(null, '', urlOf(panes.left.path, panes.right.path, side));
   }
@@ -692,9 +696,10 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
     return () => cancelAnimationFrame(id);
   }, [dialog]);
 
-  // Keep the cursor row on screen as the arrow keys move it.
+  // Keep the cursor row on screen as the arrow keys move it, or as the keys go to the other pane.
   const cursorKey = `${active}:${panes[active].selection.cursor}`;
   useEffect(() => {
+    if (activatedByMouse.current) { activatedByMouse.current = false; return; }
     rootRef.current?.querySelector(`[data-testid="pane-${active}"] tr[data-cursor="true"]`)?.scrollIntoView({ block: 'nearest' });
   }, [cursorKey, active]);
 
@@ -2004,7 +2009,7 @@ export function FilesManager({ initial, prefs, send, devices = PANE_DEVICES }: F
               sort={sortOf(p.listing, p.path)} selection={p.selection} showComment={showsComment(prefs.files.comments, p.listing?.path ?? p.path)}
               view={viewOf(p)} onFilter={(text) => setFilter(side, text)} onShowInfo={showInfo} filterRef={filterRefs[side]}
               help={paneHelpTopic(p.listing?.path ?? p.path)}
-              onActivate={() => activate(side)} onNavigate={(path) => navigate(side, path)}
+              onActivate={(byMouse) => activate(side, byMouse)} onNavigate={(path) => navigate(side, path)}
               onSort={(key) => changeSort(side, key)} onSetSort={(next) => applySort(side, next)}
               onPickAll={(all) => setSelection(side, () => (all ? selectAll(rowsOf(side).length) : EMPTY_SELECTION))}
               onRowClick={(i, mods) => rowClick(side, i, mods)}
