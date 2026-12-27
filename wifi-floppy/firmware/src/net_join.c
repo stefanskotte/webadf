@@ -5,6 +5,19 @@
 // join was seen in progress.
 #include "net_join.h"
 
+static const uint16_t DHCP_REPEAT_MS[] = { 100, 300, 700 };
+#define DHCP_REPEATS ((int)(sizeof DHCP_REPEAT_MS / sizeof DHCP_REPEAT_MS[0]))
+
+int net_join_dhcp_repeats(uint32_t since_link_ms) {
+    int n = 0;
+    while (n < DHCP_REPEATS && since_link_ms >= DHCP_REPEAT_MS[n]) n++;
+    return n;
+}
+
+uint32_t net_join_dhcp_next(int count) {
+    return count >= 0 && count < DHCP_REPEATS ? DHCP_REPEAT_MS[count] : UINT32_MAX;
+}
+
 static void drop_if_held(const net_join_ops_t *ops) {
     if (ops->held(ops->ctx)) ops->drop(ops->ctx);
 }

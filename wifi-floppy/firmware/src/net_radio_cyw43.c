@@ -6,6 +6,8 @@
 #include "pico/time.h"
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
+#include "lwip/prot/dhcp.h"   // DHCP_STATE_SELECTING
+#include "wf_log.h"
 #include "net_join.h"
 #include <string.h>
 
@@ -33,6 +35,8 @@ typedef struct {
     absolute_time_t start;
     int32_t         link_up_ms;   // ms into the attempt the link first read up (NOIP or UP); -1: not yet
     uint32_t        seen_bits;    // every JOIN_BITS_ASSOC bit the driver's join state showed during the attempt
+    int             dhcp_spent;   // net_join_dhcp_repeats count already used
+    int             dhcp_sent;    // repeats actually sent
 } join_ctx_t;
 
 static bool (*s_join_abort)(void);
@@ -103,12 +107,35 @@ static void jtrace(const join_ctx_t *c, const char *what) {
 #define JTRACE(c, what) ((void)0)
 #endif
 
+// The early repeats of the first DHCP request (net_join.h). lwIP has no call for "ask again now", so its own request
+// timer is made to run out: the same path as its own retry, the same transaction id. The back-off is then put back to
+// where the first request left it (2 s), so the repeats do not push lwIP's own next retry out to 16 s.
+// `ask`: the link is up and there is no address. A time that passes while the link is away is spent without a request:
+// j_wait bounds itself by the next unspent one, and one left in the past would make the join loop spin.
+static void j_dhcp_repeat(join_ctx_t *c, bool ask) {
+    const int due = net_join_dhcp_repeats((uint32_t)(join_ms(c) - c->link_up_ms));
+    if (due <= c->dhcp_spent) return;
+    c->dhcp_spent = due;
+    if (!ask) return;
+    cyw43_arch_lwip_begin();
+    struct dhcp *d = netif_dhcp_data(&cyw43_state.netif[CYW43_ITF_STA]);
+    if (d && d->state == DHCP_STATE_SELECTING && d->tries > 0) {   // an offer already taken up: nothing to repeat
+        d->request_timeout = 1;
+        dhcp_fine_tmr();
+        d->tries = 1;
+        d->request_timeout = 2000 / DHCP_FINE_TIMER_MSECS;
+        c->dhcp_sent++;
+    }
+    cyw43_arch_lwip_end();
+}
+
 static net_link_t j_status(void *vc) {
     join_ctx_t *c = vc;
     JTRACE(c, NULL);
     c->seen_bits |= cyw43_state.wifi_join_state & JOIN_BITS_ASSOC;
     const int ls = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
     if (c->link_up_ms < 0 && (ls == CYW43_LINK_NOIP || ls == CYW43_LINK_UP)) c->link_up_ms = join_ms(c);
+    if (c->link_up_ms >= 0) j_dhcp_repeat(c, ls == CYW43_LINK_NOIP);
     switch (ls) {
     case CYW43_LINK_UP:      return NET_LINK_UP;
     case CYW43_LINK_NOIP:    return NET_LINK_NOIP;
@@ -316,6 +343,12 @@ static void j_wait(void *vc) {
         const absolute_time_t soon = make_timeout_time_ms(100);
         if (absolute_time_diff_us(soon, until) > 0) until = soon;
     }
+    const join_ctx_t *c = vc;
+    const uint32_t next = c->link_up_ms >= 0 ? net_join_dhcp_next(c->dhcp_spent) : UINT32_MAX;
+    if (next != UINT32_MAX) {
+        const absolute_time_t at = delayed_by_ms(c->start, (uint32_t)c->link_up_ms + next);
+        if (absolute_time_diff_us(at, until) > 0) until = at;
+    }
     cyw43_arch_poll();
     cyw43_arch_wait_for_work_until(until);
 }
@@ -330,12 +363,15 @@ static bool j_grace(void *vc) {
 }
 
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms) {
-    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1, 0 };
+    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1, 0, 0, 0 };
     const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle, j_grace };
     JTRACE(&c, "start");
     net_join_t r = net_join_run(&ops);
     s_last_took_ms = (uint32_t)join_ms(&c);
     s_last_link_up_ms = c.link_up_ms;
+    if (r == NET_JOIN_OK)
+        wf_logf(WF_INFO, "wifi: link after %ld ms, address after %lu ms (asked again %d times)",
+                (long)c.link_up_ms, (unsigned long)s_last_took_ms, c.dhcp_sent);
     s_last_stage = c.link_up_ms >= 0 ? NET_STAGE_ADDRESS
                  : c.seen_bits & 0x0400u /* WIFI_JOIN_STATE_LINK */ ? NET_STAGE_KEYS
                  : c.seen_bits & 0x0200u /* WIFI_JOIN_STATE_AUTH */ ? NET_STAGE_AUTH : NET_STAGE_AIR;
