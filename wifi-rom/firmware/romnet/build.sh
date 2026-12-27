@@ -23,6 +23,8 @@ docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
     -o romnet/build/romnettest romnet/romnettest.c romnet/rn_client.c
   m68k-amigaos-gcc -noixemul -m68000 -Os -std=gnu11 -Wall -Werror -Wcast-align -I adapter/src -I romnet -s \
     -o romnet/build/NetProbe romnet/netprobe.c romnet/rn_client.c
+  m68k-amigaos-gcc -noixemul -m68000 -Os -std=gnu11 -Wall -Werror -I adapter/src -I romnet -s \
+    -o romnet/build/opentest romnet/opentest.c
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -Wcast-align -fomit-frame-pointer -nostartfiles \
     -fno-tree-loop-distribute-patterns -I adapter/src -I romnet -s -DRN_BUILD_ID=0x$id -o romnet/build/romnet.device romnet/device/romnet_device.c \
     romnet/rn_client.c romnet/rn_stream.c'
