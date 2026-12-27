@@ -19,5 +19,12 @@ jobs:
         run: pnpm vitest run tools/receive/receive.int.test.ts
       - name: Cross-build matches the pin
         run: tools/receive/build.sh "$RUNNER_TEMP/Transfer"
+      # Also when the pin differs: a new version is pinned from this build when there is no Docker at hand.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: Transfer
+          path: ${{ runner.temp }}/Transfer
+          if-no-files-found: error
       - name: The committed binary is that build (the driver disk and the self-host image use it)
         run: cmp "$RUNNER_TEMP/Transfer" tools/receive/dist/Transfer
