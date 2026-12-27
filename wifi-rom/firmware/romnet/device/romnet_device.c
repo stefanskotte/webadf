@@ -32,11 +32,12 @@
 #include "rn_stream.h"
 #include "rn_stream_dev.h"
 #include "rn_copy68k.h"
+#include "rn_link.h"
 
 #define NAME    "romnet.device"
 #define VERSION 1
-#define REVISION 0
-#define IDSTRING "romnet.device 1.0 (30.11.2026) wifirom"
+#define REVISION 1
+#define IDSTRING "romnet.device 1.1 (27.12.2026) wifirom"
 
 // The first code in the file: run as a program, it does nothing.
 int __start(void) { return -1; }
@@ -76,6 +77,9 @@ struct rnbase {
     struct Interrupt vbl;
     rn_client_t c;
     BOOL have_overlay;
+    rnl_t link;         // whether sessions get anywhere, and when the next may be tried (rn_link.h)
+    struct Task *closer;    // who waits in stop_task (SIGF_SINGLE) for the tasks to leave
+    BOOL closing;           // the last close is at it
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
     volatile BOOL hot;  // the last turn moved a frame or left work: the VBL turns stay every frame (the VBL server)
     ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
@@ -284,6 +288,8 @@ static void deliver(struct rnbase *b) {
     b->nrx_wait -= i;
 }
 
+static BOOL board_there(struct rnbase *b);
+
 // ---- the file channel (unit 1: Transfer's commands, rn_stream_dev.h)
 
 static void st_reply(struct IOStdReq *io, BYTE err) {
@@ -330,6 +336,7 @@ static void st_commands(struct rnbase *b) {
         switch (io->io_Command) {
         case RNS_CMD_LISTEN:
             if (!b->have_overlay) { st_reply(io, RNS_ERR_NOLINK); break; }
+            if (!board_there(b)) { st_reply(io, RNS_ERR_NOBOARD); break; }
             if (!b->st) {
                 b->st = AllocMem(sizeof *b->st, MEMF_PUBLIC | MEMF_CLEAR);
                 if (!b->st) { st_reply(io, IOERR_OPENFAIL); break; }
@@ -384,10 +391,61 @@ static int st_input(struct rnbase *b, int first, int n) {
     return k - first;
 }
 
+// Is there a wifirom in the socket? A session that opens and closes says so (the adapter answers it alone, the main board
+// need not run). Asked before the first real use: with none there, romnet0 doesn't come up and Transfer uses TCP only
+// (bench 2026-12-27: "romnet0: up" on an Amiga without one). A few tries: a read of the OS's can spoil one.
+// Two tries, five times over a second: the adapter hears a knock only in its main loop, which a flash erase (an image
+// being uploaded) holds up for tens of ms and more.
+#define PROBE_ROUNDS 5
+#define PROBE_TRIES  2
+#define PROBE_GAP_US 250000
+static __attribute__((noinline)) BOOL ses_probe(struct rnbase *b) {
+    bool none[1];
+    int ntried;
+    return rnc_turn(&b->c, b->tx, b->txl, 0, none, b->rx, b->rx_len, 0, SESSION_TICKS, &ntried) >= 0;
+}
+// Sleeps, on the calling task (an opener's, or the driver's own). False: no timer, so no sleep.
+static BOOL nap(ULONG us) {
+    struct MsgPort *p = CreateMsgPort();
+    struct timerequest *r = p ? (struct timerequest *)CreateIORequest(p, sizeof *r) : NULL;
+    BOOL ok = r && OpenDevice((STRPTR)TIMERNAME, UNIT_VBLANK, (struct IORequest *)r, 0) == 0;
+    if (ok) {
+        r->tr_node.io_Command = TR_ADDREQUEST;
+        r->tr_time.tv_secs = 0;
+        r->tr_time.tv_micro = us;
+        DoIO((struct IORequest *)r);
+        CloseDevice((struct IORequest *)r);
+    }
+    if (r) DeleteIORequest((struct IORequest *)r);
+    if (p) DeleteMsgPort(p);
+    return ok;
+}
+// It sleeps between its rounds, which breaks exec's Forbid() around an open: dev_open holds the device open meanwhile.
+static BOOL board_there(struct rnbase *b) {
+    if (!b->have_overlay) return FALSE;
+    for (int r = 0; r < PROBE_ROUNDS && !b->link.heard; r++) {
+        if (r && !nap(PROBE_GAP_US)) break;
+        for (int i = 0; i < PROBE_TRIES && !b->link.heard; i++) {
+            Disable();
+            // (a session was had already, by the task or another opener: no probe into its knock's wait)
+            if (b->c.sessions || ses_probe(b)) b->link.heard = true;
+            Enable();
+        }
+    }
+    return b->link.heard;
+}
+
 static void turn(void) {
     struct rnbase *b = RB;
     int ntx = 0, nrx = 0, nip;
     st_commands(b);
+    // Sessions got nowhere lately: none until the next is due (rn_link.h), and no follow-on turn (every VBL turn looks).
+    if (b->online && b->have_overlay && !rnl_due(&b->link, b->frames)) {
+        b->more = b->hot = FALSE;
+        if (b->link.down) abort_list(&b->writes, S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES);
+        deliver(b);
+        return;
+    }
     // The writes: their data copied in here, outside the session (CopyFromBuff is the stack's code).
     Disable();
     while (ntx < TX_MAX) {
@@ -410,6 +468,7 @@ static void turn(void) {
     nip = ntx;
     if (!b->online || !b->have_overlay) {
         for (int i = 0; i < ntx; i++) reply(b->tx_ior[i], S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        b->more = b->hot = FALSE;   // (left set, the timer would turn every millisecond for nothing)
         return;
     }
     // The file channel's frames after the datagrams, in the slots left (none if it has nothing to say)
@@ -454,6 +513,7 @@ static void turn(void) {
     Disable();
     int ntried = 0, room = RX_MAX - b->nrx_wait;
     unsigned s0 = c_line(&b->c);   // (the session's interrupts-off time, for INFO's CPU per KB: the beam, < a frame)
+    uint32_t opened = b->c.sessions, pieces = b->c.pieces;
     nrx = ses_turn(b, ntx, sent, &ntried);
     b->c.knocked = FALSE;
     { unsigned e = c_line(&b->c); b->ses_lines += e >= s0 ? e - s0 : e + 312 - s0; }   // (the frame turned over: +312)
@@ -485,6 +545,13 @@ static void turn(void) {
     st_serve(b);
     { unsigned e = c_line(&b->c); b->st_lines += e >= c0 ? e - c0 : e + 312 - c0; }   // (deliver's datagrams too)
     if (b->st && rns_pending(&b->st->s)) b->more = TRUE;
+    // Got anywhere? (A DOWN read in part counts: its pieces.) If not for some turns, the next session waits.
+    BOOL went = moved > 0 || b->c.pieces != pieces || (!ntx && !b->c.more_down);
+    for (int i = 0; i < ntried; i++) if (sent[i]) went = TRUE;
+    if (!rnl_session(&b->link, b->frames, b->c.sessions != opened, went)) {
+        b->more = FALSE;
+        moved = 0; ntx = ntried = 0;   // (neither busy nor hot)
+    }
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
     if (ntx || moved || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
@@ -509,7 +576,7 @@ static void task_main(void) {
     struct MsgPort *kport = timer ? CreateMsgPort() : NULL;
     b->kreq = kport ? (struct timerequest *)CreateIORequest(kport, sizeof *treq) : NULL;
     if (b->kreq) { b->kreq->tr_node.io_Device = treq->tr_node.io_Device; b->kreq->tr_node.io_Unit = treq->tr_node.io_Unit; }
-    for (;;) {
+    while (!b->stop) {   // (told to stop before it had a signal to be told with: stop_task)
         ULONG got = Wait((1UL << b->sig_work) | (1UL << b->sig_quit) | tsig);
         if (b->stop || (got & (1UL << b->sig_quit))) break;
         BOOL timer_turn = FALSE;
@@ -607,6 +674,7 @@ static void task_main(void) {
     RemIntServer(INTB_VERTB, &b->vbl);
     Forbid();
     b->task = NULL;   // (the closer waits for this; Forbid until the task is gone)
+    Signal(b->closer, SIGF_SINGLE);
 }
 
 // The idle task (lowest priority): counts while nothing else runs. Its loops a frame against their most say what share
@@ -616,6 +684,7 @@ static void idle_main(void) {
     while (!b->stop) b->idle_loops++;
     Forbid();
     b->idle_task = NULL;   // (the stopper waits for this; Forbid until the task is gone)
+    Signal(b->closer, SIGF_SINGLE);
 }
 
 static BOOL start_task(void) {
@@ -631,6 +700,10 @@ static BOOL start_task(void) {
     t->tc_SPReg = t->tc_SPUpper;
     new_list(&t->tc_MemEntry);
     b->stop = 0;
+    // The pace starts over (b->frames stood still while the device was closed); what was heard stays heard.
+    b->link.down = b->link.shut = false;
+    b->link.tries = 0;
+    b->link.wait = 0;
     b->task = t;
     AddTask(t, (APTR)task_main, NULL);
     struct Task *it = AllocMem(sizeof *it, MEMF_PUBLIC | MEMF_CLEAR);
@@ -652,19 +725,26 @@ static BOOL start_task(void) {
     return TRUE;
 }
 
+// It must Wait(), not spin: exec calls a device's Close under Forbid(), which only a Wait() breaks. Spinning, the tasks
+// never ran to leave, and the last close hung the Amiga (review 2026-12-27).
 static void stop_task(void) {
     struct rnbase *b = RB;
     struct Task *t = b->task;
     if (!t) return;
-    b->stop = 1;
+    struct Task *it = b->idle_task;   // (read before the first Wait: it may leave during that one, and is ours to free)
+    b->closer = FindTask(NULL);
+    Forbid();
+    b->stop = 1;   // (a task that hasn't run yet has no signal bits: it sees this before its first Wait)
     Signal(t, 1UL << b->sig_quit);
-    while (b->task) { Signal(t, 1UL << b->sig_quit); for (volatile int i = 0; i < 2000; i++) {} }   // (the task leaves under Forbid)
+    while (b->task) Wait(SIGF_SINGLE);   // (Wait breaks the Forbid while it sleeps; the task leaves under its own)
+    Permit();
     FreeMem(t, sizeof *t);
     FreeMem(b->stack, 8192);
-    struct Task *it = b->idle_task;
     if (it) {   // (b->stop is set: it leaves at its next loop once it runs, which at -127 it wouldn't while we wait here)
-        SetTaskPri(it, 127);
-        while (b->idle_task) for (volatile int i = 0; i < 2000; i++) {}
+        Forbid();
+        if (b->idle_task) SetTaskPri(it, 127);
+        while (b->idle_task) Wait(SIGF_SINGLE);
+        Permit();
         FreeMem(it, sizeof *it);
     }
     if (b->idle_stack) { FreeMem(b->idle_stack, 1024); b->idle_stack = NULL; }
@@ -713,11 +793,39 @@ static ULONG get_tag(struct TagItem *t, ULONG tag) {   // (no utility.library: t
     return 0;
 }
 
+static BPTR expunge(struct rnbase *b) {
+    if (b->dev.dd_Library.lib_OpenCnt) { b->dev.dd_Library.lib_Flags |= LIBF_DELEXP; return 0; }
+    BPTR seg = b->seglist;
+    Remove(&b->dev.dd_Library.lib_Node);
+    FreeMem((UBYTE *)b - b->dev.dd_Library.lib_NegSize, b->dev.dd_Library.lib_NegSize + b->dev.dd_Library.lib_PosSize);
+    RB = NULL;
+    return seg;
+}
+
+// One opener fewer: the last one stops the tasks and frees what they used.
+static void dropped(struct rnbase *b) {
+    if (b->dev.dd_Library.lib_OpenCnt == 1) {
+        b->closing = TRUE;   // (stop_task sleeps: still open, so no expunge under it, and no new opener)
+        stop_task();
+        b->closing = FALSE;
+        st_abort(&b->scmds, IOERR_ABORTED); st_abort(&b->sreads, IOERR_ABORTED);
+        st_abort(&b->saccepts, IOERR_ABORTED); st_abort(&b->swrites, IOERR_ABORTED);
+        if (b->st) { FreeMem(b->st, sizeof *b->st); b->st = NULL; }
+        b->st_told = FALSE;
+        abort_list(&b->reads, IOERR_ABORTED, 0);
+        abort_list(&b->writes, IOERR_ABORTED, 0);
+        abort_list(&b->events, IOERR_ABORTED, 0);
+        abort_list(&b->orphans, IOERR_ABORTED, 0);
+    }
+    b->dev.dd_Library.lib_OpenCnt--;
+}
+
 static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG unit __asm("d0"),
                      register ULONG flags __asm("d1"), register struct rnbase *b __asm("a6")) {
     (void)flags;
     ior->ios2_Req.io_Error = IOERR_OPENFAIL;
     if (unit > RNS_UNIT || ior->ios2_Req.io_Message.mn_Length < sizeof *ior) return;
+    if (b->closing) return;   // (the last close waits for the tasks to leave: too late for this one)
     if (unit == RNS_UNIT) {   // the file channel (Transfer): no buffer management, its commands only
         if (!b->task && !start_task()) return;
         ior->ios2_BufferManagement = NULL;
@@ -733,22 +841,14 @@ static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG
     o->copy_to = (APTR)get_tag(tags, S2_CopyToBuff);
     o->copy_from = (APTR)get_tag(tags, S2_CopyFromBuff);
     if (!o->copy_to || !o->copy_from) { FreeMem(o, sizeof *o); return; }
-    if (!b->task && !start_task()) { FreeMem(o, sizeof *o); return; }
+    // No wifirom: the interface can't come up (the stack says so), instead of being up with nothing behind it
+    b->dev.dd_Library.lib_OpenCnt++;   // (board_there sleeps: no expunge, and no last close, under it)
+    if (!board_there(b) || (!b->task && !start_task())) { FreeMem(o, sizeof *o); dropped(b); return; }   // (never expunged in an open: exec still uses the base)
     ior->ios2_BufferManagement = o;
     ior->ios2_Req.io_Unit = (struct Unit *)b;
     ior->ios2_Req.io_Error = 0;
     b->n_ip++;
-    b->dev.dd_Library.lib_OpenCnt++;
     b->dev.dd_Library.lib_Flags &= ~LIBF_DELEXP;
-}
-
-static BPTR expunge(struct rnbase *b) {
-    if (b->dev.dd_Library.lib_OpenCnt) { b->dev.dd_Library.lib_Flags |= LIBF_DELEXP; return 0; }
-    BPTR seg = b->seglist;
-    Remove(&b->dev.dd_Library.lib_Node);
-    FreeMem((UBYTE *)b - b->dev.dd_Library.lib_NegSize, b->dev.dd_Library.lib_NegSize + b->dev.dd_Library.lib_PosSize);
-    RB = NULL;
-    return seg;
 }
 
 static BPTR dev_close(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
@@ -756,19 +856,8 @@ static BPTR dev_close(register struct IOSana2Req *ior __asm("a1"), register stru
     if (o) { FreeMem(o, sizeof *o); if (b->n_ip) b->n_ip--; }
     ior->ios2_Req.io_Device = (struct Device *)-1;
     ior->ios2_Req.io_Unit = (struct Unit *)-1;
-    if (--b->dev.dd_Library.lib_OpenCnt == 0) {
-        stop_task();
-        st_abort(&b->scmds, IOERR_ABORTED); st_abort(&b->sreads, IOERR_ABORTED);
-        st_abort(&b->saccepts, IOERR_ABORTED); st_abort(&b->swrites, IOERR_ABORTED);
-        if (b->st) { FreeMem(b->st, sizeof *b->st); b->st = NULL; }
-        b->st_told = FALSE;
-        abort_list(&b->reads, IOERR_ABORTED, 0);
-        abort_list(&b->writes, IOERR_ABORTED, 0);
-        abort_list(&b->events, IOERR_ABORTED, 0);
-        abort_list(&b->orphans, IOERR_ABORTED, 0);
-        if (b->dev.dd_Library.lib_Flags & LIBF_DELEXP) return expunge(b);
-    }
-    return 0;
+    dropped(b);
+    return b->dev.dd_Library.lib_OpenCnt == 0 && (b->dev.dd_Library.lib_Flags & LIBF_DELEXP) ? expunge(b) : 0;
 }
 
 static BPTR dev_expunge(register struct rnbase *b __asm("a6")) { return expunge(b); }

@@ -95,6 +95,8 @@ jobs:
           name: romnet
           path: |
             wifi-rom/firmware/romnet/build/romnet.device
+            wifi-rom/firmware/romnet/build/NetProbe
+            wifi-rom/firmware/romnet/build/opentest
             wifi-rom/firmware/romnet/build/romnet-install.adf
             wifi-rom/firmware/romnet/build/romnettest.adf
           if-no-files-found: error

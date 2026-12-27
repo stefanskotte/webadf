@@ -1302,6 +1302,29 @@ static void t_driver_info(void) {
     pump = NULL;
 }
 
+// Is a wifirom there? (romnet_device.c ses_probe: an empty session.) With one it opens and leaves a waiting DOWN for the
+// next; on an Amiga without one the reads are Kickstart's words, and it gives up within the hard end.
+static uint16_t c_rd_bare(rn_client_t *c, uint32_t idx) { (void)c; now_us += 1; return table[idx]; }
+static void t_probe(void) {
+    static rn_client_t c;
+    ping_setup(&c);
+    static uint8_t tx[1][RN_MTU], rx[8][RN_MTU];
+    uint16_t txlen[1], rxlen[8];
+    bool sent[1];
+    int nt;
+    CHECK(rnc_turn(&c, tx, txlen, 0, sent, rx, rxlen, 0, 86, &nt) == 0 && c.sessions == 1);
+    CHECK(image_whole());
+    txlen[0] = (uint16_t)icmp_echo(tx[0], RN_NAT_GW, 0x524E, 1);
+    int got = rnc_turn(&c, tx, txlen, 1, sent, rx, rxlen, 8, 86, &nt);   // ... and traffic goes on as ever
+    CHECK(got >= 0 && sent[0] && c.sessions == 2);
+    c.sessions = 0;
+    c.rd = c_rd_bare;
+    uint64_t t0 = now_us;
+    CHECK(rnc_turn(&c, tx, txlen, 0, sent, rx, rxlen, 0, 86, &nt) == -1 && c.sessions == 0);
+    CHECK(now_us - t0 <= 64u * RN_SESSION_HARD + 1500);
+    pump = NULL;
+}
+
 // The hard end (bench 2026-11-30: a session of 19.9 ms on the A500+): with the main board answering nothing, eight UPs
 // queued (the first held, the rest BUSY) still end within RN_SESSION_HARD of the session's start, and the longest
 // session's phases are kept for INFO.
@@ -2227,6 +2250,7 @@ int main(void) {
         {"phase 5 bench: a bulk transfer down to a stack with few reads: none lost (romnet.device kept them; it dropped them)", t_device_bulk_down_with_few_reads},
         {"phase 5 bench: a session's Disable() bounded (5.5 ms of frame work), the rest on the next turn 4 ms later", t_device_session_budget},
         {"a session ends by its hard end (9 ms) even with the main board answering nothing; its phases kept for INFO", t_session_hard_end},
+        {"an empty session finds a wifirom, and finds none on a bare Kickstart", t_probe},
         {"INFO: the driver's build id and counters reach the adapter's NET STATS", t_driver_info},
         {"root cause (bench 634a5cda, 12 KB/s): a 200 KB file to the Amiga with TCP in the loop", t_tcp_transfer_model},
         {"the model calibrated to bench b76a82c7, and the offload options on it", t_tcp_calibrate},

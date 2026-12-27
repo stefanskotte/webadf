@@ -327,14 +327,14 @@ static void on_event(void *u, const rx_event *e, rx_session *s) {
 static void on_status(void *u, const char *t) {
     gui *G = u;
     if (G->note) { set_status(G, G->note); G->note = NULL; return; }
-    set_status(G, strcmp(t, "Listening on port 6800") || G->fs->folder_ok(G->ctx) ? t : "Folder not found");
+    set_status(G, strncmp(t, "Listening on port 6800", 22) || G->fs->folder_ok(G->ctx) ? t : "Folder not found");
 }
 static int gui_off(void *u) { return ((gui *)u)->disabled; }
 static void on_link(void *u, int connected) {
     gui *G = u;
     G->connected = connected;
     G->stalled = 0; G->t_wait = 0; G->old_board = 0;
-    if (!connected) { set_trust_button(G, 0); set_status(G, G->q->n ? "Waiting for the board" : "Listening on port 6800"); }
+    if (!connected) { set_trust_button(G, 0); set_status(G, G->q->n ? "Waiting for the board" : net_listening); }
 }
 /* Spec §8: while the board holds the credit (or the last answer) for over 15 s, the web app is what the file waits for. */
 static int gui_pass(void *u, rx_session *s, int connected) {
