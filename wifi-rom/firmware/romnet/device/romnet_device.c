@@ -36,7 +36,7 @@
 
 #define NAME    "romnet.device"
 #define VERSION 1
-#define REVISION 1
+#define REVISION 2
 #define IDSTRING "romnet.device 1.2 (27.12.2026) wifirom"
 
 // The first code in the file: run as a program, it does nothing.
@@ -425,12 +425,14 @@ static BOOL timer_do(UWORD cmd, struct timeval *tv) {
     return ok;
 }
 static BOOL nap(ULONG us) {
-    struct timeval tv = {0, us};
+    struct timeval tv;
+    tv.tv_secs = 0; tv.tv_micro = us;
     return timer_do(TR_ADDREQUEST, &tv);
 }
 // The system's seconds (0: unknown). Set by the user or a clock program at any time: only a small step forward counts.
 static ULONG now_secs(void) {
-    struct timeval tv = {0, 0};
+    struct timeval tv;
+    tv.tv_secs = tv.tv_micro = 0;
     return timer_do(TR_GETSYSTIME, &tv) ? tv.tv_secs : 0;
 }
 // It sleeps between its rounds, which breaks exec's Forbid() around an open: dev_open holds the device open meanwhile.
