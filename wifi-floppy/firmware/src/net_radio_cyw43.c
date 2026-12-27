@@ -9,6 +9,7 @@
 #include "lwip/prot/dhcp.h"   // DHCP_STATE_SELECTING
 #include "wf_log.h"
 #include "net_join.h"
+#include "net_pmk.h"
 #include <string.h>
 
 int  net_radio_init(void)       { return cyw43_arch_init(); }
@@ -37,7 +38,19 @@ typedef struct {
     uint32_t        seen_bits;    // every JOIN_BITS_ASSOC bit the driver's join state showed during the attempt
     int             dhcp_spent;   // net_join_dhcp_repeats count already used
     int             dhcp_sent;    // repeats actually sent
+    const char     *key;          // what the chip is given: the network's key (net_pmk.h), or `pass` itself
+    uint8_t         hint_ch;      // the present join looks on this channel only; 0: the full search
 } join_ctx_t;
+
+// How long a join on the remembered channel may go without the link: a good one is up in ~0.13 s, an empty channel
+// answers in ~0.05 s (bench 2026-12-27). Past this something is there but does not let the board in: the full search.
+#define HINT_MS 1500
+static uint8_t (*s_chan_get)(const char *ssid);
+static void    (*s_chan_learned)(const char *ssid, uint8_t ch, int32_t rssi);
+void net_radio_set_channel_memory(uint8_t (*get)(const char *), void (*learned)(const char *, uint8_t, int32_t)) {
+    s_chan_get = get;
+    s_chan_learned = learned;
+}
 
 static bool (*s_join_abort)(void);
 void net_radio_set_join_abort(bool (*fn)(void)) { s_join_abort = fn; }
@@ -150,7 +163,35 @@ static net_link_t j_status(void *vc) {
 static int j_join(void *vc) {
     join_ctx_t *c = vc;
     JTRACE(c, "join");
-    return cyw43_arch_wifi_connect_async(c->ssid, c->pass, CYW43_AUTH_WPA2_AES_PSK);
+    if (c->hint_ch) {
+        // The driver takes a channel only together with a BSSID; the broadcast one means any access point of this name.
+        static const uint8_t any[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        return cyw43_wifi_join(&cyw43_state, strlen(c->ssid), (const uint8_t *)c->ssid, strlen(c->key),
+                               (const uint8_t *)c->key, CYW43_AUTH_WPA2_AES_PSK, any, c->hint_ch);
+    }
+    return cyw43_arch_wifi_connect_async(c->ssid, c->key, CYW43_AUTH_WPA2_AES_PSK);
+}
+
+static net_hint_t j_hint(void *vc) {
+    const join_ctx_t *c = vc;
+    if (!c->hint_ch) return NET_HINT_NONE;
+    return join_ms(c) >= HINT_MS ? NET_HINT_LATE : NET_HINT_ON;
+}
+static void j_unhint(void *vc) {
+    join_ctx_t *c = vc;
+    wf_logf(WF_INFO, "wifi: %s not joined on channel %u after %ld ms -- searching every channel", c->ssid,
+            (unsigned)c->hint_ch, (long)join_ms(c));
+    c->hint_ch = 0;
+    c->link_up_ms = -1;     // the full search's own link, and its own DHCP repeats
+    c->dhcp_spent = 0;
+}
+
+// The station's channel (WLC_GET_CHANNEL: channel_info_t, hw_channel first); 0: not known.
+static uint8_t sta_channel(void) {
+    uint8_t buf[12] = {0};
+    if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_CHANNEL, sizeof buf, buf, CYW43_ITF_STA) != 0) return 0;
+    const uint32_t ch = (uint32_t)buf[0] | (uint32_t)buf[1] << 8;
+    return ch >= 1 && ch <= 14 ? (uint8_t)ch : 0;
 }
 
 // Is anything held that a new join must not inherit? Associated at the 802.11
@@ -344,6 +385,11 @@ static void j_wait(void *vc) {
         if (absolute_time_diff_us(soon, until) > 0) until = soon;
     }
     const join_ctx_t *c = vc;
+    if (c->hint_ch) {
+        const absolute_time_t late = delayed_by_ms(c->start, HINT_MS);
+        // Past it with the link up (no longer asked, net_join.c): nothing to wake for.
+        if (!time_reached(late) && absolute_time_diff_us(late, until) > 0) until = late;
+    }
     const uint32_t next = c->link_up_ms >= 0 ? net_join_dhcp_next(c->dhcp_spent) : UINT32_MAX;
     if (next != UINT32_MAX) {
         const absolute_time_t at = delayed_by_ms(c->start, (uint32_t)c->link_up_ms + next);
@@ -363,15 +409,27 @@ static bool j_grace(void *vc) {
 }
 
 net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t timeout_ms) {
-    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1, 0, 0, 0 };
-    const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle, j_grace };
+    // Before the attempt's clock starts: ~0.3 s the first time for a network, nothing after that.
+    const char *key = net_pmk_hex(ssid, pass);
+    const uint8_t hint = s_chan_get && strlen(pass) >= 8 ? s_chan_get(ssid) : 0;
+    join_ctx_t c = { ssid, pass, make_timeout_time_ms(timeout_ms), get_absolute_time(), -1, 0, 0, 0, key ? key : pass, hint };
+    const net_join_ops_t ops = { &c, j_status, j_join, j_held, j_drop, j_time_up, j_wait, j_settle, j_grace, j_hint, j_unhint };
     JTRACE(&c, "start");
     net_join_t r = net_join_run(&ops);
     s_last_took_ms = (uint32_t)join_ms(&c);
     s_last_link_up_ms = c.link_up_ms;
-    if (r == NET_JOIN_OK)
-        wf_logf(WF_INFO, "wifi: link after %ld ms, address after %lu ms (asked again %d times)",
-                (long)c.link_up_ms, (unsigned long)s_last_took_ms, c.dhcp_sent);
+    if (r == NET_JOIN_OK) {
+        const uint8_t ch = sta_channel();
+        const int32_t rssi = net_radio_rssi();
+        wf_logf(WF_INFO, "wifi: link after %ld ms, address after %lu ms (asked again %d times), channel %u%s, %ld dBm",
+                (long)c.link_up_ms, (unsigned long)s_last_took_ms, c.dhcp_sent, (unsigned)ch,
+                c.hint_ch ? " as remembered" : "", (long)rssi);
+        if (ch && rssi < 0 && s_chan_learned) s_chan_learned(ssid, ch, rssi);
+    } else if (r == NET_JOIN_NO_ADDRESS && c.hint_ch && s_chan_learned) {
+        // On the remembered channel, but no address there: another access point of this name may have one, so the next
+        // attempt searches them all.
+        s_chan_learned(ssid, c.hint_ch, NET_RADIO_CHAN_FORGET);
+    }
     s_last_stage = c.link_up_ms >= 0 ? NET_STAGE_ADDRESS
                  : c.seen_bits & 0x0400u /* WIFI_JOIN_STATE_LINK */ ? NET_STAGE_KEYS
                  : c.seen_bits & 0x0200u /* WIFI_JOIN_STATE_AUTH */ ? NET_STAGE_AUTH : NET_STAGE_AIR;
@@ -391,11 +449,8 @@ net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t ti
 // Not associated (the setup page at power-on): the driver's default, as before.
 void net_radio_ap_start(const char *ssid, const char *pass) {
     if (net_radio_sta_up()) {
-        uint8_t buf[12] = {0};
-        if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_CHANNEL, sizeof buf, buf, CYW43_ITF_STA) == 0) {
-            const uint32_t ch = (uint32_t)buf[0] | (uint32_t)buf[1] << 8;
-            if (ch >= 1 && ch <= 14) cyw43_wifi_ap_set_channel(&cyw43_state, ch);
-        }
+        const uint8_t ch = sta_channel();
+        if (ch) cyw43_wifi_ap_set_channel(&cyw43_state, ch);
     }
     cyw43_arch_enable_ap_mode(ssid, pass, CYW43_AUTH_WPA2_AES_PSK);
 }

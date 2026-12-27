@@ -45,12 +45,14 @@ typedef enum {
     NET_LINK_BADAUTH,
 } net_link_t;
 
+typedef enum { NET_HINT_NONE, NET_HINT_ON, NET_HINT_LATE } net_hint_t;
+
 typedef struct {
     void       *ctx;
     net_link_t (*status)(void *ctx);
     int        (*join)(void *ctx);       // start the join; 0 = started
     bool       (*held)(void *ctx);       // associated (at 802.11 or link level) or an address: see 1. above
-    void       (*drop)(void *ctx);       // see 1. above; called only when held()
+    void       (*drop)(void *ctx);       // see 1. above; called when held(), and to give up a LATE hinted join
     bool       (*time_up)(void *ctx);    // the attempt's deadline has passed
     void       (*wait)(void *ctx);       // service the driver, wait for work (bounded by the deadline)
     // After a failed attempt that holds nothing: if the driver still has a disassociation on its way (a wrong
@@ -63,6 +65,12 @@ typedef struct {
     // deadline on (net_radio_cyw43.c: NET_JOIN_DHCP_GRACE_MS more) and the attempt keeps waiting -- without a drop,
     // so the DHCP client's DISCOVERs so far still count. False (or NULL): NO_ADDRESS now, as before.
     bool       (*grace)(void *ctx);
+    // The channel hint (operator 2026-12-27): an attempt may start by looking on one channel only, where the network
+    // was last time. `hint` says whether the present join is such a one, and LATE once it has had its time without the
+    // link coming up. Whatever else ends it -- no network there (~0.05 s), a refusal, LATE -- `unhint` turns the hint
+    // off and the same attempt goes on with the full search, its reasons for failing unmixed with the hint's. NULL: none.
+    net_hint_t (*hint)(void *ctx);
+    void       (*unhint)(void *ctx);
 } net_join_ops_t;
 
 // How much longer an attempt waits for its address once the window ends with the link up (`grace`).

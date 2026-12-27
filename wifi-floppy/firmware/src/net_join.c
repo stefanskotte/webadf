@@ -42,6 +42,25 @@ net_join_t net_join_run(const net_join_ops_t *ops) {
     for (;;) {
         net_link_t s = ops->status(ops->ctx);
         if (s == NET_LINK_UP && saw_progress) return NET_JOIN_OK;
+        const net_hint_t h = ops->hint && s != NET_LINK_NOIP ? ops->hint(ops->ctx) : NET_HINT_NONE;
+        // DOWN with nothing held, after this join was under way: thrown out, and the DISASSOC has landed already.
+        const bool out = h != NET_HINT_NONE && s == NET_LINK_DOWN && saw_progress && !ops->held(ops->ctx);
+        if (h != NET_HINT_NONE && (out || h == NET_HINT_LATE || s == NET_LINK_NONET || s == NET_LINK_FAIL ||
+                                   s == NET_LINK_BADAUTH)) {
+            // Not on the remembered channel, or not to be had there: the full search, as if this were the start.
+            // No network matched, or thrown out: nothing to undo, the next join goes out at once -- a leave now would
+            // send its own DISASSOC into it. Refused: the DISASSOC on its way is let land. Held, or still under way
+            // (LATE): dropped, which waits for its DISASSOC.
+            ops->unhint(ops->ctx);
+            if (s != NET_LINK_NONET && !out) {
+                if (ops->held(ops->ctx) || s == NET_LINK_JOIN || s == NET_LINK_UP) ops->drop(ops->ctx);
+                else if (ops->settle) ops->settle(ops->ctx);
+            }
+            saw_progress = false;
+            last = NET_LINK_DOWN;
+            if (ops->join(ops->ctx)) return finish(ops, NET_JOIN_ERROR);
+            continue;
+        }
         if (s == NET_LINK_BADAUTH) return finish(ops, NET_JOIN_BAD_AUTH);
         if (s == NET_LINK_FAIL)    return finish(ops, NET_JOIN_FAILED);
         if (s == NET_LINK_NONET) {
