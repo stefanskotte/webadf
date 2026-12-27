@@ -305,7 +305,7 @@ test('the pane is a grid whose body holds only rows, folders and files alike', a
   // Every row of the grid's body is a row a screen reader can select (folders and files alike).
   const grid = page.getByTestId('pane-right').getByRole('grid');
   await expect(grid).toHaveAttribute('aria-multiselectable', 'true');
-  const rows = await grid.locator('tbody').evaluate((el) => [...el.children].map((c) => ({
+  const rows = await grid.locator('tbody').evaluate((el) => [...el.children].filter((c) => c.getAttribute('data-testid') !== 'pane-right-up-row').map((c) => ({
     role: c.getAttribute('role') ?? (c.tagName === 'TR' ? 'row' : c.tagName), selected: c.getAttribute('aria-selected'),
   })));
   expect(rows.length).toBe(4);

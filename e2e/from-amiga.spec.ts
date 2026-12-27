@@ -41,7 +41,7 @@ async function deleteRow(page: Page, name: string, text: string) {
   await page.getByTestId('files-delete-confirm').click();
 }
 
-test('a file from the Amiga is in STASH: with its board, downloads as an attachment, and Delete removes it', async ({ page, request }) => {
+test('a file from the Amiga is in STASH:, downloads as an attachment, and Delete removes it', async ({ page, request }) => {
   await signUpFresh(page);
   const { token } = await pairDevice(page, request, 'Bench');
   await boardSays(request, token);
@@ -50,7 +50,8 @@ test('a file from the Amiga is in STASH: with its board, downloads as an attachm
   await expect(rowAt(page, 'right', 'Bench')).toContainText('key AB12');          // the digits Transfer shows
   await row(page, 'Docs').dblclick();
   const f = row(page, 'Café.txt');
-  await expect(f).toContainText('from Bench');
+  await expect(f).toBeVisible();
+  await expect(f).not.toContainText('from Bench');                                  // no board mark (operator 2026-11-01)
   await expect(sizeOf(f)).toHaveText('21 B');
   await f.click();
   await expect(page.getByTestId('files-addlib')).toBeDisabled();                    // not a disk image
@@ -136,7 +137,7 @@ test('a file from one board is sent to another by a copy into its NET: queue', a
 
 // The board <select> went with spec 2026-10-23 decision 3; every board's files show in STASH:, each naming its board,
 // and the device card's line opens Files on STASH: beside that board's queue.
-test("every board's files show with their board, the device card's line, and the update an older Network board needs", async ({ page, request }) => {
+test("every board's files show, the device card's line, and the update an older Network board needs", async ({ page, request }) => {
   await signUpFresh(page);
   const bench = await pairDevice(page, request, 'Bench');
   const den = await pairDevice(page, request, 'Den');
@@ -146,8 +147,8 @@ test("every board's files show with their board, the device card's line, and the
   await boardUploads(request, bench.token, 'Bench.txt', Buffer.from('b'));
   await boardUploads(request, den.token, 'Den.txt', Buffer.from('d'));
   await openFiles(page, 'STASH:', 'LIBRARY:');
-  await expect(row(page, 'Bench.txt')).toContainText('from Bench');
-  await expect(row(page, 'Den.txt')).toContainText('from Den');
+  await expect(row(page, 'Bench.txt')).toBeVisible();
+  await expect(row(page, 'Den.txt')).toBeVisible();
   await page.goto('/devices');
   await expect(page.getByTestId(`device-upload-${bench.deviceId}`)).toHaveText('1 file from the Amiga');
   await expect(page.getByTestId(`device-upload-${old.deviceId}`)).toHaveText('Update to 1.19.0 to send files from the Amiga');

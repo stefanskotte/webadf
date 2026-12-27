@@ -59,7 +59,7 @@ test('the disk strip and the pane header: one h1, the facts, usage words, the dr
   await expect(strip).toBeVisible();
   await expect(page.locator('h1')).toHaveCount(1);
   await expect(page.locator('h1')).toHaveText('Files');
-  await expect(page.getByTestId('pane-right-crumb-2')).toHaveText(/Disk 1/);
+  await expect(page.getByTestId('pane-right-crumb-2')).toHaveAccessibleName('disk Empty');
   await expect(page.getByTestId('pane-right-meta')).toHaveText(/^\d+ KB free · FFS DD$/);
   await expect(strip.getByTestId('disk-strip-usage')).toHaveText(/^\d+ of 880 KB · \d+ KB free$/);
   const meter = strip.getByTestId('disk-strip-meter');

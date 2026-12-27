@@ -62,9 +62,9 @@ test('NET: in the panes: a board row with its key; Copy → queues, the pane fol
   ], '[data-testid="files-drop-stash"]');
   await expect(toast(page, 'Added 2 items to STASH:')).toBeVisible({ timeout: LIVE });
 
-  // The device column: STASH:, LIBRARY:, NET: (Files 2 R12); the board under NET: with its marks.
+  // The device column: STASH:, LIBRARY:, NET:, ROM: (Files 2 R12); the board under NET: with its marks.
   const devs = page.getByTestId('files-devices').locator('[data-testid^="files-dev-"]');
-  await expect(devs).toHaveText(['STASH:', 'LIBRARY:', 'NET:']);
+  await expect(devs).toHaveText(['STASH:', 'LIBRARY:', 'NET:', 'ROM:']);
   const board = rowAt(page, 'right', 'A500 bench');
   await expect(board).toHaveAttribute('data-kind', 'board');
   await expect(board).toContainText('BRD');

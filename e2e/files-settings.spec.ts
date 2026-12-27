@@ -60,6 +60,7 @@ const toast = (page: Page, text: RegExp | string) => page.locator('[data-sonner-
 /** files.spec.ts's real HTML5 drag with the mouse (a copy: no Shift). */
 async function dragRows(page: Page, source: Locator, target: Locator) {
   await page.getByTestId('files-manager').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await source.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));   // the list scrolls inside its pane
   const s = (await source.boundingBox())!;
   const t = (await target.boundingBox())!;
   await page.mouse.move(s.x + 40, s.y + s.height / 2);

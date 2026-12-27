@@ -83,7 +83,7 @@ test('a disk recognised by TOSEC asks before its first edit, once', async ({ pag
   await getDb().update(blobs).set({ matchState: 'matched', matchCheckedAt: new Date() }).where(eq(blobs.sha256, sha256));
   await openDisk(page, gameId, diskId);
 
-  await page.getByTestId('pane-right').click();
+  await page.getByTestId('pane-right-foot').click();
   await page.getByTestId('files-makedir').click();
   const ask = page.getByTestId('identity-confirm-dialog');
   await expect(ask).toContainText(rom);
@@ -117,7 +117,7 @@ test('an entry a version added is marked "new in vN"', async ({ page }) => {
   const { gameId, diskId } = await seedRealDisk(orgId, runTag());
   await openDisk(page, gameId, diskId);
 
-  await page.getByTestId('pane-right').click();
+  await page.getByTestId('pane-right-foot').click();
   await page.getByTestId('files-makedir').click();
   await page.getByTestId('files-name-input').fill('Fresh');
   await page.getByTestId('files-name-save').click();

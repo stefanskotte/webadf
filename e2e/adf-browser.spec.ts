@@ -99,14 +99,13 @@ test('the page renders a real tree, from a real FFS volume', async ({ page }) =>
   // The way back up the path names each place for what it IS -- the title is
   // named for itself, never typed as "Game" (the `games` table's vocabulary,
   // and simply wrong on a Workbench or utility disk, which is most of what
-  // this browser is for) -- and takes the pane there: the title's disks.
+  // this browser is for) -- and takes the pane there: a title with one disk opens straight at that disk
+  // (ruling 2026-11-16), so its crumb leads to the disk's root.
   const title = page.getByTestId('pane-right-crumb-1');
   await expect(title).not.toHaveText(/^Game$/);
   await expect(title).toHaveText(`disk-${tag}`);
   await title.click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('right')).toBe(`LIBRARY:/${row.gameId}`);
-  await expect(page.getByTestId('pane-right').getByTestId('pane-row')).toHaveCount(1);
-  await expect(page.getByTestId('pane-right').getByTestId('pane-row')).toHaveAttribute('data-kind', 'disk');
+  await expect.poll(() => new URL(page.url()).searchParams.get('right')).toBe(`LIBRARY:/${row.gameId}/${row.id}`);
 });
 
 test('Files shows how much of the disk is used', async ({ page }) => {
