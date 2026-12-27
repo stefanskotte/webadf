@@ -1,4 +1,4 @@
-import { and, desc, eq, ne, isNull, or, notExists, lt } from 'drizzle-orm';
+import { and, desc, eq, ne, isNull, or, notExists, lt, sql } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { oauthAccessToken, oauthClient, oauthConsent, oauthRefreshToken, user } from '@/db/schema/auth';
 import { lookupActiveOrgId } from '@/lib/auth';
@@ -60,17 +60,29 @@ export async function disconnectApp(userId: string, clientId: string): Promise<b
     await tx.delete(oauthAccessToken).where(mine(oauthAccessToken));
     await tx.delete(oauthRefreshToken).where(mine(oauthRefreshToken));
     const gone = await tx.delete(oauthConsent).where(mine(oauthConsent)).returning({ id: oauthConsent.id });
+    // The app may keep the id it was given and come back: its unused time starts now (deleteUnusedClients).
+    if (gone.length) await tx.update(oauthClient).set({ updatedAt: new Date() }).where(eq(oauthClient.clientId, clientId));
     return gone.length > 0;
   });
 }
 
-const UNUSED_CLIENT_MS = 7 * 24 * 3600_000;
+/** Every app at once: an admin's password reset, which promises that whoever held the account is out. */
+export async function disconnectAllApps(userId: string): Promise<void> {
+  await getDb().transaction(async (tx) => {
+    for (const t of [oauthAccessToken, oauthRefreshToken, oauthConsent]) await tx.delete(t).where(eq(t.userId, userId));
+  });
+}
 
-/** Apps introduce themselves before anyone signs in, so rows nobody ever allowed pile up: the weekly clean-up's part. */
+const UNUSED_CLIENT_MS = 90 * 24 * 3600_000;
+
+/**
+ * Apps introduce themselves before anyone signs in, so rows nobody allows pile up: the weekly clean-up's part. Ninety
+ * days, because an app that was disconnected may come back with the id it already has.
+ */
 export async function deleteUnusedClients(now: number): Promise<number> {
   const db = getDb();
   const gone = await db.delete(oauthClient).where(and(
-    lt(oauthClient.createdAt, new Date(now - UNUSED_CLIENT_MS)),
+    lt(sql`coalesce(${oauthClient.updatedAt}, ${oauthClient.createdAt})`, new Date(now - UNUSED_CLIENT_MS)),
     notExists(db.select({ id: oauthConsent.id }).from(oauthConsent).where(eq(oauthConsent.clientId, oauthClient.clientId))),
   )).returning({ id: oauthClient.id });
   return gone.length;

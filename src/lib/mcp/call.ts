@@ -34,6 +34,22 @@ export async function answer(response: Response): Promise<CallToolResult> {
   return failed(text || `Refused (${response.status}).`);
 }
 
+/**
+ * As answer(), for the routes that take many things and answer 200 with a verdict on each: an app must not read "none of
+ * them" as done. `asked` is how many it named, for the answers that only list what was left out.
+ */
+export async function answerEach(response: Response, asked = 0): Promise<CallToolResult> {
+  if (!response.ok) return answer(response);
+  const body = (await response.json()) as Record<string, unknown>;
+  const list = (k: string) => (Array.isArray(body[k]) ? body[k] as { ok?: boolean }[] : []);
+  const items = list('items');
+  const bad = items.filter((i) => i.ok === false).length + ['missing', 'kept', 'rejected'].reduce((n, k) => n + list(k).length, 0);
+  const total = items.length || asked;
+  if (!bad) return ok(body);
+  const text = `${bad} of ${Math.max(total, bad)} not done.\n${JSON.stringify(body)}`;
+  return bad >= total ? failed(text) : ok(text);
+}
+
 export async function route(handler: unknown, call?: Call): Promise<CallToolResult> {
   return answer(await callRoute(handler, call));
 }

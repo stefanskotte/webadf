@@ -127,7 +127,7 @@ export function AccountSecurity({ email, sessionCount }: { email: string; sessio
             <input id={confirmId} type="password" autoComplete="new-password" value={confirm} required
                    onChange={(e) => setConfirm(e.target.value)} data-testid="password-confirm" className={FIELD} style={FIELD_STYLE} />
             <span className="text-[12px]" style={{ color: 'var(--muted-2)' }}>
-              At least {MIN_PASSWORD} characters. Your other browsers will be signed out.
+              At least {MIN_PASSWORD} characters. Your other browsers will be signed out. Agents stay connected: disconnect them under Connected agents.
             </span>
             {error && <span role="alert" data-testid="password-error" className="text-[13px]" style={{ color: 'var(--danger-fg)' }}>{error}</span>}
             <div className="flex items-center gap-2.5">

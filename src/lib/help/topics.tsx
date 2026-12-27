@@ -1228,7 +1228,7 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>What it cannot do.</strong> See anybody else&apos;s library, or change your password, your account,
-          sharing, pairing or board firmware.
+          sharing, pairing, board firmware or Kickstart ROMs. It does get your name and email address.
         </p>
         <p>
           <strong>Disconnecting.</strong> <em>Disconnect</em> in Settings works at once. Changing your password

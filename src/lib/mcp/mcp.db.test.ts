@@ -261,7 +261,42 @@ describe('tools', () => {
   });
 });
 
+describe('refusals an app must be able to see', () => {
+  it('keeps ROMs out of reach, in every path', async () => {
+    for (const [name, args] of [['list_files', { path: 'ROM:' }], ['read_file', { path: 'ROM:/x' }], ['delete_files', { sources: ['WIFIROM:/b/x'] }],
+      ['copy_files', { sources: ['STASH:/hello.txt'], dest: 'WIFIROM:/b' }]] as [string, unknown][]) {
+      expect((await call(a.access_token, name, args)).text, name).toContain('a path starts with STASH:');
+    }
+  });
+
+  it('says so when nothing was done, a collection does not exist, or a drive holds the disk', async () => {
+    const { gameId, diskId } = (await call(a.access_token, 'create_blank_disk', { volume_name: 'Held' })).value;
+    expect((await call(a.access_token, 'delete_files', { sources: ['STASH:/not-there'] })).error).toBe(true);
+    expect((await call(a.access_token, 'delete_titles', { title_ids: ['nope'], dry_run: false })).error).toBe(true);
+    expect((await call(a.access_token, 'create_blank_disk', { volume_name: 'X', collection_id: 'Games' })).text).toContain('no such collection');
+    expect((await call(a.access_token, 'mount_disk', { drive_id: 'dev-a', disk_id: diskId })).error).toBe(false);
+    expect((await call(a.access_token, 'delete_disk', { disk_id: diskId })).text).toContain('in_a_drive');
+    expect((await call(a.access_token, 'next_disk', { drive_id: 'dev-a' })).error).toBe(true);
+    expect((await call(a.access_token, 'eject_disk', { drive_id: 'dev-a' })).error).toBe(false);
+    expect((await call(a.access_token, 'delete_disk', { disk_id: diskId })).error).toBe(false);
+    expect((await call(a.access_token, 'get_title', { title_id: gameId })).error).toBe(true);
+  });
+});
+
 describe('disconnecting', () => {
+  it('an admin password reset puts every agent out too', async () => {
+    const { resetUserPassword } = await import('@/lib/admin-password-reset');
+    const carol = await signUp('carol@example.test');
+    const t = await connect(carol, await register('Carol agent'));
+    expect(await resetUserPassword(carol.userId, 'another-long-password')).toBe('ok');
+    expect((await rpc(t.access_token, 'tools/list')).status).toBe(401);
+  });
+
+  it('new accounts carry what the sign-in library before 1.7.3 looks for, in case of a rollback', async () => {
+    const { account } = await import('@/db/schema/auth');
+    expect([...new Set((await getDb().select({ i: account.issuer }).from(account)).map((r) => r.i))]).toEqual(['local:credential']);
+  });
+
   it('cuts the app off at once, token and refresh token, and nobody else\'s', async () => {
     const app = await register('Leaving agent');
     const t = await connect(alice, app);
@@ -283,7 +318,7 @@ describe('disconnecting', () => {
   it('the weekly clean-up removes only old apps nobody allowed', async () => {
     const unused = await register('Never allowed');
     expect(await access.deleteUnusedClients(Date.now())).toBe(0);
-    await access.deleteUnusedClients(Date.now() + 8 * 24 * 3600_000);
+    await access.deleteUnusedClients(Date.now() + 91 * 24 * 3600_000);
     const { oauthClient } = await import('@/db/schema/auth');
     const left = (await getDb().select({ id: oauthClient.clientId }).from(oauthClient)).map((r) => r.id);
     expect(left).not.toContain(unused);

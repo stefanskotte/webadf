@@ -17,7 +17,12 @@ export const metadata = { title: 'Connect an app' };
 export default async function ConnectPage(props: PageProps<'/connect'>) {
   const sp = await props.searchParams;
   const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) redirect('/sign-in');
+  if (!session) {
+    // With the app's request, so signing in comes back here.
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) for (const one of [v].flat()) if (one !== undefined) q.append(k, one);
+    redirect(`/sign-in?${q}`);
+  }
   const clientId = typeof sp.client_id === 'string' ? sp.client_id : '';
   const redirectUri = typeof sp.redirect_uri === 'string' ? sp.redirect_uri : '';
   const [client] = clientId

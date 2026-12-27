@@ -42,7 +42,7 @@ import * as ingestUrlRoute from '@/app/api/ingest/url/route';
 import * as ingestCheckRoute from '@/app/api/ingest/check/route';
 import * as ingestPresignRoute from '@/app/api/ingest/presign/route';
 import * as ingestCompleteRoute from '@/app/api/ingest/complete/route';
-import { answer, callRoute, failed, guarded, ok, route } from './call';
+import { answer, callRoute, failed, guarded, ok, route, answerEach } from './call';
 import { decodeLatin1, encodeLatin1 } from './file-text';
 
 const INSTRUCTIONS = `webfloppy keeps a person's Amiga floppy disks and puts them into a network floppy drive (a "drive" or "board") in their real Amiga.
@@ -57,7 +57,9 @@ const INSTRUCTIONS = `webfloppy keeps a person's Amiga floppy disks and puts the
 const id = z.string().min(1).max(255);
 const ids = z.array(id).min(1).max(1000);
 const drive = z.enum(['df0', 'df1']).optional().describe('df0 if left out');
-const path = z.string().min(1).max(1024).describe('such as STASH:/Tools/readme.txt or LIBRARY:/<title id>/<disk id>/S/startup-sequence');
+// Not ROM: or WIFIROM:. Kickstart ROMs and the ROM boards are the website's own, with warnings no tool here gives.
+const place = z.string().min(1).max(1024).regex(/^(STASH|LIBRARY|NET):/, 'a path starts with STASH:, LIBRARY: or NET:');
+const path = place.describe('such as STASH:/Tools/readme.txt or LIBRARY:/<title id>/<disk id>/S/startup-sequence');
 const onClash = z.enum(['ask', 'replace', 'skip', 'keep-both']).default('ask').describe('ask: change nothing and list the names already there');
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 
@@ -67,6 +69,14 @@ const DESTROY = { readOnlyHint: false, destructiveHint: true, openWorldHint: fal
 
 /** The most of one file a tool answers with; the rest of a big one is for the website's Download. */
 const READ_MAX = 256 * 1024;
+
+/** Null when the collection is this person's (or none was named). The routes below quietly file nowhere instead. */
+async function noCollection(collectionId: string | undefined): Promise<CallToolResult | null> {
+  if (!collectionId) return null;
+  const { orgId } = await requireOrg();
+  const at = await placeInLibrary({ orgId, userId: null }, [collectionId]);
+  return at?.level === 'collection' ? null : failed('not_found: no such collection (give its id, from list_collections)');
+}
 
 /** A new server per request (it keeps nothing). Every tool runs as the person runAs() names, and only as them. */
 export function buildMcpServer(): McpServer {
@@ -92,10 +102,8 @@ export function buildMcpServer(): McpServer {
   }, async ({ collection_id, uncategorized, limit, offset }) => {
     const { orgId } = await requireOrg();
     // listGames trusts a collection id it is given, so it must be one of this person's (its own comment, D-4-5).
-    if (collection_id) {
-      const at = await placeInLibrary({ orgId, userId: null }, [collection_id]);
-      if (at?.level !== 'collection') return failed('not_found: no such collection');
-    }
+    const no = await noCollection(collection_id);
+    if (no) return no;
     const rows = await listGames(orgId, { limit: limit + 1, offset, collectionId: collection_id, uncategorized: collection_id ? undefined : uncategorized });
     return ok({
       titles: rows.slice(0, limit).map((g) => ({ id: g.id, title: g.title, year: g.year, publisher: g.publisher, disks: g.diskCount, kind: g.kind })),
@@ -134,7 +142,7 @@ export function buildMcpServer(): McpServer {
   });
 
   tool('list_files', 'List files', 'What is at a path: STASH:, LIBRARY: (titles, their disks, the files inside), or NET: (drives, then a running Amiga\'s volumes). An answer with "pending" means the Amiga was asked: call again in a few seconds.', READ,
-    { path: z.string().min(1).max(1024) }, ({ path: p }) => route(filesListRoute.GET, { query: { path: p } }));
+    { path: place }, ({ path: p }) => route(filesListRoute.GET, { query: { path: p } }));
 
   tool('read_file', 'Read a file', 'One file from STASH: or inside a LIBRARY: disk: as text (Amiga text is Latin-1), or base64 when it is not text. Up to 256 KB.', READ, { path }, async ({ path: p }) => {
     const res = await callRoute(filesDownloadRoute.GET, { query: { path: p } });
@@ -161,12 +169,17 @@ export function buildMcpServer(): McpServer {
 
   // --- Drives ------------------------------------------------------------------------------------------------------
 
-  tool('mount_disk', 'Put a disk in a drive', 'Put a library disk in a drive of the real Amiga. It replaces the disk that is there.', CHANGE,
+  tool('mount_disk', 'Put a disk in a drive', 'Put a library disk in a drive of the real Amiga. It replaces the disk that is there.', DESTROY,
     { drive_id: id, disk_id: id, drive }, ({ drive_id, disk_id, drive: d }) => route(mountRoute.POST, { params: { id: drive_id }, json: { diskId: disk_id, drive: d } }));
-  tool('eject_disk', 'Eject a disk', 'Take the disk out of a drive.', CHANGE,
+  tool('eject_disk', 'Eject a disk', 'Take the disk out of a drive. The Amiga may be using it.', DESTROY,
     { drive_id: id, drive }, ({ drive_id, drive: d }) => route(ejectRoute.POST, { params: { id: drive_id }, json: { drive: d ?? 'df0' } }));
-  tool('next_disk', 'Next disk', 'Put the next disk of the title that is in DF0 into DF0 ("insert disk 2").', CHANGE,
-    { drive_id: id }, ({ drive_id }) => route(nextRoute.POST, { params: { id: drive_id }, method: 'POST' }));
+  tool('next_disk', 'Next disk', 'Put the next disk of the title that is in DF0 into DF0 ("insert disk 2").', DESTROY,
+    { drive_id: id }, async ({ drive_id }) => {
+      const res = await callRoute(nextRoute.POST, { params: { id: drive_id }, method: 'POST' });
+      if (!res.ok) return answer(res);
+      const body = (await res.json()) as { outcome: string };
+      return body.outcome === 'mounting' ? ok(body) : failed(`Nothing was changed: ${body.outcome}`);
+    });
   tool('rename_drive', 'Rename a drive', 'Give a drive another name.', CHANGE,
     { drive_id: id, name: z.string().trim().min(1).max(64) }, ({ drive_id, name }) => route(deviceRoute.PATCH, { params: { id: drive_id }, method: 'PATCH', json: { alias: name } }));
 
@@ -184,7 +197,8 @@ export function buildMcpServer(): McpServer {
     { collection_id: id, title_id: id }, ({ collection_id, title_id }) => route(collectionGameRoute.DELETE, { params: { id: collection_id, gameId: title_id }, method: 'DELETE' }));
   tool('move_titles', 'Move titles to a collection', 'Move titles to a collection, out of from_collection_id when it is given.', CHANGE,
     { title_ids: ids, to_collection_id: id, from_collection_id: id.optional() },
-    ({ title_ids, to_collection_id, from_collection_id }) => route(gamesBulkRoute.POST, { json: { op: 'move', gameIds: title_ids, to: to_collection_id, from: from_collection_id } }));
+    async ({ title_ids, to_collection_id, from_collection_id }) =>
+      answerEach(await callRoute(gamesBulkRoute.POST, { json: { op: 'move', gameIds: title_ids, to: to_collection_id, from: from_collection_id } }), title_ids.length));
 
   // --- Titles and disks --------------------------------------------------------------------------------------------
 
@@ -199,9 +213,16 @@ export function buildMcpServer(): McpServer {
   tool('order_disks', 'Order a title\'s disks', 'Number a title\'s disks in the order given. Name every disk of the title.', CHANGE,
     { title_id: id, disk_ids: z.array(id).min(1).max(64) }, ({ title_id, disk_ids }) => route(diskOrderRoute.PUT, { params: { id: title_id }, method: 'PUT', json: { diskIds: disk_ids } }));
   tool('delete_titles', 'Delete titles', 'Delete titles with all their disks and history, for good. Titles in a drive are kept. Call with dry_run first and show the person what would go.', DESTROY,
-    { title_ids: ids, dry_run: z.boolean().default(true) }, ({ title_ids, dry_run }) => route(gamesBulkRoute.POST, { json: { op: 'delete', gameIds: title_ids, dryRun: dry_run } }));
-  tool('delete_disk', 'Delete a disk', 'Delete one disk and its history, for good. A title\'s last disk takes the title with it.', DESTROY,
-    { disk_id: id }, ({ disk_id }) => route(diskRoute.DELETE, { params: { id: disk_id }, method: 'DELETE' }));
+    { title_ids: ids, dry_run: z.boolean().default(true) }, async ({ title_ids, dry_run }) =>
+      answerEach(await callRoute(gamesBulkRoute.POST, { json: { op: 'delete', gameIds: title_ids, dryRun: dry_run } }), title_ids.length));
+  tool('delete_disk', 'Delete a disk', 'Delete one disk and its history, for good. A title\'s last disk takes the title with it. Refused while a drive holds the disk.', DESTROY,
+    { disk_id: id }, async ({ disk_id }) => {
+      // The website's button ejects it, with a person looking on; an app must do that as its own step.
+      const { orgId } = await requireOrg();
+      const holder = (await listDevices(orgId)).find((d) => [d.desiredDiskId, d.mountedDiskId, d.df1DiskId].includes(disk_id));
+      if (holder) return failed(`in_a_drive: ${holder.name} holds this disk. Eject it first.`);
+      return route(diskRoute.DELETE, { params: { id: disk_id }, method: 'DELETE' });
+    });
   tool('set_write_protect', 'Write-protect a disk', 'Set or clear a disk\'s write protection.', CHANGE,
     { disk_id: id, write_protected: z.boolean() }, ({ disk_id, write_protected }) => route(diskRoute.PATCH, { params: { id: disk_id }, method: 'PATCH', json: { writeProtected: write_protected } }));
   tool('set_volume_name', 'Rename a disk\'s volume', 'Change the AmigaDOS name of the disk itself (what Workbench shows).', CHANGE,
@@ -210,11 +231,11 @@ export function buildMcpServer(): McpServer {
     { disk_id: id, version: z.number().int().min(0) }, ({ disk_id, version }) => route(diskRestoreRoute.POST, { params: { id: disk_id }, json: { seq: version } }));
   tool('create_blank_disk', 'Create a blank disk', 'Make an empty formatted disk as a new title.', CHANGE,
     { volume_name: z.string().trim().min(1).max(30), filesystem: z.enum(['OFS', 'FFS']).default('FFS').describe('OFS for Kickstart 1.3'), density: z.enum(['dd', 'hd']).default('dd'), collection_id: id.optional() },
-    ({ volume_name, filesystem, density, collection_id }) => route(diskCreateRoute.POST, { json: { volumeName: volume_name, filesystem, density, collectionId: collection_id } }));
+    async ({ volume_name, filesystem, density, collection_id }) => await noCollection(collection_id) ?? route(diskCreateRoute.POST, { json: { volumeName: volume_name, filesystem, density, collectionId: collection_id } }));
 
   // --- Files -------------------------------------------------------------------------------------------------------
 
-  const op = (json: Record<string, unknown>) => route(filesOpsRoute.POST, { json });
+  const op = async (json: Record<string, unknown>) => answerEach(await callRoute(filesOpsRoute.POST, { json }));
   const sources = z.array(path).min(1).max(1000);
   tool('copy_files', 'Copy files', 'Copy files and folders to a folder, across STASH:, disks and a running Amiga (NET:/<drive id>/<Volume>/…).', DESTROY,
     { sources, dest: path, on_clash: onClash }, ({ sources: s, dest, on_clash }) => op({ op: 'copy', sources: s, dest, onClash: on_clash }));
@@ -268,7 +289,7 @@ export function buildMcpServer(): McpServer {
 
   tool('add_from_url', 'Add from a web address', 'Fetch a disk image (.adf, .adz, .hfe) or a .zip/.lha of them from a public web address into the library, or any one file into STASH:.', { ...CHANGE, openWorldHint: true },
     { url: z.string().min(1).max(2048), to: z.enum(['library', 'stash']).default('library'), collection_id: id.optional() },
-    ({ url, to, collection_id }) => to === 'stash' ? route(stashUrlRoute.POST, { json: { url } }) : route(ingestUrlRoute.POST, { json: { url, collectionId: collection_id } }));
+    async ({ url, to, collection_id }) => to === 'stash' ? route(stashUrlRoute.POST, { json: { url } }) : await noCollection(collection_id) ?? route(ingestUrlRoute.POST, { json: { url, collectionId: collection_id } }));
 
   const localFile = { sha256: sha256.describe('of the file\'s bytes, lower-case hex'), size_bytes: z.number().int().positive() };
   tool('prepare_upload', 'Prepare an upload', 'Upload files from your own computer, step 1 of 2: answers an address per file. Send each file there with an HTTP PUT (curl -T file "<url>"), then call finish_upload with the same files. A file not listed in the answer is already stored: skip its PUT.', CHANGE,
@@ -283,12 +304,13 @@ export function buildMcpServer(): McpServer {
       const wanted = list.filter((f) => missing.includes(f.sha256));
       return wanted.length ? route(ingestPresignRoute.POST, { json: { files: wanted } }) : ok({ uploads: [] });
     });
-  tool('finish_upload', 'Finish an upload', 'Step 2 of 2, after every PUT: files the uploaded disk images as titles (library), or stores the files (stash).', CHANGE, {
+  tool('finish_upload', 'Finish an upload', 'Step 2 of 2, after every PUT: files the uploaded disk images as titles (library), or stores the files (stash).', DESTROY, {
     to: z.enum(['library', 'stash']), files: z.array(z.object({ ...localFile, name: z.string().min(1).max(255) })).min(1).max(50),
-    collection_id: id.optional(), stash_folder: z.string().max(1024).default('STASH:/'), on_clash: onClash,
-  }, ({ to, files, collection_id, stash_folder, on_clash }) => to === 'stash'
+    collection_id: id.optional(), stash_folder: z.string().max(1024).regex(/^STASH:/).default('STASH:/'), on_clash: onClash,
+  }, async ({ to, files, collection_id, stash_folder, on_clash }) => to === 'stash'
     ? route(stashCommitRoute.POST, { json: { dir: stash_folder, onClash: on_clash, entries: files.map((f) => ({ path: f.name, kind: 'file', sha256: f.sha256, sizeBytes: f.size_bytes })) } })
-    : route(ingestCompleteRoute.POST, { json: { collectionId: collection_id, files: files.map((f) => ({ sha256: f.sha256, sizeBytes: f.size_bytes, filename: f.name })) } }));
+    : await noCollection(collection_id) ?? answerEach(
+      await callRoute(ingestCompleteRoute.POST, { json: { collectionId: collection_id, files: files.map((f) => ({ sha256: f.sha256, sizeBytes: f.size_bytes, filename: f.name })) } }), files.length));
 
   return server;
 }

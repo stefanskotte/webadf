@@ -49,8 +49,9 @@ export const account = authSchema.table(
   "account",
   {
     id: text("id").primaryKey(),
-    // Written by better-auth 1.7.0-1.7.2 only; from 1.7.3 nothing writes or reads it, so it must be allowed to stay empty.
-    issuer: text("issuer"),
+    // better-auth 1.7.0-1.7.2 wrote this and looks for it at sign-in; from 1.7.3 nothing does. The default is the value
+    // those versions wrote for a password account, so accounts made now still work if the site is ever rolled back.
+    issuer: text("issuer").notNull().default("local:credential"),
     accountId: text("account_id").notNull(),
     providerId: text("provider_id").notNull(),
     userId: text("user_id")
@@ -69,6 +70,10 @@ export const account = authSchema.table(
       .notNull(),
   },
   (table) => [
+    uniqueIndex("account_issuer_accountId_uidx").on(
+      table.issuer,
+      table.accountId,
+    ),
     index("account_userId_idx").on(table.userId),
   ],
 );

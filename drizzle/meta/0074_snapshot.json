@@ -1,5 +1,5 @@
 {
-  "id": "b82e056f-c2d2-4859-96e5-cc5409bc4913",
+  "id": "078d6738-c7f4-4f6b-8578-6085fadf5435",
   "prevId": "36414287-2ba5-48ea-a1cd-0a66ba5918c9",
   "version": "7",
   "dialect": "postgresql",
@@ -280,7 +280,8 @@
           "name": "issuer",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true,
+          "default": "'local:credential'"
         },
         "account_id": {
           "name": "account_id",
@@ -357,6 +358,27 @@
         }
       },
       "indexes": {
+        "account_issuer_accountId_uidx": {
+          "name": "account_issuer_accountId_uidx",
+          "columns": [
+            {
+              "expression": "issuer",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "account_userId_idx": {
           "name": "account_userId_idx",
           "columns": [

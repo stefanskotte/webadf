@@ -26,6 +26,12 @@ export function SignInForm({ expired = false, next = '/' }: { expired?: boolean;
     try { ({ error: err, data } = await signIn.email({ email, password })); }
     catch { setError('Could not reach the server. Try again.'); return; }
     finally { setBusy(false); }
+    if (err && 'error' in err && err.error === 'invalid_signature') {
+      // An app's request is good for ten minutes and travels in the address; past that every sign-in here would fail.
+      window.history.replaceState(null, '', '/sign-in');
+      setError('The app waited too long. Sign in here, then connect again from the app.');
+      return;
+    }
     if (err) { setError(authErrorText('in', err)); return; }
     // An app asked for this sign-in (src/lib/mcp/auth-plugins.ts): the auth client is already on its way to /connect.
     if (data?.redirect && data.url) return;

@@ -6,6 +6,7 @@ import { OUTLINE_STYLE } from '@/lib/settings-look';
 import { AUTH_ERROR, AUTH_ERROR_STYLE, AUTH_FORM, AUTH_H1, AUTH_SUBMIT, AUTH_SUBMIT_STYLE } from '../auth-look';
 
 const CAN = [
+  'See your name and email address',
   'See your titles, collections, files and drives',
   'Put disks in your drives and eject them',
   'Add, change and delete titles, disks and files',
@@ -48,7 +49,7 @@ export function ConnectForm({ email, app }: { email: string; app: { name: string
         <p className="font-semibold">It will be able to:</p>
         <ul className="mt-1.5 flex list-disc flex-col gap-1 pl-5">{CAN.map((c) => <li key={c}>{c}</li>)}</ul>
         <p className="mt-3" style={{ color: 'var(--muted)' }}>
-          Not your password, your account or anybody else&apos;s library. You can disconnect it in Settings at any time.
+          It cannot see your password, change your account or reach anybody else&apos;s library. You can disconnect it in Settings at any time.
         </p>
       </div>
       {error && <p role="alert" data-testid="connect-error" className={AUTH_ERROR} style={AUTH_ERROR_STYLE}>{error}</p>}

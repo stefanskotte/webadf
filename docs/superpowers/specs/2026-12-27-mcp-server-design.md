@@ -20,16 +20,18 @@ opens the browser at `/sign-in`, then `/connect`, where the person presses Allow
 - **Tools are the site's own routes.** `src/lib/mcp/server.ts` calls the existing handlers in-process, as the person
   (`src/lib/acting.ts`, read by `requireOrg`). Every check, limit and refusal is therefore the one the browser gets.
   Session-only checks (super-admin, password) never look there, so an agent cannot pass them.
-- **Not offered:** account, password, sharing, pairing and unpairing, board firmware, admin.
+- **Not offered:** account, password, sharing, pairing and unpairing, board firmware, Kickstart ROMs
+  and ROM boards (`ROM:`, `WIFIROM:`), admin.
 - **Disconnect works at once,** although an access token lives an hour: every call looks for the consent row, which
-  Disconnect deletes together with the refresh tokens. A password change does not disconnect an agent; the help says so.
+  Disconnect deletes together with the refresh tokens. The person's own password change does
+  not disconnect an agent (the form and the help say so); an admin's password reset does.
 - **The Allow page trusts no name.** Anybody can register an app called "Claude", so it also shows where the answer goes, and
   no other site may frame it.
 - `delete_titles` is a dry run unless told otherwise. Everything else that destroys has a history version or is named
   in its tool's description, and carries MCP's destructive hint so agents ask first.
 - **No https, no agents.** On a plain-http address `mcpResource()` is null: the plugins are left out and `/mcp` is 404.
-- Apps that registered and were never allowed are deleted after a week, by the weekly clean-up job.
+- Apps that registered and were never allowed, or that everybody disconnected, are deleted after 90 days by the weekly clean-up job.
 
 ## Deploy order
-Migration 0074 first, then the code: better-auth 1.7.32 refuses to start against the old `account.issuer` column. The
-migration also suits the old code, so the time between the two is safe.
+Migration 0074 first, then the code: better-auth 1.7.32 no longer writes `account.issuer`, which had
+no default. The migration gives it the value 1.7.1 wrote, so the old code works before the deploy and after a rollback.

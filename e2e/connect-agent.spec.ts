@@ -99,3 +99,22 @@ test('the Library cue stays away once dismissed', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
   await expect(cue).toHaveCount(0);
 });
+
+test('an app request that waited too long does not lock the person out of signing in', async ({ page, browser }) => {
+  const { email, password } = await signUpFresh(page);
+  const a = await agent(originOf(page), 'Slow agent');
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  try {
+    await p.goto(a.url);
+    const late = new URL(p.url());
+    late.searchParams.set('exp', '1');   // past its time, which also breaks the signature
+    await p.goto(late.toString());
+    await p.getByLabel('Email').fill(email);
+    await p.getByLabel('Password', { exact: true }).fill(password);
+    await p.getByRole('button', { name: 'Sign in' }).click();
+    await expect(p.getByTestId('auth-error')).toContainText('waited too long');
+    await p.getByRole('button', { name: 'Sign in' }).click();
+    await expect(p).toHaveURL(/\/library/);
+  } finally { await ctx.close(); await a.close(); }
+});
