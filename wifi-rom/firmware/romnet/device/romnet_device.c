@@ -32,11 +32,12 @@
 #include "rn_stream.h"
 #include "rn_stream_dev.h"
 #include "rn_copy68k.h"
+#include "rn_link.h"
 
 #define NAME    "romnet.device"
 #define VERSION 1
-#define REVISION 0
-#define IDSTRING "romnet.device 1.0 (30.11.2026) wifirom"
+#define REVISION 1
+#define IDSTRING "romnet.device 1.1 (27.12.2026) wifirom"
 
 // The first code in the file: run as a program, it does nothing.
 int __start(void) { return -1; }
@@ -76,6 +77,7 @@ struct rnbase {
     struct Interrupt vbl;
     rn_client_t c;
     BOOL have_overlay;
+    rnl_t link;         // whether sessions get anywhere, and when the next may be tried (rn_link.h)
     BOOL more;          // the last turn left work (writes not tried, the budget spent): the next comes on the timer
     volatile BOOL hot;  // the last turn moved a frame or left work: the VBL turns stay every frame (the VBL server)
     ULONG ses_lines, ses_bytes;   // since the last INFO: lines with a session open (interrupts off), bytes it moved
@@ -284,6 +286,8 @@ static void deliver(struct rnbase *b) {
     b->nrx_wait -= i;
 }
 
+static BOOL board_there(struct rnbase *b);
+
 // ---- the file channel (unit 1: Transfer's commands, rn_stream_dev.h)
 
 static void st_reply(struct IOStdReq *io, BYTE err) {
@@ -330,6 +334,7 @@ static void st_commands(struct rnbase *b) {
         switch (io->io_Command) {
         case RNS_CMD_LISTEN:
             if (!b->have_overlay) { st_reply(io, RNS_ERR_NOLINK); break; }
+            if (!board_there(b)) { st_reply(io, RNS_ERR_NOBOARD); break; }
             if (!b->st) {
                 b->st = AllocMem(sizeof *b->st, MEMF_PUBLIC | MEMF_CLEAR);
                 if (!b->st) { st_reply(io, IOERR_OPENFAIL); break; }
@@ -384,10 +389,37 @@ static int st_input(struct rnbase *b, int first, int n) {
     return k - first;
 }
 
+// Is there a wifirom in the socket? A session that opens and closes says so (the adapter answers it alone, the main board
+// need not run). Asked before the first real use: with none there, romnet0 doesn't come up and Transfer uses TCP only
+// (bench 2026-12-27: "romnet0: up" on an Amiga without one). A few tries: a read of the OS's can spoil one.
+#define PROBE_TRIES 4
+static __attribute__((noinline)) BOOL ses_probe(struct rnbase *b) {
+    bool none[1];
+    int ntried;
+    return rnc_turn(&b->c, b->tx, b->txl, 0, none, b->rx, b->rx_len, 0, SESSION_TICKS, &ntried) >= 0;
+}
+static BOOL board_there(struct rnbase *b) {
+    if (!b->have_overlay) return FALSE;
+    if (b->c.sessions) b->link.heard = true;   // (the task had one already: no probe into its knock's wait)
+    for (int i = 0; i < PROBE_TRIES && !b->link.heard; i++) {
+        Disable();
+        if (ses_probe(b)) b->link.heard = true;
+        Enable();
+    }
+    return b->link.heard;
+}
+
 static void turn(void) {
     struct rnbase *b = RB;
     int ntx = 0, nrx = 0, nip;
     st_commands(b);
+    // Sessions got nowhere lately: none until the next is due (rn_link.h), and no follow-on turn (every VBL turn looks).
+    if (b->online && b->have_overlay && !rnl_due(&b->link, b->frames)) {
+        b->more = b->hot = FALSE;
+        if (b->link.down) abort_list(&b->writes, S2ERR_TX_FAILURE, S2WERR_TOO_MANY_RETRIES);
+        deliver(b);
+        return;
+    }
     // The writes: their data copied in here, outside the session (CopyFromBuff is the stack's code).
     Disable();
     while (ntx < TX_MAX) {
@@ -410,6 +442,7 @@ static void turn(void) {
     nip = ntx;
     if (!b->online || !b->have_overlay) {
         for (int i = 0; i < ntx; i++) reply(b->tx_ior[i], S2ERR_OUTOFSERVICE, S2WERR_UNIT_OFFLINE);
+        b->more = b->hot = FALSE;   // (left set, the timer would turn every millisecond for nothing)
         return;
     }
     // The file channel's frames after the datagrams, in the slots left (none if it has nothing to say)
@@ -454,6 +487,7 @@ static void turn(void) {
     Disable();
     int ntried = 0, room = RX_MAX - b->nrx_wait;
     unsigned s0 = c_line(&b->c);   // (the session's interrupts-off time, for INFO's CPU per KB: the beam, < a frame)
+    uint32_t opened = b->c.sessions, pieces = b->c.pieces;
     nrx = ses_turn(b, ntx, sent, &ntried);
     b->c.knocked = FALSE;
     { unsigned e = c_line(&b->c); b->ses_lines += e >= s0 ? e - s0 : e + 312 - s0; }   // (the frame turned over: +312)
@@ -485,6 +519,13 @@ static void turn(void) {
     st_serve(b);
     { unsigned e = c_line(&b->c); b->st_lines += e >= c0 ? e - c0 : e + 312 - c0; }   // (deliver's datagrams too)
     if (b->st && rns_pending(&b->st->s)) b->more = TRUE;
+    // Got anywhere? (A DOWN read in part counts: its pieces.) If not for some turns, the next session waits.
+    BOOL went = moved > 0 || b->c.pieces != pieces || (!ntx && !b->c.more_down);
+    for (int i = 0; i < ntried; i++) if (sent[i]) went = TRUE;
+    if (!rnl_session(&b->link, b->frames, b->c.sessions != opened, went)) {
+        b->more = FALSE;
+        moved = 0; ntx = ntried = 0;   // (neither busy nor hot)
+    }
     // Every frame for 25 turns (500 ms) after traffic, so a reply from the Internet (tens of ms) is taken on the VBL
     // after it comes, not up to 100 ms later; then every fifth.
     if (ntx || moved || b->more) b->busy = BUSY_TURNS;   // (the VBL server counts it down)
@@ -733,6 +774,8 @@ static void dev_open(register struct IOSana2Req *ior __asm("a1"), register ULONG
     o->copy_to = (APTR)get_tag(tags, S2_CopyToBuff);
     o->copy_from = (APTR)get_tag(tags, S2_CopyFromBuff);
     if (!o->copy_to || !o->copy_from) { FreeMem(o, sizeof *o); return; }
+    // No wifirom: the interface can't come up (the stack says so), instead of being up with nothing behind it
+    if (!board_there(b)) { FreeMem(o, sizeof *o); return; }
     if (!b->task && !start_task()) { FreeMem(o, sizeof *o); return; }
     ior->ios2_BufferManagement = o;
     ior->ios2_Req.io_Unit = (struct Unit *)b;

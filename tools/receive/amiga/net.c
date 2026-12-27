@@ -83,7 +83,7 @@ int net_run(net_ui *ui, afs_ctx *ctx, rx_fs *fs, rx_session *s, rx_upq *q) {
     {   /* a wifirom's file channel beside the TCP listener (the board picks: rom_stream.h) */
         int rc = rs_open();
         stream = rc == 0;
-        ui->on_status(ui->u, stream ? "Listening on port 6800 and on romnet" : "Listening on port 6800");
+        ui->on_status(ui->u, stream ? "Listening on port 6800 and on romnet" : rc == -3 ? "Listening on port 6800 (no Wi-Fi ROM found)" : "Listening on port 6800");
         if (rc == -2) ui->on_status(ui->u, "romnet: this Kickstart has no room for it (TCP only)");
     }
     for (;;) {

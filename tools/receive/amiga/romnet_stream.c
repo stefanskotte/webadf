@@ -38,7 +38,7 @@ int rs_open(void) {
     r_acc->io_Device = r_rd->io_Device = r_wr->io_Device = r_ctl->io_Device;
     r_acc->io_Unit = r_rd->io_Unit = r_wr->io_Unit = r_ctl->io_Unit;
     ctl(RNS_CMD_LISTEN);
-    if (r_ctl->io_Error) { int e = r_ctl->io_Error; rs_close(); return e == RNS_ERR_NOLINK ? -2 : -1; }   /* -2: no room for romnet's overlay on this Kickstart */
+    if (r_ctl->io_Error) { int e = r_ctl->io_Error; rs_close(); return e == RNS_ERR_NOLINK ? -2 : e == RNS_ERR_NOBOARD ? -3 : -1; }   /* -2: no room for romnet's overlay on this Kickstart */
     post(r_acc, RNS_CMD_ACCEPT, NULL, 0); acc_out = 1;
     return 0;
 }

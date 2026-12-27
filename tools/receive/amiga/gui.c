@@ -327,7 +327,7 @@ static void on_event(void *u, const rx_event *e, rx_session *s) {
 static void on_status(void *u, const char *t) {
     gui *G = u;
     if (G->note) { set_status(G, G->note); G->note = NULL; return; }
-    set_status(G, strcmp(t, "Listening on port 6800") || G->fs->folder_ok(G->ctx) ? t : "Folder not found");
+    set_status(G, strncmp(t, "Listening on port 6800", 22) || G->fs->folder_ok(G->ctx) ? t : "Folder not found");
 }
 static int gui_off(void *u) { return ((gui *)u)->disabled; }
 static void on_link(void *u, int connected) {

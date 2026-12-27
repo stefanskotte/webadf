@@ -2,12 +2,12 @@
  * NetProbe: which of webadf's boards this Amiga has, for the network driver disk's Install (webadf#9: one disk for
  * both, and Install detects instead of asking where it can).
  *
- *   NetProbe ROMNET     0 if a wifirom answers in the Kickstart socket (or romnet.device is already loaded), else 5
+ *   NetProbe ROMNET     0 if a wifirom answers in the Kickstart socket (or romnet.device is in use), else 5
  *   NetProbe PAULANET   0 if DF1 holds the PaulaNET: volume (a WiFi floppy board in Network mode serves it), else 5
  *
  * ROMNET knocks and unlocks as romnet.device does (rn_client.c, under Disable(): ~2 ms with no wifirom, a few with one),
  * and at OPEN closes again (LOCK). On an Amiga without a wifirom it reads Kickstart words only. Not while romnet.device
- * runs: its sessions and this one would cut each other short; a loaded romnet.device counts as present.
+ * runs: its sessions and this one would cut each other short; a romnet.device in use counts as present.
  * PAULANET compares handlers only (DF1's and the volume's): it never touches a disk, so no "No disk present" requester.
  */
 #include <exec/types.h>
@@ -46,9 +46,10 @@ static __attribute__((noinline)) int ses_probe(rn_client_t *c) {
 
 static int romnet(void) {
     Forbid();
-    int loaded = FindName(&SysBase->DeviceList, (CONST_STRPTR)"romnet.device") != NULL;
+    struct Library *d = (struct Library *)FindName(&SysBase->DeviceList, (CONST_STRPTR)"romnet.device");
+    int loaded = d && d->lib_OpenCnt;   // (open; one left in memory after a failed open, no wifirom, runs nothing)
     Permit();
-    if (loaded) { printf("NetProbe: romnet.device is loaded: a wifirom\n"); return 1; }
+    if (loaded) { printf("NetProbe: romnet.device is in use: a wifirom\n"); return 1; }
     static rn_client_t c;
     memset(&c, 0, sizeof c);
     c.rd = pc_rd;

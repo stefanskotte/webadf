@@ -16,7 +16,7 @@ mkdir -p "$out"
 # The driver's build id (INFO, `rom xfer stats` on the main board): the first 32 bits of a SHA-256 of its sources, so
 # the bench can tell which romnet.device the Amiga runs.
 sha() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-8; }
-id="$(cat "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h" "$here/rn_copy68k.h" "$here/rn_stream.c" "$here/rn_stream.h" "$here/rn_stream_dev.h" "$fw/adapter/src/romnet_proto.h" | sha)"
+id="$(cat "$here/device/romnet_device.c" "$here/rn_client.c" "$here/rn_client.h" "$here/rn_copy68k.h" "$here/rn_link.h" "$here/rn_stream.c" "$here/rn_stream.h" "$here/rn_stream_dev.h" "$fw/adapter/src/romnet_proto.h" | sha)"
 echo "romnet.device build id $id"
 docker run --rm -e id="$id" -v "$fw:/w" -w /w "$img" sh -euc '
   m68k-amigaos-gcc -noixemul -m68000 -O2 -std=gnu11 -Wall -Werror -I adapter/src -I romnet -s \
