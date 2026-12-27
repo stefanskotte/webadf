@@ -1499,7 +1499,7 @@ separately.
 **Found on that bench, fixed f9860e8e (not quick boot):** a floppy standing by for the wifirom (romnet standby, `xferStandby=1`) fetches no send queue, so its `xferAck` stayed 0 while sendVersion was 7 and the server answered every poll at once (~3 polls a second). The server no longer wakes a standing-by board for the send cursor; the end of standby still wakes it. Affects only firmware with standby (TEST 148/149). One intermittent unit-test failure was seen once in a full run around this push and not reproduced in three runs; which test is unknown.
 
 **The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, NOT merged or released).**
-Online ~2.05 s after start (1.28.0: ~4.5 s). TEST seq 168 = 1.30.0+g97e8461b is on the bench board.
+Online ~2.05 s after start (1.28.0: ~4.5 s). TEST seq 169 = 1.30.1+g8ade2b5d is on the bench board.
 
 - **The WPA2 key (`net_pmk.c`).** Measured: the radio chip spent ~2.2 s of every join deriving it. This core does it in
   ~0.3 s and hands over 64 hex digits. Not stored; four networks' keys are kept in RAM. The Wi-Fi ROM main board gets
@@ -1513,8 +1513,15 @@ Online ~2.05 s after start (1.28.0: ~4.5 s). TEST seq 168 = 1.30.0+g97e8461b is 
 - **Bench:** clean build 12/12 starts online. Fallback spikes (wrong channel in flash, give-up at 20..130 ms): 44/44
   joined, 33 of them by falling back. A real router changing channel, a refusal and the no-address case were not
   benched; the last two are host-tested in the join loop only.
-- **Numbers:** 1.28.1..1.29.2 are spikes and TEST builds (seq 162..167): never promote. The server refuses a lower
-  version, so the release is 1.30.0 or higher. Spike branches spike/join-channel, spike/channel-fallback: never merge.
+- **The disk before Transfer (`first_poll_done`, main.c; A500 bench 2026-12-27).** In DF1 Network mode the board fetched
+  Transfer's queue and then tried the still-starting Amiga for 10 s before its first poll: the disk fetch began at
+  13.2 s, in the drive at 19.0 s. Now 2.3 s and 7.9 s (5.1 s of it the download). Not changed: later on, a try at an
+  Amiga that does not answer still holds the poll, so a mount can wait up to 10 s.
+- **A500 bench (board and Amiga restarted together over USB and PiKVM; not a real power cycle):** with the disk already
+  in, Workbench 3.1 boots from DF0. Restarted together, the A500 looks at DF0 at ~5.5 s, finds it empty and boots its
+  SD card: only quick boot is in time for a machine with a hard disk.
+- **Numbers:** 1.28.1..1.30.0 are spikes and TEST builds (seq 162..168): never promote. The server refuses a lower
+  version, so the release is 1.30.1 or higher. Spike branches spike/join-channel, spike/channel-fallback: never merge.
 
 **Online sooner after power-on (2026-12-27, feat/faster-join, firmware 1.28.0).** The operator asked for stored TLS session
 tickets; measured first. Start to secure connection on the bench: 13.4 s (median of 7, 1.27 code) -> 6.1 s without
