@@ -1498,7 +1498,13 @@ separately.
 **Quick boot SHIPPED to production 2026-12-01/02 (spec docs/superpowers/specs/2026-12-01-quick-boot-design.md; merge cf3bb2cf; migration 0067 applied):** one disk kept in the board's flash (8224K, 2560K), in DF0 at every power-on before Wi-Fi, read-only, until Remove on the card. Asked for by Pillock (no keyboard, HDD boots before Wi-Fi), approved by him 2026-12-01 21:49. Built as two halves against the spec's Protocol CONTRACT (poll `qb`/`qbAck`/`qbOn`/`qbT`, body `quickBoot`), two review rounds (one critical: a cut-short poll never ran the job's step -> TLS reopened forever and OTA blocked; fixed) plus a review of the fixes. **Firmware is TEST only: seq 149, 1.26.0+g4ad38da3** (semver 1.26.0 because romnet's TEST seq 148 already is), on the bench board. **Bench 2026-12-02 (A500, Kickstart 3.1, board on Amiga power):** Set Workbench 3.1 disk 1 -> stored in ~50 s; DF0 ejected; power-on -> Workbench booted from the slot, **qbT 1320.1949 (disk in DF0 at 1.32 s, Kickstart's first DF0 access at 1.95 s: 0.63 s margin)**, server adopted it read-only, card "Quick boot · read-only" with the switch locked. Remove -> slot erased; Set again -> stored in ~1 min; polls normal (25 s) after both. A power cycle with the board on USB does NOT restart the board (no quick boot) -- unplug its USB for the bench. **Still owed on the bench:** power-on with Wi-Fi blocked; a save to the disk refused; mount another disk + reset boots it, power cycle brings the slot back; Remove + power cycle -> DF0 empty; HD disk as quick boot; OTA with the slot full; Kickstart 1.3 timing (the margin may be smaller). Then a release (bump FIRMWARE_SEMVER past 1.26.0 or ride romnet's 1.26.0). Known items: spec "Known" section. Self-host: master has user-facing commits past the newest web-* tag -- ask the operator about a web release + OMV.
 **Found on that bench, fixed f9860e8e (not quick boot):** a floppy standing by for the wifirom (romnet standby, `xferStandby=1`) fetches no send queue, so its `xferAck` stayed 0 while sendVersion was 7 and the server answered every poll at once (~3 polls a second). The server no longer wakes a standing-by board for the send cursor; the end of standby still wakes it. Affects only firmware with standby (TEST 148/149). One intermittent unit-test failure was seen once in a full run around this push and not reproduced in three runs; which test is unknown.
 
-**MCP server: Claude, or another agent, works with your library (2026-12-27, feat/mcp-server, issue #24; NOT merged, migration 0074 NOT run on production).**
+**MCP server: Claude, or another agent, works with your library (2026-12-27, feat/mcp-server, issue #24; SHIPPED 2026-12-28: merge bb9398df, migration 0074 on production first, tag web-1.5.0, OMV updated).**
+- Gates: full e2e 1027 passed / 0 failed / 4 skipped, vitest 4965, build with and without BETTER_AUTH_URL, and a real Claude Code
+  (`claude mcp login`, then create a disk, write a file, read it back) against a local production build.
+- Same merge: Files, the first click on a row of the pane not in use picked nothing when that list was scrolled (activating the
+  pane scrolled its cursor row into view between mouse-down and click); live since 2026-10-29, now held for a mouse activation.
+- The first full e2e run failed 26. 15 of a 19-test repeat also failed on plain master: tests behind decided changes (ROM:, no board
+  mark in STASH:, simpler device card, one-disk titles, Up row), all brought up to date. The suite is green again: keep it so.
 
 - Design and rules: `docs/superpowers/specs/2026-12-27-mcp-server-design.md`. `POST /mcp` (`src/app/mcp/route.ts`), sign-in by
   better-auth 1.7.32's MCP add-on (`src/lib/mcp/auth-plugins.ts`), Allow page `/connect`, tools `src/lib/mcp/server.ts`
@@ -1514,7 +1520,7 @@ separately.
 **romnet.device 1.2: no 8 s wait without a Wi-Fi ROM (2026-12-27, master 58767e77; driver disk 6cbc1fe1).**
 
 - With no ROM board, 1.1 took 8 s to say so on every `AddNetInterface romnet0`. 1.2 takes 2 s, measured on the real A500.
-- In production. Self-hosters get it with the next web tag after web-1.4.5.
+- In production, and in web-1.5.0 for self-hosters.
 
 **romnet with no Wi-Fi ROM: the Amiga crawled (2026-12-27, fix/romnet-no-board; romnet.device 1.1, Transfer 2.17, driver disk b49cae29).**
 Found on the A500 (no wifirom): romnet0 up, or Transfer 2.16 running, and a RAM: copy took 10x or never ended. A session nobody
@@ -1531,7 +1537,7 @@ answered left `more` set, so the 1 ms timer ran 9 ms sessions under Disable() fo
   1.0 said "romnet0: up" and Transfer 2.16 from WBStartup sat at "Starting..." for 2 min, keys dead. After Install from the disk:
   "Listening on port 6800 (no Wi-Fi ROM found)", then "Board connected"; three copies of C: to RAM: 23 s without Transfer, 24 s with it;
   quits cleanly. `AddNetInterface romnet0` is refused (errno 6), but took ~8 s there, not the ~1-2 s expected: every boot of an
-  Amiga with that line and no wifirom waits that long. Not looked into. Install run while the OLD driver is loaded reports "a wifirom"
+  Amiga with that line and no wifirom waits that long. Fixed in romnet.device 1.2 (2 s on the A500, above). Install run while the OLD driver is loaded reports "a wifirom"
   (NetProbe counts a driver in use as present), so there it can add the romnet0 line for a board that is not there.
 - NOT tested: a wifirom fitted (WinUAE's model of it has no romnet), a file sent to 2.17 on the A500, opentest on the A500.
 - The Amiga programs can be pinned from CI's artifacts (net-drivers `romnet`, receive `Transfer`): no Docker needed.
