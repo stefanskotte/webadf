@@ -1507,6 +1507,9 @@ lwIP's address conflict check (8) -> **4.5 s with the first DHCP request repeate
   request timer out (same transaction id) and puts its back-off back. Log: `wifi: link after .. address after .. (asked again N times)`.
 - **Not built:** tickets (save ~0.1 s of a 0.33 s handshake, and need flash writes); remembering the channel (~2.9 s is
   scan + association; only if 4.5 s is still too slow). Spike: local branch spike/tls-tickets, never merge.
+- **RELEASED 2026-12-27: fw-1.28.0 = 1.28.0+ga7893d77, seq 161**, first public firmware since 1.25.0, so it also carries
+  quick boot, the DF0 write queue + writeFail and the setup page that keeps joining. Exact image on the bench board, 5 more
+  starts at 4.45-4.48 s. OMV imported it the same day (its own import run by hand); no web-* tag, web code unchanged since 1.4.4.
 - Review 2026-12-27: no blocker. Known: a router that passes frames only after 700 ms is asked again ~0.7 s later than
   before; a link that drops and returns within one attempt gets no new repeats; the device half has no host test. The
   Wi-Fi ROM main board shares lwipopts.h and the join code: compiled clean, not benched.
