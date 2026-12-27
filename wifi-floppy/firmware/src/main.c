@@ -3836,6 +3836,7 @@ static void core1_main(void) {
             }
 
             dc_state_t s;
+            static bool first_poll_done;   // since power-on
             bool polled = false;
 #if WF_ROM_HOST
             bool pre_status_pass = false;
@@ -3857,7 +3858,9 @@ static void core1_main(void) {
                 // fwu_step's APPLYING does not look at `idle` again.
                 s = c.state;
 #if WF_PNET_L2
-            } else if (as_has_work(&g_send)) {
+            } else if (first_poll_done && as_has_work(&g_send)) {
+                // Not before the first poll after power-on (bench 2026-12-27): the disk comes first. Transfer's queue
+                // and then 10 s of trying an Amiga still starting up held it back from 2.4 s to 13.2 s.
                 // A file is moving to the Amiga (Phase 4): one chunk or one queue fetch per pass, no long poll --
                 // the single HTTPS connection is needed for the chunks, as for the uploader and the updater above. Nothing moved
                 // (waiting on Receive's GO or OK): a short pause instead of spinning.
@@ -3898,6 +3901,7 @@ static void core1_main(void) {
                 s = dc_step(&c);
                 g_poll_held = false;
                 polled = true;
+                first_poll_done = true;   // answered or not: a server that is down must not keep Transfer waiting
 #if WF_ROM_HOST
                 if (combo_hold_end(c.poll_interrupted)) rom_owed = true;
 #endif
