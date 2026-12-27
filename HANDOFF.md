@@ -1508,7 +1508,14 @@ answered left `more` set, so the 1 ms timer ran 9 ms sessions under Disable() fo
 - Proven in WinUAE (~/Devel/winuae-gdb-src/build/winuae, A500 68000, KS 2.04 and 3.2, no wifirom; the user wants WinUAE, not FS-UAE):
   RAM: copy 6 s with none/2.17, unfinished with 2.16; `opentest` (new, romnet/) 6 rounds of open/LISTEN/close, no memory lost.
   File scenarios 15 of 16; `latin1` fails there with 2.16 too (the emulator's host folder).
-- NOT tested: a real Amiga, and a wifirom fitted (WinUAE's model of it has no romnet). Bench: opentest, NetProbe, full speed.
+- Released: merge c72e6714, tag web-1.4.5, OMV updated.
+- **A500 bench passed (2026-12-27, 68000, KS 3.1, IDE disk, no wifirom, eth0 and romnet0 both started in S:User-Startup).** Before:
+  1.0 said "romnet0: up" and Transfer 2.16 from WBStartup sat at "Starting..." for 2 min, keys dead. After Install from the disk:
+  "Listening on port 6800 (no Wi-Fi ROM found)", then "Board connected"; three copies of C: to RAM: 23 s without Transfer, 24 s with it;
+  quits cleanly. `AddNetInterface romnet0` is refused (errno 6), but took ~8 s there, not the ~1-2 s expected: every boot of an
+  Amiga with that line and no wifirom waits that long. Not looked into. Install run while the OLD driver is loaded reports "a wifirom"
+  (NetProbe counts a driver in use as present), so there it can add the romnet0 line for a board that is not there.
+- NOT tested: a wifirom fitted (WinUAE's model of it has no romnet), a file sent to 2.17 on the A500, opentest on the A500.
 - The Amiga programs can be pinned from CI's artifacts (net-drivers `romnet`, receive `Transfer`): no Docker needed.
 
 **The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, firmware 1.30.1).**
