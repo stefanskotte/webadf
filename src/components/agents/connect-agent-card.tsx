@@ -18,6 +18,9 @@ function subscribe(onChange: () => void) {
  * "Connect with your agent" (operator 2026-12-27): the Library's cue that Claude, or another agent, can work with it.
  * Built as a new board's "Get started" (devices/get-started.tsx): three numbered steps and a Dismiss, per browser. The
  * page draws it only until the person's first app is connected; Settings always has the same address.
+ *
+ * Kept short, because the titles are what the page is for: on a phone only the name and the way to Settings (nobody
+ * pastes the address into an agent from there), and from `lg` the steps share the heading's line.
  */
 export function ConnectAgentCard({ address }: { address: string }) {
   const stored = useSyncExternalStore(subscribe, readDismissed, () => false);
@@ -31,12 +34,13 @@ export function ConnectAgentCard({ address }: { address: string }) {
   const steps = ['Add this address to your agent', 'Sign in here and press Allow', <>Ask it: <em>&ldquo;put Lemmings in my drive&rdquo;</em></>];
   return (
     <section aria-label="Connect with your agent" data-testid="connect-agent"
-             className="mx-4 mb-5 flex items-start md:mx-7 lg:mx-7 gap-3 rounded-[14px] border px-4 py-3.5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}>
+             className="mx-4 mb-5 flex items-start md:mx-7 lg:mx-7 gap-3 rounded-[14px] border px-4 py-3 max-sm:mb-4" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}>
       <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-[11px] max-sm:hidden"
             style={{ background: 'var(--ink)', color: 'var(--surface)' }}><Bot className="size-5" /></span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5 max-sm:gap-0.5">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>Connect with your agent</span>
-        <ol className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:gap-x-6">
+        <ol className="flex flex-row flex-wrap gap-x-6 gap-y-1.5 max-sm:hidden">
           {steps.map((s, i) => (
             <li key={i} className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
               <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full font-mono text-[12px] font-semibold"
@@ -45,9 +49,10 @@ export function ConnectAgentCard({ address }: { address: string }) {
             </li>
           ))}
         </ol>
+        </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="min-w-0 max-w-full sm:w-[440px]"><CopyText text={address} label="the address" /></div>
-          <Link href="/settings#agents" className="text-[13px] font-semibold underline" style={{ color: 'var(--ink)' }}>How to add it</Link>
+          <div className="min-w-0 max-w-full max-sm:hidden sm:w-[440px]"><CopyText text={address} label="the address" /></div>
+          <Link href="/settings#agents" className="text-[13px] font-semibold underline max-sm:py-1.5" style={{ color: 'var(--ink)' }}>How to add it</Link>
         </div>
       </div>
       <button type="button" onClick={dismiss} data-testid="connect-agent-dismiss" aria-label="Dismiss Connect with your agent" title="Dismiss"
