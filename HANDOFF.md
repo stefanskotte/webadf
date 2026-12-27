@@ -1517,7 +1517,8 @@ Online ~2.05 s after start (1.28.0: ~4.5 s). Released as fw-1.30.1 = 1.30.1+g8ad
   Transfer's queue and then tried the still-starting Amiga for 10 s before its first poll: the disk fetch began at
   13.2 s, in the drive at 19.0 s. Now 2.3 s and 7.9 s (5.1 s of it the download). Not changed: later on, a try at an
   Amiga that does not answer still holds the poll, so a mount can wait up to 10 s.
-- **A500 bench (board and Amiga restarted together over USB and PiKVM; not a real power cycle):** with the disk already
+- **A500 bench (board and Amiga restarted together over USB and PiKVM; a real power-on with USB unplugged
+  passed later the same day, "quite near instant", not timed):** with the disk already
   in, Workbench 3.1 boots from DF0. Restarted together, the A500 looks at DF0 at ~5.5 s, finds it empty and boots its
   SD card: only quick boot is in time for a machine with a hard disk.
 - **Numbers:** 1.28.1..1.30.0 are spikes and TEST builds (seq 162..168): never promote. The server refuses a lower
