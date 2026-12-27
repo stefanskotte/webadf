@@ -425,6 +425,10 @@ net_join_t net_radio_sta_connect(const char *ssid, const char *pass, uint32_t ti
                 (long)c.link_up_ms, (unsigned long)s_last_took_ms, c.dhcp_sent, (unsigned)ch,
                 c.hint_ch ? " as remembered" : "", (long)rssi);
         if (ch && rssi < 0 && s_chan_learned) s_chan_learned(ssid, ch, rssi);
+    } else if (r == NET_JOIN_NO_ADDRESS && c.hint_ch && s_chan_learned) {
+        // On the remembered channel, but no address there: another access point of this name may have one, so the next
+        // attempt searches them all.
+        s_chan_learned(ssid, c.hint_ch, NET_RADIO_CHAN_FORGET);
     }
     s_last_stage = c.link_up_ms >= 0 ? NET_STAGE_ADDRESS
                  : c.seen_bits & 0x0400u /* WIFI_JOIN_STATE_LINK */ ? NET_STAGE_KEYS

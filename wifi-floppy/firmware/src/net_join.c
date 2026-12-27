@@ -43,15 +43,18 @@ net_join_t net_join_run(const net_join_ops_t *ops) {
         net_link_t s = ops->status(ops->ctx);
         if (s == NET_LINK_UP && saw_progress) return NET_JOIN_OK;
         const net_hint_t h = ops->hint && s != NET_LINK_NOIP ? ops->hint(ops->ctx) : NET_HINT_NONE;
-        if (h != NET_HINT_NONE &&
-            (h == NET_HINT_LATE || s == NET_LINK_NONET || s == NET_LINK_FAIL || s == NET_LINK_BADAUTH)) {
+        // DOWN with nothing held, after this join was under way: thrown out, and the DISASSOC has landed already.
+        const bool out = h != NET_HINT_NONE && s == NET_LINK_DOWN && saw_progress && !ops->held(ops->ctx);
+        if (h != NET_HINT_NONE && (out || h == NET_HINT_LATE || s == NET_LINK_NONET || s == NET_LINK_FAIL ||
+                                   s == NET_LINK_BADAUTH)) {
             // Not on the remembered channel, or not to be had there: the full search, as if this were the start.
-            // No network matched: nothing to undo, the next join goes out at once (as the re-issue below). Still under
-            // way (LATE) or held: dropped, which waits for its DISASSOC. Refused: the one on its way is let land.
+            // No network matched, or thrown out: nothing to undo, the next join goes out at once -- a leave now would
+            // send its own DISASSOC into it. Refused: the DISASSOC on its way is let land. Held, or still under way
+            // (LATE): dropped, which waits for its DISASSOC.
             ops->unhint(ops->ctx);
-            if (s != NET_LINK_NONET) {
-                if (h == NET_HINT_LATE || ops->held(ops->ctx)) ops->drop(ops->ctx);
-                if (ops->settle) ops->settle(ops->ctx);   // after a drop of an idle station too: its event may be late
+            if (s != NET_LINK_NONET && !out) {
+                if (ops->held(ops->ctx) || s == NET_LINK_JOIN || s == NET_LINK_UP) ops->drop(ops->ctx);
+                else if (ops->settle) ops->settle(ops->ctx);
             }
             saw_progress = false;
             last = NET_LINK_DOWN;

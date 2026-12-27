@@ -8,7 +8,7 @@
 #include "../src/net_join.h"
 #include <string.h>
 
-typedef enum { EV_NONE, EV_ASSOC, EV_LEASE, EV_NONET, EV_BADAUTH, EV_FAIL, EV_DEAUTH } ev_t;
+typedef enum { EV_NONE, EV_ASSOC, EV_LEASE, EV_NONET, EV_BADAUTH, EV_FAIL, EV_DEAUTH, EV_KICK } ev_t;
 
 typedef struct {
     // the driver
@@ -28,6 +28,8 @@ typedef struct {
     bool       unhinted;
     int        hint_waits;         // LATE after this many waits (0: never)
     int        hinted_joins;
+    bool       drop_waits;         // j_drop as it is now: waits for its DISASSOC -- unless the join state is 0 already
+    bool       kicked;             // EV_KICK's DISASSOC has landed
     bool       drop_broken;        // a drop that clears nothing (belt and braces)
     // Bench 2026-11-15: a leave on a station that held nothing still produced
     // a DISASSOC event, processed after the next join had set the join state
@@ -53,6 +55,10 @@ static void f_drop(void *v)    {
     fake_t *f = v;
     f->drops++;
     if (!f_held(f)) f->late_disassoc = true;   // the failure the bench showed
+    if (f->drop_waits && f->late_disassoc && f->join_state != NET_LINK_DOWN) {   // j_drop: until the join state is 0
+        f->late_disassoc = false;
+        f->join_state = NET_LINK_DOWN;
+    }
     if (f->drop_broken) return;
     f->link_up = false;
     f->has_ip = false;
@@ -77,6 +83,8 @@ static void f_wait(void *v) {
     // A wrong password: BADAUTH, and the AP's deauth leaves a DISASSOC on its way (pend_disassoc) that lands on
     // a later wait -- in the next attempt, unless something waits for it.
     case EV_DEAUTH:  f->join_state = NET_LINK_BADAUTH; f->late_disassoc = true; break;
+    // The router throws the board out and the DISASSOC has landed already: the join state is 0, nothing is held.
+    case EV_KICK:    f->join_state = NET_LINK_DOWN; f->kicked = true; break;
     case EV_NONE:    break;
     }
 }
@@ -388,10 +396,9 @@ static void test_a_refusal_on_the_channel_is_searched_past(void) {
 }
 // It answers nothing at all: given up when LATE, dropped once, then the full search.
 static void test_a_silent_channel_is_given_up(void) {
-    fake_t f = { .use_hint = true, .hint_waits = 3, .use_settle = true };
+    fake_t f = { .use_hint = true, .hint_waits = 3, .drop_waits = true };
     f.max_waits = 12;
     const ev_t s[] = { EV_NONE, EV_NONE, EV_NONE, EV_NONE, EV_ASSOC, EV_LEASE };
-    f.join_state = NET_LINK_DOWN;
     const net_join_t r = run(&f, s, 6);
     CHECK_EQ_INT(f.joins, 2);
     CHECK_EQ_INT(f.drops, 1);
@@ -399,7 +406,30 @@ static void test_a_silent_channel_is_given_up(void) {
     CHECK_EQ_INT(r, NET_JOIN_OK);
 }
 
+// Thrown out on the channel, with the DISASSOC already in (review 2026-12-27): nothing is held and the join state is 0,
+// so a leave now would send its own DISASSOC into the full search and end it. None is sent, and LATE is not waited for.
+static void test_thrown_out_on_the_channel(void) {
+    fake_t f = { .use_hint = true, .hint_waits = 20, .use_settle = true, .drop_waits = true };
+    const ev_t s[] = { EV_KICK, EV_ASSOC, EV_LEASE };
+    CHECK_EQ_INT(run(&f, s, 3), NET_JOIN_OK);
+    CHECK(f.kicked, "it happened");
+    CHECK_EQ_INT(f.drops, 0);
+    CHECK_EQ_INT(f.joins, 2);
+    CHECK_EQ_INT(f.waits, 3);
+}
+// The link came up on the channel but no address: the hint has done its part, and dropping a slow DHCP server's
+// client would only restart it. The attempt ends as it would without one (the caller then forgets the channel).
+static void test_no_address_on_the_channel(void) {
+    fake_t f = { .use_hint = true, .hint_waits = 3, .max_waits = 8 };
+    const ev_t s[] = { EV_ASSOC };
+    CHECK_EQ_INT(run(&f, s, 1), NET_JOIN_NO_ADDRESS);
+    CHECK_EQ_INT(f.joins, 1);
+    CHECK(!f.unhinted, "still the hinted join");
+}
+
 int main(void) {
+    RUN(test_thrown_out_on_the_channel);
+    RUN(test_no_address_on_the_channel);
     RUN(test_the_remembered_channel_is_right);
     RUN(test_the_network_left_the_channel);
     RUN(test_the_network_is_gone_altogether);
