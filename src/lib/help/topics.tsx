@@ -1223,8 +1223,13 @@ export const HELP_TOPICS = {
         </p>
         <p>
           <strong>What it can do.</strong> Find titles, put disks in your drives and eject them, sort collections, read
-          and write files in STASH: and on disks, add disks from a web address, and delete titles, disks and files. It works
-          under the same rules as you: a disk in a drive cannot be edited, for one.
+          and write files in STASH: and on disks, copy files to and from a running Amiga when <em>Read</em> and <em>Write</em> are ticked
+          in its Transfer window, add disks from a web address, and delete titles, disks and files. It works under the
+          same rules as you: a disk in a drive cannot be edited, for one.
+        </p>
+        <p>
+          <strong>Things to ask.</strong> &ldquo;Put Lemmings in my drive.&rdquo; &ldquo;Make a blank disk and put this
+          file on it.&rdquo; &ldquo;Which of my games are from 1991?&rdquo;
         </p>
         <p>
           <strong>What it cannot do.</strong> See anybody else&apos;s library, or change your password, your account,
