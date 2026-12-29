@@ -98,6 +98,21 @@ static void test_the_amiga_changes_speed(void) {
     turns(&a, 300);
     CHECK_EQ_INT(a.lost, 0);
 }
+static void test_a_start_the_board_cannot_make(void) {
+    amiga_t a = {.t = 1000, .lo = 20, .hi = 120};
+    pnet_probe_init(&P);
+    for (int i = 0; i < 40; i++) {
+        const bool early = P.cur == 0;           /* 750 us: the loop is always later than that */
+        a.t += 30000u;
+        pnet_probe_edge(&P, a.t, 1);
+        const bool ok = sync_found(&a, pnet_probe_begin(&P, true));
+        if (early) pnet_probe_late(&P);
+        a.t += 18000u;
+        pnet_probe_edge(&P, a.t, 0);
+        pnet_probe_wrote(&P, ok || early);
+    }
+    CHECK(pnet_probe_learned(&P) && P.lo == 1u, "given up, and the rest learned");
+}
 static void test_what_is_not_judged(void) {
     amiga_t a = {.t = 1000, .lo = 20, .hi = 120};
     pnet_probe_init(&P);
@@ -138,6 +153,7 @@ int main(void) {
     RUN(test_very_slow);
     RUN(test_edges_the_interrupt_missed);
     RUN(test_the_amiga_changes_speed);
+    RUN(test_a_start_the_board_cannot_make);
     RUN(test_what_is_not_judged);
     return REPORT();
 }

@@ -25,6 +25,11 @@ static void outwards(pnet_probe_t *p) {
     else p->cur = (uint8_t)((p->lo + p->hi) / 2u);
 }
 
+static void trial_failed(pnet_probe_t *p) {
+    if (p->cur > p->hi) p->high_done = true; else p->low_done = true;
+    outwards(p);
+}
+
 static void search(pnet_probe_t *p) {
     p->found = p->low_done = p->high_done = false;
     p->good = p->bad_run = p->sweep = 0;
@@ -33,6 +38,7 @@ static void search(pnet_probe_t *p) {
 
 static pnet_probe_result_t judge(pnet_probe_t *p, bool ok) {
     if (ok) p->ok[p->cur]++; else p->miss[p->cur]++;
+    p->late_run = 0;
     if (pnet_probe_learned(p)) {
         if (ok) p->bad_run = 0;
         else if (++p->bad_run >= PNET_PROBE_LOST) search(p);   /* another Kickstart or CPU speed: begin again, here */
@@ -49,10 +55,7 @@ static pnet_probe_result_t judge(pnet_probe_t *p, bool ok) {
         p->good = 0;
         p->cur = (uint8_t)((p->cur + 1u) % PNET_PROBE_N);
         if (p->sweep < UINT8_MAX) p->sweep++;
-    } else {
-        if (p->cur > p->hi) p->high_done = true; else p->low_done = true;
-        outwards(p);
-    }
+    } else trial_failed(p);
     return ok ? PNET_PROBE_OK : PNET_PROBE_MISS;
 }
 
@@ -78,6 +81,10 @@ pnet_probe_result_t pnet_probe_left(pnet_probe_t *p, bool up) {
 
 pnet_probe_result_t pnet_probe_wrote(pnet_probe_t *p, bool acked) {
     const bool judged = !p->void_round && p->reads > 0u;
+    if (p->void_round && p->found && !pnet_probe_learned(p) && ++p->late_run >= PNET_PROBE_LATE) {
+        p->late_run = 0;
+        trial_failed(p);
+    }
     const bool ok = acked && p->reads <= 2u;
     p->void_round = false;
     p->reads = 0;

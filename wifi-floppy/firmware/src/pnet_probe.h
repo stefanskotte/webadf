@@ -28,6 +28,7 @@
 #define PNET_PROBE_START     2u        /* 1,350 us: right for reads that start 1.2-3.2 ms after SIDE */
 #define PNET_PROBE_READ_US   15000u    /* SIDE at 1 this long is a read (1,024 bytes: 16.2 ms), not a drive select */
 #define PNET_PROBE_GOOD      2u        /* good rounds before a start counts as working */
+#define PNET_PROBE_LATE      4u        /* rounds in a row whose stream came late: this board cannot start that early */
 #define PNET_PROBE_LOST      3u        /* misses in a row at the learned start before it learns again */
 
 typedef enum { PNET_PROBE_NONE, PNET_PROBE_OK, PNET_PROBE_MISS } pnet_probe_result_t;
@@ -38,7 +39,7 @@ typedef struct {
     bool     found;                  /* some start works */
     bool     low_done, high_done;    /* that side's end is known; both: learned */
     uint8_t  good;                   /* good rounds of the trial so far */
-    uint8_t  bad_run;
+    uint8_t  bad_run, late_run;
     uint8_t  sweep;                  /* searching: how many starts were tried */
     /* the round in progress */
     bool     high, late, frames;     /* the stay on side 1 now: since high_us, its stream late, its reply holds frames */
