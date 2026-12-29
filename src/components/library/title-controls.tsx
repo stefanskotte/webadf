@@ -63,23 +63,12 @@ export function EmptyLibrary({ testId, variant = 'library' }: { testId: string; 
 }
 
 /**
- * How a card looks while it is the one being dragged.
- *
- * It shrinks and fades, and that is functional rather than decorative: a card
- * is about 178x200 and the collections rail is about 198 wide, so a full-size
- * drag preview covers the exact rows the person is trying to aim at. The
- * highlight underneath is useless if the thing you are dragging is parked on
- * top of it.
- *
- * Scale goes in the SAME transform string as dnd-kit's translate, after it --
- * a separate `scale` property would be composited before the translate and
- * drag the card away from the pointer.
+ * A card's own box during a drag. The dragged card stays in its slot, unseen: what follows the pointer is
+ * CardDragOverlay (game-grid.tsx), because the titles scroll in a box that would cut a moved card off at its edge,
+ * before it reached the collections. The others take the reorder preview's transform.
  */
 export function dragStyle(translate: string | undefined, isDragging: boolean) {
-  return {
-    transform: isDragging ? `${translate ?? ''} scale(0.55)`.trim() : translate,
-    opacity: isDragging ? 0.4 : 1,
-  };
+  return isDragging ? { opacity: 0 } : { transform: translate, opacity: 1 };
 }
 
 /** 'mounted' / 'fetching' for a card whose disk is in a drive (the ring's state), else absent. */

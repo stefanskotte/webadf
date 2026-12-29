@@ -92,3 +92,27 @@ describe('collectionGridCollisionDetection', () => {
     expect(collectionGridCollisionDetection(args('game', { x: 392 + 90, y: 216 + 230 }, grid))).toEqual([]);
   });
 });
+
+describe('a card scrolled out of its box', () => {
+  /** The titles' scroll box covers x 0..600, y 100..400: the header lies above it, over row `a b c`'s top half. */
+  const pane = { getBoundingClientRect: () => rect(0, 100, 600, 300) };
+  const inPane = (pointer: { x: number; y: number }) => {
+    const a = args('game', pointer);
+    for (const c of a.droppableContainers) {
+      if (c.id !== 'rail') c.node.current = { closest: () => pane } as unknown as HTMLElement;
+    }
+    return a;
+  };
+
+  it('is no target where the box does not show it, on a card or in a gutter', () => {
+    expect(ids(collectionCollisionDetection(inPane({ x: 286, y: 60 })))).toEqual([]);
+    expect(ids(collectionGridCollisionDetection(inPane({ x: 286, y: 60 })))).toEqual([]);
+    expect(ids(collectionGridCollisionDetection(inPane({ x: 380, y: 60 })))).toEqual([]);
+  });
+
+  it('is one in the part that shows, and a collection still answers for itself', () => {
+    expect(ids(collectionCollisionDetection(inPane({ x: 286, y: 150 })))).toEqual(['b']);
+    expect(ids(collectionGridCollisionDetection(inPane({ x: 380, y: 150 })))).toEqual(['b']);
+    expect(ids(collectionGridCollisionDetection(inPane({ x: -200, y: 10 })))).toEqual(['rail']);
+  });
+});

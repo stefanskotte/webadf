@@ -24,6 +24,7 @@ import { listNfcReaders, listDisksForNfc } from '@/lib/nfc/store';
 import type { FobContext, FobDisk } from '@/components/nfc/fob-button';
 import { getUserPrefs } from '@/lib/user-prefs';
 import { LibrarySortPicker } from '@/components/library/library-sort-picker';
+import { LibraryPane } from '@/components/library/library-pane';
 import { LibraryPager } from '@/components/library/library-pager';
 import { resolvePage, librarySubtitle } from '@/lib/library-paging';
 import { LibrarySelectionBar } from '@/components/library/library-selection-bar';
@@ -157,7 +158,8 @@ export default async function LibraryPage(props: PageProps<'/library'>) {
   const canSelect = !showOverview && games.length > 0;
   const pageTitles = games.map((g) => ({ id: g.id, title: g.title, year: g.year, diskCount: g.diskCount }));
   return (
-    <>
+    // data-fill-view: the page is as tall as the window and only the titles scroll (operator 2026-12-29; layout.tsx).
+    <div data-fill-view className="pane:flex pane:min-h-0 pane:flex-1 pane:flex-col">
       {/* Regression net for the org-bootstrap flow (e2e/auth.spec.ts): captured
           before sign-out and asserted identical after sign-in. Not part of the
           design — kept invisible on screen but present in the DOM. */}
@@ -202,9 +204,10 @@ export default async function LibraryPage(props: PageProps<'/library'>) {
             deliberately NOT the base rule: in a column it governs the
             horizontal axis, so it would shrink the rail and the grid to their
             content width instead of letting them fill the screen. */}
-        <div className="flex flex-col gap-4 md:flex-row md:items-start">
+        <div className="flex flex-col gap-4 md:flex-row md:items-start pane:min-h-0 pane:flex-1 pane:items-stretch">
           <CollectionRail viewMode={viewMode} />
-          <SelectionScope className="min-w-0 flex-1">
+          <LibraryPane viewKey={`${viewKeyOf(view)}|${paging.page}|${viewMode}|${sort.key}|${sort.dir}`}>
+          <SelectionScope className="min-w-0">
             {canSelect && (
               <LibrarySelectionBar collectionId={filteredCollectionId}
                                    collectionName={view.kind === 'collection' ? heading : null} />
@@ -230,10 +233,11 @@ export default async function LibraryPage(props: PageProps<'/library'>) {
             )}
             <LibraryTray />
           </SelectionScope>
+          </LibraryPane>
         </div>
       </CollectionsProvider>
       </LibraryIngestProvider>
       </LibrarySelectionProvider>
-    </>
+    </div>
   );
 }

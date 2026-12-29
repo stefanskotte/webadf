@@ -140,7 +140,7 @@ static void test_refused_writes(void) {
     amiga_t a = {.t = 1000, .lo = 1300, .hi = 1400, .refuse = 3};
     pnet_probe_init(&P);
     turns(&a, 60);
-    CHECK(pnet_probe_learned(&P) && P.hi - P.lo >= 4u, "a refused write is no miss");
+    CHECK(pnet_probe_learned(&P) && P.hi - P.lo >= 4, "a refused write is no miss");
 }
 static void one_read(uint32_t *t, bool late) {
     *t += 1000u;
