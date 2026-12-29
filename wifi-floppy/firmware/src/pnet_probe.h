@@ -10,8 +10,8 @@
  * flag is no help: exec's DoIO overwrites io_Flags, so the read never waits for INDEX.
  *
  * What the board can see is how each HEADER read ended, whatever the CPU's speed:
- *   the sync was found   -> the driver seeks to side 0: SIDE goes to 0 and stays there;
- *   it was not           -> the driver reads again: SIDE only blips, or the head steps away (its third try).
+ *   the sync was found   -> the driver seeks to side 0: SIDE blips (the select), then goes to 0 and stays there;
+ *   it was not           -> the driver reads again: SIDE blips and stays 1, or the head steps away (its third try).
  * So every header read is a probe of the start it was given. The starts lie on a grid; the one used is the middle
  * of the run that works, a few reads go to the others to keep that run known, and while none works each read tries
  * the next. Pure: main.c feeds it the edges, from the SIDE interrupt and the loop of one core.
@@ -25,6 +25,7 @@
 #define PNET_PROBE_START     4u        /* 1,650 us: the sync lands just inside the window of the earliest read (1,500 us) */
 #define PNET_PROBE_READ_US   15000u    /* a read is at least 1,024 bytes, 16.2 ms: a shorter stay on side 1 is not one */
 #define PNET_PROBE_BLIP_US   12u       /* the drive select's blip is two CIA writes; a seek to side 0 lasts longer */
+#define PNET_PROBE_HOLD_US   200u      /* side 1 this long after a read's last edge: the driver reads again */
 #define PNET_PROBE_SETTLE_US 1000u     /* side 0 this long with the head still there: the read was good */
 #define PNET_PROBE_EXPLORE   16u       /* one header read in this many tries another start... */
 #define PNET_PROBE_LEARN     (2u * PNET_PROBE_N)   /* ...but every other one until this many have, after boot or a search */
@@ -45,10 +46,11 @@ typedef struct {
     bool     searching;
     bool     judged;                 /* the read in progress is a header read whose start was on time */
     bool     payload_next;           /* the last header announced frames: the next read is not a header read */
-    bool     high, ended;            /* SIDE is 1; a read ended and SIDE is 0 since low_us */
-    uint32_t high_us, low_us;
+    bool     high;                   /* SIDE is 1 since high_us, else 0 since low_us */
+    bool     ended;                  /* a read ended; how is not known yet: start no stream until it is */
+    uint32_t high_us, low_us, end_us;
     uint32_t n_ok, n_miss, searches; /* for the log */
-    uint32_t blip_max, seek_min;     /* the widths that told a miss from a success (us) */
+    uint32_t blip_max, gap_max, seek_min;   /* us: the widest blip, the longest wait for side 0 after it, the shortest seek */
 } pnet_probe_t;
 
 void pnet_probe_init(pnet_probe_t *p);
@@ -62,7 +64,7 @@ void pnet_probe_void(pnet_probe_t *p);
 
 /* A SIDE edge with DF1's head on cylinder 77; side is the level now. `frames`: the reply being read announces some. */
 pnet_probe_result_t pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side, bool frames);
-/* From the loop: a read that ended with SIDE at 0 for PNET_PROBE_SETTLE_US was good. */
+/* From the loop, every pass while `ended`: the verdict once SIDE has stayed at 1 or at 0 long enough. */
 pnet_probe_result_t pnet_probe_tick(pnet_probe_t *p, uint32_t now_us, bool frames);
 /* The head left cylinder 77: a read that just ended had failed three times. */
 pnet_probe_result_t pnet_probe_left(pnet_probe_t *p);

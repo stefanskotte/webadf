@@ -5162,6 +5162,9 @@ static void pnet_serve_df1(int32_t tok, int *loaded) {
         g_pnet_last_ms = clock_ms() | 1u;
 #endif
 #if PNET_PROBED
+    // The last read's verdict first (pnet_probe.h, at most 200 us after its last edge, less than the earliest start):
+    // it decides which start this read gets.
+    if (act == PNET_DF1_ECHO && g_pnet_probe.ended) return;
     // The driver reads again (or the ROM selected the drive again) with SIDE back at 1 before this loop looked: the
     // read's clock restarted with that edge, so the stream does too.
     static uint32_t side1_served;
@@ -5401,9 +5404,10 @@ static void pnet_log_summary(void) {
         for (unsigned k = 0; k < PNET_PROBE_N && n < (int)sizeof t; k++)
             n += snprintf(t + n, sizeof t - (size_t)n, "%s%u/%u", k ? " " : "", pb.ok[k], pb.miss[k]);
         wf_logf(WF_INFO, "pnet: probe %s", t);
-        wf_logf(WF_INFO, "pnet: probe ok %lu miss %lu searches %lu blip max %lu seek min %lu us%s",
+        wf_logf(WF_INFO, "pnet: probe ok %lu miss %lu searches %lu blip %lu gap %lu seek %lu us%s",
                 PNET_SAT(pb.n_ok, 9999999u), PNET_SAT(pb.n_miss, 9999999u), PNET_SAT(pb.searches, 9999u),
-                PNET_SAT(pb.blip_max, 9999u), pb.seek_min == UINT32_MAX ? 0ul : PNET_SAT(pb.seek_min, 9999u),
+                PNET_SAT(pb.blip_max, 9999u), PNET_SAT(pb.gap_max, 9999u),
+                pb.seek_min == UINT32_MAX ? 0ul : PNET_SAT(pb.seek_min, 9999u),
                 pb.searching ? " searching" : "");
     }
 #endif
@@ -6613,7 +6617,7 @@ int main(void) {
             // Only an echo already served needs the -1: any other loaded1 differs from 155 anyway,
             // and keeping it lets pnet_serve_df1 see a side return as one (restart-by-cause count).
 #if PNET_PROBED
-            // A read that ended with the head on side 0 for good was a good one (pnet_probe.h).
+            // A read has ended: which side SIDE stays on tells how (pnet_probe.h).
             if (g_pnet_probe.ended) {
                 const uint32_t irq = save_and_disable_interrupts();
                 pnet_probe_tick(&g_pnet_probe, time_us_32(), g_link.nframes != 0);
