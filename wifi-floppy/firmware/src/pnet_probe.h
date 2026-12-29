@@ -9,9 +9,12 @@
  * fixed start cannot suit every Amiga (2,360 us failed 100% with MapROM on, bench 2026-12-29). The driver's INDEXSYNC
  * flag is no help: exec's DoIO overwrites io_Flags, so the read never waits for INDEX.
  *
- * What the board can see is how each HEADER read ended, whatever the CPU's speed:
- *   the sync was found   -> the driver seeks to side 0: SIDE blips (the select), then goes to 0 and stays there;
- *   it was not           -> the driver reads again: SIDE blips and stays 1, or the head steps away (its third try).
+ * What the board can see is how each HEADER read ended, whatever the CPU's speed. The ROM drops SIDE to 0 when it
+ * releases the drive after a read, good or bad (disk.resource, $FC051A; a ROM that does not blips it at the next
+ * select, which looks the same here). The driver's next operation then selects the drive with SIDE at 1 again:
+ *   the sync was found   -> a seek to side 0: SIDE is 1 for some tens of us only;
+ *   it was not           -> the next read: SIDE stays 1 for its 17 ms and more -- or, before the third try, a seek
+ *                           to cylinder 79: the head steps at once.
  * So every header read is a probe of the start it was given. The starts lie on a grid; the one used is the middle
  * of the run that works, a few reads go to the others to keep that run known, and while none works each read tries
  * the next. Pure: main.c feeds it the edges, from the SIDE interrupt and the loop of one core.
@@ -24,9 +27,8 @@
 #define PNET_PROBE_STEP_US   300u
 #define PNET_PROBE_START     4u        /* 1,650 us: the sync lands just inside the window of the earliest read (1,500 us) */
 #define PNET_PROBE_READ_US   15000u    /* a read is at least 1,024 bytes, 16.2 ms: a shorter stay on side 1 is not one */
-#define PNET_PROBE_BLIP_US   12u       /* the drive select's blip is two CIA writes; a seek to side 0 lasts longer */
-#define PNET_PROBE_HOLD_US   200u      /* side 1 this long after a read's last edge: the driver reads again */
-#define PNET_PROBE_SETTLE_US 1000u     /* side 0 this long with the head still there: the read was good */
+#define PNET_PROBE_HOLD_US   200u      /* SIDE 1 this long after a read: the driver reads again */
+#define PNET_PROBE_SETTLE_US 1000u     /* a seek to side 0, and no step this long after it: the read was good */
 #define PNET_PROBE_EXPLORE   16u       /* one header read in this many tries another start... */
 #define PNET_PROBE_LEARN     (2u * PNET_PROBE_N)   /* ...but every other one until this many have, after boot or a search */
 #define PNET_PROBE_LOST      4u        /* misses in a row at the start in use: search again */
@@ -44,28 +46,34 @@ typedef struct {
     uint8_t  learn;                  /* explored reads still owed at the quick pace */
     bool     missed;                 /* the last judged read failed: its retry never explores */
     bool     searching;
+    bool     third;                  /* the head stepped away and back: the driver's last try. Its next operation may
+                                      * be a write, which looks like the seek after a good read: never judged */
+    bool     frames;                 /* the reply it reads announces frames */
     bool     judged;                 /* the read in progress is a header read whose start was on time */
     bool     payload_next;           /* the last header announced frames: the next read is not a header read */
     bool     high;                   /* SIDE is 1 since high_us, else 0 since low_us */
     bool     ended;                  /* a read ended; how is not known yet: start no stream until it is */
-    uint32_t high_us, low_us, end_us;
+    bool     seek;                   /* ...but it looks good: decided unless the head steps now */
+    uint32_t high_us, low_us;
     uint32_t n_ok, n_miss, searches; /* for the log */
-    uint32_t blip_max, gap_max, seek_min;   /* us: the widest blip, the longest wait for side 0 after it, the shortest seek */
+    uint32_t seek_max;               /* the longest SIDE 1 taken for a seek (us): the margin to PNET_PROBE_HOLD_US */
 } pnet_probe_t;
 
 void pnet_probe_init(pnet_probe_t *p);
 uint32_t pnet_probe_us(unsigned k);
 
 /* A side-1 stream is about to be started for a read: the start to use, us after the SIDE edge. The same until a
- * result comes in, so a stream started twice for one read is one probe. */
-uint32_t pnet_probe_begin(pnet_probe_t *p);
+ * result comes in, so a stream started twice for one read is one probe. `frames`: the reply announces some, so once its header is
+ * read the next read is the payload. */
+uint32_t pnet_probe_begin(pnet_probe_t *p, bool frames);
 /* That start could not be kept (the loop came late): its result says nothing. */
 void pnet_probe_void(pnet_probe_t *p);
 
-/* A SIDE edge with DF1's head on cylinder 77; side is the level now. `frames`: the reply being read announces some. */
-pnet_probe_result_t pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side, bool frames);
-/* From the loop, every pass while `ended`: the verdict once SIDE has stayed at 1 or at 0 long enough. */
-pnet_probe_result_t pnet_probe_tick(pnet_probe_t *p, uint32_t now_us, bool frames);
+/* A SIDE edge with DF1's head on cylinder 77; side is the level now. An edge to 1 only with DF1 selected (SIDE moves
+ * for every drive); one to 0 always, since the ROM releases the drive with the same write. */
+pnet_probe_result_t pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side);
+/* From the loop, every pass while `ended`: the verdict once SIDE has stayed long enough. */
+pnet_probe_result_t pnet_probe_tick(pnet_probe_t *p, uint32_t now_us);
 /* The head left cylinder 77: a read that just ended had failed three times. */
 pnet_probe_result_t pnet_probe_left(pnet_probe_t *p);
 /* The Amiga wrote a batch: the next read is a header read. */

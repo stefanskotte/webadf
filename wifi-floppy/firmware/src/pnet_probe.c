@@ -4,7 +4,6 @@
 void pnet_probe_init(pnet_probe_t *p) {
     memset(p, 0, sizeof *p);
     p->cur = p->used = p->next = PNET_PROBE_START;
-    p->seek_min = UINT32_MAX;
     p->learn = PNET_PROBE_LEARN;
 }
 
@@ -54,16 +53,19 @@ static void plan(pnet_probe_t *p) {
     }
 }
 
-uint32_t pnet_probe_begin(pnet_probe_t *p) {
-    p->judged = !p->payload_next;
-    p->used = p->judged ? p->next : p->cur;
+uint32_t pnet_probe_begin(pnet_probe_t *p, bool frames) {
+    p->frames = frames;
+    p->judged = !p->payload_next && !p->third;
+    p->used = p->payload_next ? p->cur : p->next;
     return pnet_probe_us(p->used);
 }
 
 void pnet_probe_void(pnet_probe_t *p) { p->judged = false; }
 
-static pnet_probe_result_t judge(pnet_probe_t *p, bool ok, bool frames) {
-    p->ended = false;
+static pnet_probe_result_t judge(pnet_probe_t *p, bool ok) {
+    /* Judged or not (its start was late), a header that was read and announces frames is followed by the payload. */
+    if (ok && !p->third && p->frames) p->payload_next = true;
+    p->ended = p->seek = p->third = false;
     if (!p->judged) return PNET_PROBE_NONE;
     p->judged = false;
     p->missed = !ok;
@@ -71,7 +73,6 @@ static pnet_probe_result_t judge(pnet_probe_t *p, bool ok, bool frames) {
     if (ok) { p->ok[k]++; p->n_ok++; } else { p->miss[k]++; p->n_miss++; }
     if (p->ok[k] >= 32u || p->miss[k] >= 32u) { p->ok[k] /= 2u; p->miss[k] /= 2u; }
     if (ok) {
-        p->payload_next = frames;
         if (p->searching) { p->searching = false; p->cur = (uint8_t)k; }
         if (k == p->cur) p->bad_run = 0;
         recentre(p);
@@ -93,50 +94,40 @@ static pnet_probe_result_t judge(pnet_probe_t *p, bool ok, bool frames) {
     return PNET_PROBE_MISS;
 }
 
-static pnet_probe_result_t found(pnet_probe_t *p, bool frames) {
-    const uint32_t gap = p->low_us - p->end_us;
-    if (gap > p->gap_max && gap < PNET_PROBE_READ_US) p->gap_max = gap;
-    return judge(p, true, frames);
-}
-
-pnet_probe_result_t pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side, bool frames) {
+pnet_probe_result_t pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side) {
     pnet_probe_result_t r = PNET_PROBE_NONE;
-    /* The first edge after a read's length on side 1 ends that read. A blip can be over before the interrupt reads
-     * the line, so that edge may show 1 as well. */
-    if (!p->ended && p->high && now_us - p->high_us >= PNET_PROBE_READ_US) {
-        p->ended = true;
-        p->end_us = now_us;
-    }
-    if (side == 0) {
-        p->high = false;
-        p->low_us = now_us;
+    const uint32_t stay = p->high ? now_us - p->high_us : 0u;
+    if (side) {
+        if (p->seek) r = judge(p, true);                          /* the next operation, and the head never stepped */
+        if (stay >= PNET_PROBE_READ_US) p->ended = true;          /* the 0 between was too short to see */
+        p->high = true;
+        p->high_us = now_us;
         return r;
     }
-    if (p->ended && !p->high) {
-        const uint32_t low = now_us - p->low_us;
-        if (low > PNET_PROBE_BLIP_US) {
-            if (low < p->seek_min) p->seek_min = low;
-            r = found(p, frames);
-        } else if (low > p->blip_max) p->blip_max = low;
-    }
-    p->high = true;
-    p->high_us = now_us;
+    /* A 0 after a 0: the 1 between was too short to see, so it was a seek's. */
+    if (p->ended && stay < PNET_PROBE_HOLD_US) {
+        p->seek = true;
+        p->low_us = now_us;
+        if (stay > p->seek_max) p->seek_max = stay;
+    } else if (stay >= PNET_PROBE_READ_US) p->ended = true;
+    p->high = false;
     return r;
 }
 
-pnet_probe_result_t pnet_probe_tick(pnet_probe_t *p, uint32_t now_us, bool frames) {
+pnet_probe_result_t pnet_probe_tick(pnet_probe_t *p, uint32_t now_us) {
     if (!p->ended) return PNET_PROBE_NONE;
-    if (p->high) return now_us - p->high_us >= PNET_PROBE_HOLD_US ? judge(p, false, frames) : PNET_PROBE_NONE;
-    return now_us - p->low_us >= PNET_PROBE_SETTLE_US ? found(p, frames) : PNET_PROBE_NONE;
+    if (p->seek) return now_us - p->low_us >= PNET_PROBE_SETTLE_US ? judge(p, true) : PNET_PROBE_NONE;
+    return p->high && now_us - p->high_us >= PNET_PROBE_HOLD_US ? judge(p, false) : PNET_PROBE_NONE;
 }
 
 pnet_probe_result_t pnet_probe_left(pnet_probe_t *p) {
     const bool ended = p->ended;
     p->high = false;
     p->payload_next = false;
-    if (ended) return judge(p, false, false);
+    const pnet_probe_result_t r = ended ? judge(p, false) : PNET_PROBE_NONE;
     p->judged = false;
-    return PNET_PROBE_NONE;
+    p->third = true;
+    return r;
 }
 
-void pnet_probe_wrote(pnet_probe_t *p) { p->payload_next = false; }
+void pnet_probe_wrote(pnet_probe_t *p) { p->payload_next = p->third = false; }

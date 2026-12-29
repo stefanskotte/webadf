@@ -644,7 +644,6 @@ static volatile bool g_pnet_on;
 #define PNET_PROBED 1
 static pnet_probe_t g_pnet_probe;
 static volatile uint32_t g_pnet_side1_n;      // SIDE edges that left DF1's head on side 1 (pnet_serve_df1)
-static pnet_link_t g_link;
 #else
 #define PNET_PROBED 0
 #endif
@@ -1629,10 +1628,10 @@ static void __isr gpio_isr(uint gpio, uint32_t events) {
         // SIDE is one line for every drive: each configured drive's request moves.
         for (unsigned d = 0; d < n_drives; d++) want_track[d] = cur_cyl[d] * 2 + cur_side;
 #if WF_PNET_LOOP && PNET_PROBED
-        // DF1's own edges only: SIDE moves for DF0 as well.
-        if (g_pnet_on && cur_cyl[1] == PNET_CYL && !gpio_get(PIN_SEL_OF(1))) {
+        // To side 1 only DF1's own: SIDE moves for DF0 as well. To side 0 all: the ROM releases DF1 in the same write.
+        if (g_pnet_on && cur_cyl[1] == PNET_CYL && (!cur_side || !gpio_get(PIN_SEL_OF(1)))) {
             if (cur_side) g_pnet_side1_n++;
-            pnet_probe_edge(&g_pnet_probe, g_pnet_side_us, cur_side, g_link.nframes != 0);
+            pnet_probe_edge(&g_pnet_probe, g_pnet_side_us, cur_side);
         }
 #endif
         if (!WF_BUS_SNIFF) wf_trace(WF_EV_SIDE, (uint32_t)cur_side, (uint32_t)want_track[0]);
@@ -5065,7 +5064,8 @@ static int64_t pnet_go_due(alarm_id_t id, void *ud) {
 static bool pnet_go_later(bool side_return) {
 #if PNET_PROBED
     const uint32_t irq0 = save_and_disable_interrupts();
-    const uint32_t wait = pnet_go_wait_us(g_pnet_side_us, pnet_probe_begin(&g_pnet_probe), time_us_32());
+    const uint32_t wait = pnet_go_wait_us(g_pnet_side_us, pnet_probe_begin(&g_pnet_probe, g_link.nframes != 0),
+                                           time_us_32());
     const pnet_go_kind_t kind = pnet_go_kind(wait, PNET_GO_MIN_US);
     if (kind == PNET_GO_LATE) pnet_probe_void(&g_pnet_probe);   // not the start it was given: its result says nothing
     restore_interrupts(irq0);
@@ -5404,11 +5404,9 @@ static void pnet_log_summary(void) {
         for (unsigned k = 0; k < PNET_PROBE_N && n < (int)sizeof t; k++)
             n += snprintf(t + n, sizeof t - (size_t)n, "%s%u/%u", k ? " " : "", pb.ok[k], pb.miss[k]);
         wf_logf(WF_INFO, "pnet: probe %s", t);
-        wf_logf(WF_INFO, "pnet: probe ok %lu miss %lu searches %lu blip %lu gap %lu seek %lu us%s",
+        wf_logf(WF_INFO, "pnet: probe ok %lu miss %lu searches %lu seek max %lu us%s",
                 PNET_SAT(pb.n_ok, 9999999u), PNET_SAT(pb.n_miss, 9999999u), PNET_SAT(pb.searches, 9999u),
-                PNET_SAT(pb.blip_max, 9999u), PNET_SAT(pb.gap_max, 9999u),
-                pb.seek_min == UINT32_MAX ? 0ul : PNET_SAT(pb.seek_min, 9999u),
-                pb.searching ? " searching" : "");
+                PNET_SAT(pb.seek_max, 9999u), pb.searching ? " searching" : "");
     }
 #endif
     // The pre-arm this window: arms made, used by a DF1 batch, cancelled by a DF0 write / by any
@@ -5747,7 +5745,7 @@ int main(void) {
 #endif
 #if PNET_PROBED
     pnet_probe_init(&g_pnet_probe);
-    wf_logf(WF_INFO, "pnet: side-1 lead-in %u B, replies start %lu us after SIDE until the Amiga shows better",
+    wf_logf(WF_INFO, "pnet: side-1 lead-in %u B, first start %lu us after SIDE, then learned",
             (unsigned)PNET_TX_LEAD_BYTES, (unsigned long)pnet_probe_us(g_pnet_probe.cur));
 #else
     wf_logf(WF_INFO, "pnet: side-1 lead-in %u B, side-return start %u us after SIDE",
@@ -6620,7 +6618,7 @@ int main(void) {
             // A read has ended: which side SIDE stays on tells how (pnet_probe.h).
             if (g_pnet_probe.ended) {
                 const uint32_t irq = save_and_disable_interrupts();
-                pnet_probe_tick(&g_pnet_probe, time_us_32(), g_link.nframes != 0);
+                pnet_probe_tick(&g_pnet_probe, time_us_32());
                 restore_interrupts(irq);
             }
 #endif
