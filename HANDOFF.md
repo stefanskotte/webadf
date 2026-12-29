@@ -1542,6 +1542,19 @@ answered left `more` set, so the 1 ms timer ran 9 ms sessions under Disable() fo
 - NOT tested: a wifirom fitted (WinUAE's model of it has no romnet), a file sent to 2.17 on the A500, opentest on the A500.
 - The Amiga programs can be pinned from CI's artifacts (net-drivers `romnet`, receive `Transfer`): no Docker needed.
 
+**The Library scrolls only its titles (2026-12-30, feat/library-pane-scroll).**
+Operator: the collections and the top stay in place, so a title can be dragged to a collection from anywhere in a long list.
+- A page marked `data-fill-view` gets exactly the window's height (layout.tsx) from 768 px wide and 640 px high (`pane` variant,
+  globals.css); a phone and a very low window scroll as a whole page, as before. The rail has a scroll of its own.
+- `library-pane.tsx` keeps its scroll on the history entry (`__libraryScroll`), because browsers restore only the page's own: Back and
+  a reload return to the place; another view, page, sort or grid/table starts at the top. It must NOT set the scroll on a first load
+  that is already scrolled: doing so moved the pager from under a click made before React woke the page (6 of 10 e2e runs).
+- A dragged card is now a copy on <body> (`CardDragOverlay`), as rows already were: the scroll box would cut a moved card off at its
+  edge. Drop targets scrolled out of their box are ignored (`containersInSight`): dnd-kit measures them as if still under the header.
+- e2e run green locally: library-pane (new), the library-*, collections, disk-sets, shell, states, header-overlap, archive-drop*,
+  create-adf, transfers-panel, live-state, nfc-fob-button, breadcrumb, c5-layout, contrast, connect-agent, mobile, c7-phone specs.
+- A hydration warning on the New collection field after a Playwright screenshot is the screenshot's doing; master shows it too.
+
 **PaulaNET learns when to start a reply (2026-12-29, feat/paulanet-timing, firmware 1.31.0).**
 With the accelerator's MapROM on (Kickstart in fast memory) every PaulaNET read failed: DHCP stuck, the track arrow flickering,
 0 of 3 starts; with it off 3 of 3. Cause: the driver looks for the sync only in the first 2 ms of its read, trackdisk starts that read
@@ -1558,6 +1571,8 @@ With the accelerator's MapROM on (Kickstart in fast memory) every PaulaNET read 
 - Log: `pnet: probe learned ... works a-b us` and good/missed rounds per start. Learned per power-on, not stored.
 - NOT benched: a plain 68000, other Kickstarts, the combined board. Host-tested only.
 - A board whose network is stuck never installs an update (DF1 is never quiet for 10 s): hold the Amiga in early boot, or set DF1 off.
+- Released: fw-1.31.0 = 1.31.0+g0227ef61 (seq 176), merge 5773253a; OMV imported it. That merge's firmware CI failed on the TEST only
+  (gcc's -Wsign-compare in test_pnet_probe.c; the Mac's clang passes it), fixed with the Library pane merge.
 
 **The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, firmware 1.30.1).**
 Online ~2.05 s after start (1.28.0: ~4.5 s). Released as fw-1.30.1 = 1.30.1+g8ade2b5d (seq 169), merge fe6203b6; OMV imported it.

@@ -278,9 +278,8 @@ test('a touch drag scrolls the library, and a press-and-hold drags a card', asyn
   expect(await card.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
   await scroll.end();
 
-  // 2. The same finger, held first, must DRAG. dnd-kit drops a dragging card
-  //    to opacity 0.4 (game-grid.tsx dragStyle), which is the only
-  //    observable difference between the two gestures.
+  // 2. The same finger, held first, must DRAG: the card leaves its slot
+  //    (game-grid.tsx dragStyle) and its copy follows the finger.
   await page.evaluate(() => window.scrollTo(0, 0));
   const box2 = (await card.boundingBox())!;
   const held = await touchDrag(
@@ -289,7 +288,8 @@ test('a touch drag scrolls the library, and a press-and-hold drags a card', asyn
     -120,
     { holdMs: 400 },
   );
-  await expect.poll(() => card.evaluate((el) => getComputedStyle(el).opacity)).toBe('0.4');
+  await expect.poll(() => card.evaluate((el) => getComputedStyle(el).opacity)).toBe('0');
+  await expect(page.getByTestId('card-drag-overlay')).toBeVisible();
   await held.end();
 });
 

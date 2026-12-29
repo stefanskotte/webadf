@@ -6,6 +6,8 @@ import { Bone, PageSkeleton } from '@/components/shell/skeleton';
 // params, so it cannot know which view was asked for.
 export default function LibraryLoading() {
   return (
+    // The page's own box (library/page.tsx): as tall as the window, so the placeholder does not scroll either.
+    <div data-fill-view className="pane:min-h-0 pane:flex-1 pane:overflow-hidden">
     <PageSkeleton testId="library-skeleton">
       <div className="flex flex-col gap-4 md:flex-row md:items-start">
         {/* Below md the collections are one 44 px chip row (collection-rail.tsx, C7 spec §4.2). */}
@@ -32,5 +34,6 @@ export default function LibraryLoading() {
         </div>
       </div>
     </PageSkeleton>
+    </div>
   );
 }

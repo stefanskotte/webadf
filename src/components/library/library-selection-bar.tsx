@@ -86,7 +86,7 @@ export function LibrarySelectionBar({ collectionId, collectionName }: {
         aria-label="Selected titles"
         data-testid="library-selection-bar"
         hidden={!sel.selecting}
-        className="sticky top-0 z-20 mx-4 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] bg-(--ink) px-4 py-2 text-[13px] text-(--surface) sm:mx-7"
+        className="sticky top-0 z-20 pane:-top-1 mx-4 mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] bg-(--ink) px-4 py-2 text-[13px] text-(--surface) sm:mx-7"
       >
         <label className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold sm:min-h-[30px]">
           <PageSelectBox testId="library-select-page" onInk inputRef={pageBox} />

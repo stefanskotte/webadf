@@ -103,7 +103,9 @@ export function CollectionRail({ viewMode = 'grid' }: { viewMode?: 'grid' | 'tab
   }
 
   return (
-    <aside className="flex shrink-0 flex-col md:ml-7 md:w-60 md:gap-0.5" data-testid="collection-rail">
+    // `pane`: its own scroll, for more collections than fit. 4 px wider each side, so the box does not cut a row's ring.
+    <aside data-scroll-pane data-testid="collection-rail"
+           className="flex shrink-0 flex-col md:ml-7 md:w-60 md:gap-0.5 pane:relative pane:ml-6 pane:w-[248px] pane:overflow-y-auto pane:overflow-x-hidden pane:overscroll-contain pane:px-1 pane:pb-6">
       <div className="px-3 py-2 text-[12px] font-medium max-md:hidden" style={{ color: 'var(--muted-2)' }}>Collections</div>
 
       {/* Below md the chip row; from md `contents`, so its children are the rail's own rows, in today's order. */}

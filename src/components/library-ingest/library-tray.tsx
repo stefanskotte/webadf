@@ -28,7 +28,7 @@ export function LibraryTray() {
 
   return (
     <section data-testid="library-tray" role="region" aria-label="Adding disks"
-             className="glass-card sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 mt-4 flex flex-col gap-2 rounded-2xl border p-3 shadow-lg lg:bottom-4"
+             className="glass-card sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 mt-4 flex flex-col gap-2 rounded-2xl border p-3 shadow-lg lg:bottom-4 pane:-bottom-2"
              style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }}>
       <div className="flex items-center gap-2">
         <p data-testid="library-tray-summary" role="status" aria-live="polite" className="min-w-0 flex-1 text-[13.5px] font-semibold">

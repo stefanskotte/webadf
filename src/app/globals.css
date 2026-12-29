@@ -3,6 +3,11 @@
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
+/* Where a page may fill the window and scroll inside itself (the Library: operator 2026-12-29). Not on a phone, and not
+   in a window so low that the header would leave the list a slit: there the page scrolls as a whole. */
+@custom-variant pane {
+  @media (width >= 48rem) and (height >= 40rem) { @slot; }
+}
 
 @theme inline {
   --color-background: var(--background);

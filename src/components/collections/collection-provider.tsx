@@ -41,6 +41,26 @@ import {
 } from '@/lib/set-folder';
 
 /**
+ * The drop targets the pointer can really be on. The titles and the collections each scroll in a box of their own
+ * ([data-scroll-pane], operator 2026-12-29), and dnd-kit measures a card that has scrolled out of its box as if it
+ * still lay there, under the header: a drop on the header would have landed on a card nobody can see.
+ */
+function containersInSight(containers: DroppableContainer[], p: Point): DroppableContainer[] {
+  const inside = new Map<Element, boolean>();
+  return containers.filter((c) => {
+    const pane = c.node?.current?.closest('[data-scroll-pane]');
+    if (!pane) return true;
+    let hit = inside.get(pane);
+    if (hit === undefined) {
+      const r = pane.getBoundingClientRect();
+      hit = p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+      inside.set(pane, hit);
+    }
+    return hit;
+  });
+}
+
+/**
  * Resolve the drop from the POINTER, not from the dragged card's rectangle.
  *
  * dnd-kit's default is `rectIntersection`, which picks whichever droppable the
@@ -73,7 +93,7 @@ import {
  */
 export const collectionCollisionDetection: CollisionDetection = (args) => {
   if (!args.pointerCoordinates) return rectIntersection(args);
-  const hits = pointerWithin(args);
+  const hits = pointerWithin({ ...args, droppableContainers: containersInSight(args.droppableContainers, args.pointerCoordinates) });
   const [first, ...rest] = hits;
   const rect = first ? args.droppableRects.get(first.id) : undefined;
   if (!first || !rect) return hits;
@@ -124,7 +144,7 @@ export const collectionGridCollisionDetection: CollisionDetection = (args) => {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   let nearest: Card | null = null;
   let last: Card | null = null;   // in reading order: the lowest row, then the rightmost in it
-  for (const container of args.droppableContainers) {
+  for (const container of containersInSight(args.droppableContainers, p)) {
     const rect = args.droppableRects.get(container.id);
     if (!rect || (container.data.current as CollectionsDragData | undefined)?.type !== 'game') continue;
     left = Math.min(left, rect.left); top = Math.min(top, rect.top);

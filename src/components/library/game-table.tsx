@@ -315,7 +315,7 @@ function RowDragOverlay({ games }: { games: GameListItem[] }) {
   const data = active?.data.current as CollectionsDragData | undefined;
   if (!active || data?.type !== 'game' || !games.some((g) => g.id === data.id)) return null;
   return createPortal(
-    <DragOverlay dropAnimation={null} modifiers={[chipAtPointer]}>
+    <DragOverlay dropAnimation={null} modifiers={[chipAtPointer]} style={{ pointerEvents: 'none' }}>
       <div data-testid="row-drag-overlay"
            className="inline-flex max-w-[260px] items-center rounded-full px-3 py-1 text-[12px] font-semibold text-white shadow-lg"
            style={{ background: 'var(--primary-action)' }}>

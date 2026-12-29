@@ -1272,20 +1272,15 @@ test('in a collection: a drop in an empty cell after the last card moves the car
     expect((await page.request.post(`/api/collections/${collectionId}/games`, { data: { gameId: id } })).status()).toBe(200);
   }
 
+  // Tall enough for both rows: at 720 the second row's middle lies in dnd-kit's auto-scroll zone (the bottom 20% of
+  // the titles' own scroll box), and the list would slide up under the held card.
+  await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto(`/library?collection=${collectionId}`);
   await expect(page.getByTestId('game-card')).toHaveCount(7);
   expect(await gridIds(page)).toEqual(ids);
   const writes = watchOrderWrites(page);
 
-  // Bring the grid up the page first. With 4:5 cards the second row starts below the fold at 1280x720, and a
-  // pointer parked in its lower half sits inside dnd-kit's auto-scroll zone (the bottom 20% of the viewport): the
-  // page scrolls under the held card, the row slides up, and the pointer ends BELOW the grid -- where a drop rightly
-  // does nothing. 60 px of top margin keeps the whole walk (card A's centre to the empty cell) clear of both zones.
-  // The cards stream in hidden (see box()): measured before A is revealed, its top is 0 and the scroll does nothing,
-  // so wait for it first, and for the page to have actually moved.
   await box(card(page, title('A')));
-  await card(page, title('A')).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 60));
-  await expect.poll(() => page.evaluate(() => window.scrollY), 'the grid came up the page').toBeGreaterThan(0);
 
   // Five across at 1280: F and G make a partial second row. The empty cell
   // after G is in G's row, two columns right of it, under D.

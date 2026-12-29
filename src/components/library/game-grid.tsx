@@ -2,7 +2,8 @@
 
 import { Link } from '@/components/shell/link';
 import { useCallback } from 'react';
-import { useDraggable, useDroppable } from '@dnd-kit/core';
+import { createPortal } from 'react-dom';
+import { DragOverlay, useDndContext, useDraggable, useDroppable } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy, useSortable, type SortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { FobContext } from '@/components/nfc/fob-button';
@@ -15,7 +16,7 @@ import {
   EmptyLibrary, HoldsLabel, TitleControls, TitleName, dragStyle, driveState, pendingHideStyle, titleLabel,
 } from './title-controls';
 import type { GameListItem } from '@/lib/queries';
-import { useCollectionsContext, type GameDragData, type PendingHide } from '@/components/collections/collection-provider';
+import { useCollectionsContext, type CollectionsDragData, type GameDragData, type PendingHide } from '@/components/collections/collection-provider';
 import { useLibrarySelection } from './selection-provider';
 import { SelectBox } from './select-box';
 
@@ -75,11 +76,40 @@ export function GameGrid({ games, fob = null, drives = null }: {
   // a pointer merely passing through an edge on its way to the centre does
   // not send the card sliding off. dnd-kit measures drop targets without
   // transforms, so the zones never move with the preview either way.
-  if (!filteredCollectionId) return grid;
+  if (!filteredCollectionId) return <>{grid}<CardDragOverlay games={games} drives={drives} /></>;
   return (
     <SortableContext items={gameIds} strategy={previewGameId ? rectSortingStrategy : stillStrategy}>
       {grid}
+      <CardDragOverlay games={games} drives={drives} />
     </SortableContext>
+  );
+}
+
+/**
+ * The card that follows the pointer, on <body> so no scroll box cuts it off (the table's rows do the same).
+ *
+ * It is shrunk and faded, and that is functional rather than decorative: a card is about as wide as the collections
+ * rail, so a full-size one covers the very rows the person is aiming at. It takes no pointer events, so the wheel
+ * still scrolls the list under it. No drop animation: a title dropped on a collection must not fly back to its slot
+ * (collection-provider.tsx's pendingHide). Rendered only mid-drag, so never on the server.
+ */
+function CardDragOverlay({ games, drives }: { games: GameListItem[]; drives: DriveContext }) {
+  const { active } = useDndContext();
+  const data = active?.data.current as CollectionsDragData | undefined;
+  const g = data?.type === 'game' ? games.find((x) => x.id === data.id) : undefined;
+  if (!g) return null;
+  return createPortal(
+    <DragOverlay dropAnimation={null} style={{ pointerEvents: 'none' }}>
+      <div data-testid="card-drag-overlay" aria-hidden="true" className="glass-card h-full overflow-hidden"
+           style={{ transform: 'scale(0.55)', opacity: 0.6 }}>
+        <Cover game={g} holds={drives?.holds[g.id]} />
+        <div className="flex min-w-0 flex-col gap-0.5 px-3.5 pt-3">
+          <span className="truncate text-[14px] font-semibold">{g.title}</span>
+          <span className="truncate text-[13px]" style={{ color: 'var(--muted-2)' }}>{titleByline(g)}</span>
+        </div>
+      </div>
+    </DragOverlay>,
+    document.body,
   );
 }
 

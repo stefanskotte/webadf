@@ -51,13 +51,14 @@ export default async function AppLayout({
       <LiveRefresh initial={fingerprint} />
       {/* The bottom padding is the room the fixed tab bar occupies below lg (see the wrapper below). It lives here,
           once, rather than on each page: every page under this layout is behind that bar, and a page that forgot the
-          padding would hide its own last row under it. 4.5rem >= the bar's 6 + 52 + 8 px. */}
-      <div className="min-h-screen pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
+          padding would hide its own last row under it. 4.5rem >= the bar's 6 + 52 + 8 px.
+          A page marked data-fill-view (the Library) gets exactly the window instead, and scrolls inside itself. */}
+      <div className="min-h-screen pane:has-[[data-fill-view]]:flex pane:has-[[data-fill-view]]:h-dvh pane:has-[[data-fill-view]]:min-h-0 pane:has-[[data-fill-view]]:flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
         {/* Below lg one 60 px row (C7 spec §2.2, Rulings 1-3): home, the drive chip filling the middle, search. The
             gear, Sign out and the (i) are in the bar's More menu there. From lg this is today's 72 px bar. */}
         <header
           data-testid="app-header"
-          className="relative flex h-[60px] items-center gap-2.5 border-b px-4 lg:h-[72px] lg:gap-4 lg:px-7"
+          className="relative flex h-[60px] shrink-0 items-center gap-2.5 border-b px-4 lg:h-[72px] lg:gap-4 lg:px-7"
           style={{ background: "var(--surface)", borderColor: "var(--line)" }}
         >
           {/* The wordmark and, after it, a lane that centres the drive chips
