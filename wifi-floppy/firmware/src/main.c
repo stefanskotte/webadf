@@ -917,7 +917,7 @@ static void step_drive(unsigned d, bool outwards, bool late) {
     dskchg_on_step_d(d);
     want_track[d] = cur_cyl[d] * 2 + cur_side;
 #if WF_PNET_LOOP && PNET_PROBED
-    if (d == 1 && g_pnet_on && cur_cyl[1] != PNET_CYL) pnet_probe_left(&g_pnet_probe, cur_cyl[1] > PNET_CYL);
+    if (d == 1 && g_pnet_on && cur_cyl[1] != PNET_CYL) pnet_probe_left(&g_pnet_probe, cur_cyl[1] - PNET_CYL);
 #endif
     if (d != 0) return;            // the log and the counters are DF0's
     wf_trace(WF_EV_STEP, (uint32_t)cur_cyl[0], outwards ? 1u : 0u);
@@ -4795,6 +4795,9 @@ static void pnet_lead_add(pnet_lead_t *l, uint32_t ns) {
 
 static void pnet_reject(pnet_err_t e, const flux_capture_raw_t *cap) {
     g_pnet.bad[e]++;
+#if PNET_PROBED
+    { const uint32_t irq = save_and_disable_interrupts(); pnet_probe_refused(&g_pnet_probe); restore_interrupts(irq); }
+#endif
     // A pre-armed capture's word 0 is idle time, not arm latency: the lead stats are the ISR's.
     if (!cap->prearmed) pnet_lead_add(&g_pnet_lead[1], cap->lead_ns);
     if (g_pnet_reject_logged) return;

@@ -17,7 +17,7 @@ void pnet_probe_late(pnet_probe_t *p) { p->late = true; }
 
 /* The next trial, or the middle of what works once both ends are known. */
 static void outwards(pnet_probe_t *p) {
-    p->good = 0;
+    p->good = p->bad_run = p->late_run = 0;
     if (p->hi + 1u >= PNET_PROBE_N) p->high_done = true;
     if (p->lo == 0u) p->low_done = true;
     if (!p->high_done) p->cur = (uint8_t)(p->hi + 1u);
@@ -30,9 +30,22 @@ static void trial_failed(pnet_probe_t *p) {
     outwards(p);
 }
 
+/* Nothing works yet: the next start, in turn. */
+static void next_start(pnet_probe_t *p) {
+    p->good = p->late_run = 0;
+    p->cur = (uint8_t)((p->cur + 1u) % PNET_PROBE_N);
+}
+
+/* A round with a late stream says nothing, except that the board cannot start that early when it happens again and
+ * again. Nothing against a later start, though: above what works the trial goes on. */
+static void late_round(pnet_probe_t *p) {
+    if (pnet_probe_learned(p) || (p->found && p->cur > p->hi) || ++p->late_run < PNET_PROBE_LATE) return;
+    if (p->found) trial_failed(p); else next_start(p);
+}
+
 static void search(pnet_probe_t *p) {
     p->found = p->low_done = p->high_done = false;
-    p->good = p->bad_run = p->sweep = 0;
+    p->good = p->bad_run = p->late_run = 0;
     p->searches++;
 }
 
@@ -51,11 +64,8 @@ static pnet_probe_result_t judge(pnet_probe_t *p, bool ok) {
             outwards(p);
         }
     } else if (!p->found) {
-        /* Nothing works yet: the next start, in turn. */
-        p->good = 0;
-        p->cur = (uint8_t)((p->cur + 1u) % PNET_PROBE_N);
-        if (p->sweep < UINT8_MAX) p->sweep++;
-    } else trial_failed(p);
+        next_start(p);
+    } else if (++p->bad_run >= PNET_PROBE_BAD) trial_failed(p);
     return ok ? PNET_PROBE_OK : PNET_PROBE_MISS;
 }
 
@@ -70,23 +80,25 @@ void pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side) {
     p->high_us = now_us;
 }
 
-pnet_probe_result_t pnet_probe_left(pnet_probe_t *p, bool up) {
+pnet_probe_result_t pnet_probe_left(pnet_probe_t *p, int away) {
     p->high = false;
-    if (!up) return PNET_PROBE_NONE;   /* the status read on 76 */
-    const bool judged = !p->void_round && p->reads >= 2u;
-    p->void_round = false;             /* the third try is a round of its own, with the start this gives */
-    p->reads = 0;
+    if (away == -1) return PNET_PROBE_NONE;            /* the status read on 76: the round goes on */
+    const bool late = p->void_round, judged = !late && p->reads >= 2u;
+    pnet_probe_refused(p);                             /* the third try is a round of its own */
+    if (away < 0) return PNET_PROBE_NONE;              /* the Amiga was reset, or uses the drive as a disk */
+    if (late) late_round(p);
     return judged ? judge(p, false) : PNET_PROBE_NONE;
 }
 
 pnet_probe_result_t pnet_probe_wrote(pnet_probe_t *p, bool acked) {
-    const bool judged = !p->void_round && p->reads > 0u;
-    if (p->void_round && p->found && !pnet_probe_learned(p) && ++p->late_run >= PNET_PROBE_LATE) {
-        p->late_run = 0;
-        trial_failed(p);
-    }
+    const bool late = p->void_round, judged = !late && p->reads > 0u;
     const bool ok = acked && p->reads <= 2u;
+    pnet_probe_refused(p);
+    if (late) late_round(p);
+    return judged ? judge(p, ok) : PNET_PROBE_NONE;
+}
+
+void pnet_probe_refused(pnet_probe_t *p) {
     p->void_round = false;
     p->reads = 0;
-    return judged ? judge(p, ok) : PNET_PROBE_NONE;
 }

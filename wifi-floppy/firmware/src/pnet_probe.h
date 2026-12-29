@@ -28,6 +28,7 @@
 #define PNET_PROBE_START     2u        /* 1,350 us: right for reads that start 1.2-3.2 ms after SIDE */
 #define PNET_PROBE_READ_US   15000u    /* SIDE at 1 this long is a read (1,024 bytes: 16.2 ms), not a drive select */
 #define PNET_PROBE_GOOD      2u        /* good rounds before a start counts as working */
+#define PNET_PROBE_BAD       2u        /* misses in a row that end a trial */
 #define PNET_PROBE_LATE      4u        /* rounds in a row whose stream came late: this board cannot start that early */
 #define PNET_PROBE_LOST      3u        /* misses in a row at the learned start before it learns again */
 
@@ -40,7 +41,6 @@ typedef struct {
     bool     low_done, high_done;    /* that side's end is known; both: learned */
     uint8_t  good;                   /* good rounds of the trial so far */
     uint8_t  bad_run, late_run;
-    uint8_t  sweep;                  /* searching: how many starts were tried */
     /* the round in progress */
     bool     high, late, frames;     /* the stay on side 1 now: since high_us, its stream late, its reply holds frames */
     bool     void_round;             /* a read's stream was late */
@@ -61,8 +61,10 @@ uint32_t pnet_probe_begin(pnet_probe_t *p, bool frames);
 void pnet_probe_late(pnet_probe_t *p);
 /* A SIDE edge with DF1's head on cylinder 77; side is the level now. */
 void pnet_probe_edge(pnet_probe_t *p, uint32_t now_us, int side);
-/* DF1's head left cylinder 77; `up`: for a higher one. */
-pnet_probe_result_t pnet_probe_left(pnet_probe_t *p, bool up);
+/* DF1's head left cylinder 77 or moved on: `away` cylinders above it (below: negative). */
+pnet_probe_result_t pnet_probe_left(pnet_probe_t *p, int away);
 /* A write came in and its header was good. `acked`: it acknowledged frames of ours. */
 pnet_probe_result_t pnet_probe_wrote(pnet_probe_t *p, bool acked);
+/* A write came in that could not be read: the Amiga reads the same reply again, a round of its own. */
+void pnet_probe_refused(pnet_probe_t *p);
 #endif
