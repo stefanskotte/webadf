@@ -5162,7 +5162,7 @@ static void pnet_serve_df1(int32_t tok, int *loaded) {
         g_pnet_last_ms = clock_ms() | 1u;
 #endif
 #if PNET_PROBED
-    // The last read's verdict first (pnet_probe.h, at most 200 us after its last edge, less than the earliest start):
+    // The last read's verdict first (pnet_probe.h, at most 500 us after its last edge, less than the earliest start):
     // it decides which start this read gets.
     if (act == PNET_DF1_ECHO && g_pnet_probe.ended) return;
     // The driver reads again (or the ROM selected the drive again) with SIDE back at 1 before this loop looked: the
@@ -5394,7 +5394,7 @@ static void pnet_log_summary(void) {
             g_pnet_side_idx_min == UINT32_MAX ? 0ul : PNET_SAT(g_pnet_side_idx_min, 99999u));
 #endif
 #if PNET_PROBED
-    // What the Amiga accepted (pnet_probe.h): good/bad header reads per start, 450 us on in steps of 300, recent ones.
+    // What the Amiga accepted (pnet_probe.h): good/bad header reads per start, 750 us on in steps of 300, recent ones.
     {
         const uint32_t irq = save_and_disable_interrupts();
         const pnet_probe_t pb = g_pnet_probe;

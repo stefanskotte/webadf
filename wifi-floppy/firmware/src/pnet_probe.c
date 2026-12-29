@@ -55,8 +55,8 @@ static void plan(pnet_probe_t *p) {
 
 uint32_t pnet_probe_begin(pnet_probe_t *p, bool frames) {
     p->frames = frames;
-    p->judged = !p->payload_next && !p->third;
-    p->used = p->payload_next ? p->cur : p->next;
+    p->judged = frames && !p->payload_next && !p->third;
+    p->used = frames && !p->payload_next ? p->next : p->cur;
     return pnet_probe_us(p->used);
 }
 

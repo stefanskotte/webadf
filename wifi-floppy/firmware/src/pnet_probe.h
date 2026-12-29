@@ -15,21 +15,23 @@
  *   the sync was found   -> a seek to side 0: SIDE is 1 for some tens of us only;
  *   it was not           -> the next read: SIDE stays 1 for its 17 ms and more -- or, before the third try, a seek
  *                           to cylinder 79: the head steps at once.
- * So every header read is a probe of the start it was given. The starts lie on a grid; the one used is the middle
+ * Only a reply that announces frames tells anything: an empty one is so short (2.5 ms) that its loop puts a sync in
+ * any window, whatever the start.
+ * So every such header read is a probe of the start it was given. The starts lie on a grid; the one used is the middle
  * of the run that works, a few reads go to the others to keep that run known, and while none works each read tries
  * the next. Pure: main.c feeds it the edges, from the SIDE interrupt and the loop of one core.
  */
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PNET_PROBE_N         11u
-#define PNET_PROBE_FIRST_US  450u
+#define PNET_PROBE_N         10u
+#define PNET_PROBE_FIRST_US  750u
 #define PNET_PROBE_STEP_US   300u
-#define PNET_PROBE_START     4u        /* 1,650 us: the sync lands just inside the window of the earliest read (1,500 us) */
+#define PNET_PROBE_START     2u        /* 1,350 us: right for reads that start 1.2-3.2 ms after SIDE */
 #define PNET_PROBE_READ_US   15000u    /* a read is at least 1,024 bytes, 16.2 ms: a shorter stay on side 1 is not one */
-#define PNET_PROBE_HOLD_US   200u      /* SIDE 1 this long after a read: the driver reads again */
+#define PNET_PROBE_HOLD_US   500u      /* SIDE 1 this long after a read: the driver reads again (a seek: 168 us at most, bench) */
 #define PNET_PROBE_SETTLE_US 1000u     /* a seek to side 0, and no step this long after it: the read was good */
-#define PNET_PROBE_EXPLORE   16u       /* one header read in this many tries another start... */
+#define PNET_PROBE_EXPLORE   32u       /* one header read in this many tries another start... */
 #define PNET_PROBE_LEARN     (2u * PNET_PROBE_N)   /* ...but every other one until this many have, after boot or a search */
 #define PNET_PROBE_LOST      4u        /* misses in a row at the start in use: search again */
 
@@ -49,7 +51,7 @@ typedef struct {
     bool     third;                  /* the head stepped away and back: the driver's last try. Its next operation may
                                       * be a write, which looks like the seek after a good read: never judged */
     bool     frames;                 /* the reply it reads announces frames */
-    bool     judged;                 /* the read in progress is a header read whose start was on time */
+    bool     judged;                 /* the read in progress is a header read, of a reply with frames, whose start was on time */
     bool     payload_next;           /* the last header announced frames: the next read is not a header read */
     bool     high;                   /* SIDE is 1 since high_us, else 0 since low_us */
     bool     ended;                  /* a read ended; how is not known yet: start no stream until it is */

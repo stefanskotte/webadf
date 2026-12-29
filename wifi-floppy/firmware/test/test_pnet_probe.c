@@ -45,8 +45,8 @@ static bool poll(amiga_t *a) {
         a->t += PNET_PROBE_HOLD_US;
         pnet_probe_tick(&P, a->t);                /* the loop waits for the verdict before it starts a stream */
         CHECK(!P.ended, "decided in time");
-        const bool ok = sync_found(a, pnet_probe_begin(&P, false));
-        CHECK_EQ_INT(pnet_probe_begin(&P, false), pnet_probe_us(P.used));   /* started twice: one probe */
+        const bool ok = sync_found(a, pnet_probe_begin(&P, true));
+        CHECK_EQ_INT(pnet_probe_begin(&P, true), pnet_probe_us(P.used));   /* started twice: one probe */
         a->tries++;
         a->t += 1500u + 16200u;
         if (ok) {
@@ -58,6 +58,7 @@ static bool poll(amiga_t *a) {
             a->t += 1000u;
             pnet_probe_tick(&P, a->t);
             CHECK_EQ_INT(P.n_ok, good + was);     /* a good read is never taken for a miss */
+            pnet_probe_wrote(&P);                 /* the payload read is left out here */
             return true;
         }
     }
@@ -136,7 +137,7 @@ static void read_of(uint32_t *t, bool frames) {   /* a read, then the ROM's rele
 }
 static pnet_probe_result_t again(uint32_t *t) {   /* the driver reads again */
     pnet_probe_edge(&P, *t, 1);
-    CHECK_EQ_INT(pnet_probe_tick(&P, *t + 100u), PNET_PROBE_NONE);
+    CHECK_EQ_INT(pnet_probe_tick(&P, *t + 300u), PNET_PROBE_NONE);
     *t += PNET_PROBE_HOLD_US;
     return pnet_probe_tick(&P, *t);
 }
@@ -152,18 +153,20 @@ static void test_only_header_reads_are_judged(void) {
     read_of(&t, true);                            /* so this one is the payload: a new read right after proves nothing */
     CHECK_EQ_INT(again(&t), PNET_PROBE_NONE);
     pnet_probe_wrote(&P);
-    read_of(&t, false);
+    read_of(&t, true);
     CHECK_EQ_INT(again(&t), PNET_PROBE_MISS);
     pnet_probe_edge(&P, t, 1);
-    pnet_probe_begin(&P, false);
+    pnet_probe_begin(&P, true);
     pnet_probe_void(&P);                          /* the loop was late with this one */
     t += 18000u;
     pnet_probe_edge(&P, t, 0);
     CHECK_EQ_INT(again(&t), PNET_PROBE_NONE);
-    pnet_probe_begin(&P, false);
+    pnet_probe_begin(&P, true);
     pnet_probe_edge(&P, t + 500u, 0);             /* a short stay on side 1 is no read */
     CHECK_EQ_INT(again(&t), PNET_PROBE_NONE);
-    read_of(&t, false);                           /* a seek too quick for the interrupt: two edges, both read as 0 */
+    read_of(&t, false);                          /* an empty reply repeats every 2.5 ms: any start finds it */
+    CHECK_EQ_INT(again(&t), PNET_PROBE_NONE);
+    read_of(&t, true);                           /* a seek too quick for the interrupt: two edges, both read as 0 */
     pnet_probe_edge(&P, t, 0);
     CHECK_EQ_INT(pnet_probe_edge(&P, t + 300u, 1), PNET_PROBE_OK);
 }
