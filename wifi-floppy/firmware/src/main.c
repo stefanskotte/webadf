@@ -84,6 +84,7 @@
 #include "pnet_frame.h"      // PaulaNET loopback TEST build: the cylinder-77 wire format
 #include "pnet_loop.h"       //   and its decisions
 #if WF_PNET_L2
+#include "pnet_probe.h"      // PaulaNET: when a reply starts, learned from the Amiga
 #include "pnet_link.h"       // PaulaNET Phase 1: counters for real frames
 #include "pnet_bridge.h"     //   the rings and core1's radio side
 #include "pnet_status.h"     //   Phase 2: cylinder 76's status track
@@ -637,6 +638,16 @@ static volatile bool g_pnet_on;
 #ifndef PNET_SIDE_DELAY_US
 #define PNET_SIDE_DELAY_US 0u
 #endif
+#if WF_PNET_L2 && PNET_SIDE_DELAY_US
+// When a reply starts is learned from the Amiga (pnet_probe.h); PNET_SIDE_DELAY_US is the loopback build's fixed start.
+// Core0 only: the SIDE, STEP and WGATE interrupts feed it, the loop reads it with interrupts off.
+#define PNET_PROBED 1
+static pnet_probe_t g_pnet_probe;
+static volatile uint32_t g_pnet_side1_n;      // SIDE edges that left DF1's head on side 1 (pnet_serve_df1)
+static pnet_link_t g_link;
+#else
+#define PNET_PROBED 0
+#endif
 #define PNET_GO_MIN_US 20u        // due sooner than this: start at once (an alarm costs about as much)
 static volatile alarm_id_t g_pnet_go_alarm;
 static void pnet_go_cancel(void) {
@@ -906,6 +917,9 @@ static void step_drive(unsigned d, bool outwards, bool late) {
 #endif
     dskchg_on_step_d(d);
     want_track[d] = cur_cyl[d] * 2 + cur_side;
+#if WF_PNET_LOOP && PNET_PROBED
+    if (d == 1 && g_pnet_on && cur_cyl[1] != PNET_CYL) pnet_probe_left(&g_pnet_probe);
+#endif
     if (d != 0) return;            // the log and the counters are DF0's
     wf_trace(WF_EV_STEP, (uint32_t)cur_cyl[0], outwards ? 1u : 0u);
     steps_seen++;
@@ -1539,6 +1553,9 @@ static void __isr gpio_isr(uint gpio, uint32_t events) {
         if (writing && gpio_get(PIN_SEL_OF(0)) &&
             pnet_capture_ours(g_pnet_df1_mounted, false, !gpio_get(PIN_SEL_OF(1)), cur_cyl[1], cur_side)) {
             pnet_write_ours = true;              // set either way: its release is ours too
+#if PNET_PROBED
+            pnet_probe_wrote(&g_pnet_probe);
+#endif
             bool armed_now = false;
             if (flux_capture_prearm_claim()) {
                 // Armed ahead of this write by the loop (pnet_prearm_step): it is this write's
@@ -1611,6 +1628,13 @@ static void __isr gpio_isr(uint gpio, uint32_t events) {
 #endif
         // SIDE is one line for every drive: each configured drive's request moves.
         for (unsigned d = 0; d < n_drives; d++) want_track[d] = cur_cyl[d] * 2 + cur_side;
+#if WF_PNET_LOOP && PNET_PROBED
+        // DF1's own edges only: SIDE moves for DF0 as well.
+        if (g_pnet_on && cur_cyl[1] == PNET_CYL && !gpio_get(PIN_SEL_OF(1))) {
+            if (cur_side) g_pnet_side1_n++;
+            pnet_probe_edge(&g_pnet_probe, g_pnet_side_us, cur_side, g_link.nframes != 0);
+        }
+#endif
         if (!WF_BUS_SNIFF) wf_trace(WF_EV_SIDE, (uint32_t)cur_side, (uint32_t)want_track[0]);
     }
 }
@@ -5039,8 +5063,16 @@ static int64_t pnet_go_due(alarm_id_t id, void *ud) {
 // once. Armed with interrupts off, so the alarm cannot fire before its id is stored. True when the
 // alarm starts it (or already has).
 static bool pnet_go_later(bool side_return) {
+#if PNET_PROBED
+    const uint32_t irq0 = save_and_disable_interrupts();
+    const uint32_t wait = pnet_go_wait_us(g_pnet_side_us, pnet_probe_begin(&g_pnet_probe), time_us_32());
+    const pnet_go_kind_t kind = pnet_go_kind(wait, PNET_GO_MIN_US);
+    if (kind == PNET_GO_LATE) pnet_probe_void(&g_pnet_probe);   // not the start it was given: its result says nothing
+    restore_interrupts(irq0);
+#else
     const uint32_t wait = pnet_go_wait_us(g_pnet_side_us, PNET_SIDE_DELAY_US, time_us_32());
     const pnet_go_kind_t kind = pnet_go_kind(wait, PNET_GO_MIN_US);
+#endif
     if (kind == PNET_GO_ALARM) {
         const uint32_t irq = save_and_disable_interrupts();
         const alarm_id_t id = add_alarm_in_us(wait, pnet_go_due, NULL, true);
@@ -5128,6 +5160,14 @@ static void pnet_serve_df1(int32_t tok, int *loaded) {
     if ((act == PNET_DF1_ECHO || act == PNET_DF1_STATUS) && want == *loaded && g_pnet_echo_live && !gpio_get(PIN_SEL_OF(1)) &&
         dskchg_motor_on_d(1))
         g_pnet_last_ms = clock_ms() | 1u;
+#endif
+#if PNET_PROBED
+    // The driver reads again (or the ROM selected the drive again) with SIDE back at 1 before this loop looked: the
+    // read's clock restarted with that edge, so the stream does too.
+    static uint32_t side1_served;
+    const uint32_t side1_n = g_pnet_side1_n;
+    if (act == PNET_DF1_ECHO && want == *loaded && side1_n != side1_served) *loaded = PNET_TRACK_IN;
+    side1_served = side1_n;
 #endif
     if (want == *loaded) return;
     const int was = *loaded;
@@ -5340,10 +5380,32 @@ static void pnet_log_summary(void) {
 #if PNET_SIDE_DELAY_US
     // Phase 2 Task 1: side-1 starts this window, from the alarm / at once because the loop came after
     // the due time, and the earliest SIDE edge -> start (the latest is side-idx max above).
+#if PNET_PROBED
+    const unsigned go_us = pnet_probe_us(g_pnet_probe.cur);
+#else
+    const unsigned go_us = PNET_SIDE_DELAY_US;
+#endif
     wf_logf(WF_INFO, "pnet: go at %u us: delayed %lu late %lu short %lu skipped %lu side-idx min us %lu",
-            (unsigned)PNET_SIDE_DELAY_US, PNET_SAT(g_pnet_go_delayed, 999u), PNET_SAT(g_pnet_go_late, 9999u),
+            go_us, PNET_SAT(g_pnet_go_delayed, 999u), PNET_SAT(g_pnet_go_late, 9999u),
             PNET_SAT(g_pnet_go_short, 999u), PNET_SAT(g_pnet_go_skipped, 9999u),
             g_pnet_side_idx_min == UINT32_MAX ? 0ul : PNET_SAT(g_pnet_side_idx_min, 99999u));
+#endif
+#if PNET_PROBED
+    // What the Amiga accepted (pnet_probe.h): good/bad header reads per start, 450 us on in steps of 300, recent ones.
+    {
+        const uint32_t irq = save_and_disable_interrupts();
+        const pnet_probe_t pb = g_pnet_probe;
+        restore_interrupts(irq);
+        char t[80];
+        int n = 0;
+        for (unsigned k = 0; k < PNET_PROBE_N && n < (int)sizeof t; k++)
+            n += snprintf(t + n, sizeof t - (size_t)n, "%s%u/%u", k ? " " : "", pb.ok[k], pb.miss[k]);
+        wf_logf(WF_INFO, "pnet: probe %s", t);
+        wf_logf(WF_INFO, "pnet: probe ok %lu miss %lu searches %lu blip max %lu seek min %lu us%s",
+                PNET_SAT(pb.n_ok, 9999999u), PNET_SAT(pb.n_miss, 9999999u), PNET_SAT(pb.searches, 9999u),
+                PNET_SAT(pb.blip_max, 9999u), pb.seek_min == UINT32_MAX ? 0ul : PNET_SAT(pb.seek_min, 9999u),
+                pb.searching ? " searching" : "");
+    }
 #endif
     // The pre-arm this window: arms made, used by a DF1 batch, cancelled by a DF0 write / by any
     // other assert, discarded with stray edges, cancelled by the loop (head moved, DF1 off).
@@ -5404,6 +5466,9 @@ static void pnet_set_mode(df1_mode_t m) {
 #if WF_PNET_L2
     pnet_ring_drop(&g_pnet_rx, pnet_ring_count(&g_pnet_rx));
     pnet_link_init(&g_link);
+#if PNET_PROBED
+    { const uint32_t irq = save_and_disable_interrupts(); pnet_probe_init(&g_pnet_probe); restore_interrupts(irq); }
+#endif
     g_pnet_status_last_ms = 0;
     g_pnet_last_ms = 0;          // review m3: no network use any more, so a staged OTA is not held (pnet_ota_quiet)
     g_pnet_frames_from = g_pnet_frames_to = 0;
@@ -5676,8 +5741,14 @@ int main(void) {
 #if PNET_ECHO_BUILD
     wf_logf(WF_WARN, "%s: DF1 cylinder 77 is a PaulaNET loopback (bench only)", wf_pnet_loop_marker);
 #endif
+#if PNET_PROBED
+    pnet_probe_init(&g_pnet_probe);
+    wf_logf(WF_INFO, "pnet: side-1 lead-in %u B, replies start %lu us after SIDE until the Amiga shows better",
+            (unsigned)PNET_TX_LEAD_BYTES, (unsigned long)pnet_probe_us(g_pnet_probe.cur));
+#else
     wf_logf(WF_INFO, "pnet: side-1 lead-in %u B, side-return start %u us after SIDE",
             (unsigned)PNET_TX_LEAD_BYTES, (unsigned)PNET_SIDE_DELAY_US);
+#endif
 #if WF_PNET_L2
     pnet_bridge_init();           // the PSRAM rings, before core1 (their other side) starts
     // LZ4 (spec 2026-10-18 §5): its state and buffers, PSRAM like the rings; off both ways unless all are backed.
@@ -6541,6 +6612,14 @@ int main(void) {
             // on side 1 (SIDE flipped since the capture ended) rebuilds the echo there.
             // Only an echo already served needs the -1: any other loaded1 differs from 155 anyway,
             // and keeping it lets pnet_serve_df1 see a side return as one (restart-by-cause count).
+#if PNET_PROBED
+            // A read that ended with the head on side 0 for good was a good one (pnet_probe.h).
+            if (g_pnet_probe.ended) {
+                const uint32_t irq = save_and_disable_interrupts();
+                pnet_probe_tick(&g_pnet_probe, time_us_32(), g_link.nframes != 0);
+                restore_interrupts(irq);
+            }
+#endif
 #if PNET_SIDE_DELAY_US
             if (g_pnet_go_rearm) { g_pnet_go_rearm = false; loaded1 = -1; }   // a skipped delayed start: serve afresh
 #endif
