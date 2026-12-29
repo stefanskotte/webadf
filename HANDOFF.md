@@ -1542,6 +1542,23 @@ answered left `more` set, so the 1 ms timer ran 9 ms sessions under Disable() fo
 - NOT tested: a wifirom fitted (WinUAE's model of it has no romnet), a file sent to 2.17 on the A500, opentest on the A500.
 - The Amiga programs can be pinned from CI's artifacts (net-drivers `romnet`, receive `Transfer`): no Docker needed.
 
+**PaulaNET learns when to start a reply (2026-12-29, feat/paulanet-timing, firmware 1.31.0).**
+With the accelerator's MapROM on (Kickstart in fast memory) every PaulaNET read failed: DHCP stuck, the track arrow flickering,
+0 of 3 starts; with it off 3 of 3. Cause: the driver looks for the sync only in the first 2 ms of its read, trackdisk starts that read
+1,500 us after SIDE plus CPU time (almost none from fast memory, 1.6-3.1 ms from ROM on a 68000), and the board started at a fixed 2,360 us.
+- `src/pnet_probe.{h,c}` (pure, host-tested): ten starts, 750 us on in steps of 300. A round (Amiga write to Amiga write) is good when
+  its write acknowledges our frames after at most two reads; it is missed otherwise, or when the head steps above 77 (the driver's
+  third try). From a start that works it tries outwards, takes the middle, then stops; three misses in a row start it again.
+- **Do not judge by how SIDE pulses.** Three versions did, and scored every missed read good or every good one missed: Kickstart 3.1
+  pulses SIDE to 1 and back after every operation, and one more time after a read, found or not. Nor by replies without frames:
+  they repeat every 2.5 ms, so any start finds a sync in them.
+- Bench (A500, 68030 card, KS 3.1, build 1.31.0+g0227ef61): MapROM on 3/3, DHCP 6-10 s after the reset, desktop 7.5-9 s (before: never,
+  48 s); off 3/3, desktop 21 s as before. Learned 1,350-2,250 us with it off; 1,350-1,650 us with it on (the build before, same rule).
+  Switched on and off without restarting the board. 100 of 100 pings of 1,400 bytes each way of the setting.
+- Log: `pnet: probe learned ... works a-b us` and good/missed rounds per start. Learned per power-on, not stored.
+- NOT benched: a plain 68000, other Kickstarts, the combined board. Host-tested only.
+- A board whose network is stuck never installs an update (DF1 is never quiet for 10 s): hold the Amiga in early boot, or set DF1 off.
+
 **The remembered Wi-Fi channel, and the key made here (2026-12-27, feat/channel-memory, firmware 1.30.1).**
 Online ~2.05 s after start (1.28.0: ~4.5 s). Released as fw-1.30.1 = 1.30.1+g8ade2b5d (seq 169), merge fe6203b6; OMV imported it.
 
