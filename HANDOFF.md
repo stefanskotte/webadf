@@ -1554,6 +1554,7 @@ Operator: the collections and the top stay in place, so a title can be dragged t
 - e2e run green locally: library-pane (new), the library-*, collections, disk-sets, shell, states, header-overlap, archive-drop*,
   create-adf, transfers-panel, live-state, nfc-fob-button, breadcrumb, c5-layout, contrast, connect-agent, mobile, c7-phone specs.
 - A hydration warning on the New collection field after a Playwright screenshot is the screenshot's doing; master shows it too.
+- Released: merge 8565a3aa, tag web-1.5.1 (with the Connected agents help text; no migration, no compose change), OMV updated.
 
 **PaulaNET learns when to start a reply (2026-12-29, feat/paulanet-timing, firmware 1.31.0).**
 With the accelerator's MapROM on (Kickstart in fast memory) every PaulaNET read failed: DHCP stuck, the track arrow flickering,
