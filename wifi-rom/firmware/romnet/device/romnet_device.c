@@ -36,8 +36,8 @@
 
 #define NAME    "romnet.device"
 #define VERSION 1
-#define REVISION 2
-#define IDSTRING "romnet.device 1.2 (27.12.2026) wifirom"
+#define REVISION 3
+#define IDSTRING "romnet.device 1.3 (1.1.2027) wifirom"
 
 // The first code in the file: run as a program, it does nothing.
 int __start(void) { return -1; }
@@ -215,6 +215,16 @@ static void abort_list(struct MinList *l, BYTE err, ULONG werr) {
     Enable();
 }
 
+// A request the task took off its list and can't finish now: back in a list (at its head or its tail), unless it was
+// aborted meanwhile (dev_abortio marks it), then it ends here. FALSE: it ended.
+static BOOL put_back(struct MinList *l, struct IOSana2Req *ior, BOOL head) {
+    Disable();
+    if (ior->ios2_Error == IOERR_ABORTED) { Enable(); reply(ior, IOERR_ABORTED, 0); return FALSE; }
+    if (head) AddHead((struct List *)l, (struct Node *)ior); else AddTail((struct List *)l, (struct Node *)ior);
+    Enable();
+    return TRUE;
+}
+
 static void event(ULONG ev) {   // the S2_ONEVENTs waiting for one of these
     Disable();
     struct IOSana2Req *ior = (struct IOSana2Req *)RB->events.mlh_Head, *next;
@@ -315,18 +325,18 @@ static void st_serve(struct rnbase *b) {
         struct IOStdReq *io = st_take(&b->saccepts);
         if (io) { io->io_Actual = s->conn; b->st_told = TRUE; st_reply(io, 0); }
     }
-    for (struct IOStdReq *io; (io = (struct IOStdReq *)b->swrites.mlh_Head)->io_Message.mn_Node.ln_Succ;) {
-        if (s->state != RNS_OPEN || !b->st_told) { st_take(&b->swrites); st_reply(io, RNS_ERR_CLOSED); continue; }
+    // (off the list while it is worked on, or an AbortIO meanwhile would end it under our hands: put_back)
+    for (struct IOStdReq *io; (io = st_take(&b->swrites));) {
+        if (s->state != RNS_OPEN || !b->st_told) { st_reply(io, RNS_ERR_CLOSED); continue; }
         io->io_Actual += rns_write(s, (const uint8_t *)io->io_Data + io->io_Actual, io->io_Length - io->io_Actual);
-        if (io->io_Actual < io->io_Length) break;
-        st_take(&b->swrites);
-        st_reply(io, 0);
+        if (io->io_Actual >= io->io_Length) { st_reply(io, 0); continue; }
+        if (put_back(&b->swrites, (struct IOSana2Req *)io, TRUE)) break;
     }
-    for (struct IOStdReq *io; (io = (struct IOStdReq *)b->sreads.mlh_Head)->io_Message.mn_Node.ln_Succ;) {
+    for (struct IOStdReq *io; (io = st_take(&b->sreads));) {
         ULONG k = b->st_told ? rns_read(s, io->io_Data, io->io_Length) : 0;
-        if (k) { st_take(&b->sreads); io->io_Actual = k; st_reply(io, 0); continue; }
-        if (b->st_told && (s->state != RNS_OPEN || s->fin_rcvd)) { st_take(&b->sreads); io->io_Actual = 0; st_reply(io, RNS_ERR_CLOSED); continue; }
-        break;
+        if (k) { io->io_Actual = k; st_reply(io, 0); continue; }
+        if (b->st_told && (s->state != RNS_OPEN || s->fin_rcvd)) { io->io_Actual = 0; st_reply(io, RNS_ERR_CLOSED); continue; }
+        if (put_back(&b->sreads, (struct IOSana2Req *)io, TRUE)) break;
     }
     if (s->state != RNS_OPEN && b->st_told && !b->sreads.mlh_Head->mln_Succ) b->st_told = FALSE;   // (told it ended: next)
 }
@@ -358,9 +368,9 @@ static void st_commands(struct rnbase *b) {
             if (b->st) rns_close(&b->st->s);
             st_reply(io, 0);
             break;
-        case RNS_CMD_ACCEPT: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->saccepts, (struct Node *)io); Enable(); break;
-        case RNS_CMD_READ: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->sreads, (struct Node *)io); Enable(); break;
-        case RNS_CMD_WRITE: io->io_Actual = 0; Disable(); AddTail((struct List *)&b->swrites, (struct Node *)io); Enable(); break;
+        case RNS_CMD_ACCEPT: io->io_Actual = 0; put_back(&b->saccepts, (struct IOSana2Req *)io, FALSE); break;
+        case RNS_CMD_READ: io->io_Actual = 0; put_back(&b->sreads, (struct IOSana2Req *)io, FALSE); break;
+        case RNS_CMD_WRITE: io->io_Actual = 0; put_back(&b->swrites, (struct IOSana2Req *)io, FALSE); break;
         default: st_reply(io, IOERR_NOCMD); break;
         }
     }
@@ -543,9 +553,7 @@ static void turn(void) {
     // The file channel's frames that didn't go (untried, or not taken): owed again (rn_stream.c rns_unsent)
     for (int i = nip; i < ntx; i++) if (i >= ntried || !sent[i]) rns_unsent(&b->st->s, b->tx[i]);
     // Writes the budget left untried: back at the head of the queue, in order, for the next turn (not failed).
-    Disable();
-    for (int i = (ntried < nip ? nip : ntried) - 1; i >= ntried; i--) AddHead((struct List *)&b->writes, (struct Node *)b->tx_ior[i]);
-    Enable();
+    for (int i = (ntried < nip ? nip : ntried) - 1; i >= ntried; i--) put_back(&b->writes, b->tx_ior[i], TRUE);
     // (writes left, DOWNs still coming, or UPs sent: their replies come soon, a ping's within a ms or two)
     b->more = ntried < ntx || (room > 0 && nrx == room) || b->c.more_down || ntried > 0;
     int nsent = ntried < nip ? ntried : nip;
@@ -984,16 +992,27 @@ static void dev_beginio(register struct IOSana2Req *ior __asm("a1"), register st
     }
 }
 
+// Waiting in a list: off it, and ended. In the task's hands (it sleeps or copies with them off the lists; still
+// NT_MESSAGE, which is no sign of being in one: 1.2 took them out a second time and ended them twice): only marked.
+// The task ends it soon, or put_back does.
 static ULONG dev_abortio(register struct IOSana2Req *ior __asm("a1"), register struct rnbase *b __asm("a6")) {
-    (void)b;
+    struct MinList *const lists[] = {&b->reads, &b->writes, &b->events, &b->orphans,
+                                     &b->scmds, &b->sreads, &b->saccepts, &b->swrites};
     Disable();
-    if (ior->ios2_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE) {   // (queued, not replied yet)
-        Remove((struct Node *)ior);
+    if (ior->ios2_Req.io_Message.mn_Node.ln_Type != NT_MESSAGE || (ior->ios2_Req.io_Flags & IOF_QUICK)) {   // (done)
         Enable();
-        ior->ios2_Error = IOERR_ABORTED;
-        ReplyMsg(&ior->ios2_Req.io_Message);
         return 0;
     }
+    for (unsigned i = 0; i < sizeof lists / sizeof *lists; i++)
+        for (struct MinNode *n = lists[i]->mlh_Head; n->mln_Succ; n = n->mln_Succ)
+            if (n == (struct MinNode *)ior) {
+                Remove((struct Node *)ior);
+                Enable();
+                ior->ios2_Error = IOERR_ABORTED;
+                ReplyMsg(&ior->ios2_Req.io_Message);
+                return 0;
+            }
+    ior->ios2_Error = IOERR_ABORTED;
     Enable();
     return 0;
 }

@@ -1517,6 +1517,17 @@ separately.
   rollback to the old code still lets everybody sign in. Do not drop that column.
 - An agent's token cannot reach ROM: or WIFIROM: paths, sharing, pairing, board firmware, the account or admin.
 
+**romnet.device 1.3: AbortIO on a request in the task's hands (2027-01-01, fix/romnet-abortio; NOT released, not on the driver disk).**
+
+- 1.2 took any NT_MESSAGE request off "its list" and replied, also one the task had already taken off (a write during the
+  knock's 2 ms sleep, a LISTEN during the probe): removed twice, answered twice. Found by reading; no crash known from it.
+- Now the lists are searched; a request in none is only marked, and the task ends it (`put_back`). The file channel's READs
+  and WRITEs are off their lists while worked on.
+- `opentest` starts with the abort test. WinUAE, no wifirom: 1.2 answers the LISTEN twice (FAIL), 1.3 once (PASS; KS 2.04
+  on a 68000, KS 3.1 on a 68020). It exits 10 on FAIL: `failat 30` in a script.
+- OWED before release, on an Amiga with a wifirom: opentest, romnet0 up with traffic, a file each way with Transfer. Then
+  pin dist/ and the driver disk. Not tested: aborting a network write in its 2 ms window.
+
 **romnet.device 1.2: no 8 s wait without a Wi-Fi ROM (2026-12-27, master 58767e77; driver disk 6cbc1fe1).**
 
 - With no ROM board, 1.1 took 8 s to say so on every `AddNetInterface romnet0`. 1.2 takes 2 s, measured on the real A500.
