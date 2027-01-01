@@ -15,6 +15,7 @@
 
 #define PIO_DATA pio0  // GPIOBASE 0: D0-D15 and /OE
 #define PIO_ADDR pio1  // GPIOBASE 16: /OE and A0-A17
+#define PIO_REV5 pio2  // GPIOBASE 16: the A500 rev 3/5 socket (a17_copy)
 #define SM_DATA  0
 #define SM_ADDR  0
 #define SM_COUNT 1
@@ -75,6 +76,32 @@ static void start_addr_sms(void) {
     pio_add_program(PIO_ADDR, &rom_knock_program);   // (and romnet's knock watch: started by rom_bus_start)
 }
 
+// The A500 rev 3/5 socket: watched for from the first read, and A17 copied to where it is read (rom_bus.pio: a17_copy).
+static void start_rev5_sm(void) {
+    const uint a17 = WIFIROM_A_BASE_PIN + 17;
+    pio_set_gpio_base(PIO_REV5, 16);
+    uint off = pio_add_program(PIO_REV5, &a17_copy_program);
+    pio_sm_config c = a17_copy_program_get_default_config(off);
+    sm_config_set_in_pins(&c, WIFIROM_NBYTE_PIN);
+    sm_config_set_jmp_pin(&c, WIFIROM_NBYTE_PIN);
+    sm_config_set_out_pins(&c, a17, 1);
+    sm_config_set_set_pins(&c, a17, 1);
+    pio_sm_init(PIO_REV5, 0, off, &c);
+    pio_sm_set_consecutive_pindirs(PIO_REV5, 0, a17, 1, false);
+#if ROM_BUS_SYNC_BYPASS
+    PIO_REV5->input_sync_bypass |= 1u << (WIFIROM_NBYTE_PIN - 16);
+#endif
+    // Nothing drives the pin there until the copy does: the pull-down makes the first two reads' A17 a 0, as it is.
+    // It drives one trace to an unconnected socket pin, so the weakest drive: if a board ever fooled the watch, the
+    // least current into whatever else drives that pin.
+    gpio_pull_down(a17);
+    gpio_set_drive_strength(a17, GPIO_DRIVE_STRENGTH_2MA);
+    pio_gpio_init(PIO_REV5, a17);   // (an input still: the PIO's output enable is off)
+    pio_sm_set_enabled(PIO_REV5, 0, true);
+}
+
+bool rom_bus_rev5(void) { return PIO_REV5->dbg_padoe >> (WIFIROM_A_BASE_PIN + 17 - 16) & 1u; }
+
 static void start_dma(void) {
     dma_addr = dma_claim_unused_channel(true);
     dma_data = dma_claim_unused_channel(true);
@@ -114,6 +141,7 @@ void rom_bus_start(void) {
     start_data_sm();
     start_addr_sms();
     start_dma();
+    if (!rom_role_is_32(rom_role())) start_rev5_sm();   // (no 32-bit machine has that socket)
 #if ROM_BUS_SYNC_BYPASS
     PIO_DATA->input_sync_bypass |= 1u << WIFIROM_NOE_PIN;               // PIO0 window: GP0-31
     PIO_ADDR->input_sync_bypass |= 0x000ffffdu;                         // PIO1 window: GP16, GP18-35

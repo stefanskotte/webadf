@@ -80,6 +80,9 @@ void rom_bus_start(void);
 // Status counters (approximate: read by injecting instructions into running state machines).
 uint32_t rom_bus_reads(void);  // /OE pulses seen
 uint32_t rom_bus_late(void);   // words that arrived after /OE had already gone high
+// True once the socket has proved to be an A500 rev 3/5's: A17 comes from socket pin 32 (pin 31 of 40) and is copied
+// to GP35 (rom_bus.pio: a17_copy). Found anew at every power-on, in a 16-bit role only.
+bool rom_bus_rev5(void);
 uint32_t rom_bus_last_word_index(void);  // the last word the DMA fetched (A0-A17 of the last read)
 
 /*

@@ -109,3 +109,26 @@ hold:
     jmp pin top             ; this read out, then the next
     jmp hold
 .wrap
+
+; ---------------------------------------------------------------------------------------------
+; The A500 rev 3/5 socket (PIO2 SM0, GPIOBASE 16). Those boards bring the top address line (chip A17, the CPU's A18) to
+; pin 31 of the 40-pin socket (GP36), and nothing to pin 1 (GP35), where everything above reads A17. Every later board
+; has +5 V on pin 31 and the CPU driving pin 1.
+; So: once GP36 has been low in two ROM reads, which +5 V never is, this drives GP35 with a copy of GP36 until power-off.
+; On a later board it waits for ever and GP35 stays an input. A reset's first four reads (the vectors, at 0-7) all have
+; the CPU's A18 low, so the copy runs before the reset PC's second word is through, with no CPU involved.
+;   in base = jmp pin = GP36    out base = set base = GP35    X = reads still to see low, less one
+;   /OE is GP16: pin 12 from GP36, as the pin numbers wrap at 32 (36 + 12 = 16 + 32).
+.program a17_copy
+    set x, 1
+watch:
+    wait 0 pin 12           ; /OE low: a read, its address stable
+    jmp pin over            ; GP36 high: +5 V, or an address in the upper half. Says nothing.
+    jmp x-- over            ; low, the first time
+    set pindirs, 1          ; low again: a rev 3/5 socket. GP35 is ours to drive.
+.wrap_target
+    mov pins, pins
+.wrap
+over:
+    wait 1 pin 12
+    jmp watch

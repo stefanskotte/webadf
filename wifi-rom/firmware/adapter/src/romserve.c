@@ -99,6 +99,7 @@ int main(void) {
     // so the store is settled whether or not an upload ever comes (swd.sh won't change an unsettled one).
     if (rom_store_compacting()) printf("store     closing a compaction step cut short: %s\n", rom_store_settle() ? "done" : "FAILED");
 
+    bool rev5_said = false;
     uint32_t report_at = time_us_32() - 2000000u, scan_at = time_us_32();
     for (;;) {
         uint32_t now = time_us_32();
@@ -123,6 +124,10 @@ int main(void) {
             // image served in phase 0 in a 16-bit role; otherwise dropped (its driver times out and says so).
             if (serving && rom_bus_knocked() && sw.phase == ROMSWITCH_IDLE && sw.current >= 0 && !rom_role_is_32(rom_role()))
                 romnet_session(&sw.entries[sw.current], net_busy);
+        }
+        if (serving && !rev5_said && rom_bus_rev5()) {   // (said once, on the link's log too)
+            rev5_said = true;
+            printf("socket    A500 rev 3/5: A17 is on pin 31, copied\n");
         }
         if (now - report_at < 2000000u) continue;
         report_at = now;
@@ -152,6 +157,7 @@ int main(void) {
                    (unsigned long)sw.serving_crc, (unsigned long)ready_ms);
             printf("bus       %lu reads, %lu late, last word 0x%05lx\n", (unsigned long)rom_bus_reads(),
                    (unsigned long)rom_bus_late(), (unsigned long)rom_bus_last_word_index());
+            printf("socket    %s\n", rom_bus_rev5() ? "A500 rev 3/5: A17 is on pin 31, copied" : "standard");
             printf("link      %lu frames, %lu errors\n", (unsigned long)linkb->frames, (unsigned long)linkb->errors);
             printf("switch    %lu switched, %lu cancelled, %lu aborted, %lu half swaps\n",
                    (unsigned long)sw.switches, (unsigned long)sw.cancels, (unsigned long)sw.aborts,

@@ -44,6 +44,14 @@ test_romnet: test_romnet.c $(MB)/net_echo.c $(MB)/net_echo.h $(MB)/net_nat.c $(M
 	  [ "$$want" = "$$have" ] || { echo "test_romnet.c's KNOCK[] is not rom_bus.pio's rom_knock: $$want"; exit 1; }; fi
 	$(CC) $(CFLAGS) -Ilinkstub -I$(MB) -I$(RN) -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(MB)/net_echo.c $(MB)/net_nat.c $(MB)/tcp_watch.c $(RN)/rn_stream.c $(RN)/rn_client.c $(SRC)/fw_slot.c $(SRC)/fw_sha256.c
 
+# The A500 rev 3/5 socket: a17_copy and rom_addr on a PIO emulator, their words checked as rom_knock's are.
+test_rev5: test_rev5.c
+	@if [ -f $(PIOH) ]; then for p in rom_addr:ADDR a17_copy:REV5; do \
+	  want=$$(awk "/$${p%%:*}_program_instructions/,/};/" $(PIOH) | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
+	  have=$$(awk "/ $${p##*:}\[\] =/,/};/" test_rev5.c | grep -o '0x[0-9a-f]\{4\}' | tr '\n' ' '); \
+	  [ "$$want" = "$$have" ] || { echo "test_rev5.c's $${p##*:}[] is not rom_bus.pio's $${p%%:*}: $$want"; exit 1; }; done; fi
+	$(CC) $(CFLAGS) -o $@ $<
+
 # The adapter's own firmware update (fw_slot.c, link.c's FW_*), on the same stand-ins as test_menu_run.
 test_fw: test_fw.c $(COMMON) $(DEPS) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_slot.h $(SRC)/fw_sha256.c $(SRC)/fw_sha256.h $(wildcard $(SRC)/*.h) $(wildcard linkstub/*.h linkstub/*/*.h linkstub/*/*/*.h)
 	$(CC) $(CFLAGS) -Ilinkstub -DWIFIROM_SIM -o $@ $< $(COMMON) $(MENU_RUN_SRC) $(SRC)/fw_slot.c $(SRC)/fw_sha256.c

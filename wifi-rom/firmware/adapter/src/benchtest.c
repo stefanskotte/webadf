@@ -9,6 +9,9 @@
  * how long the PIO + DMA path takes to put the right word on D0-D15. Because the pins are both driven
  * and read on the same chip, this exercises the real pads, PIOs and DMA, as in a machine.
  *
+ * benchtest_rev5 (BENCH_REV5) plays an A500 rev 3/5 instead: A17 goes out on GP36 (/BYTE, pin 31 of a 40-pin socket)
+ * and GP35 is left alone, so every read of the upper half goes through rom_bus.pio's a17_copy.
+ *
  * Uses the image in the flash slot if there is one, otherwise a known pattern.
  * Results over RTT; LED slow blink = all reads correct, fast blink = errors.
  */
@@ -27,14 +30,20 @@
 #endif
 
 #define A_MASK_LO (0x3fffu << 18)  // A0-A13 on GP18-31
+#ifdef BENCH_REV5
+#define A_MASK_HI 0x17u            // A14-A16 on GP32-34, A17 on GP36
+#define A_HI(idx) (((idx) >> 14 & 7) | ((idx) >> 17 & 1) << 4)
+#else
 #define A_MASK_HI 0xfu             // A14-A17 on GP32-35
+#define A_HI(idx) ((idx) >> 14 & 0xf)
+#endif
 #define TIMEOUT_SPINS 5000
 
 static inline uint32_t systick_now(void) { return systick_hw->cvr; }
 
 static inline void put_address(uint32_t idx) {
     sio_hw->gpio_out = (sio_hw->gpio_out & ~A_MASK_LO) | ((idx & 0x3fff) << 18);
-    sio_hw->gpio_hi_out = (sio_hw->gpio_hi_out & ~A_MASK_HI) | ((idx >> 14) & 0xf);
+    sio_hw->gpio_hi_out = (sio_hw->gpio_hi_out & ~A_MASK_HI) | A_HI(idx);
 }
 
 static inline uint16_t data_pins(void) { return (uint16_t)sio_hw->gpio_in; }
@@ -114,9 +123,18 @@ int main(void) {
     gpio_put(WIFIROM_NOE_PIN, 1);
     gpio_set_dir(WIFIROM_NOE_PIN, GPIO_OUT);
     for (uint p = WIFIROM_A_BASE_PIN; p < WIFIROM_A_BASE_PIN + 18; p++) {
-        gpio_put(p, 0);
-        gpio_set_dir(p, GPIO_OUT);
+#ifdef BENCH_REV5
+        uint q = p == WIFIROM_A_BASE_PIN + 17 ? WIFIROM_NBYTE_PIN : p;
+#else
+        uint q = p;
+#endif
+        gpio_init(q);   // (GP35 back from a17_copy's PIO)
+        gpio_put(q, 0);
+        gpio_set_dir(q, GPIO_OUT);
     }
+#ifndef BENCH_REV5
+    gpio_pull_up(WIFIROM_NBYTE_PIN);   // as +5 V there on a later board: a17_copy must never start
+#endif
     // Pull-ups on D0-D15, so a released bus reads 0xffff.
     for (uint p = WIFIROM_D_BASE_PIN; p < WIFIROM_D_BASE_PIN + 16; p++) gpio_pull_up(p);
 
@@ -157,6 +175,13 @@ int main(void) {
                    (unsigned long)hist[0], (unsigned long)hist[1], (unsigned long)hist[2], (unsigned long)hist[3],
                    (unsigned long)hist[4], (unsigned long)hist[5]);
         printf("sync      input synchronisers %s on /OE and A0-A17\n", ROM_BUS_SYNC_BYPASS ? "BYPASSED" : "on");
+#ifdef BENCH_REV5
+        printf("socket    A500 rev 3/5 played (A17 on GP36): %s\n", rom_bus_rev5() ? "found" : "NOT FOUND");
+        ok = ok && rom_bus_rev5();
+#else
+        printf("socket    standard: %s\n", rom_bus_rev5() ? "TAKEN FOR A REV 3/5" : "ok");
+        ok = ok && !rom_bus_rev5();
+#endif
         printf("result    %s\n", ok ? "ALL OK" : "FAILED");
 
         uint half_ms = ok ? 500 : 62;

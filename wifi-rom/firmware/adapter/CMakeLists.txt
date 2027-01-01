@@ -128,3 +128,6 @@ endif ()
 wifirom_rom_target(benchtest src/benchtest.c)
 # The bench test's RAM-resident measuring loop needs the room: a 512-byte RTT buffer is plenty for it.
 target_compile_definitions(benchtest PRIVATE BUFFER_SIZE_UP=512)
+# The same as an A500 rev 3/5's socket (A17 on GP36).
+wifirom_rom_target(benchtest_rev5 src/benchtest.c)
+target_compile_definitions(benchtest_rev5 PRIVATE BUFFER_SIZE_UP=512 BENCH_REV5=1)

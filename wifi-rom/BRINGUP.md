@@ -122,6 +122,9 @@ max:
 | 200 MHz | bypassed (default) | 150 ns |
 | 250 MHz | either | 152 ns |
 
+`benchtest_rev5` is the same with the address as an A500 rev 3/5 gives it: A17 on GP36, GP35 left to the firmware's copy
+of it. Not run yet.
+
 ### First boot: A500+ (2026-11-26)
 
 Adapter #2 in an A500+ (rev 8), whose 42-pin socket takes the adapter with no overhang. Pin 1 (the crystal end)

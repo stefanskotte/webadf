@@ -121,7 +121,11 @@ FFC ports A and B are on the left, the Amiga reset connector and power on the ri
 - **Bus timing is unproven on 32-bit machines.** The RP2350B was chosen without the planned capture. RPROM ships
   the same approach on 16-bit Amigas, but no 32-bit version is out yet. KickSmash needed a filter on `/OE` for the
   A1200 with a TF1260, and R9 (0 R, in series with `/OE`) leaves a place for a filter if ours needs one.
-- **A500 rev 3 and older A3000s** (rev 7 and below, with U182/U183) probably need an adapter or are unsupported.
+- **A500 rev 3/5:** the 40-pin socket has A17 on its pin 31 (ours 32, GP36) and nothing on its pin 1 (ours 2, GP35). The
+  firmware finds this by itself from 0.2.3 (`rom_bus.pio` a17_copy: GP36 low in two reads, which +5 V never is) and
+  copies A17 to GP35. Host tests only so far, not yet run on a real rev 3/5. Pin 1 being unconnected comes from adapter
+  projects and repair notes, not from a schematic we have: check it with a meter first.
+- **Older A3000s** (rev 7 and below, with U182/U183) probably need an adapter or are unsupported.
 - **AmigaPCI** uses a different ROM pinout and is left out.
 - **5 V tolerance:** RP2350 pins are only rated for 5 V once IOVDD is up. RPROM and One ROM accept this too.
 - **5 V current:** the adapter and the main board draw through socket pin 22 and the FFC. The Pico 2 W can peak at a
